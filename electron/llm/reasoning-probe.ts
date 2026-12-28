@@ -558,7 +558,7 @@ function lowOutcome(call: ProbeStreamOutcome, task: ProbeTask, candidate: ProbeC
   const budget = directive.adapter === 'openai-thinking-budget' || directive.adapter === 'gemini-thinking-budget'
     ? directive.thinkingBudget : 0
   const hitCap = budget > 0 && call.reasoningTokens !== null
-    && call.reasoningTokens >= Math.floor(budget * 0.9) && call.reasoningTokens <= budget + 2
+    && call.reasoningTokens >= budget && call.reasoningTokens <= budget + 2
   const valid = hitCap ? validSchema(call, task) : validAnswer(call, task)
   return valid ? 'inconclusive' : 'invalid-output'
 }
@@ -661,6 +661,7 @@ export function standardLowCandidate(model: ModelProfile) {
 
 interface ProbeOptions {
   onRejected?: (directive: ProviderReasoningDirective) => void
+  onProvisionalSuppressed?: (directive: ProviderReasoningDirective) => void
   onProvisionalReady?: (directive: ProviderReasoningDirective, mapping: VerifiedReasoningMapping) => void
 }
 
@@ -720,7 +721,7 @@ export async function probeModelReasoning(
   }
   const recordLow = (candidate: ProbeCandidate, call: ProbeStreamOutcome, task: ProbeTask) => {
     const outcome = lowOutcome(call, task, candidate)
-    if (candidate === first && outcome === 'invalid-output') options?.onRejected?.(candidate.directive)
+    if (candidate === first && outcome === 'invalid-output') options?.onProvisionalSuppressed?.(candidate.directive)
     const attempt = toAttempt(candidate, call, outcome)
     attempts.push(attempt)
     return attempt

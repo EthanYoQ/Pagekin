@@ -638,6 +638,7 @@ describe('universal reasoning discovery', () => {
 
   it.each(['openai', 'gemini'] as const)('persists the verified 256-token %s budget only after hitting the cap', async protocol => {
     const ready = vi.fn()
+    const suppressed = vi.fn()
     const rejected = vi.fn()
     const budgets: unknown[] = []
     const baseUrl = await startServer(async (body, _req, res) => {
@@ -653,10 +654,13 @@ describe('universal reasoning discovery', () => {
       ] : normalEvents({ reasoningTokens: tokens, content }))
     })
     const model = makeModel(baseUrl, { protocol })
-    const result = await probeModelReasoning(model, undefined, { onProvisionalReady: ready, onRejected: rejected })
+    const result = await probeModelReasoning(model, undefined, {
+      onProvisionalReady: ready, onProvisionalSuppressed: suppressed, onRejected: rejected,
+    })
     expect(budgets).toEqual([256])
     expect(ready).not.toHaveBeenCalled()
-    expect(rejected).toHaveBeenCalledExactlyOnceWith(protocol === 'gemini'
+    expect(rejected).not.toHaveBeenCalled()
+    expect(suppressed).toHaveBeenCalledExactlyOnceWith(protocol === 'gemini'
       ? { adapter: 'gemini-thinking-level', thinkingLevel: 'low' }
       : { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
     expect(result.attempts.slice(0, -1).every(attempt => attempt.outcome === 'invalid-output')).toBe(true)
@@ -672,7 +676,7 @@ describe('universal reasoning discovery', () => {
   })
 
   it.each([
-    [0, WRONG_JSON], [null, WRONG_JSON], [229, WRONG_JSON], [259, WRONG_JSON],
+    [0, WRONG_JSON], [null, WRONG_JSON], [240, WRONG_JSON], [255, WRONG_JSON], [259, WRONG_JSON],
     [257, `${WRONG_JSON}We need answer JSON...`],
     [257, WRONG_JSON.replace('true', '"true"')],
     [257, WRONG_JSON.replace('Lin', '  ')],

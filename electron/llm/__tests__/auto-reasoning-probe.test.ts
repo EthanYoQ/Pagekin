@@ -447,6 +447,41 @@ describe('first use readiness', () => {
     }
   })
 
+  it('allows a subsequent verified retry to save low after an earlier invalid-output suppression', async () => {
+    vi.useFakeTimers()
+    const valid = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+    const bad = '{"witnessConsistent":true,"holder0842":"Lin","brass0852":3,"silverFinal":7}'
+    let call = 0
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      call++
+      const body = JSON.parse(String(init?.body ?? '{}')) as { reasoning_effort?: string }
+      const content = call <= 2 ? bad : valid
+      const tokens = call <= 2 ? 0 : body.reasoning_effort === 'low' ? 200 : 900
+      const event = { choices: [{ delta: { content }, finish_reason: 'stop' }], usage: { completion_tokens_details: { reasoning_tokens: tokens } } }
+      return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { ready, gate, stored } = setup(probeModelReasoning, modelProfile({ baseUrl: 'https://relay.example' }))
+    try {
+      expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const second = await ready()
+      expect(second).toMatchObject({ kind: 'provisional', directive: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } })
+      await vi.runAllTimersAsync()
+      expect(stored().reasoningAutoProbe).toMatchObject({
+        status: 'probed',
+        mapping: { adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } },
+      })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not send an explicitly rejected low while the probe tries other adapters', async () => {
     vi.useFakeTimers()
     try {
