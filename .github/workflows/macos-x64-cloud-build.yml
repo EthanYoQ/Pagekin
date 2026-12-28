@@ -102,6 +102,8 @@ jobs:
         run: node scripts/release-evidence-v2.mjs record --evidence-root "$AI_NOVEL_RELEASE_EVIDENCE_ROOT" --step test-suite -- pnpm test --maxWorkers=1
 
       - name: Build unsigned macOS Intel x64 package
+        env:
+          NODE_OPTIONS: '--max-old-space-size=4096'
         run: node scripts/release-evidence-v2.mjs record --evidence-root "$AI_NOVEL_RELEASE_EVIDENCE_ROOT" --step build-macos-x64-package -- pnpm run build:mac:x64:artifacts
 
       - name: Run mounted-DMG smoke
