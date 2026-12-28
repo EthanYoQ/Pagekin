@@ -570,7 +570,12 @@ describe('universal reasoning discovery', () => {
     expect(result.mapping?.supportedEfforts).toEqual(retry === 150 ? ['low'] : undefined)
   })
 
-  it.each(['{', VALID_JSON.replace('Mei', 'Lin'), VALID_JSON.replace('7', '"7"'), VALID_JSON.replace('}', ',"extra":0}')])(
+  it.each([
+    '{',
+    JSON.stringify({ ...JSON.parse(VALID_JSON), holder0842: 'Lin' }),
+    JSON.stringify({ ...JSON.parse(VALID_JSON), brass0852: '7' }),
+    JSON.stringify({ ...JSON.parse(VALID_JSON), extra: 0 }),
+  ])(
     'rejects malformed or incorrect output %s without provisional or verified control', async content => {
       const ready = vi.fn()
       const baseUrl = await startServer(async (body, _req, res) => {
