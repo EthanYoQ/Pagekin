@@ -715,10 +715,10 @@ describe('universal reasoning discovery', () => {
     expect(result.mapping?.supportedEfforts).toEqual(['off', 'low'])
   })
 
-  it('continues probing alternate wire formats when one candidate returns HTTP 500', async () => {
+  it.each([500, 502])('continues probing alternate wire formats when one candidate returns HTTP %i', async status => {
     const baseUrl = await startServer(async (body, _req, res) => {
       if (body.reasoning_effort === 'low' || body.reasoning_effort === 'none') {
-        res.writeHead(500, { 'Content-Type': 'application/json' })
+        res.writeHead(status, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: { message: 'unsupported field' } }))
         return
       }

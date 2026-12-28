@@ -113,6 +113,7 @@ export function ModelReasoningOverrideSettings({
     result: ReasoningProbeResult
   } | null>(null)
   const probeRunRef = useRef(0)
+  const probeModelIdRef = useRef(model.id)
   const probeKeyRef = useRef(model.apiKey)
   const probingRef = useRef(false)
   const probeIdentityRef = useRef<Pick<ModelProfile, 'provider' | 'protocol' | 'baseUrl' | 'modelName'> | null>(null)
@@ -129,18 +130,27 @@ export function ModelReasoningOverrideSettings({
       baseUrl: model.baseUrl,
       modelName: model.modelName,
     }
-    const keyChanged = probeKeyRef.current !== model.apiKey
+    const switchedModel = probeModelIdRef.current !== model.id
+    const keyChanged = !switchedModel && probeKeyRef.current !== model.apiKey
+    probeModelIdRef.current = model.id
     probeKeyRef.current = model.apiKey
-    if (keyChanged) setProbeReceipt(null)
+    if (switchedModel || keyChanged) setProbeReceipt(null)
+    if (keyChanged && model.reasoningMappingProvenance?.source === 'probed') {
+      onModelChange({
+        ...model,
+        reasoningMapping: undefined,
+        reasoningMappingProvenance: undefined,
+      })
+    }
     latestIdentityRef.current = nextIdentity
-    if (probingRef.current && probeIdentityRef.current && (keyChanged || !sameModelIdentity(probeIdentityRef.current, nextIdentity))) {
+    if (probingRef.current && probeIdentityRef.current && (switchedModel || keyChanged || !sameModelIdentity(probeIdentityRef.current, nextIdentity))) {
       probeRunRef.current += 1
       probingRef.current = false
       probeIdentityRef.current = null
       setProbing(false)
       void cancelProbeReasoning().catch(() => {})
     }
-  }, [cancelProbeReasoning, model.apiKey, model.baseUrl, model.modelName, model.protocol, model.provider])
+  }, [cancelProbeReasoning, model, onModelChange])
   useEffect(() => () => {
     probeRunRef.current += 1
     if (probingRef.current) {

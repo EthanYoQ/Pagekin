@@ -647,7 +647,8 @@ export async function probeModelReasoning(
     if (isCandidateErr) {
       candidateError ??= call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
-    if ((isCandidateErr && call.httpStatus !== 500) || (!candidate && (call.httpStatus !== 200 || call.error))) {
+    const candidateServerError = call.httpStatus !== null && call.httpStatus >= 500 && call.httpStatus <= 599
+    if ((isCandidateErr && !candidateServerError) || (!candidate && (call.httpStatus !== 200 || call.error))) {
       failure = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
     if (candidate?.axis === 'low' && !provisional && !signal?.aborted && Date.now() < deadlineAt && validAnswer(call, task)) {
