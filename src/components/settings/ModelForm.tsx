@@ -8,7 +8,7 @@ import type { ConnectionTestResult, DiscoveredModel, ModelDiscoveryErrorCode, Mo
 import { LOW_VRAM_EMBEDDING_OPTIONS, normalizeEmbeddingOptions } from '../../shared/embedding-options'
 import type { ModelCapabilities, ProviderPreset } from '../../shared/provider-presets'
 import { hasRequiredApiKey, isLocalModelEndpoint, isLocalProvider, parseHttpEndpoint, resolveModelProfileBudgetCapabilities } from '../../shared/provider-presets'
-import { applyModelProfileSelection, clearContextWindowOverride, DEFAULT_GENERATION_OUTPUT_TOKENS, MODEL_VALUE_SOURCE_LABELS, modelCapabilitySource, resolveContextWindow, sameModelIdentity } from '../../shared/model-profile-draft'
+import { applyModelProfileSelection, clearContextWindowOverride, clearLearnedReasoning, DEFAULT_GENERATION_OUTPUT_TOKENS, MODEL_VALUE_SOURCE_LABELS, modelCapabilitySource, resolveContextWindow, sameModelIdentity } from '../../shared/model-profile-draft'
 import { modelProtocolTraits } from '../../shared/model-protocols'
 import { Button } from '../ui/Button'
 import { Input } from '../ui/Input'
@@ -252,13 +252,7 @@ export function ModelForm({
       return
     }
     if (key === 'apiKey' && val !== model.apiKey) {
-      const clearProbed = model.reasoningMappingProvenance?.source === 'probed'
-      onChange({
-        ...model,
-        apiKey: val as string,
-        reasoningAutoProbe: undefined,
-        ...(clearProbed ? { reasoningMapping: undefined, reasoningMappingProvenance: undefined } : {}),
-      })
+      onChange(clearLearnedReasoning({ ...model, apiKey: val as string }))
       return
     }
     onChange(isGeneration && ['modelName', 'baseUrl', 'protocol', 'provider'].includes(key)

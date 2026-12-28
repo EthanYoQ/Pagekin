@@ -44,6 +44,39 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+describe('applyLearnedReasoning', () => {
+  const model = modelProfile()
+  const record = { version: 2, status: 'probed', probedFor: resolveAutoProbeFingerprint(model)!,
+    probedAt: '2020-01-01T00:00:00.000Z', mapping: LOW_MAPPING } as const
+  const learned = { ...model, reasoningAutoProbe: record }
+
+  it.each(['retryable', 'backoff', 'wait-timeout'])('keeps matching evidence during %s', reason => {
+    expect(applyLearnedReasoning(learned, { kind: 'uncontrolled', reason }).reasoningAutoProbe).toEqual(record)
+  })
+
+  it.each(['credentials-changed', 'quarantined'])('drops invalidated evidence on %s', reason => {
+    expect(applyLearnedReasoning(learned, { kind: 'uncontrolled', reason }).reasoningAutoProbe).toBeUndefined()
+  })
+
+  it('drops a negative record even when the refresh is transient', () => {
+    const negative = { ...model, reasoningAutoProbe: { version: 2, status: 'non-reasoning',
+      probedFor: record.probedFor, probedAt: record.probedAt } } as const
+    expect(applyLearnedReasoning(negative, { kind: 'uncontrolled', reason: 'retryable' }).reasoningAutoProbe).toBeUndefined()
+  })
+
+  it('only reuses verified provenance for the current request fingerprint', () => {
+    const verified = { kind: 'verified', mapping: LOW_MAPPING } as const
+    expect(applyLearnedReasoning(learned, verified).reasoningMappingProvenance).toMatchObject({
+      probedFor: record.probedFor, probedAt: record.probedAt,
+    })
+    const changed = { ...learned, modelName: 'different' }
+    const provenance = applyLearnedReasoning(changed, verified).reasoningMappingProvenance
+    expect(provenance).toMatchObject({ source: 'probed', probedFor: resolveAutoProbeFingerprint(changed) })
+    expect(provenance).not.toMatchObject({ probedAt: record.probedAt })
+    expect(applyLearnedReasoning(changed, { kind: 'uncontrolled', reason: 'backoff' }).reasoningAutoProbe).toBeUndefined()
+  })
+})
+
 describe('createAutoReasoningProbeCoordinator', () => {
   it('writes probed mapping, emits running then probed, and ignores repeat schedule', async () => {
     let models = [modelProfile()]
@@ -378,7 +411,7 @@ describe('first use readiness', () => {
     expect(probe).not.toHaveBeenCalled()
   })
 
-  it.each(['manual', 'probed'] as const)('keeps quarantine when %s evidence overrides rediscovery', async source => {
+  it.each(['manual', 'probed'] as const)('checks quarantine against the selected mapping after rediscovery over %s evidence', async source => {
     const model = modelProfile({ reasoningMapping: LOW_MAPPING })
     const probedFor = resolveAutoProbeFingerprint(model)!
     const provenance = { source: 'probed', probedFor, probedAt: new Date().toISOString() } as const
@@ -387,7 +420,8 @@ describe('first use readiness', () => {
     const { gate, ready, stored } = setup(async () => ({ status: 'probed', attempts: [], mapping, provenance }), model)
     gate.quarantineDirective(model.id, probedFor, { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, model.apiKey)
     await vi.waitFor(() => expect(stored().reasoningAutoProbe).toMatchObject({ status: 'probed', mapping }))
-    expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+    const expected = source === 'manual' ? { kind: 'uncontrolled', reason: 'quarantined' } : { kind: 'verified', mapping }
+    expect(await ready()).toEqual(expected)
   })
 
   it('rechecks a cached provisional directive after rejection during enrichment', async () => {

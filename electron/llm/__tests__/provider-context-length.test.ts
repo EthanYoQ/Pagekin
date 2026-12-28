@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OpenAIProvider } from '../openai-provider'
 import { LLMFactory } from '../llm-factory'
+import { reasoningFieldRejected } from '../provider-context-length'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import samples from './provider-context-length-samples.json'
 
@@ -16,6 +17,15 @@ const gemini: ModelProfile = { ...openai, id: 'gemini', name: 'Gemini', provider
   baseUrl: 'https://generativelanguage.googleapis.com' }
 
 afterEach(() => { vi.unstubAllGlobals() })
+
+it.each([
+  ['body.reasoning_effort', 'Unsupported parameter', true],
+  ['body', 'Unknown field reasoning_effort', true],
+  ['other_reasoning_effort', 'Unsupported parameter', false],
+])('checks both the provider parameter %s and rejection message %s', (param, message, rejected) => {
+  expect(reasoningFieldRejected(422, JSON.stringify({ error: { param, message } }),
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })).toBe(rejected)
+})
 
 async function streamError(model: ModelProfile, status: number, body: string): Promise<string | undefined> {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status, headers: { 'Content-Type': 'application/json' } })))

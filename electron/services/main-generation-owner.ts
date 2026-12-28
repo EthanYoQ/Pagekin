@@ -781,7 +781,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const capturedKey = gate && deps.loadModel(leased.id)?.apiKey
       const readiness = gate && await service.waitForReadiness(run.rootActionId, signal =>
         gate.ensureReady(leased, { signal, waitMs: readinessWaitMs(leased) }))
-      if (readiness?.kind === 'cancelled') throw new Error('GENERATION_CANCELLED')
+      if (readiness?.kind === 'cancelled') {
+        validate()
+        throw new Error('GENERATION_CANCELLED')
+      }
       const dispatch = async (resolution?: ReadinessResult, compatibilityRetryOf?: string): Promise<GenerationExecutionReceipt> => {
         const snapshot = resolution ? validate() : leased
         const latest = resolution && deps.loadModel(snapshot.id)

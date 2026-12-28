@@ -63,14 +63,11 @@ export function buildStructuredSyntaxRepairTask(
   const fixedRequestBytes = structuredRepairUtf8Bytes(systemMessage)
     + structuredRepairUtf8Bytes(userMessage)
     - currentEvidenceBytes
-  const preservedBudgetDemand = originalTask.budgetDemand
-    ? (originalTask.budgetDemand.kind === 'structured-items'
-      ? {
-          ...originalTask.budgetDemand,
-          outputEstimateStage: originalTask.budgetDemand.outputEstimateStage ?? originalTask.reasoningStage ?? 'planning',
-        }
-      : originalTask.budgetDemand)
-    : undefined
+  const { budgetDemand, reasoningStage = 'planning' } = originalTask
+  const estimateStage = reasoningStage === 'extraction' ? 'planning' : reasoningStage
+  const preservedBudgetDemand = budgetDemand?.kind === 'structured-items'
+    ? { ...budgetDemand, outputEstimateStage: budgetDemand.outputEstimateStage ?? estimateStage }
+    : budgetDemand
   return {
     purpose: `${originalTask.purpose}:structured-syntax-repair`,
     reasoningStage: 'extraction',

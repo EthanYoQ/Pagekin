@@ -4,7 +4,7 @@ import type { ModelProfile } from '../../shared/ipc-channels'
 import { projectSessionContextFromProject } from '../../shared/project-session-context'
 import { hasControlledReasoningPreset, isProbeGenerationModel, supportsReasoningProbe, isAutoProbeControlledCoverage, isAutoProbeCoverageComplete } from '../../shared/reasoning-auto-probe'
 import { resolveReasoningPolicy } from '../../shared/reasoning-policy'
-import { MODEL_VALUE_SOURCE_LABELS, modelCapabilitySource, sameModelIdentity } from '../../shared/model-profile-draft'
+import { clearLearnedReasoning, MODEL_VALUE_SOURCE_LABELS, modelCapabilitySource, sameModelIdentity } from '../../shared/model-profile-draft'
 import { hasRequiredApiKey, parseHttpEndpoint, resolveModelProfileReasoningMapping, resolveModelProfileReasoningSource } from '../../shared/provider-presets'
 import { isReasoningMapping, reasoningMappingFitsProtocol } from '../../shared/reasoning-types'
 import type {
@@ -135,12 +135,8 @@ export function ModelReasoningOverrideSettings({
     probeModelIdRef.current = model.id
     probeKeyRef.current = model.apiKey
     if (switchedModel || keyChanged) setProbeReceipt(null)
-    if (keyChanged && model.reasoningMappingProvenance?.source === 'probed') {
-      onModelChange({
-        ...model,
-        reasoningMapping: undefined,
-        reasoningMappingProvenance: undefined,
-      })
+    if (keyChanged && (model.reasoningAutoProbe || model.reasoningMappingProvenance?.source === 'probed')) {
+      onModelChange(clearLearnedReasoning(model))
     }
     latestIdentityRef.current = nextIdentity
     if (probingRef.current && probeIdentityRef.current && (switchedModel || keyChanged || !sameModelIdentity(probeIdentityRef.current, nextIdentity))) {

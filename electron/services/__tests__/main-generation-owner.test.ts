@@ -6030,6 +6030,24 @@ describe('reasoning readiness before dispatch', () => {
     expect(f.model.reasoningMapping).toBeUndefined()
   })
 
+  it.each([
+    ['deleted', 'GENERATION_MODEL_MISSING'],
+    ['edited', 'GENERATION_SOURCE_CHANGED_MODEL'],
+    ['unchanged', 'GENERATION_CANCELLED'],
+  ])('revalidates a %s model when readiness is cancelled', async (change, code) => {
+    let release!: (result: ReadinessResult) => void
+    const readiness = gate(() => new Promise(resolve => { release = resolve }))
+    const dispatch = vi.fn()
+    const f = fixture(dispatch, false, undefined, undefined, undefined, readiness)
+    const { handle } = f.owner.begin(f.begin)
+    const pending = f.owner.execute({ handle, invocationNonce: 'waiting', task })
+    if (change === 'deleted') f.modelSource.load = () => null
+    if (change === 'edited') f.model.modelName = 'gpt-4.1-mini'
+    release({ kind: 'cancelled' })
+    await expect(pending).rejects.toThrow(code)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
   it.each(['pause', 'cancel', 'suspendForProjectClose'] as const)('aborts the wait on %s without a physical attempt', async action => {
     const readiness = gate((_model, { signal }) => new Promise(resolve => {
       signal.addEventListener('abort', () => resolve({ kind: 'cancelled' }), { once: true })

@@ -718,22 +718,24 @@ export function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolea
 
 const PROBED_FRESH_MS = 30 * 86_400_000
 
-function isFreshProbedAt(probedAt: string, nowMs = Date.now()): boolean {
+function isFreshProbedAt(probedAt: string, nowMs: number): boolean {
   const age = nowMs - Date.parse(probedAt)
   return age >= 0 && age < PROBED_FRESH_MS
 }
 
 function learnedMappingEntry(profile: ModelCapabilityProfile): { mapping: VerifiedReasoningMapping; fresh: boolean } | undefined {
-  if (isMatchingProbedMapping(profile) && profile.reasoningMapping && profile.reasoningMappingProvenance?.source === 'probed') {
-    return { mapping: profile.reasoningMapping, fresh: isFreshProbedAt(profile.reasoningMappingProvenance.probedAt) }
-  }
+  const now = Date.now()
+  const legacy = isMatchingProbedMapping(profile) && profile.reasoningMapping && profile.reasoningMappingProvenance?.source === 'probed'
+    ? { mapping: profile.reasoningMapping, fresh: isFreshProbedAt(profile.reasoningMappingProvenance.probedAt, now) }
+    : undefined
   const record = profile.reasoningAutoProbe
-  if (profile.provider === 'novelai' || !isReasoningAutoProbeRecord(record) || record.status !== 'probed') return undefined
+  if (profile.provider === 'novelai' || !isReasoningAutoProbeRecord(record) || record.status !== 'probed') return legacy
   const { probedFor } = record
-  return probedFor.protocol === profile.protocol
-    && typeof profile.modelName === 'string' && probedFor.modelName === profile.modelName.trim()
-    && probedFor.requestUrl === resolveReasoningRequestFingerprint(profile)
-    ? { mapping: record.mapping, fresh: isFreshProbedAt(record.probedAt) } : undefined
+  if (probedFor.protocol !== profile.protocol || typeof profile.modelName !== 'string'
+    || probedFor.modelName !== profile.modelName.trim()
+    || probedFor.requestUrl !== resolveReasoningRequestFingerprint(profile)) return legacy
+  const fresh = isFreshProbedAt(record.probedAt, now)
+  return legacy?.fresh && !fresh ? legacy : { mapping: record.mapping, fresh }
 }
 
 function isControlledPresetMapping(

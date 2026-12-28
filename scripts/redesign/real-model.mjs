@@ -33,7 +33,7 @@ export function resolveRealProviderConfig(env = process.env) {
   }
 }
 
-const EXTRACTION_EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max']
+const EXTRACTION_EFFORT_ORDER = ['off', 'low']
 
 export function expectedExtractionWireDirective(mapping) {
   if (!mapping || !Array.isArray(mapping.supportedEfforts)) return 'none'

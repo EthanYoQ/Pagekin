@@ -342,6 +342,25 @@ describe('provider catalog', () => {
     expect(isLocalModelEndpoint(endpoint)).toBe(local)
   })
 
+  it.each([
+    [false, true, 'off'], [true, false, 'low'], [true, true, 'off'], [false, false, 'off'],
+  ] as const)('compares legacy freshness %s and v2 freshness %s before selecting a mapping', (legacyFresh, v2Fresh, effort) => {
+    const model = { provider: 'custom', protocol: 'openai', modelName: 'fixture', baseUrl: 'https://relay.example/v1' }
+    const probedFor = { protocol: model.protocol, modelName: model.modelName, requestUrl: resolveReasoningRequestFingerprint(model)! }
+    const fresh = new Date().toISOString(), stale = '2020-01-01T00:00:00.000Z'
+    const profile = {
+      ...model,
+      reasoningMapping: { adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } },
+      reasoningMappingProvenance: { source: 'probed', probedFor, probedAt: legacyFresh ? fresh : stale },
+      reasoningAutoProbe: {
+        version: 2, status: 'probed', probedFor, probedAt: v2Fresh ? fresh : stale,
+        mapping: { adapter: 'openai-reasoning-effort', supportedEfforts: ['off'], providerValues: { off: 'none' } },
+      },
+    } as const
+    expect(resolveModelProfileReasoningMapping(profile)?.supportedEfforts).toEqual([effort])
+    expect(resolveModelProfileReasoningSource(profile)).toBe('probed')
+  })
+
   it('enforces manual > probed > preset precedence and read-time fingerprint checks', () => {
     const probedMapping = {
       adapter: 'openai-reasoning-effort' as const,

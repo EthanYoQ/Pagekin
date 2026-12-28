@@ -792,6 +792,7 @@ function projectArtifact(value: unknown, reviewProof = false): Record<string, un
 function projectGenerationAttempt(value: unknown): Record<string, unknown> {
   const attempt = object(parseJson(value), [
     'attemptId', 'reservationId', 'rootActionId', 'status', 'reservedTokens', 'requestedOutputTokens', 'actualTokens',
+    'preAnswerMs', 'supersededByCompatibilityRetry',
   ])
   const status = safeString(attempt.status, 64)
   if (!['reserved', 'dispatch-marked', 'settled', 'unknown', 'cancelled-before-dispatch'].includes(status)) {
@@ -805,6 +806,11 @@ function projectGenerationAttempt(value: unknown): Record<string, unknown> {
     requestedOutputTokens: safeInteger(attempt.requestedOutputTokens, 1),
   }
   if (attempt.actualTokens !== undefined) projected.actualTokens = safeInteger(attempt.actualTokens)
+  if (attempt.preAnswerMs !== undefined) projected.preAnswerMs = safeInteger(attempt.preAnswerMs, 0)
+  if (attempt.supersededByCompatibilityRetry !== undefined) {
+    if (typeof attempt.supersededByCompatibilityRetry !== 'boolean') fail('PORTABLE_UNSAFE_PROJECTION')
+    projected.supersededByCompatibilityRetry = attempt.supersededByCompatibilityRetry
+  }
   return projected
 }
 

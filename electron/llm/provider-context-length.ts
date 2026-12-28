@@ -34,7 +34,8 @@ export function reasoningFieldRejected(status: number, body: string, directive?:
   try { error = record(record(JSON.parse(body)).error) } catch { error = {} }
   const message = typeof error.message === 'string' ? error.message : body
   const field = typeof error.param === 'string' ? error.param : undefined
-  return fields.some(name => field ? name === field : new RegExp('\\b' + name + '\\b', 'iu').test(message))
+  const matchesField = fields.some(name => field === name || field?.endsWith('.' + name))
+  return (matchesField || fields.some(name => new RegExp('\\b' + name + '\\b', 'iu').test(message)))
     && /unsupported|not supported|not permitted|not allowed|unrecognized|unknown (?:field|parameter|name)|invalid[_ ](?:value|parameter|argument)|extra_forbidden|unexpected (?:field|parameter)/iu.test(String(error.code ?? '') + ' ' + message)
 }
 

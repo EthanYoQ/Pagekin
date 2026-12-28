@@ -1448,6 +1448,38 @@ describe('portable project export service', () => {
     } finally { restored.close() }
   })
 
+  function projectWithAttemptFields(fields: Record<string, unknown>) {
+    const f = fixture()
+    seedProject(f)
+    const db = new Database(f.databasePath)
+    try {
+      db.prepare('UPDATE generation_attempts SET attempt_json=json_patch(attempt_json, ?)').run(JSON.stringify(fields))
+    } finally { db.close() }
+    return f
+  }
+
+  it.each([
+    { preAnswerMs: 1250, supersededByCompatibilityRetry: true },
+    { preAnswerMs: 0, supersededByCompatibilityRetry: false },
+  ])('round-trips generation attempt timing and retry state %o', async fields => {
+    const f = projectWithAttemptFields(fields)
+    await exportPortableProject(input(f))
+    const targetProjectRoot = path.join(f.base, 'restored-attempt')
+    await restorePortableProject({ archivePath: f.target, targetProjectRoot })
+    const restored = new Database(path.join(targetProjectRoot, '.ai-novel', 'project.db'), { readonly: true })
+    try {
+      const attempt = restored.prepare("SELECT attempt_json FROM generation_attempts WHERE attempt_id='attempt-1'").pluck().get()
+      expect(JSON.parse(attempt as string)).toMatchObject(fields)
+    } finally { restored.close() }
+  })
+
+  it.each([{ preAnswerMs: -1 }, { preAnswerMs: 0.5 }, { supersededByCompatibilityRetry: 1 }])(
+    'rejects unsafe generation attempt fields %o', async fields => {
+      const f = projectWithAttemptFields(fields)
+      await expect(exportPortableProject(input(f))).rejects.toMatchObject({ code: 'PORTABLE_UNSAFE_PROJECTION' })
+    },
+  )
+
   it('rejects unknown fields in a saved review result', async () => {
     const f = fixture()
     seedMergedCycle(f)
