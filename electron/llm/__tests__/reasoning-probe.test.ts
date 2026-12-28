@@ -679,7 +679,7 @@ describe('universal reasoning discovery', () => {
     [257, WRONG_JSON.replace(':3', ':3.5')],
     [257, WRONG_JSON.replace(':3', ':9007199254740992')],
     [257, WRONG_JSON.replace('silverFinal', 'other')],
-    [257, WRONG_JSON.replace('}', ',"extra":0}')],
+    [257, JSON.stringify({ ...JSON.parse(WRONG_JSON), extra: 0 })],
   ] as const)('rejects invalid budget output with %s tokens and %s', async (tokens, content) => {
     const baseUrl = await startServer(async (body, _req, res) => {
       await sseChunks(res, normalEvents(body.thinking_budget === 256
