@@ -168,7 +168,6 @@ const expectedJsonFields: Record<string, string[]> = {
     'protagonistProfile',
     'globalGuidance',
     'premise',
-    'characters',
     'worldbuilding',
     'synopsis',
     'target',
@@ -209,7 +208,6 @@ const expectedJsonFields: Record<string, string[]> = {
     'protagonistProfile',
     'globalGuidance',
     'premise',
-    'characters',
     'worldbuilding',
     'synopsis',
     'target',
@@ -269,6 +267,11 @@ describe('built-in model-neutral prompt contract', () => {
     for (const template of BUILTIN_PROMPTS) {
       expect(Object.keys(template.variables), `${template.key} variables`).toEqual(expectedPromptVariables[template.key])
     }
+  })
+
+  it.each(['infer_novel_config', 'infer_novel_config_with_vectors'])('keeps %s architecture files aligned with the import contract', key => {
+    const example = /"architectureFiles":\s*(\{[^}]*\})/u.exec(promptText(key))
+    expect(Object.keys(JSON.parse(example![1]))).toEqual(['premise', 'worldbuilding', 'synopsis'])
   })
 
   it('preserves JSON output field contracts for structured prompts', () => {

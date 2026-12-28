@@ -19,6 +19,7 @@ const MIN_FINAL_UNITS: Readonly<Record<string, number>> = {
   'generate-field-global-guidance': 40, 'generate-field-global-guidance-replacement': 40, 'generate-global-guidance-replacement': 40,
 }
 function minFinalUnits(purpose: string): number | undefined {
+  if (purpose === 'refine-from-review-rebuild') return MIN_FINAL_UNITS['refine-from-review']
   return MIN_FINAL_UNITS[parsePlotOutlinePurpose(purpose) ? 'generate-plot-outline' : purpose]
 }
 export function splitsReply(purpose: string): boolean {
@@ -38,6 +39,14 @@ export function splitDraftReply({ text, finalStart }: Pick<VisibleArtifact, 'tex
   if (!SPLITS_REPLY[version] || finalStart === undefined || minimum === undefined) return { kept: text }
   const replaced = text.slice(0, finalStart).trim(), kept = text.slice(finalStart)
   return replaced && countDraftUnits(kept) >= minimum ? { kept, replaced } : { kept: text }
+}
+
+export function paragraphRevisionText(artifact: Pick<VisibleArtifact, 'text' | 'finalStart'>): string {
+  const { finalStart, text } = artifact
+  if (finalStart !== undefined && (!Number.isSafeInteger(finalStart) || finalStart < 0 || finalStart > text.length)) {
+    throw new Error('GENERATION_REVIEW_ARTIFACT_INVALID')
+  }
+  return splitDraftReply(artifact, 'refine-from-review').kept
 }
 
 export function stripDraftThinkingTags(text: string): string {

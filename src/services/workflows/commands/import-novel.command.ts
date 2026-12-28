@@ -78,6 +78,7 @@ import {
   buildStructuredSyntaxRepairTask,
   isRepairableDirectJsonSyntaxFailure,
   preservesStructuredJsonEvidence,
+  recoverStructuredJsonPunctuation,
 } from '../structured-syntax-repair'
 import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
 import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
@@ -569,8 +570,9 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
       assertImportCompletionNotStopped(initial, callbacks, context)
       if (initial.finishReason !== 'stop') throw this.createIncompleteCompletionError(context, initial.finishReason, initial.receipt)
       budget = initial.receipt.budget
-      if (!isRepairableDirectJsonSyntaxFailure(initial.content)) {
-        rawResult = initial.content
+      const candidate = recoverStructuredJsonPunctuation(initial.content)
+      if (!isRepairableDirectJsonSyntaxFailure(candidate)) {
+        rawResult = candidate
         continue
       }
       callbacks.log(text(

@@ -706,7 +706,7 @@ export async function probeModelReasoning(
     if ((isCandidateErr && !candidateServerError) || (!candidate && (call.httpStatus !== 200 || call.error))) {
       failure = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
-    if (candidate?.axis === 'low' && !provisional && !signal?.aborted && Date.now() < deadlineAt && validAnswer(call, task)) {
+    if (candidate === first && !provisional && !signal?.aborted && Date.now() < deadlineAt && validAnswer(call, task)) {
       provisional = true
       options?.onProvisionalReady?.(candidate.directive, candidate.mapping)
     }
@@ -775,11 +775,21 @@ export async function probeModelReasoning(
   if (!meaningful) return incomplete(baseline)
   let offWinner: ProbeCandidate | null = null
   let complete = true
-  for (const candidate of offCandidates) {
-    if (remaining === 1 && !lowWinner) {
+  if (!lowWinner) {
+    const probeBudget = lowProbeBudget(base.reasoningTokens)
+    const fallback = lowBudgetCandidate(gemini, probeBudget)
+    const call = await run(PRIMARY, fallback)
+    if (call) {
+      const attempt = recordLow(fallback, call, PRIMARY)
+      if (await verifyLow(fallback, call, attempt)) {
+        lowWinner = fallback
+        if (!signal?.aborted && Date.now() < deadlineAt) options?.onProvisionalReady?.(fallback.directive, fallback.mapping)
+      }
+    } else {
       complete = false
-      break
     }
+  }
+  for (const candidate of offCandidates) {
     const call = await run(PRIMARY, candidate, OFF_EARLY_ABORT_CHARS)
     if (!call) {
       complete = false
@@ -790,17 +800,6 @@ export async function probeModelReasoning(
     if (outcome === 'passed') {
       offWinner = candidate
       break
-    }
-  }
-  if (!lowWinner) {
-    const probeBudget = lowProbeBudget(base.reasoningTokens)
-    const fallback = lowBudgetCandidate(gemini, probeBudget)
-    const call = await run(PRIMARY, fallback)
-    if (call) {
-      const attempt = recordLow(fallback, call, PRIMARY)
-      if (await verifyLow(fallback, call, attempt)) lowWinner = fallback
-    } else {
-      complete = false
     }
   }
   if (signal?.aborted) return incomplete(baseline)

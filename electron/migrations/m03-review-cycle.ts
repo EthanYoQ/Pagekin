@@ -8,7 +8,7 @@ import { buildReviewCycleRecheckReport, classifyFindingEvidenceChange, isReviewC
   type ReviewCycleRecheckContext, type ReviewCycleRecheckFinding } from '../../src/shared/review-cycle'
 import { parseHumanConfirmedReviewSnapshot, type HumanConfirmedReviewSnapshot } from '../../src/shared/human-confirmed-review'
 import { composeVisibleContinuation } from '../../src/shared/visible-continuation'
-import { splitDraftReply } from '../../src/shared/draft-visible-text'
+import { paragraphRevisionText, splitDraftReply } from '../../src/shared/draft-visible-text'
 import { buildParagraphRevisionFromSnapshot } from '../../src/shared/paragraph-revision'
 import { reviewWordsPerChapter, type ReviewRevisionContext } from '../../src/shared/review-revision-generation'
 import type { DamagedReviewCycle } from '../../src/shared/damaged-review-cycle'
@@ -251,14 +251,14 @@ function proveEffect(db: Database.Database, row: AttemptRow, expected: {
   }
   if (expected.kind === 'revision') {
     if (isPatchRevision) {
-      if (usage.visibleComposition !== undefined) return false
+      if (usage.visibleComposition !== undefined || artifact.finalStart !== undefined && !integer(artifact.finalStart)) return false
       const frozen = context as unknown as ReviewRevisionContext
       const confirmationSnapshot = frozen.confirmation?.snapshot
       if (!confirmationSnapshot) return false
       try {
         const built = buildParagraphRevisionFromSnapshot({
           source: frozen.source.content,
-          rawOutput: artifact.text as string,
+          rawOutput: paragraphRevisionText({ text: artifact.text, finalStart: artifact.finalStart }),
           snapshot: confirmationSnapshot,
           wordsPerChapter: reviewWordsPerChapter(frozen),
           uiLocale: frozen.uiLocale,

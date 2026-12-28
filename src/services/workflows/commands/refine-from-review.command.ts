@@ -33,6 +33,7 @@ import {
   type ReviewRevisionMaterialAdmission,
 } from '../chapter-materials'
 import { requireWorkflowProjectSession, workflowUiText } from '../workflow-project-session'
+import { paragraphRevisionText } from '../../../shared/draft-visible-text'
 import { countDraftUnits, draftTargetUnitRange } from '../../../shared/draft-units'
 import { selectFrozenReviewRevisionMaterials } from './review-revision-materials'
 import { promptLanguageText } from '../../prompt-language'
@@ -151,7 +152,7 @@ export function canCommitRecoveredParagraphRevision(recovery: ReviewRevisionReco
   try {
     const built = buildParagraphRevisionFromSnapshot({
       source: recovery.context.source.content,
-      rawOutput: redactVisibleCompletionText(recovery.latestArtifact.text),
+      rawOutput: redactVisibleCompletionText(paragraphRevisionText(recovery.latestArtifact)),
       snapshot,
       wordsPerChapter: reviewWordsPerChapter(recovery.context),
       uiLocale: recovery.context.uiLocale,
@@ -295,8 +296,8 @@ export class RefineFromReviewCommand extends ReviewRevisionCommand {
     let needsRebuild = attempts.includes('refine-from-review-rebuild')
 
     if (this.recovery?.latestArtifact && this.recovery.latestArtifactFinishReason === 'stop') {
-      const raw = this.stripThinkingTags(this.recovery.latestArtifact.text)
       try {
+        const raw = this.stripThinkingTags(paragraphRevisionText(this.recovery.latestArtifact))
         result = buildParagraphRevisionFromSnapshot({
           source: frozen.source.content,
           rawOutput: raw,

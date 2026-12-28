@@ -109,66 +109,89 @@ export function buildStructuredSyntaxRepairTask(
   }
 }
 
-interface JsonLexicalEvidence {
-  scalars: string[]
-  containers: string
+const IMPORT_STRING_KEYS = new Set([
+  'genre', 'subGenre', 'targetAudience', 'plotStructure', 'narrativePOV', 'coreOutline', 'worldSetting',
+  'goldenFinger', 'protagonistProfile', 'globalGuidance', 'premise', 'worldbuilding', 'synopsis',
+  'name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation',
+  'target', 'relation', 'arc', 'notes', 'location', 'powerLevel', 'physicalState', 'mentalState',
+  'keyItems', 'recentEvents', 'note', 'rawName', 'reason', 'mergedInto',
+])
+
+function lexicalEvidence(source: string, normalize = false) {
+  const tokens: string[] = []
+  const containers: (Set<string> | null)[] = []
+  const scalar = /"(?:[^"\\]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/uy
+  let previous = ''
+  let corrected = ''
+  let copied = 0
+  for (let index = 0; index < source.length;) {
+    const character = source[index]
+    if (/\s/u.test(character)) {
+      index++
+      continue
+    }
+    if (character === ',' || character === ':' || normalize && character === '：' && previous === 'k') {
+      if (normalize && character === '：') {
+        corrected += source.slice(copied, index) + ':'
+        copied = index + 1
+      } else if (normalize && character === ',' && previous !== '[' && previous !== '{'
+        && /^\s*[\]}]/u.test(source.slice(index + 1))) {
+        corrected += source.slice(copied, index)
+        copied = index + 1
+      }
+    } else if ('{}[]'.includes(character)) {
+      tokens.push(character)
+      if (character === '{') containers.push(new Set())
+      else if (character === '[') containers.push(null)
+      else containers.pop()
+    } else {
+      scalar.lastIndex = index
+      const raw = scalar.exec(source)?.[0]
+      if (!raw) return undefined
+      let keyToken = false
+      if (character === '"') {
+        const keys = containers.at(-1)
+        const isKey = Boolean(keys && (previous === '{' || previous === ','))
+        const key = raw.slice(1, -2)
+        if (normalize && isKey && raw.endsWith('："') && IMPORT_STRING_KEYS.has(key)
+          && !/^\s*:/u.test(source.slice(scalar.lastIndex))) {
+          corrected += source.slice(copied, scalar.lastIndex - 2) + '":'
+          copied = index = scalar.lastIndex - 1
+          if (keys!.has(key)) return undefined
+          keys!.add(key)
+          tokens.push(JSON.stringify(key))
+          previous = ':'
+          continue
+        }
+        try {
+          const value = JSON.parse(raw) as string
+          if (isKey) {
+            if (keys!.has(value)) return undefined
+            keys!.add(value)
+            keyToken = true
+          }
+          tokens.push(JSON.stringify(value))
+        } catch {
+          return undefined
+        }
+      } else {
+        tokens.push(raw)
+      }
+      index = scalar.lastIndex
+      previous = keyToken ? 'k' : character
+      continue
+    }
+    previous = character === '：' ? ':' : character
+    index++
+  }
+  return { tokens, text: corrected + source.slice(copied) }
 }
 
-function lexicalEvidence(source: string): JsonLexicalEvidence | undefined {
-  const scalars: string[] = []
-  let containers = ''
-  let index = 0
-  while (index < source.length) {
-    const character = source[index]
-    if (/\s/u.test(character) || character === ',' || character === ':') {
-      index += 1
-      continue
-    }
-    if ('{}[]'.includes(character)) {
-      containers += character
-      index += 1
-      continue
-    }
-    if (character === '"') {
-      const start = index
-      index += 1
-      let escaped = false
-      while (index < source.length) {
-        const current = source[index]
-        if (!escaped && current === '"') {
-          index += 1
-          const raw = source.slice(start, index)
-          try {
-            scalars.push(`s:${JSON.stringify(JSON.parse(raw))}`)
-          } catch {
-            return undefined
-          }
-          break
-        }
-        if (!escaped && current.charCodeAt(0) < 0x20) return undefined
-        if (escaped) escaped = false
-        else if (current === '\\') escaped = true
-        index += 1
-      }
-      if (index > source.length || source[index - 1] !== '"') return undefined
-      continue
-    }
-    const rest = source.slice(index)
-    const literal = /^(?:true|false|null)/u.exec(rest)?.[0]
-    if (literal) {
-      scalars.push(`l:${literal}`)
-      index += literal.length
-      continue
-    }
-    const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u.exec(rest)?.[0]
-    if (number) {
-      scalars.push(`n:${number}`)
-      index += number.length
-      continue
-    }
-    return undefined
-  }
-  return { scalars, containers }
+export function recoverStructuredJsonPunctuation(content: string): string {
+  if (!isRepairableDirectJsonSyntaxFailure(content)) return content
+  const normalized = lexicalEvidence(content, true)?.text
+  if (!normalized || normalized === content || isRepairableDirectJsonSyntaxFailure(normalized)) return content
+  return normalized
 }
 
 export function preservesStructuredJsonEvidence(candidate: string, repaired: string): boolean {
@@ -177,11 +200,8 @@ export function preservesStructuredJsonEvidence(candidate: string, repaired: str
   } catch {
     return false
   }
-  const before = lexicalEvidence(candidate.trim())
-  const after = lexicalEvidence(repaired.trim())
-  if (!before || !after || before.scalars.length !== after.scalars.length) return false
-  if (before.scalars.some((token, index) => token !== after.scalars[index])) return false
-  if (before.containers === after.containers) return true
-  if (!after.containers.startsWith(before.containers)) return false
-  return /^[\]}]+$/u.test(after.containers.slice(before.containers.length))
+  const before = lexicalEvidence(candidate.trim(), true)?.tokens
+  const after = lexicalEvidence(repaired.trim())?.tokens
+  if (!before || !after || before.some((token, index) => token !== after[index])) return false
+  return after.slice(before.length).every(token => token === '}' || token === ']')
 }

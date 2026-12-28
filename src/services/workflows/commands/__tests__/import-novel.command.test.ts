@@ -972,7 +972,7 @@ describe('InferGlobalSettingsCommand', () => {
     const inferred = validInference()
     inferred.novelConfig.coreOutline = 'Preserve “夜航 Café” exactly.'
     const valid = JSON.stringify(inferred)
-    const malformed = `${valid.slice(0, -1)},}`
+    const malformed = valid.slice(0, -1)
     const observed: Array<Array<{ role: string; content: string }>> = []
     const generateStream = vi.fn<FakeGenerateStream>(
       async (messages, streamCallbacks) => {
@@ -1053,7 +1053,7 @@ describe('InferGlobalSettingsCommand', () => {
   it('repairs one direct malformed JSON response on the same lease before writing', async () => {
     const invoke = successfulInferenceIpc()
     const valid = JSON.stringify(validInference())
-    const malformed = `${valid.slice(0, -1)},}`
+    const malformed = valid.slice(0, -1)
     const generateStream = vi.fn<FakeGenerateStream>(
       async (_messages, streamCallbacks, _modelId, options) => {
         expect(invoke.mock.calls.filter(([channel]) => channel === 'kb:search')).toHaveLength(4)
@@ -1195,7 +1195,7 @@ describe('InferGlobalSettingsCommand', () => {
     const valid = JSON.stringify(validInference())
     const generateStream = vi.fn<FakeGenerateStream>(
       async (_messages, streamCallbacks) => {
-        streamCallbacks.onDone?.(generateStream.mock.calls.length === 1 ? `${valid.slice(0, -1)},}` : valid, undefined,
+        streamCallbacks.onDone?.(generateStream.mock.calls.length === 1 ? valid.slice(0, -1) : valid, undefined,
           generateStream.mock.calls.length === 1 ? 'stop' : 'length')
         return 'request'
       },
@@ -1555,6 +1555,20 @@ describe('导入 slot 的输出没通过校验', () => {
     }
     return () => session.complete.mock.calls.map(([task]) => task?.purpose)
   }
+
+  it.each(['trailing comma', 'full-width colon'])('commits a %s correction without a repair request', async mistake => {
+    const valid = JSON.stringify(validInference())
+    const candidate = mistake === 'trailing comma'
+      ? valid.replace('},"characterCards"', ',},"characterCards"')
+      : valid.replace('"motivation":"', '"motivation："')
+    expect(candidate).not.toEqual(valid)
+    const { runtime, session, invoke, context } = mainOwnedImport(candidate, acceptGlobalFacts)
+    await new RuntimeInferGlobalSettingsCommand({ createRuntime: async () => runtime } as never)
+      .execute({ step: {}, context, callbacks })
+    expect(session.complete).toHaveBeenCalledTimes(1)
+    expect(context.data.importGlobalInferenceCandidate).toBe(valid)
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:import-global-facts-commit')).toHaveLength(1)
+  })
 
   it('全局设定的语法修复被拒：自动重新推演一次，第二次合规就照常提交，作者看不到错误', async () => {
     const { runtime, session, invoke, discarded, context } = mainOwnedImport('', acceptGlobalFacts)

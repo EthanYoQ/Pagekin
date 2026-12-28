@@ -228,8 +228,8 @@ describe('probeOpenAIReasoning', () => {
     })
     expect(result.attempts.map(a => [a.axis, a.adapter, a.outcome])).toEqual([
       ['low', 'openai-reasoning-effort', 'silent-ignore'],
-      ['off', 'openai-reasoning-effort', 'passed'],
       ['low', 'openai-thinking-budget', 'silent-ignore'],
+      ['off', 'openai-reasoning-effort', 'passed'],
     ])
   })
 
@@ -500,7 +500,7 @@ describe('probeOpenAIReasoning', () => {
     const result = await probeOpenAIReasoning(makeModel(baseUrl))
     const expected = candidateTokens === undefined ? 'inconclusive' : 'silent-ignore'
     expect(result.attempts.filter(a => a.axis === 'off').map(a => a.outcome)).toEqual([expected])
-    expect(result.attempts.at(-1)).toMatchObject({ axis: 'low', adapter: 'openai-thinking-budget', outcome: 'inconclusive' })
+    expect(result.attempts.at(-2)).toMatchObject({ axis: 'low', adapter: 'openai-thinking-budget', outcome: 'inconclusive' })
     expect(result.status).toBe('inconclusive')
   })
 
@@ -658,13 +658,15 @@ describe('universal reasoning discovery', () => {
       onProvisionalReady: ready, onProvisionalSuppressed: suppressed, onRejected: rejected,
     })
     expect(budgets).toEqual([256])
-    expect(ready).not.toHaveBeenCalled()
+    expect(ready).toHaveBeenCalledExactlyOnceWith(
+      { adapter: `${protocol}-thinking-budget`, thinkingBudget: 256 }, result.mapping,
+    )
     expect(rejected).not.toHaveBeenCalled()
     expect(suppressed).toHaveBeenCalledExactlyOnceWith(protocol === 'gemini'
       ? { adapter: 'gemini-thinking-level', thinkingLevel: 'low' }
       : { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
-    expect(result.attempts.slice(0, -1).every(attempt => attempt.outcome === 'invalid-output')).toBe(true)
-    expect(result.attempts.at(-1)).toMatchObject({
+    expect(result.attempts.filter((_, index) => index !== 1).every(attempt => attempt.outcome === 'invalid-output')).toBe(true)
+    expect(result.attempts[1]).toMatchObject({
       outcome: 'passed', selected: true, reasoningTokens: 257,
       wireSummary: protocol === 'gemini' ? 'thinkingBudget=256' : 'enable_thinking=true; thinking_budget=256',
     })
@@ -691,13 +693,41 @@ describe('universal reasoning discovery', () => {
         : { reasoningTokens: 513 }))
     })
     const result = await probeModelReasoning(makeModel(baseUrl))
-    expect(result.attempts.at(-1)).toMatchObject({
+    expect(result.attempts[1]).toMatchObject({
       adapter: 'openai-thinking-budget', effort: 'low', reasoningTokens: tokens, outcome: 'invalid-output',
     })
     expect(result.mapping).toBeUndefined()
   })
 
-  it('reserves the sixth call for a 128-token budget after an inconclusive second pair', async () => {
+  it('publishes the verified cap before a slow off probe can block readiness', async () => {
+    vi.useFakeTimers()
+    const order: unknown[] = []
+    const ready = vi.fn(() => { order.push('ready') })
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      order.push(body.thinking_budget ?? body.reasoning_effort ?? 'baseline')
+      if (body.reasoning_effort === 'none') {
+        await new Promise(resolve => setTimeout(resolve, 65_000))
+        return eventStream(normalEvents({ reasoningTokens: 0 }))
+      }
+      await new Promise(resolve => setTimeout(resolve, 8_000))
+      return eventStream(normalEvents({
+        reasoningTokens: body.thinking_budget ? 257 : 513,
+        content: body.reasoning_effort || body.thinking_budget ? WRONG_JSON : VALID_JSON,
+      }))
+    })
+    const pending = probeModelReasoning(makeModel('https://relay.example'), undefined, { onProvisionalReady: ready })
+    await vi.advanceTimersByTimeAsync(24_000)
+    expect(order).toEqual(['low', 'baseline', 256, 'ready', 'none'])
+    expect(ready).toHaveBeenCalledExactlyOnceWith(
+      { adapter: 'openai-thinking-budget', thinkingBudget: 256 },
+      { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 256 } },
+    )
+    await vi.advanceTimersByTimeAsync(65_000)
+    expect((await pending).mapping?.providerValues).toEqual({ off: 'none', low: 256 })
+  })
+
+  it('tries a 128-token budget on the fifth call after an inconclusive second pair', async () => {
     const requests: Record<string, unknown>[] = []
     const baseUrl = await startServer(async (body, _req, res) => {
       requests.push(body)
@@ -707,7 +737,7 @@ describe('universal reasoning discovery', () => {
     })
     const result = await probeModelReasoning(makeModel(baseUrl))
     expect(requests).toHaveLength(6)
-    expect(requests[5]).toMatchObject({ enable_thinking: true, thinking_budget: 128 })
+    expect(requests[4]).toMatchObject({ enable_thinking: true, thinking_budget: 128 })
     expect(result.mapping?.providerValues).toEqual({ low: 128 })
   })
 
@@ -726,7 +756,7 @@ describe('universal reasoning discovery', () => {
     expect(fetchMock).toHaveBeenCalledTimes(finishReason === 'stop' ? 2 : 5)
   })
 
-  it('tries the OpenAI budget low after an off winner and a rejected effort low', async () => {
+  it('tries the OpenAI budget low before off after a rejected effort low', async () => {
     const seen: Record<string, unknown>[] = []
     const baseUrl = await startServer(async (body, _req, res) => {
       seen.push(body)
@@ -741,7 +771,7 @@ describe('universal reasoning discovery', () => {
     const model = makeModel(baseUrl)
     const result = await probeModelReasoning(model)
     expect(seen).toHaveLength(4)
-    expect(seen[3]).toMatchObject({ enable_thinking: true, thinking_budget: 512 })
+    expect(seen[2]).toMatchObject({ enable_thinking: true, thinking_budget: 512 })
     expect(result.mapping).toMatchObject({
       adapter: 'openai-thinking-budget', adapterByEffort: { off: 'openai-reasoning-effort' },
       providerValues: { off: 'none', low: 512 },
@@ -776,8 +806,8 @@ describe('universal reasoning discovery', () => {
     const model = makeModel(baseUrl, { protocol: 'gemini' })
     const ready = vi.fn()
     const result = await probeModelReasoning(model, undefined, { onProvisionalReady: ready })
-    const controls = [{ thinkingLevel: 'low' }, undefined, { thinkingLevel: 'minimal' },
-      ...(fallback ? [{ thinkingBudget: 0 }, { thinkingBudget: 512 }] : [])]
+    const controls = [{ thinkingLevel: 'low' }, undefined, ...(fallback ? [{ thinkingBudget: 512 }] : []),
+      { thinkingLevel: 'minimal' }, ...(fallback ? [{ thinkingBudget: 0 }] : [])]
     expect(configs).toEqual(controls.map(thinkingConfig => ({ maxOutputTokens: 1536, ...(thinkingConfig && { thinkingConfig }) })))
     expect(paths.every(path => path === '/v1/v1beta/models/test-reasoning-model:streamGenerateContent?alt=sse')).toBe(true)
     expect(headers.every(key => key === SECRET_KEY)).toBe(true)
