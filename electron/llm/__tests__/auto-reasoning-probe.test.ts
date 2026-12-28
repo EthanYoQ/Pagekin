@@ -321,6 +321,21 @@ describe('first use readiness', () => {
     return { gate, ready, stored: () => models[0] }
   }
 
+  it('backs off without caching a capability verdict when the account has no funds', async () => {
+    const { gate, ready, stored } = setup(probeModelReasoning)
+    const fetch = vi.fn(async () => new Response('NO_FUNDS', { status: 400 }))
+    vi.stubGlobal('fetch', fetch)
+    try {
+      expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+      expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'backoff' })
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      expect(fetch).toHaveBeenCalledOnce()
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('joins concurrent callers, releases low before enrichment and keeps discovery alive after one abort', async () => {
     const pending = deferred<ReasoningProbeResult>()
     let release!: () => void

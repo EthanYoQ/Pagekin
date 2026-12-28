@@ -803,8 +803,63 @@ describe('InferBlueprintsPerChapterCommand', () => {
     })).rejects.toThrow(/^已导入的都在，还差蓝图。请到「小说拆解与仿写」继续导入。$/u)
     expect(vi.mocked(callbacks.log)).toHaveBeenCalledWith(expect.stringContaining('code=missing_field path=blueprints[0].relationships[0].relation field=relation'))
 
-    expect(generateStream).toHaveBeenCalledOnce()
+    expect(generateStream).toHaveBeenCalledTimes(2)
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('db:blueprint-commit-range')
+  })
+
+  it('retries a single chapter once with contract diagnostic when relationship endpoint is not in characters', async () => {
+    const observedPrompts: string[] = []
+    stubIpcInvoke(() => { throw new Error('unexpected IPC') })
+    useLLMStore.setState({ defaultModelId: 'model-a' })
+    useFakeModelStream.setState({ generateStream: vi.fn<FakeGenerateStream>(async (messages, streamCallbacks) => {
+      observedPrompts.push(messages.map(message => message.content).join('\n'))
+      if (observedPrompts.length === 1) {
+        streamCallbacks.onDone?.(JSON.stringify({
+          blueprints: [{
+            chapterNumber: 1,
+            title: '戏箱',
+            role: '发展',
+            purpose: '核对旧戏箱账目',
+            keyEvents: '沈青梧翻查戏箱，发现提及顾怀瑾的旧信。',
+            characters: ['沈青梧'],
+            relationships: [{ from: '沈青梧', to: '顾怀瑾', relation: '旧识' }],
+            suspenseHook: '信封背面留着另一枚印章。',
+          }],
+        }), undefined, 'stop')
+      } else {
+        streamCallbacks.onDone?.(JSON.stringify({
+          blueprints: [{
+            chapterNumber: 1,
+            title: '戏箱',
+            role: '发展',
+            purpose: '核对旧戏箱账目',
+            keyEvents: '沈青梧翻查戏箱，发现提及顾怀瑾的旧信。',
+            characters: ['沈青梧'],
+            relationships: [],
+            suspenseHook: '信封背面留着另一枚印章。',
+          }],
+        }), undefined, 'stop')
+      }
+      return `import-blueprint-retry-${observedPrompts.length}`
+    }) })
+    const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>()
+      .mockRejectedValue(new Error('captured-commit'))
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(workflowRuntimeDependencies, commit).execute({
+      step: {},
+      context: createContext(),
+      callbacks,
+    })).rejects.toThrow('captured-commit')
+
+    expect(observedPrompts).toHaveLength(2)
+    expect(observedPrompts[1]).toContain('code=relationship_endpoint_not_in_characters')
+    expect(observedPrompts[1]).toContain('path=blueprints[0].relationships[0]')
+    expect(commit).toHaveBeenCalledOnce()
+    expect(commit.mock.calls[0]![0].blueprints[0]).toMatchObject({
+      chapterNumber: 1,
+      characters: ['沈青梧'],
+      relationshipHints: [],
+    })
   })
 
   it('logs the missing relationship field in English without Han characters', async () => {

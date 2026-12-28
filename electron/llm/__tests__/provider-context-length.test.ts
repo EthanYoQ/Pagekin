@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OpenAIProvider } from '../openai-provider'
 import { LLMFactory } from '../llm-factory'
-import { reasoningFieldRejected } from '../provider-context-length'
+import { providerFailureCode, reasoningFieldRejected } from '../provider-context-length'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import samples from './provider-context-length-samples.json'
 
@@ -76,7 +76,7 @@ describe('服务商返回上下文超长时，流式请求报 LLM_CONTEXT_LENGTH
     expect(await streamError(gemini, status, body)).toBe('LLM_REQUEST_FAILED')
   })
 
-  it.each([401, 402, 403])('HTTP %i 是 Key 无效或没余额，报 LLM_AUTH_FAILED', async status => {
+  it.each([401, 403])('HTTP %i 是 Key 无效或没余额，报 LLM_AUTH_FAILED', async status => {
     for (const model of [openai, gemini]) expect(await streamError(model, status, '{"error":{"message":"denied"}}')).toBe('LLM_AUTH_FAILED')
   })
 
@@ -91,22 +91,57 @@ describe('服务商返回上下文超长时，流式请求报 LLM_CONTEXT_LENGTH
     expect(onContextWindow.mock.calls[0]).toEqual(expected)
   })
 
-  it('不是 400 时不读错误体，直接取消', async () => {
+  it.each([[401, 'LLM_AUTH_FAILED'], [402, 'LLM_NO_BALANCE'], [503, 'LLM_REQUEST_FAILED']] as const)('HTTP %i 不读错误体，直接取消', async (status, code) => {
     const text = vi.fn(async () => 'never read'), cancel = vi.fn(async () => {})
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503, text, body: { cancel } }))
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status, text, body: { cancel } }))
     const onError = vi.fn()
     await new OpenAIProvider().generateStream(openai, [{ role: 'user', content: '写正文' }], { temperature: 0.7, maxTokens: 512,
       signal: new AbortController().signal, visibleOnly: true, onChunk: vi.fn(), onDone: vi.fn(), onError })
-    expect(onError.mock.calls[0]?.[0]).toBe('LLM_REQUEST_FAILED')
+    expect(onError.mock.calls[0]?.[0]).toBe(code)
     expect(text).not.toHaveBeenCalled()
     expect(cancel).toHaveBeenCalled()
   })
 })
 
+it.each([400, 403, 422, 429, 500])('HTTP %i 只读取前 32 KiB，取消剩余响应', async status => {
+  const cancel = vi.fn()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('甲'.repeat(10_922)))
+      controller.enqueue(new TextEncoder().encode('  NO_FUNDS'))
+    },
+    cancel,
+  })
+  const code = await providerFailureCode(new Response(body, { status }), { signal: new AbortController().signal })
+  expect(code).toBe(status === 403 ? 'LLM_AUTH_FAILED' : 'LLM_REQUEST_FAILED')
+  expect(cancel).toHaveBeenCalledOnce()
+  expect(body.locked).toBe(false)
+})
+
+it('混合错误保留内容过滤和上下文窗口优先级', async () => {
+  const onContextWindow = vi.fn()
+  const options = { signal: new AbortController().signal, onContextWindow }
+  const body = { error: { code: 'content_filter', message: 'NO_FUNDS: maximum context length is 8192 tokens' } }
+  expect(await providerFailureCode(new Response(JSON.stringify(body), { status: 400 }), options)).toBe('LLM_CONTENT_FILTERED')
+  expect(onContextWindow).not.toHaveBeenCalled()
+  expect(await providerFailureCode(new Response(body.error.message, { status: 422 }), options)).toBe('LLM_CONTEXT_LENGTH_EXCEEDED')
+  expect(onContextWindow).toHaveBeenCalledWith(8192)
+})
+
+it('余额不足时不隔离推理参数', async () => {
+  const onReasoningRejected = vi.fn()
+  const response = new Response('{"error":{"message":"unsupported reasoning_effort: insufficient funds"}}', { status: 422 })
+  expect(await providerFailureCode(response, {
+    signal: new AbortController().signal, onReasoningRejected,
+    reasoning: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
+  })).toBe('LLM_NO_BALANCE')
+  expect(onReasoningRejected).not.toHaveBeenCalled()
+})
+
 it('读错误体时被取消，按取消报告', async () => {
   const controller = new AbortController()
-  const text = vi.fn(async () => { controller.abort(); throw new DOMException('aborted', 'AbortError') })
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 400, text, body: { cancel: vi.fn(async () => {}) } }))
+  const body = new ReadableStream<Uint8Array>({ pull() { controller.abort() } }, { highWaterMark: 0 })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status: 400 })))
   const onError = vi.fn()
   await new OpenAIProvider().generateStream(openai, [{ role: 'user', content: '写正文' }], { temperature: 0.7, maxTokens: 512,
     signal: controller.signal, visibleOnly: true, onChunk: vi.fn(), onDone: vi.fn(), onError })

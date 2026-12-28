@@ -2,7 +2,7 @@ import { InBandReasoningStream, ILLMProvider, LLMGenerateOptions, LLMResponse, L
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
-import { providerFailureCode } from './provider-context-length'
+import { providerFailureCode, streamErrorCode } from './provider-context-length'
 import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
@@ -14,7 +14,6 @@ function assertVisibleStreamPayload(value: unknown): void {
     typeof input === 'object' && input !== null && !Array.isArray(input)
   const invalid = () => { throw new Error('LLM_STREAM_INVALID') }
   if (!record(value)) return invalid()
-  if ('error' in value) throw new Error('LLM_STREAM_PROVIDER_ERROR')
   if (value.candidates === undefined) return
   if (!Array.isArray(value.candidates)) return invalid()
   for (const candidate of value.candidates) {
@@ -154,6 +153,7 @@ export class GeminiProvider implements ILLMProvider {
     const reasoning = (chunk: string) => { transport.output('reasoningEvents'); opts.onReasoning?.(chunk) }
     const inBandReasoning = new InBandReasoningStream(reasoning)
     let visibleUsage: TokenUsage | undefined
+    let providerError: string | undefined
     try {
       const url = geminiModelUrl(model.baseUrl, model.modelName, 'streamGenerateContent', { alt: 'sse' })
 
@@ -211,10 +211,11 @@ export class GeminiProvider implements ILLMProvider {
       let finishReason: LLMFinishReason = 'unknown'
 
       const processLine = (line: string) => {
-        if (!line.startsWith('data: ')) return
-        const json = line.slice(6).trim()
+        if (!line.startsWith('data:')) return
+        const json = line.slice(5).trim()
         if (!json) return
         let parsed: {
+          type?: string
           candidates?: Array<{
             content?: { parts?: Array<{ text?: string; thought?: boolean }> }
             finishReason?: string | null
@@ -223,11 +224,17 @@ export class GeminiProvider implements ILLMProvider {
         }
         try {
           parsed = JSON.parse(json)
+          if (parsed && typeof parsed === 'object' && ('error' in parsed || parsed.type === 'error')) {
+            providerError = streamErrorCode(json)
+            transport.errorCode('PROVIDER_STREAM_ERROR')
+            throw new Error(providerError)
+          }
           if (opts.visibleOnly) assertVisibleStreamPayload(parsed)
           htmlGuard.markDataEvent()
         } catch (error) {
+          if (providerError) throw error
           if (!opts.visibleOnly) return
-          transport.errorCode(error instanceof Error && error.message === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')
+          transport.errorCode('STREAM_INVALID')
           throw error
         }
         try {
@@ -296,7 +303,8 @@ export class GeminiProvider implements ILLMProvider {
       if (opts.signal.aborted) {
         opts.onError('LLM_CANCELLED', opts.visibleOnly ? visible.text : undefined, visibleUsage)
       } else {
-        opts.onError(transport.networkFailure ? 'LLM_STREAM_NETWORK_FAILED' : String(error), opts.visibleOnly ? visible.text : undefined, visibleUsage)
+        const code = providerError ?? (transport.networkFailure ? 'LLM_STREAM_NETWORK_FAILED' : String(error))
+        opts.onError(code, opts.visibleOnly ? visible.text : undefined, visibleUsage)
       }
     }
   }

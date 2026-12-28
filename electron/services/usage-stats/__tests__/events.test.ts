@@ -182,6 +182,12 @@ describe('FORMAT_2 观测与异常归桶', () => {
       .toEqual([{ kind: 'generation-failed', failure: 'context_overflow' }])
     expect(await eventsFromRejection('generation:begin', [{ operation: 'chapter-draft' }], new Error('GENERATION_SOURCE_CHANGED')))
       .toEqual([{ kind: 'generation-failed', failure: 'source_changed' }])
+    for (const httpStatus of [403, 500, undefined]) {
+      expect(await eventsFromRejection('generation:execute', [{}], new TerminalProviderFailureError(
+        'GENERATION_PROVIDER_NO_BALANCE',
+        { purpose: 'draft', failureCode: 'GENERATION_PROVIDER_NO_BALANCE', finishReason: 'error', diagnostics: { httpStatus } } as never,
+      ))).toEqual([{ kind: 'generation-failed', failure: 'rate_limit_or_quota' }])
+    }
     expect(await eventsFromRejection('generation:execute', [{}], new Error('GENERATION_PROVIDER_AUTH_FAILED')))
       .toEqual([{ kind: 'generation-failed', failure: 'auth_or_endpoint' }])
     expect(await eventsFromRejection('generation:execute', [{}], new Error('ROOT_BUDGET_EXHAUSTED')))

@@ -75,6 +75,7 @@ function TitleChoices({ state, chapterNumber, onSuggest, onChoose, onWrite, onAp
   const failed = (failure?: Failure) => {
     switch (failure && codeOf(failure)) {
       case 'GENERATION_PROVIDER_AUTH_FAILED': return status(t('error.generationProviderAuthFailed'), { settings: 'llm' })
+      case 'GENERATION_PROVIDER_NO_BALANCE': return status(t('error.connectionTestNoBalance'), { settings: 'llm' })
       case 'GENERATION_CONTEXT_LENGTH_EXCEEDED': return status(text('正文超出模型上限，请到「设置 → AI 模型」换一个。', 'This chapter is too long for the model. Switch in Settings > AI models.', 'この章はモデルの上限を超えています。「設定 → AIモデル」で変更してください。'), { settings: 'llm' })
       case 'GENERATION_MODEL_REQUIRED': return noModel()
       case 'MODEL_NOT_FOUND':

@@ -1,8 +1,9 @@
 import type { ProviderReasoningDirective } from '../../src/shared/reasoning-types'
 import { ignoreFailure } from '../../src/shared/ignore-failure'
 import { parseProviderContextLength } from '../../src/shared/provider-context-length'
+import { isInsufficientBalance } from './connection-advice'
 
-export const PROVIDER_FAILURE_CODES = ['LLM_CONTEXT_LENGTH_EXCEEDED', 'LLM_AUTH_FAILED', 'LLM_REQUEST_FAILED'] as const
+export const PROVIDER_FAILURE_CODES = ['LLM_CONTEXT_LENGTH_EXCEEDED', 'LLM_AUTH_FAILED', 'LLM_NO_BALANCE', 'LLM_REQUEST_FAILED'] as const
 export type ProviderFailureCode = typeof PROVIDER_FAILURE_CODES[number]
 
 export const PROVIDER_CONTENT_FILTERED = 'LLM_CONTENT_FILTERED'
@@ -20,7 +21,7 @@ function contentFiltered(body: string): boolean {
     || String(error.code) === ZHIPU_SENSITIVE_CONTENT && String(error.message).includes('敏感内容')
 }
 
-const NEEDS_KEY_OR_BALANCE = new Set([401, 402, 403])
+const INSPECT_BODY = new Set([400, 403, 422, 429, 500])
 const REJECTION_PHRASE = /unsupported|not supported|not permitted|not allowed|unrecognized|unknown (?:field|parameter|name)|invalid[_ ](?:field|value|parameter|argument)|extra_forbidden|unexpected (?:field|parameter)/iu
 const SUPPORTED_LIST_HEADING = /\b(?:supported|allowed|valid|accepted|available)\s+(?:parameters?|fields?|options?|arguments?|keys?|values?)\b/giu
 const LIST_ITEM_LINE = /^(?:[-*•]\s+)?[\w.-]+(?:\s*,\s*[\w.-]+)*,?$/u
@@ -115,20 +116,62 @@ export function reasoningFieldRejected(status: number, body: string, directive?:
     && !clauses.some(clause => !matchesField(clause) && REJECTION_PHRASE.test(clause))
 }
 
+export function streamErrorCode(body: string) {
+  return isInsufficientBalance({ status: 200, body }) ? 'LLM_NO_BALANCE' : 'LLM_STREAM_PROVIDER_ERROR'
+}
+
+export async function readErrorPrefix(response: Response, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    try {
+      return typeof response.text === 'function' ? (await response.text()).slice(0, 32_768) : ''
+    } catch {
+      signal?.throwIfAborted()
+      return ''
+    }
+  }
+  const reader = response.body.getReader()
+  const cancel = () => { void ignoreFailure('Failed to discard provider error response body', () => reader.cancel()) }
+  signal?.addEventListener('abort', cancel, { once: true })
+  const decoder = new TextDecoder()
+  let remaining = 32_768
+  let text = ''
+  try {
+    while (remaining > 0) {
+      const { done, value } = await reader.read()
+      signal?.throwIfAborted()
+      if (done) return text + decoder.decode()
+      const chunk = value.subarray(0, remaining)
+      text += decoder.decode(chunk, { stream: true })
+      remaining -= chunk.length
+    }
+    await ignoreFailure('Failed to discard provider error response body', () => reader.cancel())
+    return text + decoder.decode()
+  } catch {
+    signal?.throwIfAborted()
+    return text
+  } finally {
+    signal?.removeEventListener('abort', cancel)
+    reader.releaseLock()
+  }
+}
+
 export async function providerFailureCode(response: Response, options: { signal: AbortSignal; reasoning?: ProviderReasoningDirective; onReasoningRejected?: () => void; onContextWindow?: (tokens: number) => void }): Promise<ProviderFailureCode | typeof PROVIDER_CONTENT_FILTERED> {
-  if (response.status !== 400 && response.status !== 422) {
-    const cancellation = response.body?.cancel()
-    if (cancellation) void ignoreFailure('Failed to discard provider error response body', () => cancellation)
-    return NEEDS_KEY_OR_BALANCE.has(response.status) ? 'LLM_AUTH_FAILED' : 'LLM_REQUEST_FAILED'
+  const { status } = response
+  if (!INSPECT_BODY.has(status)) {
+    const body = response.body
+    if (body) void ignoreFailure('Failed to discard provider error response body', () => body.cancel())
+    if (status === 402) return 'LLM_NO_BALANCE'
+    return status === 401 ? 'LLM_AUTH_FAILED' : 'LLM_REQUEST_FAILED'
   }
-  let body = ''
-  try { body = await response.text() }
-  catch (error) {
-    if (options.signal.aborted) throw error
-  }
+  const body = await readErrorPrefix(response, options.signal)
   if (contentFiltered(body)) return PROVIDER_CONTENT_FILTERED
-  const { exceeded, windowTokens } = parseProviderContextLength(body)
-  if (windowTokens !== null) options.onContextWindow?.(windowTokens)
-  if (!exceeded && reasoningFieldRejected(response.status, body, options.reasoning)) options.onReasoningRejected?.()
-  return exceeded ? 'LLM_CONTEXT_LENGTH_EXCEEDED' : 'LLM_REQUEST_FAILED'
+  if (status === 400 || status === 422) {
+    const { exceeded, windowTokens } = parseProviderContextLength(body)
+    if (windowTokens !== null) options.onContextWindow?.(windowTokens)
+    if (exceeded) return 'LLM_CONTEXT_LENGTH_EXCEEDED'
+  }
+  if (isInsufficientBalance({ status, body, contentType: response.headers?.get('content-type') ?? undefined })) return 'LLM_NO_BALANCE'
+  if (reasoningFieldRejected(status, body, options.reasoning)) options.onReasoningRejected?.()
+  return status === 403 ? 'LLM_AUTH_FAILED' : 'LLM_REQUEST_FAILED'
 }

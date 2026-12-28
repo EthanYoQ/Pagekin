@@ -3,7 +3,7 @@ import { InBandReasoningStream, ILLMProvider, LLMGenerateOptions, LLMResponse, L
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
-import { providerFailureCode } from './provider-context-length'
+import { providerFailureCode, streamErrorCode } from './provider-context-length'
 import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
@@ -82,7 +82,6 @@ function assertVisibleStreamEvent(value: unknown): void {
     typeof input === 'object' && input !== null && !Array.isArray(input)
   const invalid = () => { throw new Error('LLM_STREAM_INVALID') }
   if (!record(value)) return invalid()
-  if ('error' in value) throw new Error('LLM_STREAM_PROVIDER_ERROR')
   if (value.type !== undefined && typeof value.type !== 'string') return invalid()
   if (value.delta !== undefined) {
     if (!record(value.delta)) return invalid()
@@ -252,9 +251,8 @@ export class AnthropicProvider implements ILLMProvider {
         try {
           parsed = JSON.parse(json)
           if (opts.visibleOnly) assertVisibleStreamEvent(parsed)
-        } catch (error) {
-          fatalError = error instanceof Error && error.message === 'LLM_STREAM_PROVIDER_ERROR'
-            ? 'LLM_STREAM_PROVIDER_ERROR' : 'LLM_STREAM_INVALID'
+        } catch {
+          fatalError = 'LLM_STREAM_INVALID'
           return
         }
 
@@ -264,8 +262,8 @@ export class AnthropicProvider implements ILLMProvider {
         }
         const payload = parsed as Record<string, unknown>
 
-        if (Object.hasOwn(payload, 'error')) {
-          fatalError = 'LLM_STREAM_PROVIDER_ERROR'
+        if (Object.hasOwn(payload, 'error') || payload.type === 'error') {
+          fatalError = streamErrorCode(json)
           return
         }
 
@@ -427,7 +425,7 @@ export class AnthropicProvider implements ILLMProvider {
       }
 
       if (fatalError) {
-        transport.errorCode(fatalError === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')
+        transport.errorCode(fatalError === 'LLM_STREAM_INVALID' ? 'STREAM_INVALID' : 'PROVIDER_STREAM_ERROR')
         protocolError = fatalError
         throw new Error(fatalError)
       }

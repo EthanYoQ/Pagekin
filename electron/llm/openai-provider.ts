@@ -6,7 +6,8 @@ import { resolveOpenAIChatCompletionsUrl } from '../../src/shared/openai-compati
 import { VisibleStreamFilter } from './visible-stream'
 import { resolveModelProfileReasoningMapping } from '../../src/shared/provider-presets'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
-import { providerFailureCode } from './provider-context-length'
+import { isInsufficientBalance } from './connection-advice'
+import { providerFailureCode, readErrorPrefix, streamErrorCode } from './provider-context-length'
 import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson } from './provider-http-failure'
 import { modelFetch } from './model-fetch'
@@ -113,8 +114,11 @@ export async function postOpenAIChatCompletion(
   if (response.status !== 400) return response
 
   let responseBody: string
-  try { responseBody = await response.text() } catch { return response }
-  if (!upstreamRejectsOutputTokenField(responseBody, sent)) {
+  if (stream) responseBody = await readErrorPrefix(response, opts.signal)
+  else {
+    try { responseBody = await response.text() } catch { return response }
+  }
+  if (isInsufficientBalance({ status: 400, body: responseBody }) || !upstreamRejectsOutputTokenField(responseBody, sent)) {
     const responseHeaders = new Headers(response.headers)
     responseHeaders.delete('content-encoding')
     responseHeaders.delete('content-length')
@@ -252,8 +256,8 @@ export class OpenAIProvider implements ILLMProvider {
           return
         }
         const payload = parsed as Record<string, unknown>
-        if (Object.hasOwn(payload, 'error')) {
-          fatalError = 'LLM_STREAM_PROVIDER_ERROR'
+        if (Object.hasOwn(payload, 'error') || payload.type === 'error') {
+          fatalError = streamErrorCode(json)
           return
         }
 
@@ -404,7 +408,7 @@ export class OpenAIProvider implements ILLMProvider {
       }
 
       if (fatalError) {
-        transport.errorCode(fatalError === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')
+        transport.errorCode(fatalError === 'LLM_STREAM_INVALID' ? 'STREAM_INVALID' : 'PROVIDER_STREAM_ERROR')
         protocolError = fatalError
         throw new Error(fatalError)
       }

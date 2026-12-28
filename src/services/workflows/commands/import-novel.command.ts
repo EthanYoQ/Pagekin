@@ -893,6 +893,25 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
           blueprintsBeforeGlobal,
         })
       },
+      buildCompactSingleTask: ({ item, validatedPrefix, diagnostic }) => {
+        callbacks.log(text(
+          `  正在按校验诊断重试第 ${item.number} 章...`,
+          `  Retrying Chapter ${item.number} with validation feedback...`,
+        ))
+        return buildBlueprintInferenceTask({
+          template,
+          writingLanguage,
+          items: [item],
+          previous: validatedPrefix,
+          configSummary,
+          chapterHeading: chapter => importedChapterHeading(writingLanguage, chapter, context),
+          chapterTitle: chapter => importedPromptTitle(chapter, context),
+          activeChapterNumbers: [item.number],
+          purpose: 'import-chapter-blueprints',
+          blueprintsBeforeGlobal,
+          diagnostic,
+        })
+      },
       inputKey: chapter => chapter.number,
       outputKey: blueprint => blueprint.chapterNumber,
       decode: (content, items) => parseBlueprintSemanticResponseText(
@@ -920,7 +939,10 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     }).execute({
       items: orderedChapters,
       batches: plannedBatches,
-      limits: { maxBatchItems: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH },
+      limits: {
+        maxBatchItems: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
+        maxCompactSingleFallbacks: orderedChapters.length,
+      },
       signal: execution.signal,
     })
     if (!batch.ok) {

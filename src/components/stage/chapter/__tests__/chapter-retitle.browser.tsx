@@ -360,6 +360,7 @@ describe('改章名', () => {
 
   it.each([
     ['没配模型', null, '没有可用模型，请到「设置 → AI 模型」添加或设为默认。', true],
+    ['余额不足', 'GENERATION_PROVIDER_NO_BALANCE', '余额或额度不足，请充值或换一个 API Key。', false],
     ['API Key 被拒', 'GENERATION_PROVIDER_AUTH_FAILED', 'API Key 无效或没余额，请查「设置 → AI 模型」。', false],
     ['正文超出模型上限', 'GENERATION_CONTEXT_LENGTH_EXCEEDED', '正文超出模型上限，请到「设置 → AI 模型」换一个。', false],
     ['没设默认模型', 'no-default', '没有可用模型，请到「设置 → AI 模型」添加或设为默认。', false],
@@ -416,6 +417,7 @@ describe('改章名', () => {
 
   it.each([
     ['GENERATION_MODEL_REQUIRED', 'error.generationModelMissing'],
+    ['GENERATION_PROVIDER_NO_BALANCE', 'error.connectionTestNoBalance'],
     ['GENERATION_PROVIDER_AUTH_FAILED', 'error.generationProviderAuthFailed'],
     ['GENERATION_MODEL_MISSING', 'error.generationModelUnavailable'],
     ['MODEL_NOT_FOUND', 'error.generationModelUnavailable'],

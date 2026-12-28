@@ -32,7 +32,7 @@ export interface EmbeddingRebuildRequest {
 const backoff = (attempt: number) => 1_000 * 2 ** attempt
 
 function isHiccup(error: unknown): boolean {
-  return error instanceof EmbeddingRequestError ? error.status >= 500 : error instanceof TypeError && error.message === 'fetch failed'
+  return error instanceof EmbeddingRequestError ? error.refusal !== 'EMBEDDING_NO_BALANCE' && error.status >= 500 : error instanceof TypeError && error.message === 'fetch failed'
 }
 
 function untilAnswered<T>(job: KnowledgeRebuildJob, signal: AbortSignal, request: () => Promise<T>, beforePause: () => Promise<void>): Promise<T> {

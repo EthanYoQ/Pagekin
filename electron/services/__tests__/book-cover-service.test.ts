@@ -339,6 +339,15 @@ describe('BookCoverService', () => {
     }
   })
 
+  it.each(['route-a', 'route-b'] as const)('keeps balance advice for %s', async route => {
+    const service = new BookCoverService({ callLlm: async () => ({
+      success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED', advice: 'error.connectionTestNoBalance',
+    }) })
+    expect(await service.generateAiCover({ route }, FAKE_MODEL, BRIEF)).toEqual({
+      success: false, failure: { code: 'GENERATION_PROVIDER_NO_BALANCE' },
+    })
+  })
+
   it('sanitizes valid Route A SVG, strips nested comment markers convergently, and rejects unsafe Route A SVG', async () => {
     const okService = new BookCoverService({
       callLlm: async () => ({

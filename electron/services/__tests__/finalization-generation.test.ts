@@ -1372,8 +1372,8 @@ it.each(['high', 'max'] as const)('作者选了 %s：定稿后整理照发思考
 const dispatchedModels = (f: ReturnType<typeof fixture>) => f.dispatch.mock.calls.map(([request]) => (request as { model: ModelProfile }).model.id)
 const reply = (text: string): GenerationRunServiceDependencies['dispatch'] => async (_request, options) => { options.onVisible({ kind: 'delta', text }); return { finishReason: 'stop', usage: null } }
 
-it('#1293 章节要点请求失败后模型被删：作者重试用现在选的模型另开一份预算，要点和角色状态都能写入', async () => {
- const f = fixture(async () => { throw new Error('GENERATION_PROVIDER_AUTH_FAILED') }, { model: { maxTokens: 1024, capabilities: { contextWindowTokens: 16384, maxOutputTokens: 1024, reasoning: false, structuredOutput: true, usage: true } } })
+it.each(['GENERATION_PROVIDER_AUTH_FAILED', 'GENERATION_PROVIDER_NO_BALANCE'])('#1293 章节要点请求失败（%s）后模型被删：作者重试用现在选的模型另开一份预算，要点和角色状态都能写入', async code => {
+ const f = fixture(async () => { throw new Error(code) }, { model: { maxTokens: 1024, capabilities: { contextWindowTokens: 16384, maxOutputTokens: 1024, reasoning: false, structuredOutput: true, usage: true } } })
  const notes: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
  const failed = f.owner.beginFinalizationGeneration({ slot: notes, modelId: 'synthetic' }).view.handle
  await f.owner.executeFinalizationGeneration({ handle: failed })

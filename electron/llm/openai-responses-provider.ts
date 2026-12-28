@@ -3,7 +3,8 @@ import { InBandReasoningStream, ILLMProvider, LLMGenerateOptions, LLMResponse, L
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
-import { providerFailureCode } from './provider-context-length'
+import { isInsufficientBalance } from './connection-advice'
+import { providerFailureCode, readErrorPrefix, streamErrorCode } from './provider-context-length'
 import { SseHtmlGuard } from './sse-html-guard'
 import { readProviderJson, requestFailed } from './provider-http-failure'
 import { MAX_STREAM_EVENT_CHARS } from './anthropic-provider'
@@ -166,8 +167,8 @@ export class OpenAIResponsesProvider implements ILLMProvider {
     const response = await post(sentTemperature)
     if (response.status !== 400 || !sentTemperature) return response
 
-    const responseBody = await response.text()
-    if (!rejectsTemperature(responseBody)) {
+    const responseBody = stream ? await readErrorPrefix(response, opts.signal) : await response.text()
+    if (isInsufficientBalance({ status: 400, body: responseBody }) || !rejectsTemperature(responseBody)) {
       const responseHeaders = new Headers(response.headers)
       responseHeaders.delete('content-encoding')
       responseHeaders.delete('content-length')
@@ -266,7 +267,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       const finish = (response: unknown, eventStatus: 'completed' | 'incomplete') => {
         const final = isRecord(response) ? response : {}
         if (final.status === 'failed' || (final.error !== undefined && final.error !== null)) {
-          fatalError = 'LLM_STREAM_PROVIDER_ERROR'
+          fatalError = streamErrorCode(JSON.stringify(final.error ?? final.message ?? ''))
           return
         }
         const terminalText = outputText(final)
@@ -304,7 +305,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
           return
         }
         if (parsed.type === 'error' || parsed.type === 'response.failed' || (parsed.error !== undefined && parsed.error !== null)) {
-          fatalError = 'LLM_STREAM_PROVIDER_ERROR'
+          fatalError = streamErrorCode(isRecord(parsed.response) && parsed.response.error ? JSON.stringify(parsed.response.error) : json)
           return
         }
 
@@ -394,7 +395,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       }
 
       if (fatalError) {
-        transport.errorCode(fatalError === 'LLM_STREAM_PROVIDER_ERROR' ? 'PROVIDER_STREAM_ERROR' : 'STREAM_INVALID')
+        transport.errorCode(fatalError === 'LLM_STREAM_INVALID' ? 'STREAM_INVALID' : 'PROVIDER_STREAM_ERROR')
         protocolError = fatalError
         throw new Error(fatalError)
       }

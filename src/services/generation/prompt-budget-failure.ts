@@ -65,6 +65,7 @@ export type GenerationFailureCategory =
   | 'provider-length'
   | 'provider-context'
   | 'provider-auth'
+  | 'provider-balance'
   | 'network'
   | 'storage'
   | 'cancelled'
@@ -114,6 +115,7 @@ export function classifyGenerationFailure(
   ) return 'capacity-preflight'
   if (code.includes('GENERATION_CONTEXT_LENGTH_EXCEEDED')) return 'provider-context'
   if (code.includes('GENERATION_PROVIDER_AUTH_FAILED')) return 'provider-auth'
+  if (code.includes('GENERATION_PROVIDER_NO_BALANCE')) return 'provider-balance'
   if (CAPACITY_FAILURES.has(code)) return 'capacity-preflight'
   if (BUDGET_FAILURES.has(code)) return 'budget-exhausted'
   if (NETWORK_FAILURES.has(code)) return 'network'
@@ -122,7 +124,7 @@ export function classifyGenerationFailure(
 }
 
 export function isTerminalProviderCategory(category: GenerationFailureCategory): boolean {
-  return category === 'provider-context' || category === 'provider-auth'
+  return category === 'provider-context' || category === 'provider-auth' || category === 'provider-balance'
 }
 
 export function terminalProviderFailureText(error: unknown, locale: ErrorDisplayLocale): string | undefined {
@@ -214,6 +216,7 @@ function failureCategoryLabel(category: GenerationFailureCategory, locale: Local
     'provider-length': ['服务商长度终止', 'Provider length stop'],
     'provider-context': ['服务商上下文超长', 'Provider context limit'],
     'provider-auth': ['服务商拒绝 API Key', 'Provider rejected API key'],
+    'provider-balance': ['服务商余额或额度不足', 'Insufficient provider balance or quota'],
     network: ['网络', 'Network'],
     storage: ['保存', 'Storage'],
     cancelled: ['已取消', 'Cancelled'],

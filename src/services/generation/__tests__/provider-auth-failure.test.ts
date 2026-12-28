@@ -7,7 +7,7 @@ import { runFailure } from '../../../components/run/run-failure'
 import type { WorkflowRun } from '../../../stores/workflow-store'
 import { createStructuredBatchExecutor } from '../../workflows/structured-batch-executor'
 import { runFinalizationGeneration } from '../../finalization-generation'
-import { describeFinalizationStepError, planFinalizationRetry } from '../../../shared/finalization-step-error'
+import { describeFinalizationRefreshError, describeFinalizationStepError, planFinalizationRetry } from '../../../shared/finalization-step-error'
 import { classifyGenerationFailure, terminalProviderFailureText } from '../prompt-budget-failure'
 import { presentWorkflowFailure } from '../../../components/panels/ai-output-failure-presentation'
 import { withRetry } from '../../workflows/workflow-utils'
@@ -48,6 +48,26 @@ const failedDraft = (error: string): WorkflowRun => {
 
 afterEach(() => { vi.unstubAllGlobals() })
 
+describe('余额或额度不足', () => {
+  const code = 'GENERATION_PROVIDER_NO_BALANCE'
+
+  it.each([
+    ['zh-CN', '余额或额度不足'], ['en-US', 'Not enough balance or quota'], ['ja-JP', '残高または利用枠が足りません'],
+  ] as const)('%s 保留余额原因，HTTP 429 不覆盖审稿提示', async (locale, phrase) => {
+    await expect(complete(code)).rejects.toMatchObject({ code, receipt: { failureCode: code } })
+    expect(classifyGenerationFailure(code, 'error')).toBe('provider-balance')
+    expect(terminalProviderFailureText(new Error(code), shown(locale))).toContain(phrase)
+    const presentation = presentWorkflowFailure(undefined, code, shown(locale), false, undefined,
+      { operation: 'review-chapter', diagnostics: { startedAt: 1, elapsedMs: 20, httpStatus: 429, phase: 'response', endReason: 'failed', errorCode: 'HTTP_ERROR', visibleEvents: 0, reasoningEvents: 0, firstResponseMs: 20, lastResponseMs: 20, lastOutputMs: null } })
+    expect(presentation.reason).toContain(phrase)
+  })
+
+  it('定稿说明保留已保存状态，单步重算只说明余额和重试', () => {
+    expect(describeFinalizationStepError(code, zh => zh)).toContain('定稿已保存。余额或额度不足')
+    expect(describeFinalizationRefreshError(code, zh => zh)).toBe('余额或额度不足，请充值或换密钥后重试。')
+  })
+})
+
 describe('#1197 模型服务拒绝 API Key', () => {
   it('运行时以密钥被拒的码失败，不当作普通未完成', async () => {
     const error = await complete(CODE).catch((reason: unknown) => reason) as { code?: string; receipt?: { failureCode?: string } }
@@ -85,15 +105,15 @@ describe('#1197 模型服务拒绝 API Key', () => {
     expect(classifyGenerationFailure(CODE, 'error')).toBe('provider-auth')
   })
 
-  it('蓝图等结构化批次以密钥被拒失败，归为鉴权原因，只发一次', async () => {
-    const runtime = await createMainOwnedGenerationRuntime({ runHandle: handle }, transport(CODE))
+  it.each([[CODE, 'authentication'], ['GENERATION_PROVIDER_NO_BALANCE', 'no_balance']])('蓝图遇到 %s 只发一次', async (code, reason) => {
+    const runtime = await createMainOwnedGenerationRuntime({ runHandle: handle }, transport(code))
     const result = await runtime.execute(({ session }) => createStructuredBatchExecutor<number, { chapterNumber: number }>({ writingLanguage: 'zh-CN',
       session: { complete: (input, options) => session.complete(input, { ...options, invocationNonce: 'call' }) },
       contract: { buildTask: ({ items }) => ({ purpose: 'chapter-blueprints', output: 'structured-data', messages: [{ role: 'user', content: JSON.stringify(items) }] }),
         inputKey: item => item, outputKey: item => item.chapterNumber, decode: content => JSON.parse(content), validateItem: () => undefined },
     }).execute({ items: [1], limits: { maxBatchItems: 10 } }))
     await runtime.close()
-    expect(result).toMatchObject({ ok: false, failure: { reason: 'authentication', failure: { code: CODE } }, receipt: { calls: 1 } })
+    expect(result).toMatchObject({ ok: false, failure: { reason, failure: { code } }, receipt: { calls: 1 } })
   })
 
   it('定稿后处理以密钥被拒失败，说明去设置改密钥，并保留手动重试', async () => {

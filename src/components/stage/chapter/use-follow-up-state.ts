@@ -4,10 +4,11 @@ import type { ErrorDisplayLocale } from '../../../i18n/types'
 import type { ReviewCycleProjection } from '../../../shared/review-cycle'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 
-export type FollowUpState = 'running' | 'failed' | 'auth' | 'changed' | 'cancelled' | 'unchanged' | 'unavailable' | 'missing'
+export type FollowUpState = 'running' | 'failed' | 'auth' | 'balance' | 'changed' | 'cancelled' | 'unchanged' | 'unavailable' | 'missing'
 
 const FAILURE_STATES: Record<string, FollowUpState> = {
   GENERATION_PROVIDER_AUTH_FAILED: 'auth',
+  GENERATION_PROVIDER_NO_BALANCE: 'balance',
   SOURCE_DRAFT_CHANGED: 'changed',
   GENERATION_REVIEW_FOLLOW_UP_UNCHANGED: 'missing',
   GENERATION_REVIEW_FOLLOW_UP_UNAVAILABLE: 'unavailable',
@@ -49,6 +50,7 @@ export function followUpStateCopy(state: FollowUpState, text: LocalizedText): st
   switch (state) {
     case 'running': return text('正在复查这次改动…', 'Rechecking what this merge changed…', '今回の変更を再確認しています…')
     case 'auth': return text('API Key 不可用，复查没跑成。', 'The API key is not working, so the follow-up review did not run.', 'APIキーが使えず、再確認できませんでした。')
+    case 'balance': return text('余额或额度不足，充值或换密钥后可重新复查。', 'Not enough balance or quota. Top up or change API keys, then retry the review.', '残高または利用枠が足りません。チャージするか、別の API Key でもう一度再確認してください。')
     case 'changed': return text('正文改过，这次复查没保存。', 'The text changed, so this follow-up review was not saved.', '本文が変わったため、今回の再確認は保存していません。')
     case 'cancelled': return text('复查已取消。', 'The follow-up review was cancelled.', '再確認を取り消しました。')
     case 'unchanged': return text('合并没有改动正文，没有复查。', 'The merge did not change the text, so nothing was rechecked.', 'マージで本文は変わっていないため、再確認していません。')

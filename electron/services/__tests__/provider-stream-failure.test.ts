@@ -97,6 +97,29 @@ describe('main generation provider failure classification', () => {
       await expect(classify(provider, model, rejectedKey(status))).resolves.toBe('GENERATION_PROVIDER_AUTH_FAILED')
     })
 
+  it.each(everyProvider)('preserves explicit %s HTTP and stream balance errors without retrying', async (_name, provider, model) => {
+    for (const [status, message] of [[402, ''], [400, 'NO_FUNDS'], [403, 'insufficient_user_quota'],
+      [422, '欠费'], [429, 'insufficient_quota'], [500, 'arrears'], [200, '余额不足']] as const) {
+      const error = { message, code: 'unsupported_parameter', param: model.protocol === 'openai' ? 'max_tokens' : 'temperature' }
+      const body = status === 200 ? 'data: ' + JSON.stringify({ type: 'error', error }) + '\n\n' : status === 402 ? null : JSON.stringify({ error })
+      const fetch = vi.fn().mockResolvedValue(new Response(body, { status }))
+      await expect(classifyFetch(provider, model, fetch)).resolves.toBe('GENERATION_PROVIDER_NO_BALANCE')
+      expect(fetch).toHaveBeenCalledOnce()
+    }
+  })
+
+  it.each(['response.failed', 'response.completed'])('classifies nested %s errors', async type => {
+    const payload = { type, response: { status: 'failed', error: { code: 'insufficient_quota' } } }
+    const response = new Response('data: ' + JSON.stringify(payload) + '\n\n')
+    await expect(classify(new OpenAIResponsesProvider(), responsesModel, response)).resolves.toBe('GENERATION_PROVIDER_NO_BALANCE')
+  })
+
+  it.each(everyProvider)('does not infer %s balance from ambiguous or unrelated text', async (_name, provider, model) => {
+    for (const message of ['insufficient capacity', 'quota exceeded', 'insufficient permissions', 'load balancer', 'https://example.org/NO_FUNDS', '<html>欠费</html>']) {
+      await expect(classify(provider, model, new Response(message, { status: 429 }))).resolves.toBe('GENERATION_PROVIDER_FAILED')
+    }
+  })
+
   it.each(everyProvider)('keeps other %s HTTP errors as provider failures', async (_name, provider, model) => {
     await expect(classify(provider, model, rejectedKey(400))).resolves.toBe('GENERATION_PROVIDER_FAILED')
     await expect(classify(provider, model, rejectedKey(429))).resolves.toBe('GENERATION_PROVIDER_FAILED')
