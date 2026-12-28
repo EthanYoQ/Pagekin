@@ -2,13 +2,14 @@ import { ignoreFailure } from '../../src/shared/ignore-failure'
 import type { ModelProfile } from '../../src/shared/ipc-channels'
 import { resolveReasoningRequestFingerprint } from '../../src/shared/openai-compatible-endpoint'
 import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
-import type {
-  ProviderReasoningDirective,
-  ReasoningProbeAttempt,
-  ReasoningProbeBaseline,
-  ReasoningProbeOutcome,
-  ReasoningProbeResult,
-  VerifiedReasoningMapping,
+import {
+  effectiveReasoningAdapter,
+  type ProviderReasoningDirective,
+  type ReasoningProbeAttempt,
+  type ReasoningProbeBaseline,
+  type ReasoningProbeOutcome,
+  type ReasoningProbeResult,
+  type VerifiedReasoningMapping,
 } from '../../src/shared/reasoning-types'
 import { postOpenAIChatCompletion, serializeOpenAIChatRequestBody } from './openai-provider'
 import { InBandReasoningStream } from './provider.interface'
@@ -488,15 +489,18 @@ function mergeWinningMappings(
   offWinner: ProbeCandidate | null,
   lowWinner: ProbeCandidate | null,
 ): VerifiedReasoningMapping | null {
-  if (offWinner?.mapping.adapter === 'openai-reasoning-effort' && lowWinner?.mapping.adapter === 'openai-reasoning-effort') {
+  if (offWinner && lowWinner) {
+    const primaryAdapter = lowWinner.mapping.adapter
+    const offAdapter = offWinner.mapping.adapter
     return {
-      adapter: 'openai-reasoning-effort',
+      adapter: primaryAdapter,
       supportedEfforts: ['off', 'low'],
-      providerValues: { off: 'none', low: 'low' },
+      providerValues: {
+        off: offWinner.mapping.providerValues.off,
+        low: lowWinner.mapping.providerValues.low,
+      },
+      ...(offAdapter !== primaryAdapter ? { adapterByEffort: { off: offAdapter } } : {}),
     }
-  }
-  if (lowWinner?.mapping.adapter === 'openai-reasoning-effort') {
-    return lowWinner.mapping
   }
   if (offWinner) {
     return offWinner.mapping
@@ -642,7 +646,8 @@ export async function probeOpenAIReasoning(
 
   for (const attempt of attempts) {
     if (attempt.outcome === 'passed') {
-      attempt.selected = attempt.adapter === merged.adapter && merged.supportedEfforts.includes(attempt.effort)
+      attempt.selected = merged.supportedEfforts.includes(attempt.effort)
+        && attempt.adapter === effectiveReasoningAdapter(merged, attempt.effort)
     }
   }
 

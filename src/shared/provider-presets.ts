@@ -6,7 +6,7 @@ import type {
 import {
   isReasoningMapping,
   isReasoningMappingProvenance,
-  reasoningAdapterFitsProtocol,
+  reasoningMappingFitsProtocol,
 } from './reasoning-types'
 import { resolveReasoningRequestFingerprint } from './openai-compatible-endpoint'
 import { responsesApiRoot } from './model-protocols'
@@ -682,11 +682,12 @@ function findPresetReasoningMapping(profile: ModelCapabilityProfile): VerifiedRe
 
   const mapping = catalogModel(preset, modelName)
     ?.reasoningMapping
-  if (!mapping || !reasoningAdapterFitsProtocol(protocol, mapping.adapter)) return undefined
+  if (!mapping || !reasoningMappingFitsProtocol(protocol, mapping)) return undefined
   return {
     adapter: mapping.adapter,
     supportedEfforts: [...mapping.supportedEfforts],
     providerValues: { ...mapping.providerValues },
+    ...(mapping.adapterByEffort ? { adapterByEffort: { ...mapping.adapterByEffort } } : {}),
     ...(mapping.requestAliases ? { requestAliases: { ...mapping.requestAliases } } : {}),
   }
 }
@@ -697,7 +698,7 @@ function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolean {
     reasoningMapping === undefined
     || profile.provider === 'novelai'
     || !isReasoningMapping(reasoningMapping)
-    || !reasoningAdapterFitsProtocol(profile.protocol, reasoningMapping.adapter)
+    || !reasoningMappingFitsProtocol(profile.protocol, reasoningMapping)
     || !isReasoningMappingProvenance(reasoningMappingProvenance)
     || reasoningMappingProvenance.source !== 'probed'
     || typeof profile.modelName !== 'string'
@@ -719,7 +720,7 @@ export function resolveModelProfileReasoningSource(
   if (isManualReasoningMappingCandidate(profile)) {
     const mapping = profile.reasoningMapping
     return isReasoningMapping(mapping)
-      && reasoningAdapterFitsProtocol(profile.protocol, mapping.adapter)
+      && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? 'manual' : 'none'
   }
   if (findPresetReasoningMapping(profile)) return 'preset'
@@ -734,7 +735,7 @@ export function resolveModelProfileReasoningMapping(
   if (isManualReasoningMappingCandidate(profile)) {
     const mapping = profile.reasoningMapping
     return isReasoningMapping(mapping)
-      && reasoningAdapterFitsProtocol(profile.protocol, mapping.adapter)
+      && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? mapping : undefined
   }
   const preset = findPresetReasoningMapping(profile)

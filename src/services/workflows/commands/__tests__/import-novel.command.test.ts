@@ -8,6 +8,7 @@ import {
   InferBlueprintsPerChapterCommand as RuntimeInferBlueprintsPerChapterCommand,
   InferGlobalSettingsCommand as RuntimeInferGlobalSettingsCommand,
 } from '../import-novel.command'
+import { IMPORT_CARD_RECOVERY_PURPOSE } from '../import-inference-contract'
 import { fakeLeaseModelId, useFakeModelStream, workflowRuntimeDependencies, type FakeGenerateStream } from './workflow-generation-runtime.fixture'
 import { failureText, importStopFailure } from '../../../../i18n/app-errors'
 import { contextLengthRejectingDependencies } from './context-length-runtime.fixture'
@@ -1690,5 +1691,43 @@ describe('导入 slot 的输出没通过校验', () => {
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('db:character-roster-read')
     expect(commitGlobalFacts).toHaveBeenCalledOnce()
     expect(commitGlobalFacts.mock.calls[0]?.[0]).toMatchObject({ expectedRosterRevision: 0 })
+  })
+
+  it('routes missing-card delta recovery, syntax repair, and chapter blueprint inference to extraction reasoningStage', async () => {
+    const inference = validInference()
+    inference.characterCards[0]!.relationships = [{ target: '无名氏', relation: '旧识' }] as never
+    const deltaReply = JSON.stringify({
+      characterCards: [{
+        name: '无名氏',
+        role: 'supporting',
+        gender: '未知',
+        age: '未知',
+        appearance: '灰衣',
+        personality: '沉默',
+        background: '旧识',
+        relationships: [{ target: '陆舟', relation: '旧友' }],
+        chapterAppearances: [1],
+      }],
+    })
+    const validInferenceJson = JSON.stringify(inference)
+    const { runtime, session, context } = mainOwnedImport('', acceptGlobalFacts)
+    replyInOrder(session, [validInferenceJson.slice(0, -1), validInferenceJson, deltaReply])
+    await new RuntimeInferGlobalSettingsCommand({ createRuntime: async () => runtime } as never)
+      .execute({ step: {}, context, callbacks })
+    const globalTasks = session.complete.mock.calls.map(([task]) => task as { purpose?: string; reasoningStage?: string })
+    expect(globalTasks.find(t => t?.purpose === 'import-inference:structured-syntax-repair')?.reasoningStage).toBe('extraction')
+    expect(globalTasks.find(t => t?.purpose === IMPORT_CARD_RECOVERY_PURPOSE)?.reasoningStage).toBe('extraction')
+
+    const bp = mainOwnedImport(
+      JSON.stringify({ blueprints: [blueprint] }),
+      channel => channel === 'db:blueprint-commit-range'
+        ? { success: false, failure: { code: 'BLUEPRINT_WRITE_FAILED', note: { key: 'error.blueprintWriteFailed' } } }
+        : { success: true },
+    )
+    await expect(new RuntimeInferBlueprintsPerChapterCommand({ createRuntime: async () => bp.runtime } as never)
+      .execute({ step: {}, context: bp.context, callbacks })).rejects.toThrow('导入的蓝图没保存')
+    const bpTasks = bp.session.complete.mock.calls.map(([task]) => task as { purpose?: string; reasoningStage?: string; budgetDemand?: { outputEstimateStage?: string } })
+    expect(bpTasks[0]?.reasoningStage).toBe('extraction')
+    expect(bpTasks[0]?.budgetDemand?.outputEstimateStage).toBe('planning')
   })
 })

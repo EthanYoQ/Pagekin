@@ -98,6 +98,9 @@ describe('auto reasoning probe UI', () => {
     })
     await act(async () => { root!.render(<ModelConnectedNotice model={probedModel(['low'])} />) })
     expect(host!.querySelector('.pi-notice-title')?.textContent).toBe('「Flash Custom」已连通')
+    expect(host!.querySelector('[data-auto-probe-notice="probed-capped"]')?.textContent).toContain('将按模型已验证的就近安全档位运行')
+
+    await act(async () => { root!.render(<ModelConnectedNotice model={probedModel(['high'])} />) })
     expect(host!.querySelector('[data-auto-probe-notice="probed-partial"]')?.textContent).toContain('部分环节仍按服务商默认')
 
     await act(async () => { root!.render(<ModelConnectedNotice model={probedModel(['off', 'low', 'medium', 'high', 'xhigh', 'max'])} />) })

@@ -306,10 +306,21 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
             validatedPrefix: [...validated],
           })
         }
+        const reasoningStage = builtTask.reasoningStage ?? 'planning'
+        const explicitOutputEstimateStage = builtTask.budgetDemand?.kind === 'structured-items'
+          ? builtTask.budgetDemand.outputEstimateStage
+          : undefined
+        const outputEstimateStage = explicitOutputEstimateStage
+          ?? (reasoningStage === 'extraction' ? 'planning' as const : undefined)
         const task = {
           ...builtTask,
-          reasoningStage: 'planning' as const,
-          budgetDemand: { kind: 'structured-items' as const, writingLanguage, requestedItems: items.length },
+          reasoningStage,
+          budgetDemand: {
+            kind: 'structured-items' as const,
+            writingLanguage,
+            requestedItems: items.length,
+            ...(outputEstimateStage ? { outputEstimateStage } : {}),
+          },
         }
         if (task.output !== 'structured-data') {
           throw new ExecutionFailure({

@@ -109,6 +109,67 @@ it('splits after syntax-repair preflight refuses capacity without recording a ph
   expect(complete).toHaveBeenCalledTimes(4)
 })
 
+it('preserves extraction reasoningStage with default planning outputEstimateStage and respects explicit outputEstimateStage', async () => {
+  const seenTasks: GenerationTask[] = []
+  const session: Pick<GenerationSession, 'complete'> = {
+    async complete(task) {
+      seenTasks.push(task)
+      const { items } = taskPayload(task)
+      return batchOutcome(
+        JSON.stringify({ blueprints: items.map(chapterNumber => ({ chapterNumber, title: '完整章节' })) }),
+        seenTasks.length,
+        1000,
+        seenTasks.length * 1000,
+        'stop',
+      )
+    },
+  }
+
+  const extractionContract: StructuredBatchContract<number, Blueprint> = {
+    ...blueprintContract,
+    buildTask: ({ items, validatedPrefix }) => ({
+      ...blueprintContract.buildTask({ items, validatedPrefix }),
+      reasoningStage: 'extraction',
+    }),
+  }
+  await createStructuredBatchExecutor({ contract: extractionContract, session }).execute({
+    items: [1],
+    limits: { maxBatchItems: 1 },
+  })
+  expect(seenTasks[0]?.reasoningStage).toBe('extraction')
+  expect(seenTasks[0]?.budgetDemand).toEqual({
+    kind: 'structured-items',
+    writingLanguage: 'zh-CN',
+    requestedItems: 1,
+    outputEstimateStage: 'planning',
+  })
+
+  const reviewEstimateContract: StructuredBatchContract<number, Blueprint> = {
+    ...blueprintContract,
+    buildTask: ({ items, validatedPrefix }) => ({
+      ...blueprintContract.buildTask({ items, validatedPrefix }),
+      reasoningStage: 'extraction',
+      budgetDemand: {
+        kind: 'structured-items',
+        writingLanguage: 'zh-CN',
+        requestedItems: items.length,
+        outputEstimateStage: 'review',
+      },
+    }),
+  }
+  await createStructuredBatchExecutor({ contract: reviewEstimateContract, session }).execute({
+    items: [1],
+    limits: { maxBatchItems: 1 },
+  })
+  expect(seenTasks[1]?.reasoningStage).toBe('extraction')
+  expect(seenTasks[1]?.budgetDemand).toEqual({
+    kind: 'structured-items',
+    writingLanguage: 'zh-CN',
+    requestedItems: 1,
+    outputEstimateStage: 'review',
+  })
+})
+
 type AttemptResult =
   | { status: 'completed'; content: string; requestedTokens: number }
   | {

@@ -453,7 +453,7 @@ describe('probeOpenAIReasoning', () => {
     expect(interrupted.status).toBe('inconclusive')
   })
 
-  it('marks non-selected off winner as selected=false when low wins via openai-reasoning-effort', async () => {
+  it('preserves both off and low winners via adapterByEffort when they come from different adapters', async () => {
     const baseUrl = await startServer(async (body, _req, res) => {
       if (body.enable_thinking === false) {
         await sseChunks(res, normalEvents({ reasoningTokens: 0 }))
@@ -467,8 +467,15 @@ describe('probeOpenAIReasoning', () => {
     })
     const result = await probeOpenAIReasoning(makeModel(baseUrl))
     expect(result.status).toBe('probed')
-    expect(result.mapping?.adapter).toBe('openai-reasoning-effort')
-    expect(result.attempts.find(a => a.adapter === 'openai-thinking-budget')).toMatchObject({ outcome: 'passed', selected: false })
+    expect(result.mapping).toEqual({
+      adapter: 'openai-reasoning-effort',
+      adapterByEffort: {
+        off: 'openai-thinking-budget',
+      },
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 0, low: 'low' },
+    })
+    expect(result.attempts.find(a => a.adapter === 'openai-thinking-budget')).toMatchObject({ outcome: 'passed', selected: true })
     expect(result.attempts.find(a => a.adapter === 'openai-reasoning-effort' && a.axis === 'low')).toMatchObject({ outcome: 'passed', selected: true })
   })
 

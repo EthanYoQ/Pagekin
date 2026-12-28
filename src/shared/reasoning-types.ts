@@ -65,31 +65,100 @@ export interface VerifiedReasoningMapping {
   adapter: ProviderReasoningDirective['adapter']
   supportedEfforts: readonly EffectiveReasoningEffort[]
   providerValues: Readonly<Partial<Record<EffectiveReasoningEffort, string | number>>>
+  adapterByEffort?: Readonly<Partial<Record<EffectiveReasoningEffort, ProviderReasoningDirective['adapter']>>>
   requestAliases?: Readonly<Partial<Record<ReasoningEffort, EffectiveReasoningEffort>>>
+}
+
+const ALL_REASONING_ADAPTERS: readonly ProviderReasoningDirective['adapter'][] = [
+  'openai-reasoning-effort',
+  'openai-thinking-budget',
+  'deepseek-v4-thinking',
+  'siliconflow-v4-thinking',
+  'gemini-thinking-budget',
+  'gemini-thinking-level',
+]
+
+export function effectiveReasoningAdapter(
+  mapping: VerifiedReasoningMapping,
+  effort: EffectiveReasoningEffort,
+): ProviderReasoningDirective['adapter'] {
+  return mapping.adapterByEffort?.[effort] ?? mapping.adapter
+}
+
+export function reasoningMappingFitsProtocol(
+  protocol: unknown,
+  mapping: VerifiedReasoningMapping,
+): boolean {
+  if (!reasoningAdapterFitsProtocol(protocol, mapping.adapter)) return false
+  if (!mapping.adapterByEffort) return true
+  return Object.values(mapping.adapterByEffort).every(
+    adapter => adapter === undefined || reasoningAdapterFitsProtocol(protocol, adapter),
+  )
+}
+
+export function mappingSupportsDirective(
+  mapping: VerifiedReasoningMapping | undefined,
+  directive: ProviderReasoningDirective,
+): boolean {
+  if (!mapping) return false
+  if (directive.adapter === 'siliconflow-v4-thinking' && directive.reasoningEffort === 'off') {
+    return effectiveReasoningAdapter(mapping, 'off') === 'siliconflow-v4-thinking'
+      && (!mapping.supportedEfforts.includes('off') || mapping.providerValues.off === 'off')
+  }
+  return mapping.supportedEfforts.some(effort => {
+    if (effectiveReasoningAdapter(mapping, effort) !== directive.adapter) return false
+    const wire = mapping.providerValues[effort]
+    if (directive.adapter === 'openai-reasoning-effort') {
+      return wire === directive.reasoningEffort
+    }
+    if (directive.adapter === 'openai-thinking-budget' || directive.adapter === 'gemini-thinking-budget') {
+      return wire === directive.thinkingBudget
+    }
+    if (directive.adapter === 'gemini-thinking-level') {
+      return wire === directive.thinkingLevel
+    }
+    if (directive.adapter === 'siliconflow-v4-thinking') {
+      return wire === directive.reasoningEffort
+    }
+    if (directive.thinking === 'disabled') {
+      return effort === 'off' && wire === 'disabled'
+    }
+    return directive.reasoningEffort !== undefined
+      ? wire === directive.reasoningEffort
+      : wire === 'enabled'
+  })
 }
 
 export function isReasoningMapping(value: unknown): value is VerifiedReasoningMapping {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const mapping = value as VerifiedReasoningMapping
-  if (!['openai-reasoning-effort', 'openai-thinking-budget', 'deepseek-v4-thinking', 'siliconflow-v4-thinking', 'gemini-thinking-budget', 'gemini-thinking-level'].includes(mapping.adapter)
+  if (!ALL_REASONING_ADAPTERS.includes(mapping.adapter)
     || !Array.isArray(mapping.supportedEfforts) || !mapping.supportedEfforts.length
     || mapping.supportedEfforts.length > REASONING_EFFORTS.length
     || new Set(mapping.supportedEfforts).size !== mapping.supportedEfforts.length
     || !mapping.providerValues || typeof mapping.providerValues !== 'object' || Array.isArray(mapping.providerValues)) return false
-  if (Object.keys(mapping).some(key => !['adapter', 'supportedEfforts', 'providerValues', 'requestAliases'].includes(key))) return false
+  if (Object.keys(mapping).some(key => !['adapter', 'supportedEfforts', 'providerValues', 'adapterByEffort', 'requestAliases'].includes(key))) return false
   if (Object.keys(mapping.providerValues).some(key => !mapping.supportedEfforts.includes(key as ReasoningEffort))) return false
+  if (mapping.adapterByEffort !== undefined) {
+    if (!mapping.adapterByEffort || typeof mapping.adapterByEffort !== 'object' || Array.isArray(mapping.adapterByEffort)) return false
+    for (const [effortKey, adapter] of Object.entries(mapping.adapterByEffort)) {
+      if (!mapping.supportedEfforts.includes(effortKey as ReasoningEffort)
+        || !ALL_REASONING_ADAPTERS.includes(adapter as ProviderReasoningDirective['adapter'])) return false
+    }
+  }
   for (const effort of mapping.supportedEfforts as readonly ReasoningEffort[]) {
     if (!REASONING_EFFORTS.includes(effort)) return false
     const wire = mapping.providerValues[effort]
-    if (mapping.adapter === 'openai-reasoning-effort') {
+    const adapter = effectiveReasoningAdapter(mapping, effort)
+    if (adapter === 'openai-reasoning-effort') {
       if (typeof wire !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(wire)) return false
       if (effort === 'off' && !['off', 'none', 'disabled'].includes(wire)) return false
-    } else if (mapping.adapter === 'gemini-thinking-budget' || mapping.adapter === 'openai-thinking-budget') {
+    } else if (adapter === 'gemini-thinking-budget' || adapter === 'openai-thinking-budget') {
       if (typeof wire !== 'number' || !Number.isSafeInteger(wire) || wire < 0 || effort === 'off' && wire !== 0) return false
-      if (mapping.adapter === 'openai-thinking-budget' && effort !== 'off' && wire === 0) return false
-    } else if (mapping.adapter === 'gemini-thinking-level') {
+      if (adapter === 'openai-thinking-budget' && effort !== 'off' && wire === 0) return false
+    } else if (adapter === 'gemini-thinking-level') {
       if (!isGeminiThinkingLevel(wire) || (effort === 'off') !== (wire === 'minimal')) return false
-    } else if (mapping.adapter === 'deepseek-v4-thinking') {
+    } else if (adapter === 'deepseek-v4-thinking') {
       if (typeof wire !== 'string' || (effort === 'off' ? wire !== 'disabled' : !['enabled', 'low', 'high', 'max'].includes(wire))) return false
     } else if (!['high', 'max'].includes(effort) || wire !== effort) return false
   }

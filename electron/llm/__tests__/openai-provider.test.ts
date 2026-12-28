@@ -213,6 +213,85 @@ describe('SiliconFlow explicit reasoning requests', () => {
     expect(requestBody(fetchMock)).not.toHaveProperty('thinking_budget')
   })
 
+  it('serializes mixed adapterByEffort mappings strictly for verified wire values only', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify({ choices: [] }) })
+    vi.stubGlobal('fetch', fetchMock)
+    const mixedModel: ModelProfile = {
+      ...novelAIModel,
+      provider: 'custom',
+      baseUrl: 'https://mixed-effort.test/v1',
+      modelName: 'mixed-flash',
+      reasoningOverride: 'auto',
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        adapterByEffort: {
+          off: 'openai-thinking-budget',
+          low: 'openai-reasoning-effort',
+        },
+        supportedEfforts: ['off', 'low'],
+        providerValues: { off: 0, low: 'low' },
+      },
+    }
+
+    await new OpenAIProvider().generate(
+      mixedModel,
+      [],
+      resolveGenerationParameters(mixedModel, { reasoningStage: 'extraction' }),
+    )
+    expect(requestBody(fetchMock)).toMatchObject({ enable_thinking: false })
+    expect(requestBody(fetchMock)).not.toHaveProperty('reasoning_effort')
+    expect(requestBody(fetchMock)).not.toHaveProperty('thinking_budget')
+
+    fetchMock.mockClear()
+    await new OpenAIProvider().generate(
+      mixedModel,
+      [],
+      resolveGenerationParameters(mixedModel, { reasoningStage: 'planning' }),
+    )
+    expect(requestBody(fetchMock)).toMatchObject({ reasoning_effort: 'low' })
+    expect(requestBody(fetchMock)).not.toHaveProperty('enable_thinking')
+
+    fetchMock.mockClear()
+    await new OpenAIProvider().generate(mixedModel, [], {
+      ...resolveGenerationParameters(mixedModel, {}),
+      reasoning: { adapter: 'openai-thinking-budget', thinkingBudget: 8192 },
+    })
+    expect(requestBody(fetchMock)).not.toHaveProperty('enable_thinking')
+    expect(requestBody(fetchMock)).not.toHaveProperty('thinking_budget')
+
+    fetchMock.mockClear()
+    await new OpenAIProvider().generate(mixedModel, [], {
+      ...resolveGenerationParameters(mixedModel, {}),
+      reasoning: { adapter: 'openai-reasoning-effort', reasoningEffort: 'max' },
+    })
+    expect(requestBody(fetchMock)).not.toHaveProperty('reasoning_effort')
+
+    fetchMock.mockClear()
+    const unmappedCustom: ModelProfile = { ...mixedModel, reasoningMapping: undefined }
+    await new OpenAIProvider().generate(unmappedCustom, [], {
+      ...resolveGenerationParameters(unmappedCustom, {}),
+      reasoning: { adapter: 'openai-reasoning-effort', reasoningEffort: 'max' },
+    })
+    expect(requestBody(fetchMock)).not.toHaveProperty('reasoning_effort')
+
+    fetchMock.mockClear()
+    const mixedSiliconFlow: ModelProfile = {
+      ...mixedModel,
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        adapterByEffort: { high: 'siliconflow-v4-thinking' },
+        supportedEfforts: ['off', 'high'],
+        providerValues: { off: 'none', high: 'high' },
+      },
+    }
+    await new OpenAIProvider().generate(mixedSiliconFlow, [], {
+      ...resolveGenerationParameters(mixedSiliconFlow, {}),
+      reasoning: { adapter: 'siliconflow-v4-thinking', reasoningEffort: 'off' },
+    })
+    expect(requestBody(fetchMock)).not.toHaveProperty('enable_thinking')
+    expect(requestBody(fetchMock)).not.toHaveProperty('reasoning_effort')
+  })
+
   it.each([
     { baseUrl: 'https://api.siliconflow.com/v1' },
     { modelName: 'deepseek-ai/DeepSeek-V4-Pro-2026' },

@@ -4,6 +4,7 @@ import { applyModelProfileSelection } from '../model-profile-draft'
 import { normalizeModelProfiles } from '../../../electron/utils/model-profiles'
 import {
   applyAutoProbeResultToStoredModel,
+  isAutoProbeControlledCoverage,
   isAutoProbeCoverageComplete,
   isAutoReasoningProbeEligible,
   isMatchingAutoProbeRecord,
@@ -213,12 +214,32 @@ describe('applyModelProfileSelection identity change', () => {
 })
 
 describe('isAutoProbeCoverageComplete and normalizeModelProfiles', () => {
-  it('checks all four default-strategy stages when computing coverage completeness', () => {
+  it('checks all four default-strategy stages for full vs controlled coverage without model-override inflation', () => {
     const lowOnly = customModel({
       reasoningMapping: VALID_LOW_MAPPING,
       reasoningMappingProvenance: probedProvenance(customModel()),
     })
     expect(isAutoProbeCoverageComplete(lowOnly)).toBe(false)
+    expect(isAutoProbeControlledCoverage(lowOnly)).toBe(true)
+
+    const lowOnlyWithOverride = customModel({
+      reasoningOverride: 'low',
+      reasoningMapping: VALID_LOW_MAPPING,
+      reasoningMappingProvenance: probedProvenance(customModel()),
+    })
+    expect(isAutoProbeCoverageComplete(lowOnlyWithOverride)).toBe(false)
+    expect(isAutoProbeControlledCoverage(lowOnlyWithOverride)).toBe(true)
+
+    const highOnly = customModel({
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['high'],
+        providerValues: { high: 'high' },
+      },
+      reasoningMappingProvenance: probedProvenance(customModel()),
+    })
+    expect(isAutoProbeCoverageComplete(highOnly)).toBe(false)
+    expect(isAutoProbeControlledCoverage(highOnly)).toBe(false)
 
     const fullEfforts = ['off', 'low', 'medium', 'high', 'xhigh', 'max'] as const
     const full = customModel({
@@ -230,6 +251,7 @@ describe('isAutoProbeCoverageComplete and normalizeModelProfiles', () => {
       reasoningMappingProvenance: probedProvenance(customModel()),
     })
     expect(isAutoProbeCoverageComplete(full)).toBe(true)
+    expect(isAutoProbeControlledCoverage(full)).toBe(true)
   })
 
   it('strips expired reasoningAutoProbe records in normalizeModelProfiles while keeping matching ones', () => {

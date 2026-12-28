@@ -145,6 +145,19 @@ describe('S07 task budget planner', () => {
     expect(planTaskBudget(fixture(chineseItems(1))).requestedOutputTokens).toBe(3_584)
   })
 
+  it('uses outputEstimateStage planning for extraction structured batches so item sizing stays intact', () => {
+    const extractionWithPlanningEstimate = planTaskBudget(fixture({
+      kind: 'structured-items',
+      writingLanguage: 'zh-CN',
+      requestedItems: 2,
+      outputEstimateStage: 'planning',
+    }, { stage: 'extraction' }))
+    const plainPlanning = planTaskBudget(fixture(chineseItems(2), { stage: 'planning' }))
+    const plainExtraction = planTaskBudget(fixture(chineseItems(2), { stage: 'extraction' }))
+    expect(extractionWithPlanningEstimate.requestedOutputTokens).toBe(plainPlanning.requestedOutputTokens)
+    expect(extractionWithPlanningEstimate.requestedOutputTokens).toBeGreaterThan(plainExtraction.requestedOutputTokens)
+  })
+
   it('keeps independent reasoning overhead in the reservation', () => {
     const decision = planTaskBudget(fixture(chineseItems(1), {
       liability: { mode: 'separate-bounded', reasoningUpperBoundTokens: 4_096 },

@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { ModelProfile } from '../../shared/ipc-channels'
 import { projectSessionContextFromProject } from '../../shared/project-session-context'
-import { hasPresetReasoningMapping, isAutoProbeCoverageComplete } from '../../shared/reasoning-auto-probe'
+import { hasPresetReasoningMapping, isAutoProbeControlledCoverage, isAutoProbeCoverageComplete } from '../../shared/reasoning-auto-probe'
 import { resolveReasoningPolicy } from '../../shared/reasoning-policy'
 import { MODEL_VALUE_SOURCE_LABELS, modelCapabilitySource, sameModelIdentity } from '../../shared/model-profile-draft'
 import { hasRequiredApiKey, parseHttpEndpoint, resolveModelProfileReasoningMapping, resolveModelProfileReasoningSource } from '../../shared/provider-presets'
-import { isReasoningMapping, reasoningAdapterFitsProtocol } from '../../shared/reasoning-types'
+import { isReasoningMapping, reasoningMappingFitsProtocol } from '../../shared/reasoning-types'
 import type {
   CreativeStrategy,
   EffectiveReasoningEffort,
@@ -221,7 +221,7 @@ export function ModelReasoningOverrideSettings({
       const raw = mappingDraft ?? JSON.stringify(model.reasoningMapping ?? null, null, 2)
       const value: unknown = raw.trim() ? JSON.parse(raw) : undefined
       if (value !== undefined && value !== null && (!isReasoningMapping(value)
-        || !reasoningAdapterFitsProtocol(model.protocol, value.adapter))) throw new Error('mapping')
+        || !reasoningMappingFitsProtocol(model.protocol, value))) throw new Error('mapping')
       const nextMapping = value == null ? undefined : value as ModelProfile['reasoningMapping']
       const unchanged = nextMapping !== undefined
         && model.reasoningMapping !== undefined
@@ -457,12 +457,21 @@ export function ModelReasoningOverrideSettings({
         {outcome(text('故事规划', 'Story planning', '物語の計画'), planning)}
         {outcome(text('审稿与修订', 'Review and revision', 'レビューと改稿'), review)}
         {outcome(text('定稿提取', 'Post-finalization extraction', '定稿後の抽出'), extraction)}
-        {mappingSource === 'probed' && !isAutoProbeCoverageComplete(model) && (
+        {mappingSource === 'probed' && !isAutoProbeControlledCoverage(model) && (
           <p className="text-[length:var(--fs-11)] text-[var(--ink-3)]" data-reasoning-probed-partial>
             {text(
-              '部分高档位仍使用服务商默认；如需限制，可手动切换模型推理覆盖。',
-              'Some higher stages still use provider default. Switch Model reasoning override manually if you need to limit them.',
-              '一部の高レベル工程はプロバイダーのデフォルトのままです。制限したい場合はモデルの推論設定を手動で切り替えてください。',
+              '部分环节仍使用服务商默认；如需限制，可手动切换模型推理覆盖。',
+              'Some stages still use provider default. Switch Model reasoning override manually if you need to limit them.',
+              '一部の工程はプロバイダーのデフォルトのままです。制限したい場合はモデルの推論設定を手動で切り替えてください。',
+            )}
+          </p>
+        )}
+        {mappingSource === 'probed' && isAutoProbeControlledCoverage(model) && !isAutoProbeCoverageComplete(model) && (
+          <p className="text-[length:var(--fs-11)] text-[var(--ink-3)]" data-reasoning-probed-capped>
+            {text(
+              '自动模式会按模型已验证的就近安全档位运行，避免无限制长思考。',
+              'Automatic mode uses the closest verified safe level for each stage to avoid runaway reasoning.',
+              '自動モードでは各工程で検証済みの安全な近似レベルを使い、過度な長思考を防ぎます。',
             )}
           </p>
         )}

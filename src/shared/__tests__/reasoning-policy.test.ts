@@ -570,19 +570,14 @@ describe('定稿后整理要点与角色状态（extraction）', () => {
     }
   })
 
-  it('partial probed mapping never silently downgrades higher requested efforts', () => {
-    const probedModel: ModelProfile = {
+  it('automatic strategy caps higher requested stages to the closest verified lower probed effort instead of falling back to provider default', () => {
+    const probedBase: ModelProfile = {
       ...geminiModel,
       provider: 'custom',
       protocol: 'openai',
       baseUrl: 'https://relay.example.test/v1',
       modelName: 'custom-thinker',
       reasoningOverride: 'auto',
-      reasoningMapping: {
-        adapter: 'openai-reasoning-effort',
-        supportedEfforts: ['low'],
-        providerValues: { low: 'low' },
-      },
       reasoningMappingProvenance: {
         source: 'probed',
         probedFor: {
@@ -597,31 +592,108 @@ describe('定稿后整理要点与角色状态（extraction）', () => {
         probedAt: '2026-12-19T12:00:00.000Z',
       },
     }
-    expect(resolveReasoningPolicy({ model: probedModel, creativeStrategy: 'auto', stage: 'drafting' })).toEqual({
+    const lowOnly: ModelProfile = {
+      ...probedBase,
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['low'],
+        providerValues: { low: 'low' },
+      },
+    }
+    expect(resolveReasoningPolicy({ model: lowOnly, creativeStrategy: 'auto', stage: 'drafting' })).toEqual({
       requested: 'low',
       effective: 'low',
       status: 'mapped',
       source: 'project-strategy',
       providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
     })
-    expect(resolveReasoningPolicy({ model: probedModel, creativeStrategy: 'auto', stage: 'extraction' })).toEqual({
+    expect(resolveReasoningPolicy({ model: lowOnly, creativeStrategy: 'auto', stage: 'extraction' })).toEqual({
       requested: 'off',
       effective: 'low',
       status: 'forced',
       source: 'project-strategy',
       providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
     })
-    expect(resolveReasoningPolicy({ model: probedModel, creativeStrategy: 'auto', stage: 'planning' })).toEqual({
+    expect(resolveReasoningPolicy({ model: lowOnly, creativeStrategy: 'auto', stage: 'planning' })).toEqual({
       requested: 'medium',
-      effective: null,
-      status: 'unsupported',
+      effective: 'low',
+      status: 'capped',
       source: 'project-strategy',
+      providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
     })
-    expect(resolveReasoningPolicy({ model: probedModel, creativeStrategy: 'auto', stage: 'review' })).toEqual({
+    expect(resolveReasoningPolicy({ model: lowOnly, creativeStrategy: 'auto', stage: 'review' })).toEqual({
+      requested: 'high',
+      effective: 'low',
+      status: 'capped',
+      source: 'project-strategy',
+      providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
+    })
+    expect(resolveReasoningPolicy({ model: { ...lowOnly, reasoningOverride: 'high' }, creativeStrategy: 'auto', stage: 'review' })).toEqual({
       requested: 'high',
       effective: null,
       status: 'unsupported',
+      source: 'model-override',
+    })
+
+    const offOnly: ModelProfile = {
+      ...probedBase,
+      reasoningMapping: {
+        adapter: 'openai-thinking-budget',
+        supportedEfforts: ['off'],
+        providerValues: { off: 0 },
+      },
+    }
+    for (const stage of ['drafting', 'planning', 'review', 'general'] as const) {
+      expect(resolveReasoningPolicy({ model: offOnly, creativeStrategy: 'auto', stage })).toMatchObject({
+        effective: 'off',
+        status: 'capped',
+        providerDirective: { adapter: 'openai-thinking-budget', thinkingBudget: 0 },
+      })
+    }
+
+    const mixedOffAndLow: ModelProfile = {
+      ...probedBase,
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['off', 'low'],
+        providerValues: { off: 0, low: 'low' },
+        adapterByEffort: { off: 'openai-thinking-budget' },
+      },
+    }
+    expect(resolveReasoningPolicy({ model: mixedOffAndLow, creativeStrategy: 'auto', stage: 'extraction' })).toEqual({
+      requested: 'off',
+      effective: 'off',
+      status: 'mapped',
       source: 'project-strategy',
+      providerDirective: { adapter: 'openai-thinking-budget', thinkingBudget: 0 },
+    })
+    expect(resolveReasoningPolicy({ model: mixedOffAndLow, creativeStrategy: 'auto', stage: 'planning' })).toEqual({
+      requested: 'medium',
+      effective: 'low',
+      status: 'capped',
+      source: 'project-strategy',
+      providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
+    })
+
+    const lowAndHigh: ModelProfile = {
+      ...probedBase,
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['low', 'high'],
+        providerValues: { low: 'low', high: 'high' },
+      },
+    }
+    expect(resolveReasoningPolicy({ model: lowAndHigh, creativeStrategy: 'auto', stage: 'planning' })).toMatchObject({
+      requested: 'medium',
+      effective: 'low',
+      status: 'capped',
+      providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
+    })
+    expect(resolveReasoningPolicy({ model: lowAndHigh, creativeStrategy: 'auto', stage: 'review' })).toMatchObject({
+      requested: 'high',
+      effective: 'high',
+      status: 'mapped',
+      providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'high' },
     })
   })
 })

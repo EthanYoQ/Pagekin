@@ -34,6 +34,7 @@ export type TaskBudgetDemand =
       kind: 'structured-items'
       writingLanguage: WritingLanguage
       requestedItems: number
+      outputEstimateStage?: GenerationReasoningStage
     }
 
 export type TaskBudgetCapabilitySource = 'verified-provider-preset' | 'unknown'
@@ -169,8 +170,9 @@ function outputTokensFor(
     return S07_TASK_BUDGET_POLICY.draftUnits.baseTokens
       + Math.ceil(quantity * rate.numerator / rate.denominator)
   }
+  const estimateStage = demand.outputEstimateStage ?? stage
   return S07_TASK_BUDGET_POLICY.structuredItems.baseTokens
-    + quantity * itemTokens(demand.writingLanguage, stage)
+    + quantity * itemTokens(demand.writingLanguage, estimateStage)
 }
 
 function maximumItemsFor(
@@ -180,13 +182,17 @@ function maximumItemsFor(
 ): number {
   const usable = availableOutputTokens - S07_TASK_BUDGET_POLICY.structuredItems.baseTokens
   if (usable <= 0) return 0
-  return Math.floor(usable / itemTokens(demand.writingLanguage, stage))
+  const estimateStage = demand.outputEstimateStage ?? stage
+  return Math.floor(usable / itemTokens(demand.writingLanguage, estimateStage))
 }
 
 export function planTaskBudget(input: TaskBudgetPlannerInput): TaskBudgetDecision {
   if (!input || !REASONING_STAGES.includes(input.stage)
     || !input.demand || !['draft-units', 'structured-items'].includes(input.demand.kind)
     || !['zh-CN', 'en-US'].includes(input.demand.writingLanguage)
+    || (input.demand.kind === 'structured-items'
+      && input.demand.outputEstimateStage !== undefined
+      && !REASONING_STAGES.includes(input.demand.outputEstimateStage))
     || typeof input.inputEstimate?.estimatorVersion !== 'string'
     || !input.inputEstimate.estimatorVersion.trim()) fail()
   const requestedQuantity = demandQuantity(input.demand)
