@@ -29,10 +29,13 @@ it.each([
   [undefined, undefined, 'Not allowed fields: reasoning_effort', true],
   [undefined, undefined, 'Supported parameters:\n- temperature\n- max_tokens\nUnsupported parameter: reasoning_effort', true],
   [undefined, undefined, 'Unsupported parameter: reasoning_effort\nSupported parameters:\n- temperature\n- max_tokens', true],
+  [undefined, undefined, 'Supported parameters include temperature, but reasoning_effort is not supported', true],
+  [undefined, undefined, 'Supported parameters include max_tokens. Unsupported parameter reasoning_effort.', true],
   ['other_reasoning_effort', undefined, 'Unsupported parameter', false],
   ['temperature', undefined, 'Unsupported parameter temperature. Supported parameters include reasoning_effort.', false],
   [undefined, undefined, 'Unsupported parameter temperature. Supported parameters include reasoning_effort.', false],
   [undefined, 'unsupported_parameter', 'Unsupported parameter temperature, supported parameters include reasoning_effort', false],
+  [undefined, 'unsupported_parameter', 'Invalid request. Supported parameters include max_tokens. Supported parameters include reasoning_effort.', false],
   [undefined, 'unsupported_parameter', 'Supported parameters are:\n- temperature\n- reasoning_effort', false],
   [undefined, 'unsupported_parameter', 'Supported parameters:\ntemperature\nreasoning_effort', false],
 ])('checks provider parameter %s, code %s, and rejection message %s', (param, code, message, rejected) => {
