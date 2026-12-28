@@ -25,10 +25,16 @@ it.each([
   [undefined, undefined, 'Unsupported parameter: body.reasoning_effort', true],
   [undefined, undefined, 'Unsupported parameter: temperature, reasoning_effort', true],
   [undefined, 'unsupported_parameter', "The parameter 'reasoning_effort' cannot be used with this model. Please remove it", true],
+  [undefined, undefined, 'Not supported parameters: reasoning_effort', true],
+  [undefined, undefined, 'Not allowed fields: reasoning_effort', true],
+  [undefined, undefined, 'Supported parameters:\n- temperature\n- max_tokens\nUnsupported parameter: reasoning_effort', true],
+  [undefined, undefined, 'Unsupported parameter: reasoning_effort\nSupported parameters:\n- temperature\n- max_tokens', true],
   ['other_reasoning_effort', undefined, 'Unsupported parameter', false],
   ['temperature', undefined, 'Unsupported parameter temperature. Supported parameters include reasoning_effort.', false],
   [undefined, undefined, 'Unsupported parameter temperature. Supported parameters include reasoning_effort.', false],
   [undefined, 'unsupported_parameter', 'Unsupported parameter temperature, supported parameters include reasoning_effort', false],
+  [undefined, 'unsupported_parameter', 'Supported parameters are:\n- temperature\n- reasoning_effort', false],
+  [undefined, 'unsupported_parameter', 'Supported parameters:\ntemperature\nreasoning_effort', false],
 ])('checks provider parameter %s, code %s, and rejection message %s', (param, code, message, rejected) => {
   expect(reasoningFieldRejected(422, JSON.stringify({ error: { ...(param ? { param } : {}), ...(code ? { code } : {}), message } }),
     { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })).toBe(rejected)

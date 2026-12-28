@@ -22,7 +22,8 @@ function contentFiltered(body: string): boolean {
 
 const NEEDS_KEY_OR_BALANCE = new Set([401, 402, 403])
 const REJECTION_PHRASE = /unsupported|not supported|not permitted|not allowed|unrecognized|unknown (?:field|parameter|name)|invalid[_ ](?:field|value|parameter|argument)|extra_forbidden|unexpected (?:field|parameter)/iu
-const SUPPORTED_LIST_TAIL = /\b(?:supported|allowed|valid|accepted|available)\s+(?:parameters?|fields?|options?|arguments?|keys?|values?)\b[\s\S]*$/iu
+const SUPPORTED_LIST_HEADING = /(?<!\bnot\s+)\b(?:supported|allowed|valid|accepted|available)\s+(?:parameters?|fields?|options?|arguments?|keys?|values?)\b/iu
+const LIST_ITEM_LINE = /^\s*(?:[-*•]\s*)?[\w.-]+(?:\s*,\s*[\w.-]+)*\s*,?\s*$/u
 const GENERIC_PARAM_PATHS = new Set(['body', 'request', 'payload', 'params', 'parameters', 'config', 'generationConfig', 'generation_config'])
 const FIELD_WORD_PATTERNS: Record<string, RegExp> = {
   reasoning_effort: /\breasoning_effort\b/iu,
@@ -33,6 +34,39 @@ const FIELD_WORD_PATTERNS: Record<string, RegExp> = {
   thinkingLevel: /\bthinkingLevel\b/iu,
   thinking_level: /\bthinking_level\b/iu,
   thinking: /\bthinking\b/iu,
+}
+
+function stripSupportedLists(message: string): string[] {
+  const kept: string[] = []
+  let inList = false
+  for (const rawLine of message.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) {
+      inList = false
+      continue
+    }
+    if (inList) {
+      if (!REJECTION_PHRASE.test(line) && LIST_ITEM_LINE.test(line)) continue
+      inList = false
+    }
+    const heading = SUPPORTED_LIST_HEADING.exec(line)
+    if (heading && heading.index !== undefined) {
+      const prefix = line.slice(0, heading.index).trim()
+      if (prefix) kept.push(prefix)
+      const tail = line.slice(heading.index + heading[0].length).trim()
+      const [, ...afterList] = tail.split(/(?:\.(?=\s|$)|[!?;])+/)
+      for (const rest of afterList) {
+        if (rest.trim()) kept.push(rest.trim())
+      }
+      if (afterList.length === 0 && /^(?:are|include|includes)?\s*:?\s*$/iu.test(tail)) inList = true
+      continue
+    }
+    kept.push(line)
+  }
+  return kept
+    .flatMap(line => line.split(/(?:\.(?=\s|$)|[!?;\n])+/))
+    .map(part => part.trim())
+    .filter(part => part.length > 0)
 }
 
 export function reasoningFieldRejected(status: number, body: string, directive?: ProviderReasoningDirective): boolean {
@@ -56,10 +90,7 @@ export function reasoningFieldRejected(status: number, body: string, directive?:
     if (!GENERIC_PARAM_PATHS.has(field)) return false
   }
   const matchesField = (text: string) => fields.some(name => FIELD_WORD_PATTERNS[name]?.test(text) === true)
-  const clauses = message
-    .split(/(?:\.(?=\s|$)|[!?;\n])+/)
-    .map(part => part.replace(SUPPORTED_LIST_TAIL, '').trim())
-    .filter(part => part.length > 0)
+  const clauses = stripSupportedLists(message)
   if (clauses.some(clause => matchesField(clause) && REJECTION_PHRASE.test(clause))) return true
   return REJECTION_PHRASE.test(errorCode)
     && clauses.some(matchesField)
