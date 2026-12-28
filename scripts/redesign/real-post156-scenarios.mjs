@@ -234,7 +234,7 @@ export const REAL_POST156_SCENARIOS = {
       const library = page.getByRole('region', { name: 'Skill 库' })
       await library.waitFor({ state: 'visible', timeout: 15_000 })
       await page.getByLabel('AI 审稿 Skill').selectOption('builtin:ai-trace-review')
-      await library.getByText('启用阶段: AI 审稿', { exact: true }).waitFor({ state: 'visible', timeout: 10_000 })
+      await library.getByText(/已用于 AI 审稿/).first().waitFor({ state: 'visible', timeout: 10_000 })
       await shoot('real-post156-writing-skills')
 
       await library.getByRole('button', { name: '查看 AI 写作痕迹审阅', exact: true }).click()
@@ -316,7 +316,8 @@ export const REAL_POST156_SCENARIOS = {
       await shoot('real-post156-chapter-review')
 
       await refs.open(page, 'knowledge')
-      await page.getByText('可以按意思和字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      await page.getByRole('heading', { name: '知识库', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      await page.getByText('可以按字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
       await shoot('real-post156-knowledge-shelf')
 
       return {

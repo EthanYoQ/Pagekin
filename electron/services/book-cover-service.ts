@@ -31,7 +31,7 @@ import {
 import { CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
 import { coverSvgToDataUrl, sanitizeCoverSvg } from '../../src/shared/safe-cover-svg'
 import type { ModelProfile } from '../../src/shared/ipc-channels'
-import type { CreativeStrategy } from '../../src/shared/reasoning-types'
+import type { CreativeStrategy, GenerationReasoningStage } from '../../src/shared/reasoning-types'
 import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
 import { LLMFactory } from '../llm/llm-factory'
 import { resolveGenerationParameters } from '../llm/generation-parameter-policy'
@@ -42,11 +42,11 @@ const COVER_DIR_NAME = 'cover'
 const COVER_JSON_NAME = 'cover.json'
 const MAX_COVER_JSON_BYTES = 256 * 1024
 const COVER_JPEG_QUALITY = 86
-const ROUTE_B_MAX_TOKENS = 2_048
+const ROUTE_B_MAX_TOKENS = 4_096
 const ROUTE_A_MAX_TOKENS = 8_192
-const ROUTE_B_CLOUD_TIMEOUT_MS = 45_000
-const ROUTE_A_CLOUD_TIMEOUT_MS = 120_000
-const LOCAL_COVER_TIMEOUT_MS = 150_000
+const ROUTE_B_CLOUD_TIMEOUT_MS = 180_000
+const ROUTE_A_CLOUD_TIMEOUT_MS = 240_000
+const LOCAL_COVER_TIMEOUT_MS = 240_000
 const READ_CHUNK_BYTES = 64 * 1024
 
 const hashBytes = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
@@ -258,7 +258,12 @@ export interface BookCoverStoryBrief {
 export type BookCoverLlmCaller = (
   model: ModelProfile,
   messages: Array<{ role: string; content: string }>,
-  options: { maxTokens: number; creativeStrategy?: CreativeStrategy; signal?: AbortSignal },
+  options: {
+    maxTokens: number
+    creativeStrategy?: CreativeStrategy
+    reasoningStage?: GenerationReasoningStage
+    signal?: AbortSignal
+  },
 ) => Promise<LLMResponse>
 
 export interface BookCoverServiceDependencies {
@@ -270,12 +275,17 @@ export interface BookCoverServiceDependencies {
 function defaultCallLlm(
   model: ModelProfile,
   messages: Array<{ role: string; content: string }>,
-  options: { maxTokens: number; creativeStrategy?: CreativeStrategy; signal?: AbortSignal },
+  options: {
+    maxTokens: number
+    creativeStrategy?: CreativeStrategy
+    reasoningStage?: GenerationReasoningStage
+    signal?: AbortSignal
+  },
 ): Promise<LLMResponse> {
   const provider = LLMFactory.getProvider(model)
   const generationParams = resolveGenerationParameters(model, {
     maxTokens: options.maxTokens,
-    reasoningStage: 'general',
+    reasoningStage: options.reasoningStage ?? 'general',
     creativeStrategy: options.creativeStrategy ?? 'auto',
   })
   return provider.generate(model, messages, {
@@ -745,6 +755,7 @@ export class BookCoverService {
       const response = await this.callLlm(model, messages, {
         maxTokens: isRouteB ? ROUTE_B_MAX_TOKENS : ROUTE_A_MAX_TOKENS,
         creativeStrategy: brief.creativeStrategy,
+        reasoningStage: isRouteB ? 'extraction' : 'general',
         signal: controller.signal,
       })
 
