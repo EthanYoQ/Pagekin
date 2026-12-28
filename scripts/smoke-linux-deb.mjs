@@ -25,6 +25,7 @@ const APPARMOR_PROFILE = `/etc/apparmor.d/${PACKAGE}`
 const APPARMOR_RESTRICTION = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns'
 const BOOK = '灯塔'
 const ARCHITECTURE = ['premise', 'worldbuilding']
+const EXPECTED_STATISTICS_STEPS = ['stats_enabled', 'model_configured', 'architecture_generated', 'first_project_original']
 const STATISTICS_OFF = ''
 
 export function sandboxProblems(processes) {
@@ -192,8 +193,11 @@ async function writeWithFakeModel(books, shot) {
         written = await readArchitecture(first)
         for (const key of ARCHITECTURE) assert.ok(written[key], `${arch.SECTION_NAMES[key]}没有生成出来`)
         await page.screenshot({ path: shot('01-generated') })
-        await until(() => reports.length >= 2, '同意后没有收到统计')
-        assert.deepEqual(reports.map(({ fields }) => [fields.platform, fields.step]), [['linux', 'stats_enabled'], ['linux', 'model_configured']])
+        await until(() => reports.length >= EXPECTED_STATISTICS_STEPS.length, '同意后没有收到全部新手统计')
+        assert.deepEqual(
+          reports.map(({ fields }) => [fields.platform, fields.step]),
+          EXPECTED_STATISTICS_STEPS.map(step => ['linux', step]),
+        )
       } catch (error) {
         await page.screenshot({ path: shot('01-failure') }).catch(() => {})
         console.error(diagnostics.join('\n') || '假模型没有收到请求')
