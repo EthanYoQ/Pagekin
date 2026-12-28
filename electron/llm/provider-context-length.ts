@@ -21,6 +21,71 @@ function contentFiltered(body: string): boolean {
 }
 
 const NEEDS_KEY_OR_BALANCE = new Set([401, 402, 403])
+const REJECTION_PHRASE = /unsupported|not supported|not permitted|not allowed|unrecognized|unknown (?:field|parameter|name)|invalid[_ ](?:field|value|parameter|argument)|extra_forbidden|unexpected (?:field|parameter)/iu
+const SUPPORTED_LIST_HEADING = /\b(?:supported|allowed|valid|accepted|available)\s+(?:parameters?|fields?|options?|arguments?|keys?|values?)\b/giu
+const LIST_ITEM_LINE = /^(?:[-*•]\s+)?[\w.-]+(?:\s*,\s*[\w.-]+)*,?$/u
+const GENERIC_PARAM_PATHS = new Set(['body', 'request', 'payload', 'params', 'parameters', 'config', 'generationConfig', 'generation_config'])
+const FIELD_WORD_PATTERNS: Record<string, RegExp> = {
+  reasoning_effort: /\breasoning_effort\b/iu,
+  enable_thinking: /\benable_thinking\b/iu,
+  thinking_budget: /\bthinking_budget\b/iu,
+  thinkingBudget: /\bthinkingBudget\b/iu,
+  thinkingConfig: /\bthinkingConfig\b/iu,
+  thinkingLevel: /\bthinkingLevel\b/iu,
+  thinking_level: /\bthinking_level\b/iu,
+  thinking: /\bthinking\b/iu,
+}
+
+function findSupportedListHeading(text: string): { index: number; length: number } | null {
+  SUPPORTED_LIST_HEADING.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = SUPPORTED_LIST_HEADING.exec(text)) !== null) {
+    if (!/\bnot$/iu.test(text.slice(0, match.index).trimEnd())) {
+      return { index: match.index, length: match[0].length }
+    }
+  }
+  return null
+}
+
+function stripSupportedLists(message: string): string[] {
+  const lines: string[] = []
+  let inList = false
+  for (const rawLine of message.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) {
+      inList = false
+      continue
+    }
+    if (inList) {
+      if (!REJECTION_PHRASE.test(line) && LIST_ITEM_LINE.test(line)) continue
+      inList = false
+    }
+    const heading = findSupportedListHeading(line)
+    if (heading) {
+      const tail = line.slice(heading.index + heading.length).trim()
+      if (/^(?:are|include|includes)?\s*:?\s*$/iu.test(tail)) {
+        const prefix = line.slice(0, heading.index).trim()
+        if (prefix) lines.push(prefix)
+        inList = true
+        continue
+      }
+    }
+    lines.push(line)
+  }
+  const clauses: string[] = []
+  for (const line of lines) {
+    for (const sentence of line.split(/(?:\.(?=\s|$)|[!?;])+/)) {
+      for (const segment of sentence.split(/\b(?:but|however|whereas)\b/iu)) {
+        const trimmed = segment.trim()
+        if (!trimmed) continue
+        const heading = findSupportedListHeading(trimmed)
+        const cleaned = heading ? trimmed.slice(0, heading.index).trim() : trimmed
+        if (cleaned) clauses.push(cleaned)
+      }
+    }
+  }
+  return clauses
+}
 
 export function reasoningFieldRejected(status: number, body: string, directive?: ProviderReasoningDirective): boolean {
   if (!directive || (status !== 400 && status !== 422)) return false
@@ -33,9 +98,21 @@ export function reasoningFieldRejected(status: number, body: string, directive?:
   let error: Record<string, unknown> = {}
   try { error = record(record(JSON.parse(body)).error) } catch { error = {} }
   const message = typeof error.message === 'string' ? error.message : body
-  const field = typeof error.param === 'string' ? error.param : undefined
-  return fields.some(name => field ? name === field : new RegExp('\\b' + name + '\\b', 'iu').test(message))
-    && /unsupported|not supported|not permitted|not allowed|unrecognized|unknown (?:field|parameter|name)|invalid[_ ](?:value|parameter|argument)|extra_forbidden|unexpected (?:field|parameter)/iu.test(String(error.code ?? '') + ' ' + message)
+  const rawField = typeof error.param === 'string' ? error.param.trim() : ''
+  const field = rawField.length > 0 ? rawField : undefined
+  const errorCode = String(error.code ?? '')
+  if (field !== undefined) {
+    if (fields.some(name => field === name || field.endsWith('.' + name))) {
+      return REJECTION_PHRASE.test(errorCode + ' ' + message)
+    }
+    if (!GENERIC_PARAM_PATHS.has(field)) return false
+  }
+  const matchesField = (text: string) => fields.some(name => FIELD_WORD_PATTERNS[name]?.test(text) === true)
+  const clauses = stripSupportedLists(message)
+  if (clauses.some(clause => matchesField(clause) && REJECTION_PHRASE.test(clause))) return true
+  return REJECTION_PHRASE.test(errorCode)
+    && clauses.some(matchesField)
+    && !clauses.some(clause => !matchesField(clause) && REJECTION_PHRASE.test(clause))
 }
 
 export async function providerFailureCode(response: Response, options: { signal: AbortSignal; reasoning?: ProviderReasoningDirective; onReasoningRejected?: () => void; onContextWindow?: (tokens: number) => void }): Promise<ProviderFailureCode | typeof PROVIDER_CONTENT_FILTERED> {

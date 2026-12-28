@@ -11,6 +11,7 @@ import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import StageSettings from '../../stage/settings/StageSettings'
+import { ModelReasoningOverrideSettings } from '../ReasoningPolicySettings'
 
 const originalLayoutState = useLayoutStore.getState()
 const originalLLMState = useLLMStore.getState()
@@ -324,6 +325,30 @@ it('applies and saves a native Gemini probe without promoting it to a manual map
   await act(async () => page.getByRole('button', { name: '保存配置', exact: true }).click())
   await vi.waitFor(() => expect(saveModel).toHaveBeenCalledTimes(1))
   expect(saveModel.mock.calls[0]?.[0]).toMatchObject({ reasoningMapping: mapping, reasoningMappingProvenance: { source: 'probed' } })
+})
+
+it.each(['manual', 'probed'] as const)('clears auto-probe evidence on key rotation with a %s mapping', async source => {
+  const profile = model()
+  const mapping = { adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } } as const
+  const probedFor = { protocol: profile.protocol, requestUrl: resolveReasoningRequestFingerprint(profile)!, modelName: profile.modelName }
+  const probedAt = '2026-12-19T12:00:00.000Z'
+  profile.reasoningAutoProbe = { version: 2, status: 'probed', probedFor, probedAt, mapping }
+  profile.reasoningMapping = mapping
+  if (source === 'probed') profile.reasoningMappingProvenance = { source, probedFor, probedAt }
+  const onModelChange = vi.fn<(next: ModelProfile) => void>()
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+  const render = (draft: ModelProfile) => act(async () => root?.render(
+    <ModelReasoningOverrideSettings model={draft} onModelChange={onModelChange} />,
+  ))
+  await render(profile)
+  await render({ ...profile, apiKey: 'replacement' })
+  expect(onModelChange).toHaveBeenCalledOnce()
+  const [next] = onModelChange.mock.calls[0]
+  expect(next.reasoningAutoProbe).toBeUndefined()
+  expect(next.reasoningMapping).toEqual(source === 'manual' ? mapping : undefined)
+  expect(next.reasoningMappingProvenance).toBeUndefined()
 })
 
 it('clears an applied probed mapping when the draft API key changes', async () => {

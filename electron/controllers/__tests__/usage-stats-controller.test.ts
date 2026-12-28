@@ -73,6 +73,7 @@ let acceptBodies = false
 let workspace: string
 let session: { projectId: string; leaseId: string; projectPath: string }
 let disposeUsageStats: (() => void) | null = null
+let cancelAutoProbes: (() => void) | null = null
 
 const call = <T = { success: boolean }>(channel: string, ...args: unknown[]) => electron.handlers.get(channel)!({}, ...args) as Promise<T>
 const inWork = <T = { success: boolean }>(channel: string, ...args: unknown[]) => call<T>(channel, ...args, session.projectPath, session)
@@ -109,12 +110,17 @@ afterAll(async () => {
 
 const { handle } = ipcMain
 function launch() {
+  cancelAutoProbes?.()
+  cancelAutoProbes = null
   for (const channel of [...electron.handlers.keys()]) {
     if (!channel.startsWith('usage-stats:')) electron.handlers.delete(channel)
   }
   disposeUsageStats = registerUsageStatsController()
   registerConfigController()
-  registerLLMController()
+  const { reasoningReadiness } = registerLLMController({
+    probe: async () => ({ status: 'inconclusive', attempts: [] }),
+  })
+  cancelAutoProbes = () => reasoningReadiness.cancelAll()
   registerDatabaseController()
   registerFinalizationController()
   return disposeUsageStats
@@ -133,6 +139,8 @@ beforeEach(() => {
 })
 afterEach(async () => {
   acceptBodies = false
+  cancelAutoProbes?.()
+  cancelAutoProbes = null
   disposeUsageStats?.()
   disposeUsageStats = null
   ipcMain.handle = handle
@@ -150,7 +158,7 @@ it('写满特征词的作品从配模型写到定稿，发出的内容里一个�
   expect(await call('usage-stats:choose', true)).toEqual({ success: true })
 
   const model = { id: SECRET, name: SECRET, provider: 'custom', protocol: 'openai', modelName: SECRET, apiKey: SECRET_KEY,
-    baseUrl: 'http://127.0.0.1:59999/v1', temperature: 0.7, maxTokens: 4096, purposes: ['generation'] }
+    baseUrl: 'http://127.0.0.1:48999/v1', temperature: 0.7, maxTokens: 4096, purposes: ['generation'] }
   await call('llm:save-model', model)
   expect(await call('llm:test-connection', model)).toMatchObject({ success: false })
   getProjectDb()!.prepare("INSERT OR REPLACE INTO project_core (id, project_name, genre, premise, worldbuilding, synopsis) VALUES ('main', ?, ?, ?, ?, ?)").run(...Array(5).fill(SECRET))

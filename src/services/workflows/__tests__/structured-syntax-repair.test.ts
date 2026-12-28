@@ -60,6 +60,16 @@ describe('preservesStructuredJsonEvidence', () => {
 })
 
 describe('buildStructuredSyntaxRepairTask', () => {
+  it('uses planning estimates for extraction without an explicit estimate stage', () => {
+    const repair = buildStructuredSyntaxRepairTask({
+      purpose: 'chapter-blueprints', output: 'structured-data', reasoningStage: 'extraction',
+      budgetDemand: { kind: 'structured-items', writingLanguage: 'zh-CN', requestedItems: 3 },
+      messages: [{ role: 'user', content: 'original' }],
+    }, '{"blueprints":[]}', '{"blueprints":[}', 'zh-CN')
+    expect(repair.reasoningStage).toBe('extraction')
+    expect(repair.budgetDemand).toMatchObject({ outputEstimateStage: 'planning', requestedItems: 3 })
+  })
+
   it('routes JSON syntax repair through extraction reasoningStage while keeping structured output sizing', () => {
     const repairTask = buildStructuredSyntaxRepairTask(
       {

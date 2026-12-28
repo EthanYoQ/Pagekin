@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OpenAIProvider } from '../openai-provider'
 import { LLMFactory } from '../llm-factory'
+import { reasoningFieldRejected } from '../provider-context-length'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import samples from './provider-context-length-samples.json'
 
@@ -16,6 +17,36 @@ const gemini: ModelProfile = { ...openai, id: 'gemini', name: 'Gemini', provider
   baseUrl: 'https://generativelanguage.googleapis.com' }
 
 afterEach(() => { vi.unstubAllGlobals() })
+
+it.each([
+  ['body.reasoning_effort', undefined, 'Unsupported parameter', true],
+  ['body', undefined, 'Unknown field reasoning_effort', true],
+  [undefined, undefined, 'Unsupported parameter: reasoning_effort', true],
+  [undefined, undefined, 'Unsupported parameter: body.reasoning_effort', true],
+  [undefined, undefined, 'Unsupported parameter: temperature, reasoning_effort', true],
+  [undefined, 'unsupported_parameter', "The parameter 'reasoning_effort' cannot be used with this model. Please remove it", true],
+  [undefined, undefined, 'Not supported parameters: reasoning_effort', true],
+  [undefined, undefined, 'Not allowed fields: reasoning_effort', true],
+  [undefined, undefined, 'Supported parameters:\n- temperature\n- max_tokens\nUnsupported parameter: reasoning_effort', true],
+  [undefined, undefined, 'Unsupported parameter: reasoning_effort\nSupported parameters:\n- temperature\n- max_tokens', true],
+  [undefined, undefined, 'Supported parameters include temperature, but reasoning_effort is not supported', true],
+  [undefined, undefined, 'Supported parameters include max_tokens. Unsupported parameter reasoning_effort.', true],
+  ['other_reasoning_effort', undefined, 'Unsupported parameter', false],
+  ['temperature', undefined, 'Unsupported parameter temperature. Supported parameters include reasoning_effort.', false],
+  [undefined, undefined, 'Unsupported parameter temperature. Supported parameters include reasoning_effort.', false],
+  [undefined, 'unsupported_parameter', 'Unsupported parameter temperature, supported parameters include reasoning_effort', false],
+  [undefined, 'unsupported_parameter', 'Invalid request. Supported parameters include max_tokens. Supported parameters include reasoning_effort.', false],
+  [undefined, 'unsupported_parameter', 'Supported parameters are:\n- temperature\n- reasoning_effort', false],
+  [undefined, 'unsupported_parameter', 'Supported parameters:\ntemperature\nreasoning_effort', false],
+])('checks provider parameter %s, code %s, and rejection message %s', (param, code, message, rejected) => {
+  expect(reasoningFieldRejected(422, JSON.stringify({ error: { ...(param ? { param } : {}), ...(code ? { code } : {}), message } }),
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })).toBe(rejected)
+})
+
+it('handles whitespace-heavy rejection messages cleanly', () => {
+  expect(reasoningFieldRejected(422, JSON.stringify({ error: { message: `Unsupported parameter:${' '.repeat(40_000)}reasoning_effort` } }),
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })).toBe(true)
+})
 
 async function streamError(model: ModelProfile, status: number, body: string): Promise<string | undefined> {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body, { status, headers: { 'Content-Type': 'application/json' } })))

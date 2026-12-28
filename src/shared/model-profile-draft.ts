@@ -123,6 +123,15 @@ export function clearContextWindowOverride(model: ModelProfile, discoveredTokens
   return { ...cleared, maxTokens: model.maxTokens }
 }
 
+export function clearLearnedReasoning(model: ModelProfile): ModelProfile {
+  const next = { ...model, reasoningAutoProbe: undefined }
+  if (model.reasoningMappingProvenance?.source === 'probed') {
+    next.reasoningMapping = undefined
+    next.reasoningMappingProvenance = undefined
+  }
+  return next
+}
+
 export function applyModelProfileSelection(model: ModelProfile,
   selection: Partial<Pick<ModelProfile, 'provider' | 'protocol' | 'baseUrl' | 'modelName'>>,
   declared?: Partial<NonNullable<ModelProfile['capabilities']>>): ModelProfile {

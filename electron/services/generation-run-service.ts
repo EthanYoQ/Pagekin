@@ -188,7 +188,13 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 preAnswerTimer = undefined;
                 if (importBatches !== undefined) {
                     try { deps.repository.recordPreAnswer(attemptId, Math.max(0, Math.round(performance.now() - started))); }
-                    catch { storageFailed = true; failedRoots.add(run.rootActionId); controller.abort(); }
+                    catch {
+                        storageFailed = true;
+                        failedRoots.add(run.rootActionId);
+                        controller.abort();
+                        ignoreFailureSync(`Failed to block root ${run.rootActionId} after pre-answer storage failure, retaining in-memory fence`, () =>
+                            deps.repository.block(run.rootActionId, 'GENERATION_STORAGE_FAILED'));
+                    }
                 }
             };
             controllers.set(attemptId, { controller, rootId: run.rootActionId, flush, stopWaiting,

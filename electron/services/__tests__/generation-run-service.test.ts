@@ -468,6 +468,16 @@ describe('pre-answer safety limits', () => {
         expect(receipt.artifact?.text.length).toBeGreaterThan(14000);
     });
 
+    it('durably blocks the root when recording pre-answer time fails', async () => {
+        const f = fixture();
+        vi.spyOn(f.repository, 'recordPreAnswer').mockImplementation(() => { throw new Error('disk full'); });
+        const service = createGenerationRunService({ repository: f.repository, dispatch: async () => ({ usage, finishReason: 'stop' }) });
+        const run = service.open(f.open);
+        const receipt = await service.execute({ ...f.request(run.runId), preAnswer: { stage: 'review', local: false, importBatches: 1 } });
+        expect(receipt.failureCode).toBe('GENERATION_STORAGE_FAILED');
+        expect(f.repository.budget(run.rootActionId).blockedCode).toBe('GENERATION_STORAGE_FAILED');
+    });
+
     it('charges only pre-answer time across durable import attempts and pause/resume', async () => {
         vi.useFakeTimers();
         const f = fixture();

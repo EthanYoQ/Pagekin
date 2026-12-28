@@ -151,6 +151,39 @@ describe('llm-controller auto reasoning probe', () => {
     expect(stored().reasoningMappingProvenance).toBeUndefined()
   })
 
+  it('preserves selected v2 evidence across a rename when stored also has a matching legacy probed mapping and ignores forged probe records', async () => {
+    const base = modelProfile()
+    const fp = resolveAutoProbeFingerprint(base)!
+    const highMapping: VerifiedReasoningMapping = {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['high'],
+      providerValues: { high: 'high' },
+    }
+    const v2Evidence: ReasoningAutoProbeRecord = {
+      version: 2,
+      status: 'probed',
+      mapping: highMapping,
+      probedFor: fp,
+      probedAt: '2026-12-20T00:00:00.000Z',
+    }
+    const existing = modelProfile({
+      reasoningMapping: LOW_MAPPING,
+      reasoningMappingProvenance: { source: 'probed', probedFor: fp, probedAt: '2026-12-19T00:00:00.000Z' },
+      reasoningAutoProbe: v2Evidence,
+    })
+    mocks.models.current = [existing]
+    registerLLMController({ probe: async () => ({ status: 'inconclusive', attempts: [] }) })
+
+    expect(await call('llm:save-model', {
+      ...existing,
+      name: 'Renamed',
+      reasoningAutoProbe: { status: 'uncontrollable', probedFor: fp, probedAt: '2026-12-21T00:00:00.000Z' },
+    })).toEqual({ success: true })
+    expect(stored().name).toBe('Renamed')
+    expect(stored().reasoningAutoProbe).toEqual(v2Evidence)
+    expect(stored().reasoningMapping).toEqual(LOW_MAPPING)
+  })
+
   it('preserves current v2 evidence when a draft still carries a stale legacy probe', async () => {
     const model = modelProfile()
     const current = resolveAutoProbeFingerprint(model)!

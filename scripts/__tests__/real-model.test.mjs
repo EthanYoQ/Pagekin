@@ -231,6 +231,12 @@ it.each([
   await assert.rejects(scenario.run(context), message)
 })
 
+it.each(['medium', 'high', 'xhigh', 'max'])('提取阶段仅支持 %s 时不发送思考指令', effort => {
+  assert.equal(expectedExtractionWireDirective({
+    adapter: 'openai-reasoning-effort', supportedEfforts: [effort], providerValues: { [effort]: effort },
+  }), 'none')
+})
+
 it('expectedExtractionWireDirective 按适配器与档位精确解析封面阶段思考指令', () => {
   assert.equal(expectedExtractionWireDirective(undefined), 'none')
   assert.equal(expectedExtractionWireDirective({ adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } }), 'reasoning_effort=low')

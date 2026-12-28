@@ -79,7 +79,10 @@ export function applyLearnedReasoning(model: ModelProfile, readiness: ReadinessR
   const copy = { ...model, ...(readiness.kind === 'uncontrolled' && readiness.reason === 'quarantined' && { [OMIT_REASONING]: true }) }
   if (readiness.kind === 'cancelled') return copy
   if (readiness.kind === 'uncontrolled') {
-    delete copy.reasoningAutoProbe
+    if (readiness.reason === 'credentials-changed' || readiness.reason === 'quarantined'
+      || copy.reasoningAutoProbe?.status !== 'probed' || !isMatchingAutoProbeRecord(model)) {
+      delete copy.reasoningAutoProbe
+    }
     if (copy.reasoningMappingProvenance?.source === 'probed' || readiness.reason === 'quarantined') {
       delete copy.reasoningMapping
       delete copy.reasoningMappingProvenance
@@ -89,15 +92,13 @@ export function applyLearnedReasoning(model: ModelProfile, readiness: ReadinessR
   if (readiness.kind === 'verified' && isDeepStrictEqual(resolveModelProfileReasoningMapping(model), readiness.mapping)
     && (model.reasoningMapping || resolveModelProfileReasoningSource(model) === 'preset')) return copy
   const record = model.reasoningAutoProbe
-  const fingerprint = resolveAutoProbeFingerprint(model)
-  const provenance = record?.status === 'probed' && isDeepStrictEqual(record.mapping, readiness.mapping)
-    ? { source: 'probed' as const, probedFor: record.probedFor, probedAt: record.probedAt }
-    : fingerprint
-      ? { source: 'probed' as const, probedFor: fingerprint, probedAt: new Date().toISOString() }
-      : undefined
+  const matching = readiness.kind === 'verified' && record?.status === 'probed'
+    && isMatchingAutoProbeRecord(model) && isDeepStrictEqual(record.mapping, readiness.mapping)
+  const probedFor = matching ? record.probedFor : resolveAutoProbeFingerprint(model)
+  const probedAt = matching ? record.probedAt : new Date().toISOString()
   return {
     ...copy, reasoningMapping: readiness.mapping, reasoningAutoProbe: undefined,
-    reasoningMappingProvenance: provenance,
+    reasoningMappingProvenance: probedFor ? { source: 'probed', probedFor, probedAt } : undefined,
   }
 }
 
