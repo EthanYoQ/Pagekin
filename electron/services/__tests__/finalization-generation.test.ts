@@ -645,6 +645,13 @@ it.each([
  expect(sent[3]!.content).toContain('上一份回答未满足要求的 JSON 结构或原文证据校验')
 })
 
+it('characters可选状态字段返回 null 时按未提及省略并单次提交成功',async()=>{
+ const mixedNull=(characterId:string)=>({updates:[{characterId,currentState:{location:null,recentEvents:'林岚更正记录：核查仍未开始。'},evidence:{text:'林岚更正记录：核查仍未开始，原定安排等待雨停。'}}],relations:[]})
+ const f=await splitEvidenceRun(undefined,[mixedNull])
+ expect(f.dispatch).toHaveBeenCalledTimes(1)
+ expect(f.owner.commitFinalizationGeneration({handle:f.handle,artifact:f.artifactOf(f.result)})).toMatchObject({success:true,applied:1})
+})
+
 it.each([1,2])('characters旧版已存 %i 份坏回复的暂停运行：重开只补余下的请求，指纹不冲突',async stored=>{
  const f=fixture(undefined,{content:splitProse})
  for(let index=0;index<stored;index++)f.dispatch.mockImplementationOnce(async(_request,options)=>{
