@@ -687,7 +687,7 @@ export async function probeModelReasoning(
   let provisional = false
 
   const available = () => !signal?.aborted && !failure && Date.now() < deadlineAt && remaining > 0
-  const run = async (task: ProbeTask, candidate?: ProbeCandidate, limit = Infinity) => {
+  const run = async (task: ProbeTask, candidate?: ProbeCandidate, limit = Infinity, fatal = true) => {
     if (!available()) return null
     if (candidate && !gemini && !bodyCarriesDirective(serializeOpenAIChatRequestBody(
       model, [{ role: 'user', content: task.prompt }],
@@ -703,10 +703,10 @@ export async function probeModelReasoning(
     const candidateServerError = call.httpStatus !== null
       && call.httpStatus >= 500 && call.httpStatus <= 599
       && call.error !== 'PROBE_TIMEOUT' && call.error !== 'PROBE_CANCELLED'
-    if ((isCandidateErr && !candidateServerError) || (!candidate && (call.httpStatus !== 200 || call.error))) {
+    if (fatal && ((isCandidateErr && !candidateServerError) || (!candidate && (call.httpStatus !== 200 || call.error)))) {
       failure = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
-    if (candidate?.axis === 'low' && !provisional && !signal?.aborted && Date.now() < deadlineAt && validAnswer(call, task)) {
+    if (candidate === first && !provisional && !signal?.aborted && Date.now() < deadlineAt && validAnswer(call, task)) {
       provisional = true
       options?.onProvisionalReady?.(candidate.directive, candidate.mapping)
     }
@@ -750,17 +750,23 @@ export async function probeModelReasoning(
     return { status: opaque ? 'unobservable' : 'non-reasoning', baseline, attempts }
   }
 
-  const verifyLow = async (candidate: ProbeCandidate, call: ProbeStreamOutcome, attempt: ReasoningProbeAttempt) => {
+  const verifyLow = async (
+    candidate: ProbeCandidate,
+    call: ProbeStreamOutcome,
+    attempt: ReasoningProbeAttempt,
+    allowRetry = true,
+    fatalRetry = true,
+  ) => {
     if (attempt.outcome !== 'inconclusive') return false
     const comparison = compareLow(base, call)
     if (comparison === 'effective') attempt.outcome = 'passed'
     if (comparison === 'ineffective') attempt.outcome = 'silent-ignore'
-    if (comparison === 'inconclusive' && remaining >= 2) {
-      const retry = await run(SECONDARY, candidate)
+    if (allowRetry && comparison === 'inconclusive' && remaining >= 2) {
+      const retry = await run(SECONDARY, candidate, Infinity, fatalRetry)
       if (!retry) return false
       const retryAttempt = recordLow(candidate, retry, SECONDARY)
       if (retryAttempt.outcome !== 'inconclusive') return false
-      const second = await run(SECONDARY, undefined, characterThreshold(retry))
+      const second = await run(SECONDARY, undefined, characterThreshold(retry), fatalRetry)
       if (!second || failure || (!second.abortedEarly && second.finishReason !== 'stop' && second.finishReason !== 'length')) return false
       if (!second.abortedEarly && second.finishReason === 'stop' && !validAnswer(second, SECONDARY)) return false
       if (aggregateLow(base, call, second, retry)) {
@@ -775,11 +781,24 @@ export async function probeModelReasoning(
   if (!meaningful) return incomplete(baseline)
   let offWinner: ProbeCandidate | null = null
   let complete = true
-  for (const candidate of offCandidates) {
-    if (remaining === 1 && !lowWinner) {
+  let deferredFallback: { fallback: ProbeCandidate; call: ProbeStreamOutcome; attempt: ReasoningProbeAttempt } | null = null
+  if (!lowWinner) {
+    const probeBudget = lowProbeBudget(base.reasoningTokens)
+    const fallback = lowBudgetCandidate(gemini, probeBudget)
+    const call = await run(PRIMARY, fallback, Infinity, false)
+    if (call) {
+      const attempt = recordLow(fallback, call, PRIMARY)
+      if (await verifyLow(fallback, call, attempt, false)) {
+        lowWinner = fallback
+        if (!signal?.aborted && Date.now() < deadlineAt) options?.onProvisionalReady?.(fallback.directive, fallback.mapping)
+      } else if (attempt.outcome === 'inconclusive') {
+        deferredFallback = { fallback, call, attempt }
+      }
+    } else {
       complete = false
-      break
     }
+  }
+  for (const candidate of offCandidates) {
     const call = await run(PRIMARY, candidate, OFF_EARLY_ABORT_CHARS)
     if (!call) {
       complete = false
@@ -792,16 +811,10 @@ export async function probeModelReasoning(
       break
     }
   }
-  if (!lowWinner) {
-    const probeBudget = lowProbeBudget(base.reasoningTokens)
-    const fallback = lowBudgetCandidate(gemini, probeBudget)
-    const call = await run(PRIMARY, fallback)
-    if (call) {
-      const attempt = recordLow(fallback, call, PRIMARY)
-      if (await verifyLow(fallback, call, attempt)) lowWinner = fallback
-    } else {
-      complete = false
-    }
+  if (!lowWinner && deferredFallback && await verifyLow(
+    deferredFallback.fallback, deferredFallback.call, deferredFallback.attempt, true, !offWinner,
+  )) {
+    lowWinner = deferredFallback.fallback
   }
   if (signal?.aborted) return incomplete(baseline)
   const merged = mergeWinningMappings(offWinner, lowWinner)

@@ -1252,7 +1252,6 @@ severity 取值：error=严重的上述客观问题，强烈建议修复；warni
   },
   "architectureFiles": {
     "premise": "核心故事前提文本（200字以内的高度浓缩核心）",
-    "characters": "已知主要角色的关系网与动力学分析",
     "worldbuilding": "世界观矩阵（力量体系、阶层结构、重要场景）",
     "synopsis": "已知的情节走向分析（含已完成的部分和推测的后续走向）"
   },
@@ -1487,7 +1486,6 @@ ${CHAPTER_RETITLE_SUPPLEMENT_ZH}
   },
   "architectureFiles": {
     "premise": "核心故事前提文本（200字以内的高度浓缩核心）",
-    "characters": "已知主要角色的关系网与动力学分析",
     "worldbuilding": "世界观矩阵（力量体系、阶层结构、重要场景）",
     "synopsis": "已知的情节走向分析（含已完成的部分和推测的后续走向）"
   },

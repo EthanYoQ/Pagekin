@@ -13,6 +13,7 @@ import { CURRENT_REVIEW_REPORT_VERSION, findPreviousChapterItems, parseReviewGen
 import { buildFrozenReviewReport, parseFollowUpResult } from '../../src/shared/review-follow-up'
 import { readReviewProof } from '../../src/shared/review-proof'
 import { buildReviewCycleRecheckReport, isNoopRevision, isReviewCycleRecheckVersion, recheckCommitPolicy } from '../../src/shared/review-cycle'
+import { paragraphRevisionText } from '../../src/shared/draft-visible-text'
 import { buildParagraphRevisionFromSnapshot } from '../../src/shared/paragraph-revision'
 import { countDraftUnits } from '../../src/shared/draft-units'
 import { assertMateriallyCompleteRevision } from '../../src/shared/refinement-completeness'
@@ -126,7 +127,7 @@ export class ReviewRevisionGeneration {
       try {
         const built = buildParagraphRevisionFromSnapshot({
           source: context.source.content,
-          rawOutput: proof.artifact.text,
+          rawOutput: paragraphRevisionText(proof.artifact),
           snapshot,
           wordsPerChapter: reviewWordsPerChapter(context),
           uiLocale: context.uiLocale,
@@ -355,7 +356,7 @@ export class ReviewRevisionGeneration {
         if (!snapshot) throw new Error('GENERATION_REVIEW_COMMIT_INVALID')
         const built = buildParagraphRevisionFromSnapshot({
           source: context.source.content,
-          rawOutput: proof.artifact.text,
+          rawOutput: paragraphRevisionText(proof.artifact),
           snapshot,
           wordsPerChapter: reviewWordsPerChapter(context),
           uiLocale: context.uiLocale,
@@ -400,7 +401,7 @@ export class ReviewRevisionGeneration {
     const proof = this.proveArtifact(run, { artifactId: latest.artifactId, revision: latest.revision, textHash: latest.textHash })
     const built = buildParagraphRevisionFromSnapshot({
       source: context.source.content,
-      rawOutput: proof.artifact.text,
+      rawOutput: paragraphRevisionText(proof.artifact),
       snapshot: confirmationSnapshot,
       wordsPerChapter: reviewWordsPerChapter(context),
       uiLocale: context.uiLocale,
@@ -449,7 +450,7 @@ export class ReviewRevisionGeneration {
       try {
         buildParagraphRevisionFromSnapshot({
           source: context.source.content,
-          rawOutput: latestArtifact.text,
+          rawOutput: paragraphRevisionText(latestArtifact),
           snapshot: context.confirmation.snapshot,
           wordsPerChapter: reviewWordsPerChapter(context),
           uiLocale: context.uiLocale,
@@ -518,7 +519,7 @@ export class ReviewRevisionGeneration {
           try {
             const built = buildParagraphRevisionFromSnapshot({
               source: context.source.content,
-              rawOutput: latestArtifact.text,
+              rawOutput: paragraphRevisionText(latestArtifact),
               snapshot: confirmationSnapshot,
               wordsPerChapter: reviewWordsPerChapter(context),
               uiLocale: context.uiLocale,

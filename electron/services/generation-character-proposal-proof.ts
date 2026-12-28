@@ -21,7 +21,7 @@ import {
   IMPORT_INFERENCE_ROUNDS,
   IMPORT_LEGACY_CARD_BATCH_SIZE,
 } from '../../src/services/workflows/commands/import-inference-contract'
-import { preservesStructuredJsonEvidence } from '../../src/services/workflows/structured-syntax-repair'
+import { preservesStructuredJsonEvidence, recoverStructuredJsonPunctuation } from '../../src/services/workflows/structured-syntax-repair'
 
 function importCharacterEntriesFromArtifacts(
   db: Database.Database,
@@ -52,7 +52,7 @@ function importCharacterEntriesFromArtifacts(
     if (!round || round.repair !== undefined) return null
     round.repair = output(row)
   }
-  const accepted = rounds.map(round => round.repair === undefined ? round.inference
+  const accepted = rounds.map(round => round.repair === undefined ? recoverStructuredJsonPunctuation(round.inference)
     : preservesStructuredJsonEvidence(round.inference, round.repair) ? round.repair : null)
   if (!rounds.length || rounds.length > IMPORT_INFERENCE_ROUNDS
     || accepted.slice(0, -1).some(text => text !== null)) return null

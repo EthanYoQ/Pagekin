@@ -1561,6 +1561,35 @@ describe('修稿停下之后再点一次（#1300）', () => {
 
   const patchReply = (text = revised) => JSON.stringify({ edits: [{ p: 1, op: 'replace', text, for: [1] }] })
 
+  it('按段修稿只用标记后的最终答复，保存和恢复都保留整份原文及其哈希', async () => {
+    const s = await reviewed({ words: 360 })
+    const replacement = revised + '她回头望着北塔，沿石阶慢慢走远。'.repeat(6)
+    const patch = patchReply(replacement)
+    const prefix = `好。最终JSON：
+${patch}
+等等，检查衔接。输出纯JSON。`
+    s.f.db.exec("CREATE TRIGGER refuse_revision BEFORE INSERT ON revisions BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    const run = s.revise([async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: prefix })
+      options.onFinalStart!(prefix.length)
+      options.onVisible({ kind: 'delta', text: patch })
+      return { finishReason: 'stop', usage: null }
+    }])
+    expect(await run.done).toMatchObject({ error: expect.any(String), requests: 1 })
+    const handle = run.context.mainGenerationRunHandle!
+    const artifact = s.owner.readReviewRevisionRecovery(handle).latestArtifact!
+    expect(artifact).toMatchObject({ text: prefix + patch, textHash: textHash(prefix + patch), finalStart: prefix.length })
+    s.f.db.exec('DROP TRIGGER refuse_revision')
+    s.restart()
+    expect(await s.revise([], 'synthetic', handle).done).toEqual({ text: replacement, requests: 0 })
+    expect(s.owner.readReviewRevisionRecovery(handle).saved).toBeDefined()
+    expect(verifyM03ReviewCycle(s.f.db)).toBe(true)
+    s.f.db.prepare("UPDATE generation_artifacts SET artifact_json=json_remove(artifact_json,'$.finalStart') WHERE artifact_id=?")
+      .run(artifact.artifactId)
+    expect(() => s.owner.readReviewRevisionRecovery(handle)).toThrow('GENERATION_REVIEW_RECEIPT_INVALID')
+    expect(verifyM03ReviewCycle(s.f.db)).toBe(false)
+  })
+
   it('取消过一次，再点就能修完，这份审稿的次数照常累计', async () => {
     const s = await reviewed()
     const first = s.revise([hang]); await first.requested; await first.cancel(); await first.done

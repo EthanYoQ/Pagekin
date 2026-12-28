@@ -5,9 +5,49 @@ import {
   buildStructuredSyntaxRepairTask,
   isRepairableDirectJsonSyntaxFailure,
   preservesStructuredJsonEvidence,
+  recoverStructuredJsonPunctuation,
 } from '../structured-syntax-repair'
 
+describe('recoverStructuredJsonPunctuation', () => {
+  it('preserves escaped strings and removes only trailing delimiters outside them', () => {
+    const value = JSON.stringify('保留 "motivation：" 和 ,} ,] 以及反斜杠\\')
+    expect(recoverStructuredJsonPunctuation(`{"a":[${value}, ],\n}`)).toBe(`{"a":[${value} ]\n}`)
+  })
+
+  it.each([
+    '{"unknown："value"}', '{"motivation：":"literal key"}', '{"a":["motivation："value"]}',
+    '{"motivation":"old","motivation："new"}', '{"motivation："unfinished}', '{"a":1,}{"a":2}',
+    '{"a":[,]}', '{"a":1,,}', '{"a":"motivation：", "b":"unchanged"}',
+  ])('leaves ambiguous or unrelated input alone: %s', candidate => {
+    expect(recoverStructuredJsonPunctuation(candidate)).toBe(candidate)
+  })
+})
+
 describe('preservesStructuredJsonEvidence', () => {
+  it('recognizes the exact motivation separator repair without changing the value', () => {
+    const candidate = '{"motivation："帮助二少爷沈砚秋，报答主家"}'
+    const repaired = '{"motivation":"帮助二少爷沈砚秋，报答主家"}'
+    expect(recoverStructuredJsonPunctuation(candidate)).toBe(repaired)
+    expect(preservesStructuredJsonEvidence(candidate, repaired)).toBe(true)
+    expect(preservesStructuredJsonEvidence(candidate.slice(0, -1), repaired)).toBe(true)
+    expect(recoverStructuredJsonPunctuation('{"motivation"："帮助二少爷沈砚秋，报答主家"}')).toBe(repaired)
+    expect(preservesStructuredJsonEvidence('{"motivation"："帮助二少爷沈砚秋，报答主家"', repaired)).toBe(true)
+    expect(preservesStructuredJsonEvidence('{"physicalState","unknown","mentalState","unknown"}', '{"physicalState":"unknown","mentalState":"unknown"}')).toBe(true)
+    expect(preservesStructuredJsonEvidence('{"notes","name：","role","friend"}', '{"notes":"name：","role":"friend"}')).toBe(true)
+    expect(preservesStructuredJsonEvidence(candidate, repaired.replace('帮助', '背叛'))).toBe(false)
+  })
+
+  it.each([
+    ['{"a":[[1,],[2]]}', '{"a":[[],[1,2]]}'],
+    ['{"a":[{"x":1,},{}]}', '{"a":[{},{"x":1}]}'],
+    ['{"architectureFiles":{"premise":"原文","characters":"关系网",}}', '{"architectureFiles":{"premise":"原文"}}'],
+    ['{"a":1,}', '{"a":1,"b":2}'],
+    ['{"a":1,}', '{"a":2}'],
+    ['{"a":1,"a":2,}', '{"a":1,"a":2}'],
+  ])('rejects changed evidence from %s to %s', (candidate, repaired) => {
+    expect(preservesStructuredJsonEvidence(candidate, repaired)).toBe(false)
+  })
+
   it('真实模型漏掉 novelConfig 的闭合括号：在中间补上会改变后面字段的归属，判为改了事实', () => {
     expect(isRepairableDirectJsonSyntaxFailure(unclosedNovelConfig)).toBe(true)
     expect(JSON.parse(closedNovelConfig)).toHaveProperty('architectureFiles')
