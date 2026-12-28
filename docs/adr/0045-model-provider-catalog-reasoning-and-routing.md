@@ -145,6 +145,9 @@
 - Gemini 3 关不掉思考，也有型号拒收 minimal；不发参数会落到服务商的默认档（常是 medium 或 high），所以取最低档。
 - `resolveReasoningPolicy`：唯一的推理策略接缝：调用方给产品意图，本模块拥有档案优先级、已验证能力查找、服务商级封顶与用户可见的解析收据（原文：The single reasoning-policy seam. Callers provide product intent; this module owns profile precedence, verified capability lookup, provider-level capping and the user-visible resolution receipt.）
 - `closestEffectiveEffort`：禁止高于请求强度的自动升档；所有受支持档位都高于请求强度时返回 `unsupported`（不发送参数），而不是自动抬升到最高或最低高档。`requestAliases` 在 `extraction` 阶段不得将强度升到 `low` 以上。
+- 自动策略对自动探测映射（`mappingSource === 'probed'` 且 `source === 'project-strategy'`）执行上限向下封顶（#1536）：当请求强度高于已验证最高档时，降档采用已验证的就近安全档位（`status: 'capped'`），绝不放空退回服务商默认无上限思考；用户显式选择的 `model-override` 仍保留原实话实说校验。
+- 跨适配器每档独立指令（`VerifiedReasoningMapping.adapterByEffort`，#1536）：同一端点支持用不同协议字段控制不同档位时（例如 `enable_thinking=false` 控制 `off`、`reasoning_effort=low` 控制 `low`），每个档位独立解析与序列化，互不丢弃。
+- 导入阶段的事实抽取（逐章蓝图反推、缺失角色补卡、结构化语法修复）归类为 `reasoningStage: 'extraction'`，同时通过 `TaskBudgetDemand.outputEstimateStage` 把输出字数估算与思考强度解耦，确保蓝图输出配额不被缩减（#1536）。
 - 提取阶段（`extraction`，策略默认请求 `off`）不再回退到 `review`/`high`：有 `off`/`minimal` 映射时发 `off`/`minimal`，最低受支持档不高于 `low` 时按 `low` 强制发送（`forced`），只有高档位时返回 `unsupported`。
 - 对这个 Qwen 集成只定义显式选定的应用预算（原文：Only explicitly selected application budgets are defined for this Qwen integration.）
 - 只支持显式、有文档的硅基流动选择，保留自动请求，绝不把 off、low、medium 抬到 high（原文：Only explicit, documented SiliconFlow choices are supported. Preserve automatic requests and never force off/low/medium up to high.）

@@ -1,7 +1,7 @@
 import { ignoreFailure } from '../../src/shared/ignore-failure'
 import { InBandReasoningStream, ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions } from './provider.interface'
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
-import type { VerifiedReasoningMapping } from '../../src/shared/reasoning-types'
+import { mappingSupportsDirective, type VerifiedReasoningMapping } from '../../src/shared/reasoning-types'
 import { resolveOpenAIChatCompletionsUrl } from '../../src/shared/openai-compatible-endpoint'
 import { VisibleStreamFilter } from './visible-stream'
 import { resolveModelProfileReasoningMapping } from '../../src/shared/provider-presets'
@@ -42,24 +42,25 @@ export function serializeOpenAIChatRequestBody(
     body.temperature = opts.temperature
   }
 
-  if (opts.reasoning?.adapter === 'openai-reasoning-effort' && !isNovelAI) {
+  if (opts.reasoning?.adapter === 'openai-reasoning-effort' && !isNovelAI
+    && mappingSupportsDirective(verifiedMapping, opts.reasoning)) {
     body.reasoning_effort = opts.reasoning.reasoningEffort
   }
 
   if (opts.reasoning?.adapter === 'openai-thinking-budget' && !isNovelAI
-    && verifiedMapping?.adapter === 'openai-thinking-budget') {
+    && mappingSupportsDirective(verifiedMapping, opts.reasoning)) {
     body.enable_thinking = opts.reasoning.thinkingBudget > 0
     if (opts.reasoning.thinkingBudget > 0) body.thinking_budget = opts.reasoning.thinkingBudget
   }
 
   if (opts.reasoning?.adapter === 'siliconflow-v4-thinking'
-    && verifiedMapping?.adapter === 'siliconflow-v4-thinking') {
+    && mappingSupportsDirective(verifiedMapping, opts.reasoning)) {
     body.enable_thinking = opts.reasoning.reasoningEffort !== 'off'
     if (body.enable_thinking) body.reasoning_effort = opts.reasoning.reasoningEffort
   }
 
   if (opts.reasoning?.adapter === 'deepseek-v4-thinking'
-    && verifiedMapping?.adapter === 'deepseek-v4-thinking') {
+    && mappingSupportsDirective(verifiedMapping, opts.reasoning)) {
     body.thinking = { type: opts.reasoning.thinking }
     if (opts.reasoning.thinking === 'enabled' && opts.reasoning.reasoningEffort !== undefined) {
       body.reasoning_effort = opts.reasoning.reasoningEffort

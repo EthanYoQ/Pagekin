@@ -329,9 +329,9 @@ describe('reasoning policy settings', () => {
     expect(novelAiMarkup).not.toContain('探测思考控制')
   })
 
-  it('shows a restrained note when a probed mapping leaves planning or review at provider default', () => {
+  it('distinguishes probed capped coverage from partial coverage that still leaves stages at provider default', () => {
     useLocaleStore.setState({ locale: 'zh-CN' })
-    const probedPartial: ModelProfile = {
+    const probedCapped: ModelProfile = {
       ...grok,
       provider: 'custom',
       protocol: 'openai',
@@ -357,12 +357,27 @@ describe('reasoning policy settings', () => {
         probedAt: '2026-12-19T00:00:00.000Z',
       },
     }
-    const markup = renderToStaticMarkup(
+    const cappedMarkup = renderToStaticMarkup(
+      <ReasoningPolicySettings model={probedCapped} onModelChange={() => {}} />,
+    )
+    expect(cappedMarkup).toContain('data-reasoning-mapping-source="probed"')
+    expect(cappedMarkup).toContain('实测匹配')
+    expect(cappedMarkup).toContain('data-reasoning-probed-capped')
+    expect(cappedMarkup).toContain('自动模式会按模型已验证的就近安全档位运行')
+    expect(cappedMarkup).not.toContain('data-reasoning-probed-partial')
+
+    const probedPartial: ModelProfile = {
+      ...probedCapped,
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['high'],
+        providerValues: { high: 'high' },
+      },
+    }
+    const partialMarkup = renderToStaticMarkup(
       <ReasoningPolicySettings model={probedPartial} onModelChange={() => {}} />,
     )
-    expect(markup).toContain('data-reasoning-mapping-source="probed"')
-    expect(markup).toContain('实测匹配')
-    expect(markup).toContain('data-reasoning-probed-partial')
-    expect(markup).toContain('部分高档位仍使用服务商默认')
+    expect(partialMarkup).toContain('data-reasoning-probed-partial')
+    expect(partialMarkup).toContain('部分环节仍使用服务商默认')
   })
 })

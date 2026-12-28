@@ -349,7 +349,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
       {
         responseFormat: { type: 'json_object' },
         purpose: IMPORT_CARD_RECOVERY_PURPOSE,
-        reasoningStage: 'planning',
+        reasoningStage: 'extraction',
         writingSkillStage: 'planning',
       },
       context,
@@ -590,7 +590,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
         {
           responseFormat: { type: 'json_object' },
           purpose: repairTask.purpose,
-          reasoningStage: 'planning',
+          reasoningStage: 'extraction',
           writingSkillStage: 'planning',
           ...(repairTask.promptBudget ? { promptBudget: repairTask.promptBudget } : {}),
         },

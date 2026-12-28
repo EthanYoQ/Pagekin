@@ -10,7 +10,7 @@ import {
   isReasoningAutoProbeRecord,
   isReasoningMapping,
   isReasoningMappingProvenance,
-  reasoningAdapterFitsProtocol,
+  reasoningMappingFitsProtocol,
   type ReasoningAutoProbeTerminalStatus,
   type ReasoningMappingFingerprint,
   type ReasoningProbeResult,
@@ -36,9 +36,17 @@ export function hasPresetReasoningMapping(model: ModelProfile): boolean {
   }) !== undefined
 }
 
-export function isAutoProbeCoverageComplete(model: ModelProfile): boolean {
+export function isAutoProbeControlledCoverage(model: ModelProfile): boolean {
+  const automaticModel: ModelProfile = { ...model, reasoningOverride: 'auto' }
   return AUTO_PROBE_COVERAGE_STAGES.every(
-    stage => resolveReasoningPolicy({ model, creativeStrategy: 'auto', stage }).status !== 'unsupported',
+    stage => resolveReasoningPolicy({ model: automaticModel, creativeStrategy: 'auto', stage }).status !== 'unsupported',
+  )
+}
+
+export function isAutoProbeCoverageComplete(model: ModelProfile): boolean {
+  const automaticModel: ModelProfile = { ...model, reasoningOverride: 'auto' }
+  return AUTO_PROBE_COVERAGE_STAGES.every(
+    stage => resolveReasoningPolicy({ model: automaticModel, creativeStrategy: 'auto', stage }).status === 'mapped',
   )
 }
 
@@ -87,7 +95,7 @@ export function applyAutoProbeResultToStoredModel(
     if (
       result.mapping === undefined
       || !isReasoningMapping(result.mapping)
-      || !reasoningAdapterFitsProtocol(stored.protocol, result.mapping.adapter)
+      || !reasoningMappingFitsProtocol(stored.protocol, result.mapping)
       || result.provenance === undefined
       || !isReasoningMappingProvenance(result.provenance)
       || result.provenance.source !== 'probed'

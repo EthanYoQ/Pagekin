@@ -212,9 +212,11 @@ export function assertSemanticGenerationTask(task: GenerationTask): void {
       || !['draft-units', 'structured-items'].includes(demand.kind)
       || !['zh-CN', 'en-US'].includes(demand.writingLanguage)
       || Object.keys(demand).some(key => !(demand.kind === 'draft-units'
-        ? ['kind', 'writingLanguage', 'requestedUnits', 'segmentable'] : ['kind', 'writingLanguage', 'requestedItems']).includes(key))
+        ? ['kind', 'writingLanguage', 'requestedUnits', 'segmentable']
+        : ['kind', 'writingLanguage', 'requestedItems', 'outputEstimateStage']).includes(key))
       || demand.kind === 'draft-units' && (!Number.isSafeInteger(demand.requestedUnits) || demand.requestedUnits <= 0 || typeof demand.segmentable !== 'boolean')
-      || demand.kind === 'structured-items' && (!Number.isSafeInteger(demand.requestedItems) || demand.requestedItems <= 0)) throw new Error('GENERATION_SEMANTIC_TASK_INVALID')
+      || demand.kind === 'structured-items' && (!Number.isSafeInteger(demand.requestedItems) || demand.requestedItems <= 0
+        || demand.outputEstimateStage !== undefined && !REASONING_STAGES.includes(demand.outputEstimateStage))) throw new Error('GENERATION_SEMANTIC_TASK_INVALID')
   }
 }
 

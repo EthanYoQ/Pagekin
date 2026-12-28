@@ -9,7 +9,12 @@ import type {
   ReasoningPolicyResolution,
   VerifiedReasoningMapping,
 } from './reasoning-types'
-import { CREATIVE_STRATEGIES, isGeminiThinkingLevel, REASONING_EFFORTS } from './reasoning-types'
+import {
+  CREATIVE_STRATEGIES,
+  effectiveReasoningAdapter,
+  isGeminiThinkingLevel,
+  REASONING_EFFORTS,
+} from './reasoning-types'
 
 const STAGE_REQUESTS: Readonly<Record<CreativeStrategy, Readonly<Record<GenerationReasoningStage, ReasoningEffort>>>> = {
   auto: { drafting: 'low', planning: 'medium', review: 'high', general: 'low', extraction: 'off' },
@@ -32,34 +37,35 @@ function providerDirective(
   effective: EffectiveReasoningEffort,
 ): ProviderReasoningDirective | undefined {
   const value = mapping.providerValues[effective]
-  if (mapping.adapter === 'siliconflow-v4-thinking') {
+  const adapter = effectiveReasoningAdapter(mapping, effective)
+  if (adapter === 'siliconflow-v4-thinking') {
     return (effective === 'high' || effective === 'max') && value === effective
-      ? { adapter: mapping.adapter, reasoningEffort: effective }
+      ? { adapter, reasoningEffort: effective }
       : undefined
   }
-  if (mapping.adapter === 'openai-reasoning-effort') {
+  if (adapter === 'openai-reasoning-effort') {
     return typeof value === 'string' && value.trim().length > 0
-      ? { adapter: mapping.adapter, reasoningEffort: value }
+      ? { adapter, reasoningEffort: value }
       : undefined
   }
-  if (mapping.adapter === 'deepseek-v4-thinking') {
+  if (adapter === 'deepseek-v4-thinking') {
     if (effective === 'off' && value === 'disabled') {
-      return { adapter: mapping.adapter, thinking: 'disabled' }
+      return { adapter, thinking: 'disabled' }
     }
-    if (effective !== 'off' && value === 'enabled') return { adapter: mapping.adapter, thinking: 'enabled' }
+    if (effective !== 'off' && value === 'enabled') return { adapter, thinking: 'enabled' }
     return effective !== 'off' && (value === 'low' || value === 'high' || value === 'max')
       ? {
-          adapter: mapping.adapter,
+          adapter,
           thinking: 'enabled',
           reasoningEffort: value,
         }
       : undefined
   }
-  if (mapping.adapter === 'gemini-thinking-level') {
-    return isGeminiThinkingLevel(value) ? { adapter: mapping.adapter, thinkingLevel: value } : undefined
+  if (adapter === 'gemini-thinking-level') {
+    return isGeminiThinkingLevel(value) ? { adapter, thinkingLevel: value } : undefined
   }
   return typeof value === 'number'
-    ? { adapter: mapping.adapter, thinkingBudget: value }
+    ? { adapter, thinkingBudget: value }
     : undefined
 }
 
@@ -80,7 +86,7 @@ function closestEffectiveEffort(
     .sort((left, right) => EFFORT_RANK[left] - EFFORT_RANK[right])
   if (supported.length === 0) return null
   if (requested === 'off') {
-    return (stage === 'extraction' || mapping.adapter === 'gemini-thinking-level')
+    return (stage === 'extraction' || effectiveReasoningAdapter(mapping, supported[0]) === 'gemini-thinking-level')
       && EFFORT_RANK[supported[0]] <= EFFORT_RANK.low
       ? { effective: supported[0], status: 'forced' }
       : null
@@ -124,7 +130,7 @@ export function resolveReasoningPolicy(input: {
       return { requested, effective: null, status: 'unsupported', source }
     }
   }
-  if (mappingSource === 'probed' && requested !== 'off') {
+  if (mappingSource === 'probed' && source === 'model-override' && requested !== 'off') {
     const maxSupportedRank = Math.max(...mapping.supportedEfforts.map(effort => EFFORT_RANK[effort]))
     if (EFFORT_RANK[requested] > maxSupportedRank) {
       return { requested, effective: null, status: 'unsupported', source }

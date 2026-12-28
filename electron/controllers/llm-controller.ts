@@ -13,7 +13,7 @@ import type { LLMResponse } from '../llm/provider.interface'
 import { failureKey, IPC_HANDLER_FAILED, registeredErrorCode, wireNote } from '../../src/i18n/app-errors'
 import type { MessageKey } from '../../src/i18n/messages/en-US'
 import { authorOwned, failureCode, type FailureCode, type WireFailure, type WireNote } from '../../src/shared/failure'
-import { isReasoningAutoProbeRecord, isReasoningMapping, isReasoningMappingProvenance, reasoningAdapterFitsProtocol, type ReasoningAutoProbeEvent } from '../../src/shared/reasoning-types'
+import { isReasoningAutoProbeRecord, isReasoningMapping, isReasoningMappingProvenance, reasoningMappingFitsProtocol, type ReasoningAutoProbeEvent } from '../../src/shared/reasoning-types'
 import { isAutoReasoningProbeEligible, resolveAutoProbeFingerprint, sameReasoningFingerprint } from '../../src/shared/reasoning-auto-probe'
 import { isLocalModelEndpoint, modelHost, resolveModelProfileReasoningSource } from '../../src/shared/provider-presets'
 import { modelProtocolTraits } from '../../src/shared/model-protocols'
@@ -422,7 +422,7 @@ export function registerLLMController(options?: LLMControllerOptions) {
         throw new TypeError('Invalid model identity fields')
       }
       if (model.reasoningMapping !== undefined && (!isReasoningMapping(model.reasoningMapping)
-        || !reasoningAdapterFitsProtocol(model.protocol, model.reasoningMapping.adapter))) {
+        || !reasoningMappingFitsProtocol(model.protocol, model.reasoningMapping))) {
         throw new Error('INVALID_REASONING_MAPPING')
       }
       if (model.reasoningMappingProvenance !== undefined

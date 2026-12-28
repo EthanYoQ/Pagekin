@@ -297,6 +297,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
     )
   return {
     purpose: input.purpose,
+    reasoningStage: 'extraction',
     output: 'structured-data',
     messages: [
       {
