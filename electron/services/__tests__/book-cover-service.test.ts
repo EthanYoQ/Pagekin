@@ -441,4 +441,46 @@ describe('BookCoverService', () => {
       expect(literalResult.draft.tagline).not.toBe('ac')
     }
   })
+
+  it('uses extraction reasoning stage and extended timeout budget for Route B so slow reasoning models do not abort at 45s', async () => {
+    vi.useFakeTimers()
+    try {
+      const seenOptions: Array<{ maxTokens: number; reasoningStage?: string }> = []
+      const slowService = new BookCoverService({
+        callLlm: (_model, _messages, options) => new Promise((resolve, reject) => {
+          seenOptions.push({ maxTokens: options.maxTokens, reasoningStage: options.reasoningStage })
+          const onAbort = () => reject(new DOMException('Aborted', 'AbortError'))
+          options.signal?.addEventListener('abort', onAbort, { once: true })
+          setTimeout(() => {
+            options.signal?.removeEventListener('abort', onAbort)
+            resolve({
+              success: true,
+              finishReason: 'stop',
+              content: '{"tone":"navy","layout":"thread-bound","sealText":"海图卷","tagline":"潮声未歇"}',
+            })
+          }, 95_000)
+        }),
+      })
+
+      const slowPromise = slowService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
+      await vi.advanceTimersByTimeAsync(95_000)
+      const slowResult = await slowPromise
+      expect(slowResult.success).toBe(true)
+      expect(seenOptions).toEqual([{ maxTokens: 4_096, reasoningStage: 'extraction' }])
+
+      const stuckService = new BookCoverService({
+        callLlm: (_model, _messages, options) => new Promise((_resolve, reject) => {
+          options.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+        }),
+      })
+      const stuckPromise = stuckService.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(await stuckPromise).toEqual({
+        success: false,
+        failure: { code: 'CONNECTION_TIMED_OUT' },
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
