@@ -22,6 +22,7 @@ function contentFiltered(body: string): boolean {
 
 const NEEDS_KEY_OR_BALANCE = new Set([401, 402, 403])
 const REJECTION_PHRASE = /unsupported|not supported|not permitted|not allowed|unrecognized|unknown (?:field|parameter|name)|invalid[_ ](?:field|value|parameter|argument)|extra_forbidden|unexpected (?:field|parameter)/iu
+const SUPPORTED_LIST_TAIL = /\b(?:supported|allowed|valid|accepted|available)\s+(?:parameters?|fields?|options?|arguments?|keys?|values?)\b[\s\S]*$/iu
 const GENERIC_PARAM_PATHS = new Set(['body', 'request', 'payload', 'params', 'parameters', 'config', 'generationConfig', 'generation_config'])
 const FIELD_WORD_PATTERNS: Record<string, RegExp> = {
   reasoning_effort: /\breasoning_effort\b/iu,
@@ -55,9 +56,14 @@ export function reasoningFieldRejected(status: number, body: string, directive?:
     if (!GENERIC_PARAM_PATHS.has(field)) return false
   }
   const matchesField = (text: string) => fields.some(name => FIELD_WORD_PATTERNS[name]?.test(text) === true)
-  const clauses = message.split(/[.!?;\n]+/).map(part => part.trim()).filter(part => part.length > 0)
+  const clauses = message
+    .split(/(?:\.(?=\s|$)|[!?;\n])+/)
+    .map(part => part.replace(SUPPORTED_LIST_TAIL, '').trim())
+    .filter(part => part.length > 0)
   if (clauses.some(clause => matchesField(clause) && REJECTION_PHRASE.test(clause))) return true
-  return clauses.length <= 1 && matchesField(message) && REJECTION_PHRASE.test(errorCode)
+  return REJECTION_PHRASE.test(errorCode)
+    && clauses.some(matchesField)
+    && !clauses.some(clause => !matchesField(clause) && REJECTION_PHRASE.test(clause))
 }
 
 export async function providerFailureCode(response: Response, options: { signal: AbortSignal; reasoning?: ProviderReasoningDirective; onReasoningRejected?: () => void; onContextWindow?: (tokens: number) => void }): Promise<ProviderFailureCode | typeof PROVIDER_CONTENT_FILTERED> {
