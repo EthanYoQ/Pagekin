@@ -397,23 +397,53 @@
 
 - 新确认的修稿可另选模型，恢复则必须复用该阶段冻结的模型。（原文：A new confirmed revision may select its own model; recovery keeps the stage's frozen model.）
 
-## 通用 OpenAI 兼容思考控制探测与来源优先级（PR 2）
+## 通用思考控制探测（#1536 第二阶段）
 
-- **兄弟字段 `reasoningMappingProvenance`**：在不改动 `reasoningMapping` 结构的前提下，为 `ModelProfile` 增加可选的兄弟字段 `reasoningMappingProvenance`（`{ source: 'manual' }` 或 `{ source: 'probed', probedFor: { protocol, requestUrl, modelName }, probedAt }`）。旧 `models.json` 没有该字段时一律视为 `manual`，保持完全兼容；`llm:save-model` 会校验来源形状并在 `reasoningMapping` 为空时剥离悬空来源字段。
-- **解析优先级 `manual > preset > probed`**：
-  1. `manual`：显式 `reasoningMapping` 且来源缺省或为 `'manual'`（无效手动映射直接返回未支持，不回落预设）。
-  2. `preset`：内置目录精确匹配，优先级高于 `probed`。
-  3. `probed`：必须同时通过映射校验、协议适配校验、来源形状校验和读时指纹校验（`protocol`、`modelName.trim()` 及由共享纯函数 `src/shared/openai-compatible-endpoint.ts#resolveReasoningRequestFingerprint` 对规范化 `requestUrl` 计算的 `sha256:` 摘要三者完全一致，避免把查询串凭据或路径密钥写入回执和 `models.json`，同时仍区分查询串差异）。任一不一致即视为无效（`none`）；`reasoningMappingProvenance` 损坏或为 `null` 时安全返回 `none`，不抛异常。
-- **部分实测映射不降档**：`resolveModelProfileReasoningSource` 为 `'probed'` 时，若请求强度（非 `off`）严格高于 `supportedEfforts` 的最高档位，直接返回 `unsupported`（交由服务商默认），绝不把 `planning: medium` 或 `review: high` 静默压低到仅实测通过的 `low`。高级参数映射面板在 JSON 未实质修改时保留原来源，不会把 `probed` 静默变成 `manual`。
-- **身份变更清理**：`applyModelProfileSelection` 在 `!sameIdentity` 时同时清空 `reasoningMapping` 与 `reasoningMappingProvenance`；设置页恢复默认值也会同步清空两者。
-- **共享请求体序列化与发送**：`electron/llm/openai-provider.ts` 抽出 `serializeOpenAIChatRequestBody`、`buildOpenAIRequestHeaders` 与 `postOpenAIChatCompletion`（含 `max_tokens`/`max_completion_tokens` 协商重试），正常调用与主进程探测共用同一套线上格式；`openai-provider` 仅传入已验证映射，探测只在主进程内部传入候选映射且跳过未实际序列化进请求体的参数（如 NovelAI），绝不接受渲染端任意 HTTP 参数。
-- **双轴只读回执探测（`llm:probe-reasoning`）**：仅支持 `openai` 协议（不含 NovelAI）。通过流式微章节连续性冲突 prompt 先测基线（思考字符 >= 1200 早停），再依次探测 `off` 轴（`openai-reasoning-effort: none` → `openai-thinking-budget: 0` → `deepseek-v4-thinking: disabled`）与 `low` 轴（`openai-reasoning-effort: low`，仅当无 `off` 且 `effort: low` 未通过时再试 `openai-thinking-budget: 512`；`low` 通过需同时满足相对基线真实下降与绝对阈值）。全部候选因请求出错失败时返回 `error`，被截止时间或取消打断时返回 `inconclusive`，仅在完整取得负面证据时返回 `uncontrollable`。接口只返回脱敏后的回执，绝不直接写 `models.json`；渲染端在身份未变化且作者点击「应用实测映射」后才写入草稿，随后由既有「保存配置」落盘。
+### 配置与实测能力分开保存
 
-## 保存连通后自动探测与思考控制生效（PR 3）
+主进程独占写入 `reasoningAutoProbe`。自动探测的成功记录包含 `version: 2`、`status: 'probed'`、`mapping`、`probedFor` 和 `probedAt`，负面记录省略 `mapping`。两者均不修改 `reasoningMapping` 和 `reasoningMappingProvenance`。`modelExecutionRevisionInput` 排除自动记录，因此刷新能力不改变租约的 `modelRevision`。
 
-- **主进程独占写 `reasoningAutoProbe`**：为 `ModelProfile` 增加可选字段 `reasoningAutoProbe`（仅含 3 种失败终态 `'non-reasoning' | 'uncontrollable' | 'unobservable'`、`probedFor` 摘要指纹与 `probedAt` 时间戳）。刻意不包含 `'probed'`，避免与 `reasoningMapping` + `reasoningMappingProvenance(source: 'probed')` 形成双真相源。`llm:save-model` 一律忽略渲染端传入的 `reasoningAutoProbe`；`normalizeModelProfiles` 与保存合并逻辑对损坏或过期的 `reasoningAutoProbe` 一律静默剥离，不抛错、不阻塞保存。
-- **共享资格判定与终态去重**：`src/shared/reasoning-auto-probe.ts` 复用 `isGenerationModel` 并排除 `embedding`/`rerank`，要求 `protocol === 'openai'` 且 `provider !== 'novelai'`，复用 `hasRequiredApiKey` 放行本地无 Key 端点（Ollama / LM Studio）。保守跳过任何 `reasoningMapping !== undefined` 或 `reasoningMappingProvenance !== undefined`（含损坏 provenance）、有内置 preset 映射，或已有同指纹终态 `reasoningAutoProbe` 的档案，确保同一指纹不会重复发付费探测。
-- **单写者协调器与确定性事件生命周期**：`electron/llm/auto-reasoning-probe.ts` 按 `modelId` 维护递增 `runId`、`AbortController` 与略大于 `probeOpenAIReasoning` 自身超时的总安全超时定时器。写盘临界区 `loadModelsForUpdate() -> applyAutoProbeResultToStoredModel() -> saveModels()` 保持完全同步且中间零 `await`，配合 `writeJsonFile` 原子 rename 与 `idx < 0` 检查避免被删模型复活。每次发出 `'running'` 的运行在任何退出路径（写盘成功、返回 `null`、`error`/`inconclusive`、异常、`cancel`、`cancelAll`）且仍为当前 `runId` 时恰好发一次收尾事件（非终态发 `'settled'`，渲染端收到 `'settled'` 清除条目而不触发多余 `loadModels()`）。异常与写盘失败日志只记录错误名/错误码并经过 `withoutKeys` 脱敏，不输出 `model` 对象或原始 URL。活跃生成运行使用该模型期间（`hasActiveGenerationForModel`），`'probed'` 映射先暂存于协调器内存并发送 `'settled'`，待运行结束或关库时经同一套 CAS 写盘刷新，避免改变 `modelRevision` 触发 `GENERATION_SOURCE_CHANGED`。负面终态仅写 `reasoningAutoProbe`、不参与 `modelRevision` 哈希，因此仍即时落盘。
-- **`llm:save-model` 显式清空信号与旧草稿保护**：新增可选第 2 参数 `options?: { clearReasoningMapping?: boolean }`，不污染 `ModelProfile` 磁盘结构。身份变更时清空三项（新建模型显式携带有效映射除外）；同身份且未传新映射且未显式清空时，保留磁盘上同指纹合法 `probed` 映射（含 provenance）与同指纹 `reasoningAutoProbe`，且不取消在途自动探测（仅改显示名/`temperature` 不打断已发出的请求）。仅在点击「恢复默认值」或清空映射 JSON 后保存时传 `clearReasoningMapping: true`，清空三项且本次保存不立即重新触发自动探测。
-- **触发时机、启动不探测与选项 A 文案口径**：仅在设置页连通并保存（`connected === true`）、未显式清空且符合资格时 fire-and-forget 调用 `llm:auto-probe-reasoning`，应用启动时不主动探测。选项 A 保持部分实测映射不静默降档：`ModelConnectedNotice` 保持 `.pi-notice-title` 恒为 `「${name}」已连通`，将探测中与完成状态放入 `<Notice>` 副文案并按 `drafting`/`planning`/`review`/`extraction` 四环节实际覆盖度区分全覆盖与部分覆盖；高级设置保留「`实测匹配`」标签，在 `planning` 或 `review` 仍为 `unsupported` 时补充一行克制的三语说明。
-- **兼容既有测试边界**：`registerLLMController` 支持可选注入 `emitAutoProbe`/`probe`，默认广播安全调用 `BrowserWindow.getAllWindows?.() ?? []`；`cancelAllAutoProbes` 由 `ipc-handlers.ts` 返回并在 `electron/main.ts` 挂载 `app.on('before-quit', cancelAllAutoProbes)`，避免破坏主进程单测的 `electron` mock。渲染端采用独立 `followAutoReasoningProbe()` 在 `src/App.tsx` 的 `useEffect` 对称注册与卸载，不改动 `useLLMStore.init()`；无清空选项时 `saveModel` 保持单参 IPC 调用。
+按下列顺序选择映射。
+
+1. 用户显式配置的 `reasoningMapping`。缺省来源按手动配置处理。手动映射无效或来源损坏时禁用映射。旧版实测映射和用户点击「应用实测映射」保存的映射必须通过协议和指纹校验。
+2. 与当前指纹匹配的 v2 成功记录。逐档验证适配器和值，允许 `off` 和 `low` 使用不同适配器。每次请求只发送所选档位的参数。自动档位可沿用已验证的较低强度，显式覆盖仍受实测上限约束。
+3. 与协议、端点和模型精确匹配的内置资料。
+
+指纹由协议、去除首尾空白的模型名和请求地址的 SHA-256 摘要组成。OpenAI 兼容端点沿用原有地址归一化规则，保留查询串差异。Gemini 与生产请求共用原生流式地址构造函数，计算摘要前去除凭据、查询串和片段。回执不保存原始地址、密钥或思考内容。
+
+| 记录 | 重新探测间隔 |
+| --- | --- |
+| `probed` | 30 天 |
+| `non-reasoning` | 7 天 |
+| `unobservable`、`uncontrollable` | 24 小时 |
+| 无版本号的旧负面记录 | 立即具备重探资格 |
+
+到期只改变探测资格。刷新期间仍使用匹配的旧成功记录。读取时静默丢弃损坏或指纹不匹配的记录。加载旧配置无需批量迁移。
+
+### 先试低档，再验证效果
+
+仅按协议尝试已有的请求格式。生成模型须满足密钥要求，排除嵌入、重排和 NovelAI。手动配置、有效旧实测映射、新鲜的同指纹记录，或已覆盖起草、规划、审阅和提取的内置映射均可跳过自动探测。
+
+1. 先发送 `low`。HTTP 200、正常结束且 JSON 的键、类型和值全部正确时，立即调用 `onProvisionalReady`。临时结果只在内存中使用。
+2. 省略思考参数，按相同题目、输出上限和流式设置测基线。低档比较证据不足时，在预算内用第二道固定题复测。两道题只包含虚构的物品流转记录。
+3. 基线显示明显思考时依次测试关闭参数，首个通过后停止。低档尚未通过时再试预算 512。两档独立保留。
+
+| 协议 | 首次低档 | 依次尝试关闭 | 备用低档 |
+| --- | --- | --- | --- |
+| OpenAI Chat Completions | `reasoning_effort=low` | `reasoning_effort=none`、`enable_thinking=false`、`thinking.type=disabled` | `enable_thinking=true` 和 `thinking_budget=512` |
+| Gemini 原生 SSE | `thinkingLevel=low` | `thinkingLevel=minimal`、`thinkingBudget=0` | `thinkingBudget=512` |
+
+OpenAI 共用生产序列化、参数核对和输出上限字段协商。Gemini 通过 `streamGenerateContent?alt=sse` 和 `x-goog-api-key` 请求，分开统计思考片段、正文和 `thoughtsTokenCount`。每轮最多 6 次逻辑请求，每次最多 1,536 个输出 token。云端单次和总时限分别为 75 秒和 180 秒，本地为 150 秒和 360 秒。以先到的时限为准。
+
+### 证据与失败处理
+
+- 优先比较双方上报的思考 token。基线至少 256、节省至少 128 且降幅至少 35% 时判为有效。基线至少 512 且降幅不超过 10% 时判为无效。其余情况证据不足。两次比较均节省、基线合计至少 512、合计节省至少 128 且降幅至少 25% 时也可通过。
+- 仅当双方均无 token 且均能观察到思考字符时才比较字符。基线至少 1,200 字符，节省至少 600 且降幅至少 45%。降幅不足 55% 时需第二题确认。基线达到所需差值后可提前结束，所得数值只作下界。低档必须正常完成。隐藏用量不得按零处理。
+- 关闭档须正常答对，思考字符不超过 64，已上报的思考 token 不超过 16。基线上报了正数而候选缺少用量时，证据不足。持续思考达到 256 字符时可停止该候选。
+- 只有基线有明显思考、所有适用参数均已尝试且明确失败时才写入 `uncontrollable`。超时、取消、限流、传输错误和证据不足均不写负面记录。
+
+### 保存与并发
+
+`llm:probe-reasoning` 只返回脱敏回执。设置页在身份和密钥未变化时允许用户应用结果到草稿，再由用户保存。主进程忽略渲染端传入的自动记录。相同身份下只改显示名或温度时保留磁盘记录。修改密钥、路由或用途，或显式清空映射时取消旧探测并丢弃旧记录。
+
+自动探测沿用连通后保存的触发时机，启动时不主动探测。协调器按模型去重，在写盘前同步重读并核对模型、指纹、密钥和资格，避免已删除模型被恢复。每个运行只发送一次收尾事件。当前生成期间仍沿用已有延迟写入机制。首次生成等待、保存调度和封面接入留到第三阶段。

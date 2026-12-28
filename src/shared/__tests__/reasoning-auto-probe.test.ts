@@ -4,6 +4,7 @@ import { applyModelProfileSelection } from '../model-profile-draft'
 import { normalizeModelProfiles } from '../../../electron/utils/model-profiles'
 import {
   applyAutoProbeResultToStoredModel,
+  isAutoProbeRecordFresh,
   isAutoProbeControlledCoverage,
   isAutoProbeCoverageComplete,
   isAutoReasoningProbeEligible,
@@ -51,7 +52,7 @@ function probedProvenance(model: ModelProfile, probedAt = '2026-12-19T00:00:00.0
 
 function autoProbeRecord(
   model: ModelProfile,
-  status: ReasoningAutoProbeRecord['status'] = 'uncontrollable',
+  status: Exclude<ReasoningAutoProbeRecord['status'], 'probed'> = 'uncontrollable',
   probedAt = '2026-12-19T00:00:00.000Z',
 ): ReasoningAutoProbeRecord {
   return {
@@ -114,7 +115,7 @@ describe('isAutoReasoningProbeEligible', () => {
     }))).toBe(false)
   })
 
-  it('skips any existing mapping, malformed provenance, or matching terminal auto-probe record', () => {
+  it('protects manual mappings and malformed provenance but retries legacy negatives', () => {
     const base = customModel()
     expect(isAutoReasoningProbeEligible({ ...base, reasoningMapping: VALID_LOW_MAPPING })).toBe(false)
     expect(isAutoReasoningProbeEligible({
@@ -124,7 +125,7 @@ describe('isAutoReasoningProbeEligible', () => {
     expect(isAutoReasoningProbeEligible({
       ...base,
       reasoningAutoProbe: autoProbeRecord(base, 'uncontrollable'),
-    })).toBe(false)
+    })).toBe(true)
   })
 
   it('allows probing again when auto-probe record is malformed or stale', () => {
@@ -140,7 +141,7 @@ describe('isAutoReasoningProbeEligible', () => {
 })
 
 describe('applyAutoProbeResultToStoredModel', () => {
-  it('writes probed mapping and clears reasoningAutoProbe when fingerprint still matches', () => {
+  it('writes v2 evidence separately when fingerprint still matches', () => {
     const model = customModel({
       reasoningAutoProbe: autoProbeRecord(customModel({ modelName: 'acme/old-model' })),
     })
@@ -154,9 +155,9 @@ describe('applyAutoProbeResultToStoredModel', () => {
     }
     const updated = applyAutoProbeResultToStoredModel(model, fp, result)
     expect(updated).not.toBeNull()
-    expect(updated?.reasoningMapping).toEqual(VALID_LOW_MAPPING)
-    expect(updated?.reasoningMappingProvenance).toEqual(provenance)
-    expect(updated?.reasoningAutoProbe).toBeUndefined()
+    expect(updated?.reasoningMapping).toBeUndefined()
+    expect(updated?.reasoningMappingProvenance).toBeUndefined()
+    expect(updated?.reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: VALID_LOW_MAPPING, probedFor: fp })
   })
 
   it('writes terminal status record with injected clock and leaves mapping empty', () => {
@@ -170,6 +171,7 @@ describe('applyAutoProbeResultToStoredModel', () => {
     )
     expect(updated?.reasoningMapping).toBeUndefined()
     expect(updated?.reasoningAutoProbe).toEqual({
+      version: 2,
       status: 'unobservable',
       probedFor: fp,
       probedAt: '2026-12-19T12:00:00.000Z',
@@ -254,7 +256,7 @@ describe('isAutoProbeCoverageComplete and normalizeModelProfiles', () => {
     expect(isAutoProbeControlledCoverage(full)).toBe(true)
   })
 
-  it('strips expired reasoningAutoProbe records in normalizeModelProfiles while keeping matching ones', () => {
+  it('strips mismatched reasoningAutoProbe records in normalizeModelProfiles while keeping matching ones', () => {
     const current = customModel()
     const stale = autoProbeRecord(customModel({ modelName: 'acme/old-model' }), 'uncontrollable')
     const matching = autoProbeRecord(current, 'non-reasoning')
@@ -264,5 +266,65 @@ describe('isAutoProbeCoverageComplete and normalizeModelProfiles', () => {
     ])
     expect(normalized[0].reasoningAutoProbe).toBeUndefined()
     expect(normalized[1].reasoningAutoProbe).toEqual(matching)
+  })
+})
+
+describe('v2 discovery cache', () => {
+  const model = customModel()
+  const record = autoProbeRecord(model)
+  const positive = { ...record, version: 2, status: 'probed', mapping: VALID_LOW_MAPPING } as const
+  const start = Date.parse(record.probedAt)
+  it.each([['probed', 30], ['non-reasoning', 7], ['unobservable', 1], ['uncontrollable', 1]] as const)(
+    'expires %s at exactly %i days', (status, days) => {
+      const evidence = status === 'probed' ? positive : { ...autoProbeRecord(model, status), version: 2 as const }
+      const expiry = start + days * 86_400_000
+      const profile = { ...model, reasoningAutoProbe: evidence }
+      expect(isAutoProbeRecordFresh(evidence, expiry - 1)).toBe(true)
+      expect(isAutoReasoningProbeEligible(profile, expiry - 1)).toBe(false)
+      expect(isAutoProbeRecordFresh(evidence, expiry)).toBe(false)
+      expect(isAutoReasoningProbeEligible(profile, expiry)).toBe(true)
+      expect(isAutoProbeRecordFresh(record, start)).toBe(false)
+    },
+  )
+
+  it('keeps matching positives and drops invalid protocol, shape, version and identity', () => {
+    expect(normalizeModelProfiles([{ ...model, reasoningAutoProbe: positive }])[0].reasoningAutoProbe).toEqual(positive)
+    for (const invalid of [
+      { ...positive, version: 1 }, { ...positive, extra: true }, { ...positive, mapping: {} },
+      { ...positive, probedFor: { ...positive.probedFor, protocol: 'gemini' } },
+      { ...positive, status: 'unobservable' },
+    ]) {
+      expect(isReasoningAutoProbeRecord(invalid)).toBe(false)
+      expect(normalizeModelProfiles([{ ...model, reasoningAutoProbe: invalid as ReasoningAutoProbeRecord }])[0].reasoningAutoProbe).toBeUndefined()
+    }
+    expect(normalizeModelProfiles([{ ...model, modelName: 'other', reasoningAutoProbe: positive }])[0].reasoningAutoProbe).toBeUndefined()
+  })
+
+  it('does not turn learned reasoning into a preset capability on profile selection', () => {
+    const selected = applyModelProfileSelection({ ...model, reasoningAutoProbe: positive }, { modelName: model.modelName }, {})
+    expect(selected.capabilitySources?.reasoning).not.toBe('preset')
+    expect(selected.reasoningAutoProbe).toEqual(positive)
+    expect(normalizeModelProfiles([{ ...model, purposes: ['embedding'], reasoningAutoProbe: positive }])[0].reasoningAutoProbe).toBeUndefined()
+  })
+
+  it('normalizes native streaming URLs without secrets and distinguishes models', () => {
+    const native = customModel({ protocol: 'gemini', baseUrl: 'https://user:pass@relay.example.test/v1beta/models/?key=secret#fragment' })
+    const fp = resolveAutoProbeFingerprint(native)!
+    expect(fp.requestUrl).toMatch(/^sha256:[a-f0-9]{64}$/u)
+    expect(fp).toEqual(resolveAutoProbeFingerprint({ ...native, baseUrl: 'https://relay.example.test' }))
+    expect(fp.requestUrl).not.toBe(resolveAutoProbeFingerprint({ ...native, modelName: 'other' })?.requestUrl)
+    expect(isAutoReasoningProbeEligible(native)).toBe(true)
+  })
+
+  it('probes a catalog entry without controlled automatic coverage', () => {
+    const preset = customModel({ provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1', modelName: 'Qwen/Qwen3.8-27B' })
+    expect(isAutoProbeControlledCoverage(preset)).toBe(false)
+    expect(isAutoReasoningProbeEligible(preset)).toBe(true)
+  })
+
+  it('skips matching legacy positives but retries a stale fingerprint', () => {
+    const legacy = { ...model, reasoningMapping: VALID_LOW_MAPPING, reasoningMappingProvenance: probedProvenance(model) }
+    expect(isAutoReasoningProbeEligible(legacy)).toBe(false)
+    expect(isAutoReasoningProbeEligible({ ...legacy, modelName: 'other' })).toBe(true)
   })
 })

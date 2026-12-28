@@ -185,7 +185,7 @@ export type ReasoningMappingProvenance =
 
 export type ReasoningMappingSource = 'manual' | 'preset' | 'probed' | 'none'
 
-export type ReasoningProbeOutcome = 'passed' | 'silent-ignore' | 'rejected' | 'error' | 'invalid-output'
+export type ReasoningProbeOutcome = 'passed' | 'silent-ignore' | 'rejected' | 'error' | 'invalid-output' | 'inconclusive'
 
 export type ReasoningProbeStatus =
   | 'probed'
@@ -271,21 +271,30 @@ export const REASONING_AUTO_PROBE_TERMINAL_STATUSES = [
 
 export type ReasoningAutoProbeTerminalStatus = typeof REASONING_AUTO_PROBE_TERMINAL_STATUSES[number]
 
-export interface ReasoningAutoProbeRecord {
-  status: ReasoningAutoProbeTerminalStatus
+export type ReasoningAutoProbeRecord = {
   probedFor: ReasoningMappingFingerprint
   probedAt: string
-}
+} & (
+  | { version: 2; status: 'probed'; mapping: VerifiedReasoningMapping }
+  | { version: 2; status: ReasoningAutoProbeTerminalStatus }
+  | { version?: undefined; status: ReasoningAutoProbeTerminalStatus }
+)
 
 export function isReasoningAutoProbeRecord(value: unknown): value is ReasoningAutoProbeRecord {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
+  if (!isIsoDateTime(record.probedAt) || !isReasoningMappingFingerprint(record.probedFor)) return false
   const keys = Object.keys(record)
-  if (keys.length !== 3 || keys.some(key => !['status', 'probedFor', 'probedAt'].includes(key))) return false
-  return typeof record.status === 'string'
+  if (record.status === 'probed') {
+    return record.version === 2 && keys.length === 5
+      && keys.every(key => ['version', 'status', 'probedFor', 'probedAt', 'mapping'].includes(key))
+      && isReasoningMapping(record.mapping)
+      && reasoningMappingFitsProtocol(record.probedFor.protocol, record.mapping)
+  }
+  return (record.version === undefined || record.version === 2)
+    && keys.every(key => ['version', 'status', 'probedFor', 'probedAt'].includes(key))
+    && typeof record.status === 'string'
     && (REASONING_AUTO_PROBE_TERMINAL_STATUSES as readonly string[]).includes(record.status)
-    && isIsoDateTime(record.probedAt)
-    && isReasoningMappingFingerprint(record.probedFor)
 }
 
 export type ReasoningAutoProbePhase =

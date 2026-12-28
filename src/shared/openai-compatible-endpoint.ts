@@ -1,3 +1,4 @@
+import { geminiModelUrl } from './gemini-endpoint'
 import { parseModelUrl } from './model-url'
 import { sha256Hex } from './sha256'
 
@@ -41,7 +42,18 @@ export function resolveReasoningRequestFingerprint(profile: {
   protocol?: unknown
   baseUrl?: unknown
   provider?: unknown
+  modelName?: unknown
 }): string | null {
+  if (profile.protocol === 'gemini') {
+    if (typeof profile.baseUrl !== 'string' || typeof profile.modelName !== 'string' || !profile.modelName.trim()) return null
+    try {
+      const url = new URL(geminiModelUrl(profile.baseUrl, profile.modelName.trim(), 'streamGenerateContent'))
+      url.username = url.password = url.search = url.hash = ''
+      return `sha256:${sha256Hex(url.toString())}`
+    } catch {
+      return null
+    }
+  }
   const requestUrl = resolveReasoningRequestUrl(profile)
   return requestUrl === null ? null : `sha256:${sha256Hex(requestUrl)}`
 }

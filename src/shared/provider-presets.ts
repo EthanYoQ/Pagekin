@@ -1,9 +1,11 @@
 import type {
+  ReasoningAutoProbeRecord,
   ReasoningMappingProvenance,
   ReasoningMappingSource,
   VerifiedReasoningMapping,
 } from './reasoning-types'
 import {
+  isReasoningAutoProbeRecord,
   isReasoningMapping,
   isReasoningMappingProvenance,
   reasoningMappingFitsProtocol,
@@ -54,6 +56,7 @@ export interface ModelCapabilityProfile {
   capabilities?: ModelCapabilities | null
   reasoningMapping?: VerifiedReasoningMapping
   reasoningMappingProvenance?: ReasoningMappingProvenance
+  reasoningAutoProbe?: ReasoningAutoProbeRecord
 }
 
 export interface ProviderPreset {
@@ -692,7 +695,7 @@ function findPresetReasoningMapping(profile: ModelCapabilityProfile): VerifiedRe
   }
 }
 
-function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolean {
+export function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolean {
   const { reasoningMapping, reasoningMappingProvenance } = profile
   if (
     reasoningMapping === undefined
@@ -713,6 +716,17 @@ function isMatchingProbedMapping(profile: ModelCapabilityProfile): boolean {
     && probedFor.requestUrl === requestFingerprint
 }
 
+function learnedMapping(profile: ModelCapabilityProfile): VerifiedReasoningMapping | undefined {
+  if (isMatchingProbedMapping(profile)) return profile.reasoningMapping
+  const record = profile.reasoningAutoProbe
+  if (profile.provider === 'novelai' || !isReasoningAutoProbeRecord(record) || record.status !== 'probed') return undefined
+  const { probedFor } = record
+  return probedFor.protocol === profile.protocol
+    && typeof profile.modelName === 'string' && probedFor.modelName === profile.modelName.trim()
+    && probedFor.requestUrl === resolveReasoningRequestFingerprint(profile)
+    ? record.mapping : undefined
+}
+
 export function resolveModelProfileReasoningSource(
   profile: ModelCapabilityProfile,
 ): ReasoningMappingSource {
@@ -723,8 +737,8 @@ export function resolveModelProfileReasoningSource(
       && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? 'manual' : 'none'
   }
+  if (learnedMapping(profile)) return 'probed'
   if (findPresetReasoningMapping(profile)) return 'preset'
-  if (isMatchingProbedMapping(profile)) return 'probed'
   return 'none'
 }
 
@@ -738,8 +752,5 @@ export function resolveModelProfileReasoningMapping(
       && reasoningMappingFitsProtocol(profile.protocol, mapping)
       ? mapping : undefined
   }
-  const preset = findPresetReasoningMapping(profile)
-  if (preset) return preset
-  if (isMatchingProbedMapping(profile)) return profile.reasoningMapping
-  return undefined
+  return learnedMapping(profile) ?? findPresetReasoningMapping(profile)
 }

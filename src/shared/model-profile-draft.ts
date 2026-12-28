@@ -1,8 +1,9 @@
+import { hasPresetReasoningMapping } from './reasoning-auto-probe'
 import { DEFAULT_EMBEDDING_OPTIONS } from './embedding-options'
 import type { InterfaceLocale } from '../i18n/types'
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from './generation-owner-contract'
 import type { ModelProfile } from './ipc-channels'
-import { createProviderCatalog, defaultsToLocalWindow, resolveModelProfileBudgetCapabilities, resolveModelProfileCapabilities, resolveModelProfileReasoningMapping } from './provider-presets'
+import { createProviderCatalog, defaultsToLocalWindow, resolveModelProfileBudgetCapabilities, resolveModelProfileCapabilities } from './provider-presets'
 
 export const DEFAULT_GENERATION_OUTPUT_TOKENS = 65_536
 
@@ -135,7 +136,7 @@ export function applyModelProfileSelection(model: ModelProfile,
     ? Math.min(model.maxTokens, previousCap) : model.maxTokens
   const preset = { ...features, ...(capacity ? { contextWindowTokens: capacity.contextWindowTokens,
     maxOutputTokens: capacity.maxOutputTokens } : {}),
-    ...(!features && resolveModelProfileReasoningMapping({ ...next, reasoningMapping: undefined, reasoningMappingProvenance: undefined }) ? { reasoning: true } : {}) }
+    ...(!features && hasPresetReasoningMapping(next) ? { reasoning: true } : {}) }
   let capabilities = { contextWindowTokens: null, maxOutputTokens: maxTokens,
     reasoning: false, structuredOutput: false, usage: false } as NonNullable<ModelProfile['capabilities']>
   const capabilitySources: NonNullable<ModelProfile['capabilitySources']> = {}

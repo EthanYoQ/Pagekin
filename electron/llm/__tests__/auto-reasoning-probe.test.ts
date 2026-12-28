@@ -69,12 +69,28 @@ describe('createAutoReasoningProbeCoordinator', () => {
       { modelId: 'm1', phase: 'running', runId: 1 },
       { modelId: 'm1', phase: 'probed', runId: 1 },
     ])
-    expect(models[0].reasoningMapping).toEqual(LOW_MAPPING)
-    expect(models[0].reasoningAutoProbe).toBeUndefined()
+    expect(models[0].reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING })
+    expect(models[0].reasoningMapping).toBeUndefined()
     expect(JSON.stringify(events)).not.toContain(SECRET_KEY)
     expect(JSON.stringify(events)).not.toContain(SECRET_URL)
     expect(coordinator.schedule('m1')).toEqual({ started: false })
     expect(probe).toHaveBeenCalledTimes(1)
+  })
+
+  it('shares one discovery across concurrent callers and discards late evidence after key rotation', async () => {
+    const model = modelProfile()
+    const pending = deferred<ReasoningProbeResult>()
+    const saveModels = vi.fn()
+    const probe = vi.fn(() => pending.promise)
+    const emit = vi.fn()
+    const coordinator = createAutoReasoningProbeCoordinator({ loadModelsForUpdate: () => [model], saveModels, probe, emit })
+    coordinator.schedule(model.id)
+    coordinator.schedule(model.id)
+    expect(probe).toHaveBeenCalledTimes(1)
+    model.apiKey = 'rotated'
+    pending.resolve({ status: 'uncontrollable', attempts: [] })
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(2))
+    expect(saveModels).not.toHaveBeenCalled()
   })
 
   it('emits settled once for error, inconclusive, thrown probe, and failed save with sanitized logs', async () => {
@@ -274,7 +290,7 @@ describe('createAutoReasoningProbeCoordinator', () => {
     inGeneration = false
     coordinator.flushDeferred()
     expect(saveModels).toHaveBeenCalledTimes(1)
-    expect(models[0].reasoningMapping).toEqual(LOW_MAPPING)
+    expect(models[0].reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING })
     expect(events[2]).toEqual({ modelId: 'm1', phase: 'probed', runId: 2 })
 
     coordinator.flushDeferred()

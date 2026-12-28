@@ -342,7 +342,7 @@ describe('provider catalog', () => {
     expect(isLocalModelEndpoint(endpoint)).toBe(local)
   })
 
-  it('enforces manual > preset > probed precedence and read-time fingerprint checks', () => {
+  it('enforces manual > probed > preset precedence and read-time fingerprint checks', () => {
     const probedMapping = {
       adapter: 'openai-reasoning-effort' as const,
       supportedEfforts: ['low'] as const,
@@ -367,8 +367,18 @@ describe('provider catalog', () => {
         probedAt: '2026-12-19T12:00:00.000Z',
       },
     }
-    expect(resolveModelProfileReasoningSource(presetProbed)).toBe('preset')
-    expect(resolveModelProfileReasoningMapping(presetProbed)?.supportedEfforts).toEqual(['low', 'medium', 'high'])
+    expect(resolveModelProfileReasoningSource(presetProbed)).toBe('probed')
+    expect(resolveModelProfileReasoningMapping(presetProbed)?.supportedEfforts).toEqual(['low'])
+    const learned = {
+      ...presetProfile,
+      reasoningAutoProbe: {
+        version: 2 as const, status: 'probed' as const, mapping: probedMapping,
+        probedFor: presetProbed.reasoningMappingProvenance.probedFor, probedAt: '2020-01-01T00:00:00.000Z',
+      },
+    }
+    expect(resolveModelProfileReasoningSource(learned)).toBe('probed')
+    expect(resolveModelProfileReasoningMapping(learned)).toEqual(probedMapping)
+    expect(resolveModelProfileReasoningSource({ ...learned, reasoningMapping: probedMapping })).toBe('manual')
 
     const presetManual = {
       ...presetProfile,

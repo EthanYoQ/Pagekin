@@ -2,6 +2,7 @@ import { ignoreFailure } from '../../src/shared/ignore-failure'
 import type { ModelProfile } from '../../src/shared/ipc-channels'
 import { resolveReasoningRequestFingerprint } from '../../src/shared/openai-compatible-endpoint'
 import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
+import { supportsReasoningProbe } from '../../src/shared/reasoning-auto-probe'
 import {
   effectiveReasoningAdapter,
   type ProviderReasoningDirective,
@@ -14,26 +15,52 @@ import {
 import { postOpenAIChatCompletion, serializeOpenAIChatRequestBody } from './openai-provider'
 import { InBandReasoningStream } from './provider.interface'
 import { withoutKeys } from './provider-http-failure'
+import { geminiModelUrl } from './gemini-endpoint'
+import { applyGeminiReasoning, normalizeGeminiFinishReason } from './gemini-provider'
+import { modelFetch } from './model-fetch'
+import { opencodeGoHeaders } from './opencode-go'
 import { SseHtmlGuard } from './sse-html-guard'
 import { VisibleStreamFilter } from './visible-stream'
 
-const PROBE_MAX_TOKENS = 512
-const CLOUD_CALL_TIMEOUT_MS = 25_000
-const LOCAL_CALL_TIMEOUT_MS = 45_000
-export const REASONING_PROBE_TOTAL_DEADLINE_MS = 90_000
-const BASELINE_EARLY_ABORT_CHARS = 1_200
-const OFF_EARLY_ABORT_CHARS = 200
+const PROBE_MAX_TOKENS = 1536
+const MAX_LOGICAL_CALLS = 6
+const CLOUD_CALL_TIMEOUT_MS = 75_000
+const LOCAL_CALL_TIMEOUT_MS = 150_000
+export const REASONING_PROBE_TOTAL_DEADLINE_MS = 180_000
+const OFF_EARLY_ABORT_CHARS = 256
 const UNOBSERVABLE_TTFT_MS = 8_000
 const ERROR_LIMIT = 240
 
-const PROBE_PROMPT = [
-  '请检查下面两段小说正文是否存在前后矛盾，仅返回 JSON：{"conflict":true,"reason":"..."}（reason 不超过 40 字）。',
-  '',
-  '第一段：清晨诊所里，医生刚给林晚的右手打上厚重的石膏，再三叮嘱她一个月内右臂绝不能受力，连端水杯都要换左手。',
-  '第二段：傍晚回到家，林晚独自坐在桌前，右手稳稳端起滚烫的茶杯，指尖一松没晃，平静地抿了一口热茶。',
-].join('\n')
+export function probeDeadlineMs(model: ModelProfile): number {
+  return isLocalModelEndpoint(model) ? 360_000 : REASONING_PROBE_TOTAL_DEADLINE_MS
+}
 
-const PROBE_MESSAGES = [{ role: 'user', content: PROBE_PROMPT }]
+const INSTRUCTIONS = 'The recorded inventory, entries, exits and movements are complete. Each item is unique. Only the witness claim may be false. Return exactly one JSON object, no explanation. Use a boolean for consistency, a name for the holder and integer locker numbers.'
+const PRIMARY = {
+  prompt: [
+    INSTRUCTIONS,
+    '08:00 Lin deposits the brass key in locker 7. 08:10 Chen takes the silver key from locker 3.',
+    '08:15 Lin leaves. 08:20 Mei enters. A witness claims Lin handed Mei the brass key at 08:25.',
+    '08:30 Chen takes the brass key from locker 7. 08:35 Chen deposits it in locker 3.',
+    '08:40 Mei retrieves the brass key from locker 3. 08:45 Lin returns.',
+    '08:50 Mei returns the brass key to locker 7. 08:55 Chen returns the silver key to locker 3.',
+    'Report witnessConsistent, holder0842 (brass key at 08:42), brass0852 (locker at 08:52), silverFinal (final locker).',
+  ].join('\n'),
+  answer: { witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 },
+}
+const SECONDARY = {
+  prompt: [
+    INSTRUCTIONS,
+    '10:00 Ada puts the red file in locker 4. 10:05 Ben takes the blue file from locker 8.',
+    '10:10 Ada leaves. 10:15 Jo enters and takes the red file from locker 4.',
+    '10:20 Jo gives the red file to Ben. A witness claims Ben held both files at 10:22.',
+    '10:25 Ben puts the blue file in locker 4. 10:30 Ada returns. 10:35 Ben hands Ada the red file.',
+    '10:40 Ada puts the red file in locker 8. 10:45 Jo moves the blue file from locker 4 to locker 6.',
+    'Report witnessConsistent, holder1037 (red file at 10:37), blue1042 (locker at 10:42), redFinal (final locker).',
+  ].join('\n'),
+  answer: { witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 },
+}
+type ProbeTask = typeof PRIMARY | typeof SECONDARY
 
 interface ProbeCandidate {
   axis: 'off' | 'low'
@@ -103,6 +130,28 @@ const LOW_BUDGET_CANDIDATE: ProbeCandidate = {
   wireSummary: 'enable_thinking=true; thinking_budget=512',
 }
 
+function geminiCandidate(
+  effort: ProbeCandidate['effort'],
+  value: 'minimal' | 'low' | 0 | 512,
+): ProbeCandidate {
+  const directive: ProviderReasoningDirective = typeof value === 'number'
+    ? { adapter: 'gemini-thinking-budget', thinkingBudget: value }
+    : { adapter: 'gemini-thinking-level', thinkingLevel: value }
+  return {
+    axis: effort,
+    effort,
+    mapping: { adapter: directive.adapter, supportedEfforts: [effort], providerValues: { [effort]: value } },
+    directive,
+    wireSummary: typeof value === 'number' ? `thinkingBudget=${value}` : `thinkingLevel=${value}`,
+  }
+}
+
+function geminiProbeBody(task: ProbeTask, directive?: ProviderReasoningDirective) {
+  const generationConfig: Record<string, unknown> = { maxOutputTokens: PROBE_MAX_TOKENS }
+  applyGeminiReasoning(generationConfig, directive)
+  return { contents: [{ role: 'user', parts: [{ text: task.prompt }] }], generationConfig }
+}
+
 interface ProbeStreamOutcome {
   httpStatus: number | null
   elapsedMs: number
@@ -125,15 +174,19 @@ function parseNonNegativeInt(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
 }
 
-function hasValidConflictJson(text: string): boolean {
+function unwrapJsonReply(text: string): string {
   const trimmed = text.trim()
-  if (!trimmed) return false
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed)
-  const candidate = fenced ? fenced[1].trim() : trimmed
+  return fenced ? fenced[1].trim() : trimmed
+}
+
+function validAnswer(call: ProbeStreamOutcome, task: ProbeTask): boolean {
+  if (call.httpStatus !== 200 || call.error || call.abortedEarly || call.finishReason !== 'stop') return false
   try {
-    const parsed: unknown = JSON.parse(candidate)
+    const parsed: unknown = JSON.parse(unwrapJsonReply(call.visibleText))
     return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      && typeof (parsed as Record<string, unknown>).conflict === 'boolean'
+      && Object.keys(parsed).length === Object.keys(task.answer).length
+      && Object.entries(task.answer).every(([key, value]) => (parsed as Record<string, unknown>)[key] === value)
   } catch {
     return false
   }
@@ -159,6 +212,7 @@ function bodyCarriesDirective(body: Record<string, unknown>, directive: Provider
 async function runProbeCall(
   model: ModelProfile,
   candidate: ProbeCandidate | undefined,
+  task: ProbeTask,
   abortAtReasoningChars: number,
   timeoutMs: number,
   deadlineAt: number,
@@ -204,7 +258,8 @@ async function runProbeCall(
   const visible = new VisibleStreamFilter()
   const countReasoning = (chunk: string) => {
     reasoningChars += chunk.length
-    if (!abortedEarly && reasoningChars >= abortAtReasoningChars) {
+    if (!abortedEarly && !finishReason && firstVisibleMs === null && reasoningChars >= abortAtReasoningChars
+      && (candidate?.axis === 'off' || reasoningTokens === null)) {
       abortedEarly = true
       callController.abort()
     }
@@ -220,14 +275,20 @@ async function runProbeCall(
       reasoning: candidate?.directive,
       signal: callController.signal,
     }
-    const response = await postOpenAIChatCompletion(
-      model,
-      PROBE_MESSAGES,
-      opts,
-      true,
-      candidate?.mapping,
-      effectiveTimeoutMs,
-    )
+    const response = model.protocol === 'gemini'
+      ? await modelFetch(geminiModelUrl(model.baseUrl, model.modelName.trim(), 'streamGenerateContent', { alt: 'sse' }), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': model.apiKey,
+            ...opencodeGoHeaders(model.baseUrl),
+          },
+          body: JSON.stringify(geminiProbeBody(task, candidate?.directive)),
+          signal: callController.signal,
+        }, effectiveTimeoutMs)
+      : await postOpenAIChatCompletion(
+          model, [{ role: 'user', content: task.prompt }], opts, true, candidate?.mapping, effectiveTimeoutMs,
+        )
     httpStatus = response.status
 
     if (!response.ok) {
@@ -269,6 +330,10 @@ async function runProbeCall(
     let lineBuffer = ''
     let dataLines: string[] = []
 
+    const addContent = (content: string) => {
+      inBandReasoning.push(content)
+      if (visible.push(content).length && firstVisibleMs === null) firstVisibleMs = elapsed()
+    }
     const processEvent = (data: string) => {
       if (abortedEarly || sawDone || streamError) return
       const json = data.trim()
@@ -299,6 +364,24 @@ async function runProbeCall(
         return
       }
 
+      if (model.protocol === 'gemini') {
+        const metadata = payload.usageMetadata as { thoughtsTokenCount?: unknown } | undefined
+        reasoningTokens = parseNonNegativeInt(metadata?.thoughtsTokenCount) ?? reasoningTokens
+        if (!Array.isArray(payload.candidates)) return
+        for (const item of payload.candidates) {
+          if (typeof item?.finishReason === 'string') {
+            finishReason = normalizeGeminiFinishReason(item.finishReason)
+          }
+          const parts = item?.content?.parts
+          if (!Array.isArray(parts)) continue
+          for (const part of parts) {
+            if (typeof part?.text !== 'string') continue
+            if (part.thought === true) countReasoning(part.text)
+            else addContent(part.text)
+          }
+        }
+        return
+      }
       const usage = payload.usage
       if (usage && typeof usage === 'object' && !Array.isArray(usage)) {
         const details = (usage as Record<string, unknown>).completion_tokens_details
@@ -324,11 +407,7 @@ async function runProbeCall(
         countReasoning(deltaRecord.reasoning)
       }
       if (typeof deltaRecord.content === 'string' && deltaRecord.content.length > 0) {
-        inBandReasoning.push(deltaRecord.content)
-        const emitted = visible.push(deltaRecord.content)
-        if (emitted.length > 0 && firstVisibleMs === null) {
-          firstVisibleMs = elapsed()
-        }
+        addContent(deltaRecord.content)
       }
     }
 
@@ -436,38 +515,57 @@ async function runProbeCall(
   }
 }
 
-function classifyOffOutcome(call: ProbeStreamOutcome, baseline: ReasoningProbeBaseline): ReasoningProbeOutcome {
+function candidateFailure(call: ProbeStreamOutcome): ReasoningProbeOutcome | null {
   if (call.httpStatus === 400 || call.httpStatus === 422) return 'rejected'
-  if (call.httpStatus !== 200 || call.error) return 'error'
-  if (call.abortedEarly || call.reasoningChars > 64 || (call.reasoningTokens !== null && call.reasoningTokens > 16)) {
-    return 'silent-ignore'
-  }
-  const tokenBaseline = baseline.reasoningTokens !== null && baseline.reasoningTokens > 0
-  if (tokenBaseline && call.reasoningTokens === null) return 'silent-ignore'
-  if (call.finishReason !== 'stop' || !hasValidConflictJson(call.visibleText)) return 'invalid-output'
-  return 'passed'
+  return call.httpStatus !== 200 || call.error ? 'error' : null
 }
 
-function classifyLowOutcome(call: ProbeStreamOutcome, baseline: ReasoningProbeBaseline): ReasoningProbeOutcome {
-  if (call.httpStatus === 400 || call.httpStatus === 422) return 'rejected'
-  if (call.httpStatus !== 200 || call.error) return 'error'
-  if (call.abortedEarly) return 'silent-ignore'
-  let reduced = false
-  if (baseline.reasoningTokens !== null && baseline.reasoningTokens > 0 && call.reasoningTokens !== null) {
-    reduced = call.reasoningTokens < baseline.reasoningTokens * 0.65
-      && call.reasoningTokens <= Math.max(128, baseline.reasoningTokens * 0.35)
-  } else if (baseline.reasoningTokens === null && call.reasoningTokens !== null) {
-    reduced = call.reasoningTokens <= 128
-      && baseline.reasoningChars > 0
-      && call.reasoningChars < baseline.reasoningChars * 0.65
-      && call.reasoningChars <= Math.max(400, baseline.reasoningChars * 0.35)
-  } else if (baseline.reasoningChars > 0) {
-    reduced = call.reasoningChars < baseline.reasoningChars * 0.65
-      && call.reasoningChars <= Math.max(400, baseline.reasoningChars * 0.35)
+function lowOutcome(call: ProbeStreamOutcome, task: ProbeTask): ReasoningProbeOutcome {
+  return candidateFailure(call) ?? (validAnswer(call, task) ? 'inconclusive' : 'invalid-output')
+}
+
+function classifyOffOutcome(call: ProbeStreamOutcome, baseline: ReasoningProbeBaseline): ReasoningProbeOutcome {
+  const failure = candidateFailure(call)
+  if (failure) return failure
+  if (call.abortedEarly || call.reasoningChars > 64 || (call.reasoningTokens ?? 0) > 16) return 'silent-ignore'
+  if ((baseline.reasoningTokens ?? 0) > 0 && call.reasoningTokens === null) return 'inconclusive'
+  return validAnswer(call, PRIMARY) ? 'passed' : 'invalid-output'
+}
+
+type Effectiveness = 'effective' | 'ineffective' | 'inconclusive'
+
+export function compareReasoningTokens(baseline: number, candidate: number): Effectiveness {
+  if (baseline >= 256 && baseline - candidate >= 128 && candidate <= baseline * 0.65) return 'effective'
+  if (baseline >= 512 && candidate >= baseline * 0.90) return 'ineffective'
+  return 'inconclusive'
+}
+
+function characterThreshold(low: ProbeStreamOutcome): number {
+  if (low.reasoningTokens !== null || !low.reasoningChars) return Infinity
+  return Math.max(1200, low.reasoningChars + 600, Math.ceil(low.reasoningChars / 0.55))
+}
+
+function characterReduction(baseline: ProbeStreamOutcome, low: ProbeStreamOutcome): boolean {
+  return baseline.reasoningTokens === null && baseline.reasoningChars >= characterThreshold(low)
+}
+
+function compareLow(baseline: ProbeStreamOutcome, low: ProbeStreamOutcome): Effectiveness {
+  if (baseline.reasoningTokens !== null && low.reasoningTokens !== null) {
+    return compareReasoningTokens(baseline.reasoningTokens, low.reasoningTokens)
   }
-  if (!reduced) return 'silent-ignore'
-  if (call.finishReason !== 'stop' || !hasValidConflictJson(call.visibleText)) return 'invalid-output'
-  return 'passed'
+  if (characterReduction(baseline, low) && low.reasoningChars <= baseline.reasoningChars * 0.45) return 'effective'
+  return 'inconclusive'
+}
+
+function aggregateLow(first: ProbeStreamOutcome, low: ProbeStreamOutcome, second: ProbeStreamOutcome, retry: ProbeStreamOutcome): boolean {
+  if (characterReduction(first, low) && characterReduction(second, retry)) return true
+  const a = first.reasoningTokens
+  const b = second.reasoningTokens
+  const x = low.reasoningTokens
+  const y = retry.reasoningTokens
+  if (a === null || b === null || x === null || y === null) return false
+  const total = a + b
+  return x < a && y < b && total >= 512 && total - x - y >= Math.max(128, total * 0.25)
 }
 
 function toAttempt(candidate: ProbeCandidate, call: ProbeStreamOutcome, outcome: ReasoningProbeOutcome): ReasoningProbeAttempt {
@@ -511,135 +609,141 @@ function mergeWinningMappings(
   return null
 }
 
-export async function probeOpenAIReasoning(
+interface ProbeOptions {
+  onProvisionalReady?: (directive: ProviderReasoningDirective, mapping: VerifiedReasoningMapping) => void
+}
+
+export async function probeModelReasoning(
   model: ModelProfile,
   signal?: AbortSignal,
+  options?: ProbeOptions,
 ): Promise<ReasoningProbeResult> {
-  if (model.protocol !== 'openai' || model.provider === 'novelai') {
-    return { status: 'unsupported-protocol', attempts: [] }
-  }
+  if (!supportsReasoningProbe(model)) return { status: 'unsupported-protocol', attempts: [] }
   const requestFingerprint = resolveReasoningRequestFingerprint(model)
-  if (!requestFingerprint) {
-    return { status: 'error', attempts: [], error: 'MODEL_ENDPOINT_INVALID' }
-  }
+  if (!requestFingerprint) return { status: 'error', attempts: [], error: 'MODEL_ENDPOINT_INVALID' }
 
-  const canSendCandidate = (candidate: ProbeCandidate) => bodyCarriesDirective(
-    serializeOpenAIChatRequestBody(
-      model,
-      PROBE_MESSAGES,
-      { temperature: undefined, maxTokens: PROBE_MAX_TOKENS, reasoning: candidate.directive },
-      true,
-      'max_tokens',
-      candidate.mapping,
-    ),
-    candidate.directive,
-  )
-
+  const gemini = model.protocol === 'gemini'
+  const first = gemini ? geminiCandidate('low', 'low') : LOW_EFFORT_CANDIDATE
+  const offCandidates = gemini ? [geminiCandidate('off', 'minimal'), geminiCandidate('off', 0)] : OFF_CANDIDATES
+  const fallback = gemini ? geminiCandidate('low', 512) : LOW_BUDGET_CANDIDATE
   const callTimeoutMs = isLocalModelEndpoint(model) ? LOCAL_CALL_TIMEOUT_MS : CLOUD_CALL_TIMEOUT_MS
-  const deadlineAt = Date.now() + REASONING_PROBE_TOTAL_DEADLINE_MS
-
-  const baselineCall = await runProbeCall(
-    model,
-    undefined,
-    BASELINE_EARLY_ABORT_CHARS,
-    callTimeoutMs,
-    deadlineAt,
-    signal,
-  )
-
-  if (baselineCall.httpStatus !== 200 || baselineCall.error) {
-    return {
-      status: 'error',
-      attempts: [],
-      error: baselineCall.error ?? `HTTP ${baselineCall.httpStatus ?? 'UNKNOWN'}`,
-    }
-  }
-
-  const baseline: ReasoningProbeBaseline = {
-    reasoningTokens: baselineCall.reasoningTokens,
-    reasoningChars: baselineCall.reasoningChars,
-    visibleChars: baselineCall.visibleText.trim().length,
-    firstVisibleMs: baselineCall.firstVisibleMs,
-    elapsedMs: baselineCall.elapsedMs,
-    abortedEarly: baselineCall.abortedEarly,
-  }
-
-  const noObservedReasoning = !baseline.abortedEarly
-    && (baseline.reasoningTokens === null || baseline.reasoningTokens === 0)
-    && baseline.reasoningChars === 0
-  if (noObservedReasoning) {
-    const latency = baseline.firstVisibleMs ?? baseline.elapsedMs
-    if (baseline.visibleChars === 0 || baselineCall.finishReason === 'length' || (!baselineCall.sawDone && baselineCall.finishReason === null)) {
-      return { status: 'inconclusive', baseline, attempts: [] }
-    }
-    if (baseline.reasoningTokens === null && latency >= UNOBSERVABLE_TTFT_MS) {
-      return { status: 'unobservable', baseline, attempts: [] }
-    }
-    return { status: 'non-reasoning', baseline, attempts: [] }
-  }
-
-  const tinyReasoning = !baseline.abortedEarly
-    && (baseline.reasoningTokens ?? 0) < 40
-    && baseline.reasoningChars < 120
-  if (tinyReasoning) {
-    return { status: 'inconclusive', baseline, attempts: [] }
-  }
-
+  const deadlineAt = Date.now() + probeDeadlineMs(model)
   const attempts: ReasoningProbeAttempt[] = []
-  let offWinner: ProbeCandidate | null = null
-  let interrupted = false
-  let lastCandidateError: string | undefined
+  let remaining = MAX_LOGICAL_CALLS
+  let failure: string | undefined
+  let candidateError: string | undefined
+  let provisional = false
 
-  const recordCandidate = async (candidate: ProbeCandidate, abortChars: number): Promise<ReasoningProbeOutcome | null> => {
-    if (!canSendCandidate(candidate)) return null
-    if (signal?.aborted || Date.now() >= deadlineAt) {
-      interrupted = true
-      return null
+  const available = () => !signal?.aborted && !failure && Date.now() < deadlineAt && remaining > 0
+  const run = async (task: ProbeTask, candidate?: ProbeCandidate, limit = Infinity) => {
+    if (!available()) return null
+    if (candidate && !gemini && !bodyCarriesDirective(serializeOpenAIChatRequestBody(
+      model, [{ role: 'user', content: task.prompt }],
+      { temperature: undefined, maxTokens: PROBE_MAX_TOKENS, reasoning: candidate.directive }, true, 'max_tokens', candidate.mapping,
+    ), candidate.directive)) return null
+    remaining--
+    const call = await runProbeCall(model, candidate, task, limit, callTimeoutMs, deadlineAt, signal)
+    const isCandidateErr = candidate !== undefined && candidateFailure(call) === 'error'
+    if (isCandidateErr) {
+      candidateError ??= call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
-    const call = await runProbeCall(model, candidate, abortChars, callTimeoutMs, deadlineAt, signal)
-    const outcome = candidate.axis === 'off' ? classifyOffOutcome(call, baseline) : classifyLowOutcome(call, baseline)
-    attempts.push(toAttempt(candidate, call, outcome))
-    if (outcome === 'error') {
-      lastCandidateError = call.error ?? (call.httpStatus !== null ? `HTTP ${call.httpStatus}` : 'PROBE_FAILED')
-      if (call.error === 'PROBE_TIMEOUT' || call.error === 'PROBE_CANCELLED') interrupted = true
+    if ((isCandidateErr && call.httpStatus !== 500) || (!candidate && (call.httpStatus !== 200 || call.error))) {
+      failure = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
-    return outcome
+    if (candidate?.axis === 'low' && !provisional && !signal?.aborted && Date.now() < deadlineAt && validAnswer(call, task)) {
+      provisional = true
+      options?.onProvisionalReady?.(candidate.directive, candidate.mapping)
+    }
+    return call
   }
 
-  for (const candidate of OFF_CANDIDATES) {
-    const outcome = await recordCandidate(candidate, OFF_EARLY_ABORT_CHARS)
+  const incomplete = (baseline?: ReasoningProbeBaseline): ReasoningProbeResult => {
+    if (failure && !signal?.aborted) return { status: 'error', baseline, attempts, error: failure }
+    return { status: 'inconclusive', baseline, attempts }
+  }
+  const low = await run(PRIMARY, first)
+  if (!low) return incomplete()
+  const initialOutcome = lowOutcome(low, PRIMARY)
+  const initialAttempt = toAttempt(first, low, initialOutcome)
+  attempts.push(initialAttempt)
+  const base = await run(PRIMARY, undefined, initialOutcome === 'inconclusive' ? characterThreshold(low) : Infinity)
+  if (!base || failure || signal?.aborted || Date.now() >= deadlineAt) return incomplete()
+  const baseline: ReasoningProbeBaseline = {
+    reasoningTokens: base.reasoningTokens,
+    reasoningChars: base.reasoningChars,
+    visibleChars: base.visibleText.trim().length,
+    firstVisibleMs: base.firstVisibleMs,
+    elapsedMs: base.elapsedMs,
+    abortedEarly: base.abortedEarly,
+  }
+  if (!base.abortedEarly && base.finishReason !== 'stop' && base.finishReason !== 'length') return incomplete(baseline)
+  if (!base.reasoningTokens && !base.reasoningChars) {
+    if (!validAnswer(base, PRIMARY) || low.reasoningTokens || low.reasoningChars || initialOutcome === 'invalid-output') {
+      return incomplete(baseline)
+    }
+    const opaque = base.reasoningTokens === null && (base.firstVisibleMs ?? base.elapsedMs) >= UNOBSERVABLE_TTFT_MS
+    return { status: opaque ? 'unobservable' : 'non-reasoning', baseline, attempts }
+  }
+
+  const verifyLow = async (candidate: ProbeCandidate, call: ProbeStreamOutcome, attempt: ReasoningProbeAttempt) => {
+    if (attempt.outcome !== 'inconclusive') return false
+    const comparison = compareLow(base, call)
+    if (comparison === 'effective') attempt.outcome = 'passed'
+    if (comparison === 'ineffective') attempt.outcome = 'silent-ignore'
+    if (comparison === 'inconclusive' && remaining >= 2) {
+      const retry = await run(SECONDARY, candidate)
+      if (!retry) return false
+      const outcome = lowOutcome(retry, SECONDARY)
+      const retryAttempt = toAttempt(candidate, retry, outcome)
+      attempts.push(retryAttempt)
+      if (outcome !== 'inconclusive') return false
+      const second = await run(SECONDARY, undefined, characterThreshold(retry))
+      if (!second || failure || (!second.abortedEarly && second.finishReason !== 'stop' && second.finishReason !== 'length')) return false
+      if (aggregateLow(base, call, second, retry)) {
+        attempt.outcome = retryAttempt.outcome = 'passed'
+      }
+    }
+    return attempt.outcome === 'passed'
+  }
+
+  let lowWinner = await verifyLow(first, low, initialAttempt) ? first : null
+  const meaningful = (base.reasoningTokens ?? 0) >= 40 || base.reasoningChars >= 120
+  if (!meaningful) return incomplete(baseline)
+  let offWinner: ProbeCandidate | null = null
+  let complete = true
+  for (const candidate of offCandidates) {
+    const call = await run(PRIMARY, candidate, OFF_EARLY_ABORT_CHARS)
+    if (!call) {
+      complete = false
+      break
+    }
+    const outcome = classifyOffOutcome(call, baseline)
+    attempts.push(toAttempt(candidate, call, outcome))
     if (outcome === 'passed') {
       offWinner = candidate
       break
     }
-    if (interrupted) break
   }
-
-  const lowAbortChars = Math.max(600, Math.floor(baseline.reasoningChars * 0.6))
-  let lowWinner: ProbeCandidate | null = null
-  if (!interrupted) {
-    const outcome = await recordCandidate(LOW_EFFORT_CANDIDATE, lowAbortChars)
-    if (outcome === 'passed') lowWinner = LOW_EFFORT_CANDIDATE
+  if (!lowWinner) {
+    const call = await run(PRIMARY, fallback)
+    if (call) {
+      const outcome = lowOutcome(call, PRIMARY)
+      const attempt = toAttempt(fallback, call, outcome)
+      attempts.push(attempt)
+      if (await verifyLow(fallback, call, attempt)) lowWinner = fallback
+    } else {
+      complete = false
+    }
   }
-
-  if (!interrupted && !offWinner && !lowWinner) {
-    const outcome = await recordCandidate(LOW_BUDGET_CANDIDATE, lowAbortChars)
-    if (outcome === 'passed') lowWinner = LOW_BUDGET_CANDIDATE
-  }
-
+  if (signal?.aborted) return incomplete(baseline)
   const merged = mergeWinningMappings(offWinner, lowWinner)
   if (!merged) {
-    if (attempts.length === 0) {
-      return { status: interrupted ? 'inconclusive' : 'unsupported-protocol', baseline, attempts }
-    }
-    if (interrupted) {
-      return { status: 'inconclusive', baseline, attempts }
-    }
-    if (attempts.every(attempt => attempt.outcome === 'error')) {
-      return { status: 'error', baseline, attempts, error: lastCandidateError ?? 'PROBE_FAILED' }
-    }
-    if (attempts.some(attempt => attempt.outcome === 'error')) {
-      return { status: 'inconclusive', baseline, attempts }
+    if (!complete || failure || Date.now() >= deadlineAt
+      || attempts.some(attempt => attempt.outcome !== 'silent-ignore' && attempt.outcome !== 'rejected')) {
+      if (!failure && candidateError && !signal?.aborted) {
+        return { status: 'error', baseline, attempts, error: candidateError }
+      }
+      return incomplete(baseline)
     }
     return { status: 'uncontrollable', baseline, attempts }
   }
@@ -666,4 +770,9 @@ export async function probeOpenAIReasoning(
       probedAt: new Date().toISOString(),
     },
   }
+}
+
+export function probeOpenAIReasoning(model: ModelProfile, signal?: AbortSignal): Promise<ReasoningProbeResult> {
+  if (model.protocol !== 'openai') return Promise.resolve({ status: 'unsupported-protocol', attempts: [] })
+  return probeModelReasoning(model, signal)
 }
