@@ -167,16 +167,20 @@ function normalizedCharacters(value: unknown, path: string): string[] {
   return characters
 }
 
+type RelationshipEndpointPolicy = 'strict' | 'drop-unlisted'
+
 function normalizedRelationships(
   value: unknown,
   path: string,
   characters: readonly string[],
-): BlueprintRelationshipFact[] {
+  policy: RelationshipEndpointPolicy,
+) {
   if (value === undefined) throw new StructuredContractDiagnostic('missing_field', path)
   if (!Array.isArray(value)) throw new StructuredContractDiagnostic('invalid_type', path)
   const characterSet = new Set(characters)
   const seen = new Set<string>()
-  return value.map((candidate, index) => {
+  const relationshipHints: BlueprintRelationshipFact[] = []
+  for (const [index, candidate] of value.entries()) {
     const relationshipPath = `${path}[${index}]`
     if (!isRecord(candidate)) {
       throw new StructuredContractDiagnostic('invalid_type', relationshipPath)
@@ -187,14 +191,16 @@ function normalizedRelationships(
     if (from === to) {
       throw new StructuredContractDiagnostic('relationship_self_reference', relationshipPath)
     }
-    if (!characterSet.has(from) || !characterSet.has(to)) {
+    const listed = characterSet.has(from) && characterSet.has(to)
+    if (!listed && policy === 'strict') {
       throw new StructuredContractDiagnostic('relationship_endpoint_not_in_characters', relationshipPath)
     }
     const key = `${from}\u0000${to}\u0000${relation}`
     if (seen.has(key)) throw new StructuredContractDiagnostic('duplicate_item', path)
     seen.add(key)
-    return { from, to, relation }
-  })
+    if (listed) relationshipHints.push({ from, to, relation })
+  }
+  return { relationshipHints, droppedCount: value.length - relationshipHints.length }
 }
 
 function normalizedNewCharacterCandidates(
@@ -233,6 +239,10 @@ export function validateBlueprintSemanticItem(value: unknown): string | undefine
 }
 
 export function normalizeBlueprintSemanticItem(value: unknown, path = 'blueprint'): BlueprintSemanticItem {
+  return normalizeItem(value, path).blueprint
+}
+
+function normalizeItem(value: unknown, path: string, policy: RelationshipEndpointPolicy = 'strict') {
   if (!isRecord(value)) throw new StructuredContractDiagnostic('invalid_type', path)
   const chapterNumber = normalizedChapterNumber(value, path)
   const characters = normalizedCharacters(value.characters, `${path}.characters`)
@@ -241,12 +251,13 @@ export function normalizeBlueprintSemanticItem(value: unknown, path = 'blueprint
     `${path}.newCharacterCandidates`,
     characters,
   )
-  const relationshipHints = normalizedRelationships(
+  const { relationshipHints, droppedCount } = normalizedRelationships(
     fieldValue(value, 'relationships', ['relationshipHints', 'relations']),
     `${path}.relationships`,
     characters,
+    policy,
   )
-  return {
+  const blueprint: BlueprintSemanticItem = {
     chapterNumber,
     title: requiredText(value.title, `${path}.title`),
     role: requiredText(value.role, `${path}.role`),
@@ -264,12 +275,21 @@ export function normalizeBlueprintSemanticItem(value: unknown, path = 'blueprint
     ),
     ...generatedBridge(value, characters),
   }
+  return { blueprint, droppedCount }
 }
 
 export function decodeBlueprintSemanticPayload(
   payload: unknown,
   expectedChapterNumbers: readonly number[],
 ): BlueprintSemanticItem[] {
+  return decodePayload(payload, expectedChapterNumbers).blueprints
+}
+
+function decodePayload(
+  payload: unknown,
+  expectedChapterNumbers: readonly number[],
+  policy: RelationshipEndpointPolicy = 'strict',
+) {
   const candidates = isRecord(payload) && Object.hasOwn(payload, 'blueprints')
     ? payload.blueprints
     : payload
@@ -283,9 +303,11 @@ export function decodeBlueprintSemanticPayload(
     throw new StructuredContractDiagnostic('invalid_value', 'expectedChapterNumbers')
   }
 
-  const decoded = candidates.map((candidate, index) => normalizeBlueprintSemanticItem(candidate, `blueprints[${index}]`))
+  const decoded = candidates.map((candidate, index) => normalizeItem(candidate, `blueprints[${index}]`, policy))
+  const blueprints: BlueprintSemanticItem[] = []
+  const droppedRelationshipHints = new Map<number, number>()
   const seen = new Set<number>()
-  for (const blueprint of decoded) {
+  for (const { blueprint, droppedCount } of decoded) {
     if (seen.has(blueprint.chapterNumber)) {
       throw new StructuredContractDiagnostic('duplicate_item', 'blueprints')
     }
@@ -293,12 +315,15 @@ export function decodeBlueprintSemanticPayload(
     if (!expected.has(blueprint.chapterNumber)) {
       throw new StructuredContractDiagnostic('unexpected_item', 'blueprints')
     }
+    blueprints.push(blueprint)
+    if (droppedCount) droppedRelationshipHints.set(blueprint.chapterNumber, droppedCount)
   }
   const missing = expectedChapterNumbers.filter(chapter => !seen.has(chapter))
   if (missing.length > 0) {
     throw new StructuredContractDiagnostic('missing_item', 'blueprints')
   }
-  return decoded.sort((left, right) => left.chapterNumber - right.chapterNumber)
+  blueprints.sort((left, right) => left.chapterNumber - right.chapterNumber)
+  return { blueprints, droppedRelationshipHints }
 }
 
 function parseBlueprintJsonText(text: string): unknown {
@@ -319,6 +344,10 @@ function parseBlueprintJsonText(text: string): unknown {
 
 export function parseBlueprintSemanticResponseText(text: string, expectedChapterNumbers: readonly number[]): BlueprintSemanticItem[] {
   return decodeBlueprintSemanticPayload(parseBlueprintJsonText(text), expectedChapterNumbers)
+}
+
+export function parseImportBlueprintSemanticResponseText(text: string, expectedChapterNumbers: readonly number[]) {
+  return decodePayload(parseBlueprintJsonText(text), expectedChapterNumbers, 'drop-unlisted')
 }
 
 export function decodeBlueprintAuthorPayload(payload: unknown, expectedChapterNumbers: readonly number[]): BlueprintAuthorItem[] {

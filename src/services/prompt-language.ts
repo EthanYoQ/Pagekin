@@ -131,6 +131,14 @@ export function characterArchitecturePrompts(language: WritingLanguage): Charact
   return CHARACTER_ARCHITECTURE_PROMPTS[language]
 }
 
+export function blueprintCastGuidance(language: WritingLanguage): string {
+  return promptLanguageText(
+    language,
+    'characters 只列出本章实际出场、行动或说话的具名人物，不要遗漏。仅在对白、书信、回忆或传闻中被提及的人物不列入 characters，相关重要事实写入 keyEvents。relationships 只记录双方都在本章 characters 中的关系，无符合条件的关系时返回 []。',
+    'In characters, list every named person who appears, acts, or speaks in this chapter. Exclude people mentioned only in dialogue, letters, recollections, or rumors. Record important facts about them in keyEvents. In relationships, include only pairs whose names both appear in this chapter’s characters array. Return [] if no pairs qualify.',
+  )
+}
+
 export const EN_US_BUILTIN_PROMPTS = Object.freeze({
   edit_selected_text: {
     systemRole: 'You are an experienced fiction editor. Revise only the selected prose according to the author request while preserving its facts, viewpoint, and intent.',
@@ -654,9 +662,10 @@ The runtime appends the authoritative immutable JSON contract. Follow that contr
 
 [Requirements]
 1. Base every event, character, relationship, and hook on the supplied manuscript; do not invent facts.
-2. List every named character who appears, acts, or speaks in this chapter (with no artificial 3-5 cap; exclude unnamed passersby, crowds, and non-sentient system UI panels). Preserve every character name exactly as written; when both a real name and a pen name, nickname, or kinship title appear, prefer the real name and note the alias in keyEvents.
-3. Describe this chapter's narrative function, immediate goal, causal events, and final hook concisely.
-4. The runtime appends the final immutable JSON contract; follow it over any alternative schema.
+2. ${blueprintCastGuidance('en-US')}
+3. Do not cap the cast size. Exclude unnamed passersby, crowds, and non-sentient system UI panels. Preserve every character name exactly as written. When both a real name and a pen name, nickname, or kinship title appear, prefer the real name and note the alias in keyEvents.
+4. Describe this chapter's narrative function, immediate goal, causal events, and final hook concisely.
+5. The runtime appends the final immutable JSON contract; follow it over any alternative schema.
 
 Output JSON only, with no Markdown, explanation, or reasoning.`,
   },

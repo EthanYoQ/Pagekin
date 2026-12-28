@@ -7,8 +7,26 @@ import {
   sortRecoveryTargetsByFrequency,
 } from '../import-cast-index'
 import { normalizeCharacterAliases } from '../character-roster'
+import { parseImportBlueprintSemanticResponseText } from '../blueprint-semantic-contract'
 
 describe('import-cast-index', () => {
+  it('keeps earlier cast members without counting a later letter as an appearance', () => {
+    const common = { role: '发展', purpose: '查清旧案', suspenseHook: '信是谁寄的？' }
+    const { blueprints } = parseImportBlueprintSemanticResponseText(JSON.stringify([
+      { ...common, chapterNumber: 1, title: '码头', keyEvents: '林岚与陈九、苏绾碰面。',
+        characters: ['林岚', '陈九', '苏绾'], relationships: [] },
+      { ...common, chapterNumber: 2, title: '来信', keyEvents: '林岚读到信中提及陈九与苏绾的往事。',
+        characters: ['林岚'], relationships: [
+          { from: '林岚', to: '陈九', relation: '旧识' },
+          { from: '陈九', to: '苏绾', relation: '师徒' },
+        ] },
+    ]), [1, 2])
+    const index = buildManuscriptCastIndex({ blueprints, chapters: [] })
+    expect(Object.fromEntries(index.candidates.map(item => [item.rawName, item.chapters]))).toEqual({
+      林岚: [1, 2], 陈九: [1], 苏绾: [1],
+    })
+  })
+
   it('normalizes aliases by trimming, deduplicating case-insensitively, and excluding primary name', () => {
     expect(normalizeCharacterAliases([' 陈九爷 ', '老陈', '陈九', '老陈', '', '  '], '陈九')).toEqual(['陈九爷', '老陈'])
     expect(normalizeCharacterAliases(['Alice', 'ALICE', '  '], 'alice')).toBeUndefined()

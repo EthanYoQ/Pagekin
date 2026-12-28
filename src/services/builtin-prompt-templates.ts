@@ -3,7 +3,7 @@ import { getPlanningMaterialExtractionTemplate } from '../shared/planning-materi
 import { resolveWritingLanguage, type WritingLanguage } from '../shared/writing-language'
 import { CHAPTER_RETITLE_SUPPLEMENT_ZH } from './chapter-retitle-rules'
 import { CHAPTER_TITLE_RULES_ZH } from './chapter-title-rules'
-import { EN_US_BUILTIN_PROMPTS, isCoreLocalizedBuiltinPromptKey, type PromptLanguageTemplate } from './prompt-language'
+import { blueprintCastGuidance, EN_US_BUILTIN_PROMPTS, isCoreLocalizedBuiltinPromptKey, type PromptLanguageTemplate } from './prompt-language'
 
 export interface PromptTemplate {
   key: string
@@ -1378,23 +1378,27 @@ severity 取值：error=严重的上述客观问题，强烈建议修复；warni
 
 ---
 
-请严格按以下 JSON 格式输出本章蓝图：
+单章蓝图示例（以末尾的不可变 JSON 合同为准）：
 
 {
-  "chapterNumber": {{chapter_number}},
-  "title": "从正文内容中提炼的精准章节标题（如果拆章标题已经不错可保留）",
-  "role": "本章在全书中的角色（起、承、转、合、伏笔、高潮、过渡 等）",
-  "purpose": "本章主角最想解决的核心问题（一句话）",
-  "characters": ["本章出场的重要角色名"],
-  "keyEvents": "本章核心事件概述（100-150字，包含因果关系和结果）",
-  "suspenseHook": "章末留下的悬念或钩子（一句话）"
+  "blueprints": [{
+    "chapterNumber": {{chapter_number}},
+    "title": "从正文内容中提炼的精准章节标题（如果拆章标题已经不错可保留）",
+    "role": "本章在全书中的角色（起、承、转、合、伏笔、高潮、过渡 等）",
+    "purpose": "本章主角最想解决的核心问题（一句话）",
+    "characters": ["本章实际出场的具名人物姓名"],
+    "relationships": [],
+    "keyEvents": "本章核心事件概述（100-150字，包含因果关系和结果）",
+    "suspenseHook": "章末留下的悬念或钩子（一句话）"
+  }]
 }
 
 要求：
 1. keyEvents 必须基于正文实际内容提取，不可臆造。
-2. characters 必须列出本章所有有实际出场、行动或对话的具名人物（不限人数，不含无名路人、群像泛称及无独立人格的系统提示界面）；若正文同时出现本名与笔名/绰号/称呼，优先填本名并在 keyEvents 中交代别名。
-3. role 从正文的叙事功能判断（建置/发展/转折/高潮/结局/过渡等）。
-4. 仅输出 JSON，不要任何额外文字。`,
+2. ${blueprintCastGuidance('zh-CN')}
+3. 人物不限人数，不含无名路人、群像泛称及无独立人格的系统提示界面。若正文同时出现本名与笔名、绰号或称呼，优先填本名并在 keyEvents 中交代别名。
+4. role 从正文的叙事功能判断（建置/发展/转折/高潮/结局/过渡等）。
+5. 仅输出 JSON，不要任何额外文字。`,
   },
 
   {

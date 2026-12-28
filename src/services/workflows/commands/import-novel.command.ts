@@ -57,6 +57,7 @@ import type {
 } from '../../../../electron/repositories/blueprint-repository'
 import {
   parseBlueprintSemanticResponseText,
+  parseImportBlueprintSemanticResponseText,
   validateBlueprintSemanticItem,
 } from '../../../shared/blueprint-semantic-contract'
 import {
@@ -914,17 +915,29 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       },
       inputKey: chapter => chapter.number,
       outputKey: blueprint => blueprint.chapterNumber,
-      decode: (content, items) => parseBlueprintSemanticResponseText(
-        content,
-        items.map(item => item.number),
-      )
-        .map(blueprint => ({
-          ...withoutBlueprintBridge(blueprint),
-          ...(blueprintsBeforeGlobal ? { newCharacterCandidates: [] } : {}),
-          userGuidance: '',
-          notes: '',
-          notesUpdatedAt: '',
-        })),
+      decode: (content, items) => {
+        const chapters = items.map(item => item.number)
+        const { blueprints, droppedRelationshipHints } = blueprintsBeforeGlobal
+          ? parseImportBlueprintSemanticResponseText(content, chapters)
+          : { blueprints: parseBlueprintSemanticResponseText(content, chapters), droppedRelationshipHints: undefined }
+        return blueprints.map(blueprint => {
+          const { chapterNumber, relationshipHints } = blueprint
+          const dropped = droppedRelationshipHints?.get(chapterNumber)
+          if (dropped) {
+            callbacks.log(text(
+              `第 ${chapterNumber} 章有 ${dropped} 条关系提示涉及未出场人物，已忽略（保留 ${relationshipHints.length} 条）。`,
+              `Chapter ${chapterNumber}: ignored ${dropped} relationship ${dropped === 1 ? 'hint' : 'hints'} referencing off-stage characters (${relationshipHints.length} kept).`,
+            ))
+          }
+          return {
+            ...withoutBlueprintBridge(blueprint),
+            ...(blueprintsBeforeGlobal ? { newCharacterCandidates: [] } : {}),
+            userGuidance: '',
+            notes: '',
+            notesUpdatedAt: '',
+          }
+        })
+      },
       validateItem: validateBlueprintSemanticItem,
     }
 

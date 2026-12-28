@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useProjectStore } from '../../../../stores/project-store'
+import { decodeBlueprintSemanticPayload } from '../../../../shared/blueprint-semantic-contract'
+import { buildManuscriptCastIndex } from '../../../../shared/import-cast-index'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import type { StepCallbacks, WorkflowContext } from '../../../../stores/workflow-store'
@@ -807,59 +809,113 @@ describe('InferBlueprintsPerChapterCommand', () => {
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('db:blueprint-commit-range')
   })
 
-  it('retries a single chapter once with contract diagnostic when relationship endpoint is not in characters', async () => {
-    const observedPrompts: string[] = []
-    stubIpcInvoke(() => { throw new Error('unexpected IPC') })
+  const letterBlueprint = {
+    chapterNumber: 1, title: '戏箱', role: '发展', purpose: '核对旧戏箱账目',
+    keyEvents: '沈青梧翻查戏箱，发现提及顾怀瑾的旧信。',
+    characters: ['沈青梧'],
+    relationships: [{ from: '沈青梧', to: '顾怀瑾', relation: '旧识' }],
+    suspenseHook: '信封背面留着另一枚印章。',
+  }
+
+  function mockImportResponses(...responses: unknown[]) {
+    const commits: BlueprintRangeCommitRequest[] = []
+    const invoke = stubIpcInvoke((channel, request) => {
+      if (channel === 'db:blueprint-commit-range') {
+        const range = request as BlueprintRangeCommitRequest
+        commits.push(range)
+        return { success: true, receipt: {
+          operationId: range.operationId, snapshot: range.blueprints, characterSyncOperation: { operationId: 'sync' },
+        } }
+      }
+      if (channel === 'db:blueprint-character-sync-get') {
+        return { status: 'completed', completionReceipt: { operationId: 'sync', status: 'committed' } }
+      }
+      return acceptGlobalFacts(channel, request)
+    })
+    const prompts: string[] = []
     useLLMStore.setState({ defaultModelId: 'model-a' })
     useFakeModelStream.setState({ generateStream: vi.fn<FakeGenerateStream>(async (messages, streamCallbacks) => {
-      observedPrompts.push(messages.map(message => message.content).join('\n'))
-      if (observedPrompts.length === 1) {
-        streamCallbacks.onDone?.(JSON.stringify({
-          blueprints: [{
-            chapterNumber: 1,
-            title: '戏箱',
-            role: '发展',
-            purpose: '核对旧戏箱账目',
-            keyEvents: '沈青梧翻查戏箱，发现提及顾怀瑾的旧信。',
-            characters: ['沈青梧'],
-            relationships: [{ from: '沈青梧', to: '顾怀瑾', relation: '旧识' }],
-            suspenseHook: '信封背面留着另一枚印章。',
-          }],
-        }), undefined, 'stop')
-      } else {
-        streamCallbacks.onDone?.(JSON.stringify({
-          blueprints: [{
-            chapterNumber: 1,
-            title: '戏箱',
-            role: '发展',
-            purpose: '核对旧戏箱账目',
-            keyEvents: '沈青梧翻查戏箱，发现提及顾怀瑾的旧信。',
-            characters: ['沈青梧'],
-            relationships: [],
-            suspenseHook: '信封背面留着另一枚印章。',
-          }],
-        }), undefined, 'stop')
-      }
-      return `import-blueprint-retry-${observedPrompts.length}`
+      prompts.push(messages.map(message => message.content).join('\n'))
+      streamCallbacks.onDone?.(JSON.stringify(responses[prompts.length - 1]), undefined, 'stop')
+      return `import-request-${prompts.length}`
     }) })
-    const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>()
-      .mockRejectedValue(new Error('captured-commit'))
+    return { commits, prompts, invoke }
+  }
 
-    await expect(new RuntimeInferBlueprintsPerChapterCommand(workflowRuntimeDependencies, commit).execute({
-      step: {},
-      context: createContext(),
-      callbacks,
-    })).rejects.toThrow('captured-commit')
+  it('ignores an off-stage hint on the first response and logs only counts in English', async () => {
+    const { commits, prompts } = mockImportResponses({ blueprints: [letterBlueprint] })
+    const context = createContext()
+    context.uiLocale = 'en-US'
+    context.interfaceLocale = shown('en-US')
+    await new InferBlueprintsPerChapterCommand().execute({ step: {}, context, callbacks })
 
-    expect(observedPrompts).toHaveLength(2)
-    expect(observedPrompts[1]).toContain('code=relationship_endpoint_not_in_characters')
-    expect(observedPrompts[1]).toContain('path=blueprints[0].relationships[0]')
-    expect(commit).toHaveBeenCalledOnce()
-    expect(commit.mock.calls[0]![0].blueprints[0]).toMatchObject({
-      chapterNumber: 1,
-      characters: ['沈青梧'],
-      relationshipHints: [],
+    expect(prompts).toHaveLength(1)
+    expect(commits).toHaveLength(1)
+    expect(commits[0]!.blueprints).toMatchObject([{
+      chapterNumber: 1, characters: ['沈青梧'], keyEvents: letterBlueprint.keyEvents,
+      relationshipHints: [], newCharacterCandidates: [],
+    }])
+    const lines = vi.mocked(callbacks.log).mock.calls.map(([line]) => line)
+    expect(lines.filter(line => line.includes('off-stage'))).toEqual([
+      'Chapter 1: ignored 1 relationship hint referencing off-stage characters (0 kept).',
+    ])
+    for (const line of lines) expect(line).not.toMatch(/\p{Script=Han}/u)
+  })
+
+  it('keeps strict endpoint diagnostics and compact retry for the legacy order', async () => {
+    const { commits, prompts } = mockImportResponses(
+      { blueprints: [letterBlueprint] },
+      { blueprints: [{ ...letterBlueprint, relationships: [] }] },
+    )
+    const context = createContext()
+    context.data.importBlueprintsBeforeGlobal = false
+    await new InferBlueprintsPerChapterCommand().execute({ step: {}, context, callbacks })
+
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain('code=relationship_endpoint_not_in_characters')
+    expect(prompts[1]).toContain('path=blueprints[0].relationships[0]')
+    expect(commits).toHaveLength(1)
+    expect(callbacks.log).not.toHaveBeenCalledWith(expect.stringContaining('关系提示'))
+  })
+
+  it('commits all three chapters once and proceeds to global inference with only supported hints', async () => {
+    const common = { role: '发展', purpose: '核对账目', suspenseHook: '谁改了账目？' }
+    const kept = { from: '陆舟', to: '苏绾', relation: '同行' }
+    const blueprints = [
+      { ...common, chapterNumber: 1, title: '启程', keyEvents: '陆舟拜访顾岩。', characters: ['陆舟', '顾岩'],
+        relationships: [{ from: '陆舟', to: '顾岩', relation: '旧识' }] },
+      { ...common, chapterNumber: 2, title: '来信', keyEvents: '陆舟与苏绾读到顾岩的信。', characters: ['陆舟', '苏绾'],
+        newCharacterCandidates: [{ name: '苏绾', role: 'supporting' }],
+        relationships: [{ from: '顾岩', to: '陆舟', relation: '旧识' }, kept, { from: '苏绾', to: '顾岩', relation: '师徒' }] },
+      { ...common, chapterNumber: 3, title: '追查', keyEvents: '苏绾独自查账。', characters: ['苏绾'], relationships: [] },
+    ]
+    const { commits, prompts, invoke } = mockImportResponses({ blueprints }, validInference())
+    const context = createContext()
+    const chapters = blueprints.map(item => ({
+      number: item.chapterNumber, title: item.title, content: item.keyEvents, wordCount: item.keyEvents.length,
+    }))
+    context.data.chapters = chapters
+    await new InferBlueprintsPerChapterCommand().execute({ step: {}, context, callbacks })
+
+    expect(prompts).toHaveLength(1)
+    expect(commits).toHaveLength(1)
+    expect(commits[0]).toMatchObject({ startChapter: 1, endChapter: 3 })
+    const committed = commits[0]!.blueprints
+    expect(committed).toMatchObject(blueprints.map(({ relationships, ...item }) => ({
+      ...item, newCharacterCandidates: [], relationshipHints: item.chapterNumber === 2 ? [kept] : relationships,
+    })))
+    const lines = vi.mocked(callbacks.log).mock.calls.map(([line]) => line)
+    expect(lines.filter(line => line.includes('关系提示'))).toEqual([
+      '第 2 章有 2 条关系提示涉及未出场人物，已忽略（保留 1 条）。',
+    ])
+    expect(lines.join('\n')).not.toMatch(/已丢弃 \d+ 条关系/u)
+
+    context.data.importCastIndex = buildManuscriptCastIndex({
+      blueprints: decodeBlueprintSemanticPayload(committed, [1, 2, 3]), chapters,
     })
+    await new InferGlobalSettingsCommand().execute({ step: {}, context, callbacks })
+    expect(prompts).toHaveLength(2)
+    expect(invoke.mock.calls.map(([channel]) => channel)).toContain('db:import-global-facts-commit')
   })
 
   it('logs the missing relationship field in English without Han characters', async () => {

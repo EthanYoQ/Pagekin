@@ -2,7 +2,7 @@ import type { GenerationTask } from '../generation/generation-harness'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
 import { utf8ByteLength } from '../../shared/finalized-blueprint-inference'
-import { promptChapterHeading, promptLanguageText } from '../prompt-language'
+import { blueprintCastGuidance, promptChapterHeading, promptLanguageText } from '../prompt-language'
 import { ImportPromptBuilder } from '../prompts/prompt-builder'
 import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
 import type { ChapterBlueprint } from './directory-workflow'
@@ -282,6 +282,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
         `\n[Previous contract violation] code=${input.diagnostic.code} path=${input.diagnostic.path} field=${input.diagnostic.field}. Discard the previous output and rebuild the complete item under the contract above; every relationships from/to entry must exactly copy a name from this item's characters array, or omit that relationship / use [].`,
       )
     : ''
+  const castGuidance = blueprintCastGuidance(writingLanguage)
   const prompt = new ImportPromptBuilder(template, writingLanguage)
     .withChapterContent(source)
     .withChapterNumber(items[0]?.number ?? 1)
@@ -298,6 +299,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
       '\n\n[Final immutable output contract]\nThis contract replaces every older JSON example or field name in the template.\n',
     )
     + `${blueprintSemanticGenerationContract(writingLanguage)}\n`
+    + (template.content.includes(castGuidance) ? '' : `${castGuidance}\n`)
     + promptLanguageText(
       writingLanguage,
       `${input.blueprintsBeforeGlobal ? '导入蓝图阶段统一由后续全书角色阶段生成完整角色卡，因此每项的 newCharacterCandidates 必须固定返回 []。\n' : ''}本批必须且只能完整返回以下 chapterNumber：${input.activeChapterNumbers.join('、')}。`,

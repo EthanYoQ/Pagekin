@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { parseBlueprintSemanticResponseText } from '../../shared/blueprint-semantic-contract'
 import { ArchitecturePromptBuilder, ChapterPromptBuilder } from '../prompts/prompt-builder'
 import { pruneEmptyOptionalPromptSections } from '../builtin-prompt-templates'
 import { BUILTIN_PROMPTS, EDITABLE_PROMPT_KEYS, getBuiltinPromptTemplate, renderPrompt } from '../prompt-templates'
@@ -192,7 +193,7 @@ const expectedJsonFields: Record<string, string[]> = {
     'notes',
     'currentState',
   ],
-  infer_single_chapter_blueprint: ['chapterNumber', 'title', 'role', 'purpose', 'characters', 'keyEvents', 'suspenseHook'],
+  infer_single_chapter_blueprint: ['blueprints', 'chapterNumber', 'title', 'role', 'purpose', 'characters', 'relationships', 'keyEvents', 'suspenseHook'],
   infer_novel_config_with_vectors: [
     'novelConfig',
     'architectureFiles',
@@ -272,6 +273,14 @@ describe('built-in model-neutral prompt contract', () => {
   it.each(['infer_novel_config', 'infer_novel_config_with_vectors'])('keeps %s architecture files aligned with the import contract', key => {
     const example = /"architectureFiles":\s*(\{[^}]*\})/u.exec(promptText(key))
     expect(Object.keys(JSON.parse(example![1]))).toEqual(['premise', 'worldbuilding', 'synopsis'])
+  })
+
+  it('shows a complete single-chapter envelope with an explicit empty relationships array', () => {
+    const prompt = promptText('infer_single_chapter_blueprint').replaceAll('{{chapter_number}}', '2')
+    const example = /\{\s*"blueprints":\s*\[[\s\S]*?\]\s*\}/u.exec(prompt)![0]
+    expect(JSON.parse(example)).toMatchObject({ blueprints: [{ chapterNumber: 2, relationships: [] }] })
+    expect(parseBlueprintSemanticResponseText(example, [2])).toHaveLength(1)
+    expect(example).not.toContain('重要角色名')
   })
 
   it('preserves JSON output field contracts for structured prompts', () => {
