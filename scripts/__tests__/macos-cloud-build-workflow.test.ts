@@ -59,19 +59,16 @@ describe('macOS ARM64 cloud build workflow contract', () => {
     }
   })
 
-  it.each([workflowPath, x64WorkflowPath])('gives renderer browser tests a 30-minute evidence budget in %s', (file) => {
-    const browserTests = namedStep(readRequired(file), 'Run renderer browser tests')
-    expect(browserTests).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1800000'")
+  it('gives the ARM64 browser and Node suites 30-minute evidence budgets', () => {
+    const workflow = readRequired(workflowPath)
+    expect(namedStep(workflow, 'Run renderer browser tests')).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1800000'")
+    expect(namedStep(workflow, 'Run test suite')).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1800000'")
   })
 
-  it('gives the ARM64 test suite a 20-minute evidence budget', () => {
-    const testSuite = namedStep(readRequired(workflowPath), 'Run test suite')
-    expect(testSuite).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '1200000'")
-  })
-
-  it('gives the Intel x64 test suite a 45-minute evidence budget', () => {
-    const testSuite = namedStep(readRequired(x64WorkflowPath), 'Run test suite')
-    expect(testSuite).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '2700000'")
+  it('gives the Intel x64 browser and Node suites 40-minute and 110-minute evidence budgets', () => {
+    const workflow = readRequired(x64WorkflowPath)
+    expect(namedStep(workflow, 'Run renderer browser tests')).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '2400000'")
+    expect(namedStep(workflow, 'Run test suite')).toContain("AI_NOVEL_RELEASE_EVIDENCE_COMMAND_TIMEOUT_MS: '6600000'")
   })
 
   it.each([workflowPath, x64WorkflowPath])('lets explicit evidence command budgets expire before the job limit in %s', (file) => {
@@ -123,7 +120,7 @@ describe('macOS ARM64 cloud build workflow contract', () => {
     expect(workflow).not.toMatch(/^\s{2}(?:push|pull_request|schedule):/m)
     expect(workflow).toMatch(/^permissions:\r?\n\s{2}contents:\s*read\s*$/m)
     expect(workflow).toMatch(/^\s+runs-on: macos-15\s*$/m)
-    expect(workflow).toContain('timeout-minutes: 60')
+    expect(workflow).toContain('timeout-minutes: 90')
     expect(workflow).toMatch(/node-version:\s*['"]?22\.23\.1['"]?/)
     expect(workflow).toMatch(/version:\s*['"]?11\.11\.0['"]?/)
     const checkout = namedStep(workflow, 'Check out source')
