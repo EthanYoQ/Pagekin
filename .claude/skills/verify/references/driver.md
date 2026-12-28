@@ -4,7 +4,7 @@
 
 驱动脚本是 `scripts/redesign/drive.mjs`。它用 Playwright 的 `_electron` 启动当前工作树的构建产物（`electron .`），每个会话（一次冷启动）一个全新的隔离目录，模型调用全部走本机假服务，不调用真实模型。单跑一个场景就是只含这个场景的会话。
 
-例外是 `--real-model`，只用于 `real-*` 场景。用 `REAL_MODEL_PROVIDER` 选服务商，默认 `siliconflow`。优先读取 `REAL_API_KEY`，未设置时读取下表中的变量。生成模型依次取 `REAL_GENERATION_MODEL`、`SILICONFLOW_GENERATION_MODEL`、服务商默认值。见 `scripts/redesign/real-model.mjs`。
+例外是 `--real-model`，只用于 `real-*` 场景。用 `REAL_MODEL_PROVIDER` 选服务商，默认 `siliconflow`。优先读取 `REAL_API_KEY`，未设置时读取下表中的变量。生成模型优先取 `REAL_GENERATION_MODEL`，仅 `siliconflow` 回退读取 `SILICONFLOW_GENERATION_MODEL`，否则使用服务商默认值。见 `scripts/redesign/real-model.mjs`。
 
 | 服务商 | 密钥变量 | 默认生成模型 | 嵌入模型 | 允许的请求前缀 |
 |---|---|---|---|---|

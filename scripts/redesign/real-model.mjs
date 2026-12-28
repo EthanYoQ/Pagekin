@@ -24,11 +24,32 @@ export function resolveRealProviderConfig(env = process.env) {
   const provider = env.REAL_MODEL_PROVIDER?.trim() || 'siliconflow'
   if (!Object.hasOwn(providers, provider)) throw new Error('REAL_MODEL_PROVIDER 只支持 siliconflow、deepseek、gemini')
   const config = providers[provider]
+  const legacyModel = provider === 'siliconflow' ? env[REAL_MODEL_ENV]?.trim() : ''
   return {
     provider, ...config,
     baseUrl: config.protocol === 'gemini' ? config.origin : `${config.origin}/v1`,
-    generationModel: env.REAL_GENERATION_MODEL?.trim() || env[REAL_MODEL_ENV]?.trim() || config.generationModel,
+    generationModel: env.REAL_GENERATION_MODEL?.trim() || legacyModel || config.generationModel,
     apiKeyEnv: env.REAL_API_KEY?.trim() ? 'REAL_API_KEY' : config.apiKeyEnv,
+  }
+}
+
+const EXTRACTION_EFFORT_ORDER = ['off', 'low', 'medium', 'high', 'max']
+
+export function expectedExtractionWireDirective(mapping) {
+  if (!mapping || !Array.isArray(mapping.supportedEfforts)) return 'none'
+  const effort = EXTRACTION_EFFORT_ORDER.find(candidate => mapping.supportedEfforts.includes(candidate))
+  if (!effort) return 'none'
+  const adapter = mapping.adapterByEffort?.[effort] ?? mapping.adapter
+  const value = mapping.providerValues?.[effort]
+  if (value === undefined) return 'none'
+  switch (adapter) {
+    case 'openai-reasoning-effort': return `reasoning_effort=${value}`
+    case 'openai-thinking-budget': return Number(value) > 0 ? `enable_thinking=true,thinking_budget=${value}` : 'enable_thinking=false'
+    case 'siliconflow-v4-thinking': return value === 'off' ? 'enable_thinking=false' : `reasoning_effort=${value},enable_thinking=true`
+    case 'deepseek-v4-thinking': return value === 'disabled' ? 'thinking.type=disabled' : `reasoning_effort=${value},thinking.type=enabled`
+    case 'gemini-thinking-level': return `thinkingLevel=${String(value).toLowerCase()}`
+    case 'gemini-thinking-budget': return `thinkingBudget=${value}`
+    default: return 'none'
   }
 }
 

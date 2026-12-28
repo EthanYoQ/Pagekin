@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, it, vi } from 'vitest'
-import { assertAutomaticAcceptanceProfile, fetchRoute, guardFetch, realModelProfiles, resolveRealProviderConfig } from '../redesign/real-model.mjs'
+import { assertAutomaticAcceptanceProfile, expectedExtractionWireDirective, fetchRoute, guardFetch, realModelProfiles, resolveRealProviderConfig } from '../redesign/real-model.mjs'
 import { finishRealSession, installRealModels, parseArgs } from '../redesign/drive.mjs'
 import { REAL_POST156_SCENARIOS } from '../redesign/real-post156-scenarios.mjs'
 
@@ -30,10 +30,11 @@ it('保留硅基流动默认值和原有变量，新变量优先且配置不含�
 it.each([
   ['deepseek', 'openai', 'https://api.deepseek.com', '/v1/', 'deepseek-flash', null, 'DEEPSEEK_API_KEY'],
   ['gemini', 'gemini', 'https://generativelanguage.googleapis.com', '/v1beta/', 'gemini-helium', 'gemini-embedding-001', 'GEMINI_API_KEY'],
-])('%s 使用独立端点、模型、密钥和请求前缀', (provider, protocol, origin, pathPrefix, generationModel, embeddingModel, apiKeyEnv) => {
-  const env = { REAL_MODEL_PROVIDER: provider, SILICONFLOW_API_KEY: 'unused' }
+])('%s 使用独立端点、模型、密钥和请求前缀，不受旧硅基流动模型变量干扰', (provider, protocol, origin, pathPrefix, generationModel, embeddingModel, apiKeyEnv) => {
+  const env = { REAL_MODEL_PROVIDER: provider, SILICONFLOW_API_KEY: 'unused', SILICONFLOW_GENERATION_MODEL: 'deepseek-ai/DeepSeek-V4.1-Flash' }
   const baseUrl = protocol === 'gemini' ? origin : `${origin}/v1`
   assert.deepEqual(resolveRealProviderConfig(env), { provider, protocol, origin, baseUrl, pathPrefix, generationModel, embeddingModel, apiKeyEnv })
+  assert.equal(resolveRealProviderConfig({ ...env, REAL_GENERATION_MODEL: ' custom-model ' }).generationModel, 'custom-model')
   const { generation, embedding } = realModelProfiles('fixture', undefined, env)
   assert.deepEqual([generation.provider, generation.protocol, generation.baseUrl, generation.modelName], [provider, protocol, baseUrl, generationModel])
   assert.equal(embedding && embedding.modelName, embeddingModel)
@@ -116,6 +117,10 @@ function fixture(provider, fault) {
   const config = resolveRealProviderConfig()
   const modelId = 'realtest-generation'
   const wireDirective = gemini ? 'thinkingLevel=low' : 'reasoning_effort=low'
+  const storedBase = {
+    id: modelId, name: '真实测试生成模型', provider, protocol: config.protocol, baseUrl: config.baseUrl,
+    modelName: config.generationModel, apiKey: 'private', temperature: 0.7, maxTokens: 16_384, purposes: ['generation'], reasoningOverride: 'auto',
+  }
   const probe = { version: 2, status: 'probed', probedAt: '2026-12-01T00:00:00Z',
     mapping: { adapter: gemini ? 'gemini-thinking-level' : 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } } }
   const calls = []
@@ -174,10 +179,12 @@ function fixture(provider, fault) {
           if (!warm) notify('probed')
           if (warm && fault === 'probe') notify('running')
           if (warm && fault === 'omitted') request.wireDirective = 'none'
+          if (warm && fault === 'wrong-value') request.wireDirective = gemini ? 'thinkingLevel=high' : 'reasoning_effort=high'
+          if (warm && fault === 'wrong-adapter') request.wireDirective = gemini ? 'reasoning_effort=low' : 'thinkingLevel=low'
           if (warm && fault === 'rediscovery') globalThis.__driveModelRequests.push(request)
           globalThis.__driveModelRequests.push(request)
           return { success: true, route: 'route-b', draft: { kind: 'route-b', title: 'private' }, modelId }
-        case 'llm:list-models': return [{ id: modelId, apiKey: 'private', reasoningAutoProbe: warm && fault === 'missing' ? undefined : structuredClone(probe) }]
+        case 'llm:list-models': return [{ ...storedBase, reasoningAutoProbe: warm && fault === 'missing' ? undefined : structuredClone(probe) }]
         default: assert.fail(channel)
       }
     },
@@ -217,9 +224,27 @@ it('手动覆盖在首次保存前终止验收', async () => {
 
 it.each([
   ['parse', /BOOK_COVER_AI_FAILED/], ['missing', /缓存丢失/], ['rediscovery', /只发送一次/],
-  ['probe', /重复探测/], ['omitted', /未使用已学到的映射/],
+  ['probe', /重复探测/], ['omitted', /不符/], ['wrong-value', /不符/], ['wrong-adapter', /不符/],
 ])('拒绝错误验收结果 %s', async (fault, message) => {
   const { context } = fixture('gemini', fault)
   await scenario.setup(context)
   await assert.rejects(scenario.run(context), message)
+})
+
+it('expectedExtractionWireDirective 按适配器与档位精确解析封面阶段思考指令', () => {
+  assert.equal(expectedExtractionWireDirective(undefined), 'none')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'openai-reasoning-effort', supportedEfforts: ['low'], providerValues: { low: 'low' } }), 'reasoning_effort=low')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'openai-reasoning-effort', supportedEfforts: ['off', 'low'], providerValues: { off: 'none', low: 'low' } }), 'reasoning_effort=none')
+  assert.equal(expectedExtractionWireDirective({
+    adapter: 'openai-reasoning-effort',
+    adapterByEffort: { off: 'openai-thinking-budget', low: 'openai-reasoning-effort' },
+    supportedEfforts: ['off', 'low'],
+    providerValues: { off: 0, low: 'low' },
+  }), 'enable_thinking=false')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 512 } }), 'enable_thinking=true,thinking_budget=512')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'siliconflow-v4-thinking', supportedEfforts: ['off', 'high'], providerValues: { off: 'off', high: 'high' } }), 'enable_thinking=false')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'deepseek-v4-thinking', supportedEfforts: ['off', 'low'], providerValues: { off: 'disabled', low: 'low' } }), 'thinking.type=disabled')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'deepseek-v4-thinking', supportedEfforts: ['low'], providerValues: { low: 'low' } }), 'reasoning_effort=low,thinking.type=enabled')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'gemini-thinking-level', supportedEfforts: ['low'], providerValues: { low: 'LOW' } }), 'thinkingLevel=low')
+  assert.equal(expectedExtractionWireDirective({ adapter: 'gemini-thinking-budget', supportedEfforts: ['off', 'low'], providerValues: { off: 0, low: 512 } }), 'thinkingBudget=0')
 })

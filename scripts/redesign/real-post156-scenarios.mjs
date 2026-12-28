@@ -8,7 +8,7 @@ import * as chapterView from './pages/chapter-view.mjs'
 import * as refs from './pages/refs.mjs'
 import * as stage from './pages/stage.mjs'
 import { uiSession } from './opened-session.mjs'
-import { assertAutomaticAcceptanceProfile, resolveRealProviderConfig } from './real-model.mjs'
+import { assertAutomaticAcceptanceProfile, expectedExtractionWireDirective, resolveRealProviderConfig } from './real-model.mjs'
 import { openChapter, reviewReviseMerge, seedBook, writeChapter } from './real-scenarios.mjs'
 import { afterIpc } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
@@ -91,9 +91,13 @@ const watchDiscovery = page => page.evaluate(() => {
   })
 })
 
-async function storedProbe({ page, invoke }) {
+async function storedGenerationModel({ page, invoke }) {
   const models = await invoke(page, 'llm:list-models')
-  return models.find(model => model.id === 'realtest-generation')?.reasoningAutoProbe
+  return models.find(model => model.id === 'realtest-generation')
+}
+
+async function storedProbe(context) {
+  return (await storedGenerationModel(context))?.reasoningAutoProbe
 }
 
 async function generateCover({ page, invoke }, { projectId, projectPath }) {
@@ -137,13 +141,18 @@ async function verifyAutomaticReasoning(context) {
   await watchDiscovery(context.page)
   assert.ok(isDeepStrictEqual(await storedProbe(context), probe), '重启后自动探测缓存丢失或变化')
   const warmCoverMs = await generateCover(context, project)
-  assert.ok(isDeepStrictEqual(await storedProbe(context), probe), '再次生成封面后自动探测缓存变化')
+  const storedAfterWarm = await storedGenerationModel(context)
+  assert.ok(isDeepStrictEqual(storedAfterWarm?.reasoningAutoProbe, probe), '再次生成封面后自动探测缓存变化')
   assert.deepEqual(await context.page.evaluate(() => window.__driveProbePhases), [], '重启后重复探测')
   const requestsAfterRestart = await generationRequests(context.app)
   assert.equal(requestsAfterRestart.length, 1, '重启后应只发送一次封面请求')
   assert.equal(requestsAfterRestart[0].status, 200)
   const { wireDirective } = requestsAfterRestart[0]
-  if (probe.mapping) assert.ok(wireDirective && wireDirective !== 'none', '封面请求未使用已学到的映射')
+  if (probe.mapping) {
+    const expected = expectedExtractionWireDirective(probe.mapping)
+    assert.ok(expected !== 'none', '已学到的映射未解析出封面阶段的思考指令')
+    assert.equal(wireDirective, expected, `封面请求指令与已学到的映射不符：预期 ${expected}，实际 ${wireDirective}`)
+  }
   return {
     provider, modelName, autoProbeStatus: probe.status, autoProbeVersion: probe.version, learnedMapping: probe.mapping ?? null,
     coldCoverMs, warmCoverMs, requestsBeforeRestart, requestsAfterRestart,
@@ -388,8 +397,13 @@ export const REAL_POST156_SCENARIOS = {
       await page.getByRole('heading', { name: '知识库里还没有资料', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       const kbStatus = await context.invoke(page, 'kb:get-vector-rebuild-status', session.projectPath, session)
-      assert.equal(kbStatus?.embeddingConfigured, true, `知识库检索模型状态未就绪：${JSON.stringify(kbStatus)}`)
-      await page.getByText('可以按字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      const expectsEmbedding = resolveRealProviderConfig().embeddingModel !== null
+      assert.equal(kbStatus?.embeddingConfigured, expectsEmbedding, `知识库检索模型状态不符预期：${JSON.stringify(kbStatus)}`)
+      if (expectsEmbedding) {
+        await page.getByText('可以按字词查找。', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
+      } else {
+        await page.getByText('可以按字词查找。配置检索模型后，还能按意思查找。').waitFor({ state: 'visible', timeout: 15_000 })
+      }
       assert.equal(await page.getByText('读取知识库失败', { exact: true }).count(), 0, '知识库页不应显示读取失败提示')
       await shoot('real-post156-knowledge-shelf')
 
