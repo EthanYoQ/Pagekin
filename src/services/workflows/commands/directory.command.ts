@@ -533,6 +533,10 @@ export class GenerateDirectoryCommand extends BaseWorkflowCommand<ChapterBluepri
             ? note('已存到第 {end} 章。API Key 无效或没余额，请查设置。',
               'Saved through chapter {end}. The API key is invalid or the account is out of credit. Check Settings.',
               '第 {end} 章まで保存しました。API Key が無効か、残高が足りません。設定で確認してください。', chapters)
+            : batchResult.failure.reason === 'no_balance'
+            ? note('已存到第 {end} 章。余额或额度不足，请充值或换密钥。',
+              'Saved through chapter {end}. Balance or quota is too low. Top up or change API keys.',
+              '第 {end} 章まで保存しました。残高または利用枠が足りません。チャージするか、別の API Key を使ってください。', chapters)
             : batchResult.failure.reason === 'context_length'
             ? note('已存到第 {end} 章。后面太长，请精简要求或换长上下文模型。',
               'Saved through chapter {end}. The rest is too long; shorten your guidance or use a model with a longer context.',

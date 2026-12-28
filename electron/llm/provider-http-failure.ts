@@ -1,5 +1,5 @@
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
-import { connectionAdvice, extractJsonDetail, isHtmlWebPage } from './connection-advice'
+import { connectionAdvice, extractJsonDetail, isHtmlWebPage, isInsufficientBalance } from './connection-advice'
 import type { LLMResponse } from './provider.interface'
 
 const SHOWN_BODY_LIMIT = 2_000
@@ -133,8 +133,14 @@ function buildFailedResponse(
     error: 'LLM_REQUEST_FAILED',
     httpFailure,
   }
+  const input = { status, body, contentType, knownJson, detail }
   Object.defineProperty(failure, 'advice', {
-    value: connectionAdvice({ status, body, contentType, knownJson, detail }),
+    value: connectionAdvice(input),
+    enumerable: false,
+    configurable: true,
+  })
+  Object.defineProperty(failure, 'insufficientBalance', {
+    value: isInsufficientBalance(input),
     enumerable: false,
     configurable: true,
   })

@@ -9,7 +9,10 @@ import type { ProviderReasoningDirective } from '../../src/shared/reasoning-type
 import type { GenerationTransportDiagnostics } from '../../src/shared/generation-contract'
 import type { ModelProtocol } from '../../src/shared/model-protocols'
 
-export type LLMResponse = SharedLLMResponse & { readonly advice?: MessageKey }
+export type LLMResponse = SharedLLMResponse & {
+  readonly advice?: MessageKey
+  readonly insufficientBalance?: boolean
+}
 
 export interface LLMGenerateOptions {
   temperature: number | undefined

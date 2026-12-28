@@ -207,7 +207,7 @@ export default function ReviewSheet({ checklist, subtitle, reportText, onLocateQ
           title={followUpStateCopy(followUpState, text)}
           actions={checklist.canRetryFollowUp && followUpState && followUpRetryable(followUpState) && (
             <>
-              {followUpState === 'auth' && <Button variant="text" size="sm" onClick={() => navigate({ kind: 'settings', section: 'llm' })}>{text('去设置', 'Open Settings', '設定を開く')}</Button>}
+              {(followUpState === 'auth' || followUpState === 'balance') && <Button variant="text" size="sm" onClick={() => navigate({ kind: 'settings', section: 'llm' })}>{text('去设置', 'Open Settings', '設定を開く')}</Button>}
               <Button variant="secondary" size="sm" disabled={checklist.rechecking} onClick={() => (onRetryFollowUp ? onRetryFollowUp() : void checklist.retryFollowUp())}>
                 <RotateCcw size={13} aria-hidden />{text('重新复查', 'Retry follow-up review', 'もう一度再確認')}
               </Button>

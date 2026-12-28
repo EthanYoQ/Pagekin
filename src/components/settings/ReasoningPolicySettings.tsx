@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import type { ModelProfile } from '../../shared/ipc-channels'
 import { projectSessionContextFromProject } from '../../shared/project-session-context'
@@ -82,6 +82,12 @@ export function ProjectCreativeStrategySettings() {
                 ? text('项目策略保存失败。', 'Could not save the project strategy.', 'プロジェクトの執筆方針を保存できませんでした。')
                 : text('该设置跟随项目，不随模型切换。', 'This setting follows the project and does not change with the model.', '方針はプロジェクトごとに保存され、モデルを切り替えても変わりません。')}
         </p>
+        {currentProject && (creativeStrategy === 'consistency-first' || creativeStrategy === 'deep-planning')
+          && projectSaveState !== 'saving' && projectSaveState !== 'error' && (
+          <p className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-3)]">
+            {text('部分模型在规划和审稿时可能需要更久', 'Some models may take longer to plan and review.', 'モデルによっては、計画やレビューに時間がかかります。')}
+          </p>
+        )}
       </ProjectSettingsLock>
     </div>
   )
@@ -97,6 +103,9 @@ export function ModelReasoningOverrideSettings({
   onClearReasoningMapping?: () => void
 }) {
   const text = useLocaleStore(state => state.text)
+  const t = useLocaleStore(state => state.t)
+  const latencyHintId = useId()
+  const showLatencyHint = ['medium', 'high', 'xhigh', 'max'].includes(model.reasoningOverride ?? 'auto')
   const probeReasoning = useLLMStore(state => state.probeReasoning)
   const cancelProbeReasoning = useLLMStore(state => state.cancelProbeReasoning)
   const creativeStrategy = useProjectStore(state => state.currentProject?.novelConfig.creativeStrategy ?? 'auto')
@@ -342,6 +351,7 @@ export function ModelReasoningOverrideSettings({
       <div>
         <Label>{text('模型推理覆盖', 'Model reasoning override', 'モデルの推論設定を上書き')}</Label>
         <NativeSelect className={SETTINGS_FIELD}
+          aria-describedby={showLatencyHint ? latencyHintId : undefined}
           value={model.reasoningOverride ?? 'auto'}
           onChange={event => onModelChange({
             ...model,
@@ -364,6 +374,11 @@ export function ModelReasoningOverrideSettings({
             'ここで指定するのは希望する推論強度で、プロバイダーに共通の品質尺度ではありません。実際の値はモデルごとに検証されたマッピングで決まります。',
           )}
         </p>
+        {showLatencyHint && (
+          <p id={latencyHintId} className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-2)]">
+            {text('思考可能耗时较长，甚至没有正文。可改选「低」', 'Reasoning may take longer and leave no text. Try Low.', '思考に時間がかかり、本文が出ないことがあります。「低」をお試しください。')}
+          </p>
+        )}
         {mapping?.adapter === 'gemini-thinking-level' && mapping.supportedEfforts.some(e => e === 'off' || e === 'low') && (
           <p className="mt-1 text-[length:var(--fs-11)] text-[var(--ink-3)]">
             {text(
@@ -426,7 +441,9 @@ export function ModelReasoningOverrideSettings({
               )}
             </div>
             {activeReceipt.error && (
-              <p className="text-[length:var(--fs-11)] text-[var(--ink-2)]">{activeReceipt.error}</p>
+              <p className="text-[length:var(--fs-11)] text-[var(--ink-2)]">
+                {activeReceipt.error === 'PROBE_NO_BALANCE' ? t('error.connectionTestNoBalance') : activeReceipt.error}
+              </p>
             )}
             {activeReceipt.attempts.length > 0 && (
               <ul className="space-y-1">

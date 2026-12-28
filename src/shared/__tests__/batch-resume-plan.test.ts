@@ -15,7 +15,7 @@ describe.each(['drafting', 'finalization'] as const)('停在 %s', stage => {
     expect(plan(cause, null)).toEqual({ kind: 'change-model-first', stage, cause })
   })
 
-  it.each(['provider-failed', 'auth-failed', 'reply-unusable', 'other'] as const)('%s：换过设置就两个都给，没换过只给继续', cause => {
+  it.each(['provider-failed', 'auth-failed', 'no-balance', 'reply-unusable', 'other'] as const)('%s：换过设置就两个都给，没换过只给继续', cause => {
     expect(plan(cause, '乙')).toEqual({ kind: 'continue', alsoOffer: toYi })
     expect(plan(cause, '甲')).toEqual({ kind: 'continue' })
     expect(plan(cause, null)).toEqual({ kind: 'continue' })

@@ -15,6 +15,8 @@ import {
 import { postOpenAIChatCompletion, serializeOpenAIChatRequestBody } from './openai-provider'
 import { InBandReasoningStream } from './provider.interface'
 import { withoutKeys } from './provider-http-failure'
+import { isInsufficientBalance } from './connection-advice'
+import { readErrorPrefix } from './provider-context-length'
 import { geminiModelUrl } from './gemini-endpoint'
 import { applyGeminiReasoning, normalizeGeminiFinishReason } from './gemini-provider'
 import { modelFetch } from './model-fetch'
@@ -313,12 +315,14 @@ async function runProbeCall(
     httpStatus = response.status
 
     if (!response.ok) {
-      let text = ''
-      try { text = await response.text() } catch { text = '' }
-      const masked = withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT)
-      const error = timedOut
-        ? 'PROBE_TIMEOUT'
-        : callerSignal?.aborted ? 'PROBE_CANCELLED' : masked || `HTTP ${httpStatus}`
+      const body = response.body
+      if (httpStatus === 402 && body) void ignoreFailure('Failed to discard probe response body', () => body.cancel())
+      const text = httpStatus === 402 ? '' : await readErrorPrefix(response, callController.signal)
+      const noBalance = isInsufficientBalance({ status: httpStatus, body: text, contentType: response.headers.get('content-type') ?? undefined })
+      const error = timedOut ? 'PROBE_TIMEOUT'
+        : callerSignal?.aborted ? 'PROBE_CANCELLED'
+        : noBalance ? 'PROBE_NO_BALANCE'
+        : withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT) || `HTTP ${httpStatus}`
       return {
         httpStatus,
         elapsedMs: elapsed(),
@@ -379,7 +383,11 @@ async function runProbeCall(
         return
       }
       const payload = parsed as Record<string, unknown>
-      if (Object.hasOwn(payload, 'error')) {
+      if (Object.hasOwn(payload, 'error') || payload.type === 'error') {
+        if (isInsufficientBalance({ status: 200, body: json })) {
+          streamError = 'PROBE_NO_BALANCE'
+          return
+        }
         const rawErr = payload.error
         const detail = typeof rawErr === 'string'
           ? rawErr
@@ -548,6 +556,7 @@ async function runProbeCall(
 }
 
 function candidateFailure(call: ProbeStreamOutcome): ReasoningProbeOutcome | null {
+  if (call.error === 'PROBE_NO_BALANCE') return 'error'
   if (call.httpStatus === 400 || call.httpStatus === 422) return 'rejected'
   return call.httpStatus !== 200 || call.error ? 'error' : null
 }
@@ -695,6 +704,10 @@ export async function probeModelReasoning(
     ), candidate.directive)) return null
     remaining--
     const call = await runProbeCall(model, candidate, task, limit, callTimeoutMs, deadlineAt, signal)
+    if (call.error === 'PROBE_NO_BALANCE') {
+      failure = call.error
+      return call
+    }
     if (candidate && candidateFailure(call) === 'rejected') options?.onRejected?.(candidate.directive)
     const isCandidateErr = candidate !== undefined && candidateFailure(call) === 'error'
     if (isCandidateErr) {
@@ -816,7 +829,7 @@ export async function probeModelReasoning(
   )) {
     lowWinner = deferredFallback.fallback
   }
-  if (signal?.aborted) return incomplete(baseline)
+  if (signal?.aborted || failure === 'PROBE_NO_BALANCE') return incomplete(baseline)
   const merged = mergeWinningMappings(offWinner, lowWinner)
   if (!merged) {
     if (!complete || failure || Date.now() >= deadlineAt

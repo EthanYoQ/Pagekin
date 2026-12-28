@@ -194,7 +194,7 @@ export async function afterIpc(app, page, channel, action) {
 }
 
 export async function seedStageSample(context,
-  { totalChapters = STAGE_SAMPLE.totalChapters, beforeReload, landOnChapter3 = true, open = true } = {}) {
+  { totalChapters = STAGE_SAMPLE.totalChapters, beforeReload, withModel = true, landOnChapter3 = true, open = true } = {}) {
   const { app, page, roots, invoke, reload } = context
   const created = await invoke(page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(app, page, roots.projects)).grantId,
     name: STAGE_SAMPLE.name, genre: '悬疑', targetAudience: '成年读者', writingLanguage: 'zh-CN' }, randomUUID(), null)
@@ -204,8 +204,10 @@ export async function seedStageSample(context,
   const path = created.projectPath
   context.samplePath = path
   const session = { projectId: created.projectId, projectPath: path, leaseId: opened.project.sessionLease }
-  assert.equal((await invoke(page, 'llm:save-model', FAKE_MODEL)).success, true)
-  assert.equal((await invoke(page, 'llm:set-default-model', FAKE_MODEL.id)).success, true)
+  if (withModel) {
+    assert.equal((await invoke(page, 'llm:save-model', FAKE_MODEL)).success, true)
+    assert.equal((await invoke(page, 'llm:set-default-model', FAKE_MODEL.id)).success, true)
+  }
   const roster = await invoke(page, 'db:character-roster-read', path, session)
   assert.equal((await invoke(page, 'db:character-roster-commit', { operationId: randomUUID(), expectedRevision: roster.revision,
     expectedIdentityRevision: roster.identityRevision, schemaVersion: 1, intent: 'manual_edit',

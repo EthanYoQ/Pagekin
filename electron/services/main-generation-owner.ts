@@ -85,6 +85,7 @@ const RECOVERY_KIND: ReadonlyMap<string, 'planning' | 'review' | 'editor' | 'dra
 
 const BATCH_STALL_CAUSE: ReadonlyMap<string | undefined, GenerationBatchStall['cause']> = new Map([
   ['GENERATION_PROVIDER_FAILED', 'provider-failed'], ['GENERATION_PROVIDER_AUTH_FAILED', 'auth-failed'],
+  ['GENERATION_PROVIDER_NO_BALANCE', 'no-balance'],
 ] as const)
 
 export type SafeGenerationModelReceipt = Omit<ModelExecutionLeaseReceipt, 'leaseId' | 'createdAt' | 'expiresAt'>
@@ -125,6 +126,7 @@ export class ProviderContextLengthError extends Error {
 const PROVIDER_FAILURE_GENERATION_CODES: Readonly<Record<ProviderFailureCode, GenerationFailureCode>> = {
   LLM_CONTEXT_LENGTH_EXCEEDED: 'GENERATION_CONTEXT_LENGTH_EXCEEDED',
   LLM_AUTH_FAILED: 'GENERATION_PROVIDER_AUTH_FAILED',
+  LLM_NO_BALANCE: 'GENERATION_PROVIDER_NO_BALANCE',
   LLM_REQUEST_FAILED: 'GENERATION_PROVIDER_FAILED',
 }
 

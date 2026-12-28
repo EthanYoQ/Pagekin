@@ -100,6 +100,43 @@ afterEach(async () => {
 })
 
 describe('advanced model settings', () => {
+  it('shows actionable balance advice for a failed manual probe', async () => {
+    await renderSettings()
+    const unlisted = { ...model(), provider: 'custom', modelName: 'unlisted' } as const
+    await act(async () => useLLMStore.setState({
+      models: [unlisted],
+      probeReasoning: async () => ({ status: 'error', attempts: [], error: 'PROBE_NO_BALANCE' }),
+    }))
+    await clickEdit()
+    await act(async () => page.getByText('高级设置', { exact: true }).click())
+    await act(async () => page.getByRole('button', { name: '探测思考控制', exact: true }).click())
+    await expect.element(page.getByText('余额或额度不足，请充值或换一个 API Key。')).toBeVisible()
+    expect(container?.textContent).not.toContain('PROBE_NO_BALANCE')
+  })
+
+  it('shows the project hint only for saved planning strategies and keeps saving and failure feedback', async () => {
+    await renderSettings()
+    await clickEdit()
+    const hint = '部分模型在规划和审稿时可能需要更久'
+    expect(container?.textContent).toContain(hint)
+    let finish!: (saved: boolean) => void
+    const pending = new Promise<boolean>(resolve => { finish = resolve })
+    await act(async () => useProjectStore.setState({
+      saveProject: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockReturnValue(pending),
+    }))
+    const strategy = page.getByLabelText('创作策略（当前项目）')
+    await act(async () => strategy.selectOptions('auto'))
+    expect(container?.textContent).not.toContain(hint)
+    await act(async () => strategy.selectOptions('consistency-first'))
+    expect(container?.textContent).toContain(hint)
+    await act(async () => strategy.selectOptions('deep-planning'))
+    expect(container?.textContent).toContain('正在保存项目策略')
+    expect(container?.textContent).not.toContain(hint)
+    await act(async () => finish(false))
+    expect(container?.textContent).toContain('项目策略保存失败')
+    expect(container?.textContent).not.toContain(hint)
+  })
+
   it('edits, persists, reopens, and restores model-scoped defaults without changing project strategy', async () => {
     const { saveModel } = await renderSettings()
     await clickEdit()
@@ -113,6 +150,16 @@ describe('advanced model settings', () => {
     await expect.element(temperature).toHaveValue(0.35)
     await expect.element(maxOutputTokens).toHaveValue(6000)
     expect(document.querySelector('[data-reasoning-status="capped"]')?.textContent).toContain('最高 → 高')
+
+    const override = page.getByLabelText('模型推理覆盖')
+    const hint = override.element().getAttribute('aria-describedby')
+    expect(document.getElementById(hint!)?.textContent).toBe('思考可能耗时较长，甚至没有正文。可改选「低」')
+    await act(async () => override.selectOptions('low'))
+    expect(override.element().hasAttribute('aria-describedby')).toBe(false)
+    expect(document.getElementById(hint!)).toBeNull()
+    await act(async () => override.selectOptions('medium'))
+    expect(override.element().getAttribute('aria-describedby')).toBe(hint)
+    expect(document.getElementById(hint!)).not.toBeNull()
 
     await act(async () => {
       await temperature.fill('0.9')

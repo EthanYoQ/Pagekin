@@ -250,6 +250,7 @@ const ERROR_KEYS = {
   GENERATION_CONTEXT_LENGTH_EXCEEDED: 'error.generationContextLengthExceeded',
   GENERATION_REASONING_LIMIT_EXCEEDED: 'error.generationReasoningLimitExceeded',
   GENERATION_PROVIDER_AUTH_FAILED: 'error.generationProviderAuthFailed',
+  GENERATION_PROVIDER_NO_BALANCE: 'error.connectionTestNoBalance',
   GENERATION_FAILED: 'error.generationRequestFailed',
   GENERATION_AGENT_ACTION_LIMIT: 'error.generationRequestFailed',
   GENERATION_REVIEW_REPLACEMENT_LIMIT: 'error.generationRequestFailed',

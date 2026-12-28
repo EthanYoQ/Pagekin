@@ -44,6 +44,7 @@ export interface StructuredBatchContract<TInput, TOutput> {
 export type StructuredGenerationFailureReason =
   | 'server_error'
   | 'authentication'
+  | 'no_balance'
   | 'safety'
   | 'cancelled'
   | 'deadline'
@@ -54,6 +55,7 @@ export type StructuredGenerationFailureReason =
 const TERMINAL_FAILURE_REASONS: Readonly<Record<TerminalProviderFailureCode, StructuredGenerationFailureReason>> = {
   GENERATION_CONTEXT_LENGTH_EXCEEDED: 'context_length',
   GENERATION_PROVIDER_AUTH_FAILED: 'authentication',
+  GENERATION_PROVIDER_NO_BALANCE: 'no_balance',
   GENERATION_REASONING_LIMIT_EXCEEDED: 'reasoning_limit',
 }
 

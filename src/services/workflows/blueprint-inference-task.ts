@@ -265,6 +265,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
   activeChapterNumbers: readonly number[]
   purpose: string
   blueprintsBeforeGlobal?: boolean
+  diagnostic?: { code: string; path: string; field: string }
 }): GenerationTask {
   const { template, writingLanguage, items, previous, configSummary } = input
   const source = items.map(chapter => promptLanguageText(
@@ -274,6 +275,13 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
   )).join('\n\n')
   const prior = formatPriorBlueprints(previous, writingLanguage)
     || promptLanguageText(writingLanguage, '（无）', '(none)')
+  const diagnosticNotice = input.diagnostic
+    ? promptLanguageText(
+        writingLanguage,
+        `\n【上次合同违规】code=${input.diagnostic.code} path=${input.diagnostic.path} field=${input.diagnostic.field}。丢弃上次输出，按上述合同完整重建；relationships 的 from/to 必须逐字复制本项 characters 中已有的姓名，未出场人物的关系直接删除或传 []。`,
+        `\n[Previous contract violation] code=${input.diagnostic.code} path=${input.diagnostic.path} field=${input.diagnostic.field}. Discard the previous output and rebuild the complete item under the contract above; every relationships from/to entry must exactly copy a name from this item's characters array, or omit that relationship / use [].`,
+      )
+    : ''
   const prompt = new ImportPromptBuilder(template, writingLanguage)
     .withChapterContent(source)
     .withChapterNumber(items[0]?.number ?? 1)
@@ -295,6 +303,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
       `${input.blueprintsBeforeGlobal ? '导入蓝图阶段统一由后续全书角色阶段生成完整角色卡，因此每项的 newCharacterCandidates 必须固定返回 []。\n' : ''}本批必须且只能完整返回以下 chapterNumber：${input.activeChapterNumbers.join('、')}。`,
       `${input.blueprintsBeforeGlobal ? 'During import, full character cards are extracted in the dedicated global cast stage, so newCharacterCandidates must always be [] for every item.\n' : ''}Return complete items for exactly these chapterNumber values: ${input.activeChapterNumbers.join(', ')}.`,
     )
+    + diagnosticNotice
   return {
     purpose: input.purpose,
     reasoningStage: 'extraction',

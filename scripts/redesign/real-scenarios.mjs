@@ -86,7 +86,7 @@ export async function seedBook(context, { finalized = [], drafts = {}, core: cor
 
 async function seedRelationBook(context) {
   await trackOpenedSession(context.app)
-  await seedStageSample(context, { landOnChapter3: false, beforeReload: async seed => {
+  await seedStageSample(context, { withModel: false, landOnChapter3: false, beforeReload: async seed => {
     const { page, invoke, path: projectPath, session } = seed
     await seedKeeperRelation(seed, KEEPER_RELATION)
     const imported = await invoke(page, 'db:draft-import-finalized-batch', { operationId: randomUUID(), chapters: [3, 4].map(number => {

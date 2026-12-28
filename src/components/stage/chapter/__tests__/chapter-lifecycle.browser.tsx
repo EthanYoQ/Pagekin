@@ -1616,6 +1616,7 @@ describe('恢复前的审稿：主按钮直接是重新审稿（#702）', () => 
       ['码加说明：侧页写说明', { status: 'failed', failure: { code: 'NETWORK_ERROR', note: catalogNote('error.proxyUnreachable') } }, '复查没跑成，不影响定稿。', true, proxy],
       ['满 1 小时：侧页写换模型', { status: 'failed', failure: { code: 'ROOT_WALL_CLOCK_EXHAUSTED', note: note('模型太慢，1 小时没复查完。换个模型再点「重新复查」。',
         'The model ran for 1 hour without finishing the follow-up review. Change the model, then choose Retry follow-up review.', 'モデルが遅く、1 時間で再確認が終わりませんでした。') } }, '复查没跑成，不影响定稿。', true, slow],
+      ['余额不足', { status: 'failed', failure: { code: 'GENERATION_PROVIDER_NO_BALANCE' } }, '余额或额度不足，充值或换密钥后可重新复查。', true, ''],
       ['Key 失效', { status: 'failed', failure: { code: 'GENERATION_PROVIDER_AUTH_FAILED' } }, 'API Key 不可用，复查没跑成。', true, ''],
       ['正文改过', { status: 'failed', failure: { code: 'SOURCE_DRAFT_CHANGED' } }, '正文改过，这次复查没保存。', true, ''],
       ['取消', { status: 'cancelled' }, '复查已取消。', true, ''],
@@ -1633,7 +1634,7 @@ describe('恢复前的审稿：主按钮直接是重新审稿（#702）', () => 
       await expect.element(sheet.getByText(expected, { exact: true })).toBeVisible()
       expect(sheet.element().querySelector('.pi-notice-text')?.textContent ?? '').toBe(reason)
       expect(sheet.getByRole('button', { name: '重新复查' }).elements()).toHaveLength(retry ? 1 : 0)
-      expect(sheet.getByRole('button', { name: '去设置' }).elements()).toHaveLength('failure' in run && run.failure.code === 'GENERATION_PROVIDER_AUTH_FAILED' ? 1 : 0)
+      expect(sheet.getByRole('button', { name: '去设置' }).elements()).toHaveLength('failure' in run && ['GENERATION_PROVIDER_AUTH_FAILED', 'GENERATION_PROVIDER_NO_BALANCE'].includes(run.failure.code) ? 1 : 0)
     })
 
     it('已完成旧复验（recheckCount > 0）的草稿手改后：不误显「还没复查」，不摆重新复查', async () => {

@@ -25,7 +25,7 @@ const XML_DECLARATION_PREFIX = /^<\?xml\b/iu
 const HTML_CONTENT_TYPE = /\b(?:text\/html|application\/xhtml\+xml)\b/iu
 const HTML_TAG = /<(?:!doctype|!--|\?xml|[a-z][\w:-]*(?:\s|>|\/))/iu
 const URL_OR_ROUTE_TOKEN = /https?:(?:\\\/\\\/|\/\/)[^\s"'`)\]>]+|(^|[\s"'`([<])(?:\\\/|\/)[^\s"'`)\]>]+/giu
-const NO_FUNDS = /(?<![a-z])balance(?![a-z])|insufficient[_ ](?:\w+[_ ])?(?:quota|credits?|funds)|余额|额度不足|欠费/iu
+const NO_FUNDS = /\b(?:no[_ ](?:balance|credits?|funds)|arrears|insufficient[_ ](?:user[_ ]|account[_ ])?(?:quota|balance|credits?|funds)|(?:balance|credits?|funds|quota)\s+(?:is\s+)?(?:insufficient|too\s+low|exhausted|depleted|used\s+up|zero|0\b)|out\s+of\s+(?:balance|credits?|funds|quota))\b|余额不足|余额(?:已)?(?:耗尽|用完|用尽|为零|为\s*0|归零)|没有余额|无余额|额度不足|额度(?:已)?(?:耗尽|用完|用尽)|欠费/iu
 const NON_MODEL_TOKEN = String.raw`(?:top[-_]?[pk]|min[-_]?p|max[-_](?:completion[-_])?tokens|temperature|stream(?:ing)?|system|reasoning(?:[-_]effort)?|thinking(?:[-_]budget)?|response[-_]format|(?:presence|frequency|repetition)[-_]penalty|tool[-_]choice|parallel[-_]tool[-_]calls|function[-_]call|service[-_]tier|top[-_]logprobs|logprobs|tools?|functions?|modalities|audio|seed|stop|store|metadata|user|verbosity|endpoints?|routes?|paths?|urls?|apis?|param(?:eter)?s?|options?|config(?:uration)?s?|features?|modes?|fields?|inputs?|outputs?|versions?|services?|accounts?|permissions?|keys?|tokens?|quotas?)`
 const NOT_NON_MODEL_TOKEN = String.raw`(?!\\?['"\x60]?${NON_MODEL_TOKEN}(?:$|[\s\\'"\x60,:;.!?)}\]]))`
 const QUOTED_MODEL_TOKEN = String.raw`\\?['"\x60][\w./:@-]+\\?['"\x60]`
@@ -128,10 +128,6 @@ export function isHtmlWebPage({ status, body, contentType, knownJson }: HttpRepl
 }
 
 const RULES: readonly AdviceRule[] = [
-  { advice: 'error.proxyLoginRequired', status: is(407) },
-  { advice: 'error.connectionTestNoBalance', status: is(402) },
-  { advice: 'error.connectionTestNoBalance', reply: NO_FUNDS },
-  { advice: 'error.connectionTestNoBalance', status: is(429), reply: /insufficient/iu },
   { advice: 'error.connectionTestFreeModelOpenCodeOnly', status: is(429), reply: FREE_MODEL_ONLY_IN_OPENCODE },
   { advice: 'error.connectionTestRateLimited', status: is(429) },
   { advice: 'error.connectionTestKeyRejected', status: is(401) },
@@ -155,7 +151,8 @@ function matchesReply(reply: NonNullable<AdviceRule['reply']>, body: string, web
   return reply instanceof RegExp ? reply.test(body) : reply.some(pattern => pattern.test(body))
 }
 
-export function connectionAdvice(input: HttpReplyInput): MessageKey {
+function replyEvidence(input: HttpReplyInput) {
+  if (input.status === 402) return { text: '', webPage: false, noBalance: true }
   const { status, body, contentType, detail } = input
   let { knownJson } = input
   let parsed: unknown
@@ -174,6 +171,18 @@ export function connectionAdvice(input: HttpReplyInput): MessageKey {
     )
     text = (extracted ? `${extracted}\n${body}` : body).slice(0, ADVICE_BODY_LIMIT).replace(URL_OR_ROUTE_TOKEN, '$1 ')
   }
+  return { text, webPage, noBalance: NO_FUNDS.test(text) }
+}
+
+export function isInsufficientBalance(input: HttpReplyInput): boolean {
+  return replyEvidence(input).noBalance
+}
+
+export function connectionAdvice(input: HttpReplyInput): MessageKey {
+  const { status } = input
+  if (status === 407) return 'error.proxyLoginRequired'
+  const { text, webPage, noBalance } = replyEvidence(input)
+  if (noBalance) return 'error.connectionTestNoBalance'
   const matches = ({ status: statusFits, reply }: AdviceRule) => (statusFits?.(status) ?? true)
     && (reply === undefined || matchesReply(reply, text, webPage))
   return RULES.find(matches)?.advice ?? 'error.modelRequestHttp'

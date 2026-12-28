@@ -341,11 +341,8 @@ describe('AnthropicProvider', () => {
     'prompt is too long: 200005 tokens > 200000 maximum',
     'input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000, decrease input length or `max_tokens` and try again',
   ])('maps the context-overflow failure "%s" to the context-length code', async (message) => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({
-      ok: false,
-      status: 400,
-      text: async () => JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }),
-    }))
+    const body = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(body, { status: 400 })))
 
     const onError = vi.fn()
     await new AnthropicProvider().generateStream(model, [{ role: 'user', content: '写正文' }], {

@@ -10,6 +10,8 @@ import { appearanceWrite, assertBuilt, captureFailure, driveSessions, finishReal
   releaseSessionRoot, scanRunForSecret, sessionIsClean, writeConsoleLog } from '../drive.mjs'
 import { fileStamps } from '../real-model.mjs'
 import { BASELINE_SESSIONS, SCENARIOS } from '../scenarios.mjs'
+import { REAL_SCENARIOS } from '../real-scenarios.mjs'
+import * as stage from '../pages/stage.mjs'
 import { PERF702_SCENARIOS } from '../perf702-scenarios.mjs'
 
 const parents = []
@@ -149,6 +151,29 @@ it('空闲内存取各次采样全部进程合计的中位数，按进程类型�
     byType: { Browser: 100, Tab: 300, GPU: 50 },
   })
   assert.throws(() => idleMemory([]), /没有采样/)
+})
+
+it('real-relation 建书时只安装真实模型，不保存或选中夹具模型', async () => {
+  const opened = vi.spyOn(stage, 'openFromLibrary').mockResolvedValue(undefined)
+  const models = []
+  let entries = []
+  try {
+    await REAL_SCENARIOS['real-relation'].setup({
+      app: { evaluate: async () => {} },
+      page: { evaluate: async () => ({ grantId: 'grant' }) },
+      roots: { projects: 'projects' },
+      invoke: async (_page, channel, input) => {
+        if (channel.startsWith('llm:')) models.push(channel)
+        if (channel === 'db:character-roster-commit') entries = input.entries
+        return { success: true, project: { sessionLease: 'lease' }, entries }
+      },
+      installRealModels: async () => { models.push('real') },
+      reload: async () => {},
+    })
+    assert.deepEqual(models, ['real'])
+  } finally {
+    opened.mockRestore()
+  }
 })
 
 it('真实模型场景只能带 --real-model 跑，--real-model 也不能用在假模型场景上', () => {

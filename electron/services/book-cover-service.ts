@@ -766,6 +766,12 @@ export class BookCoverService {
       if (timedOut) {
         return { success: false, failure: { code: 'CONNECTION_TIMED_OUT' } }
       }
+      if (!response.success && (
+        response.insufficientBalance === true
+        || (response.insufficientBalance === undefined && response.advice === 'error.connectionTestNoBalance')
+      )) {
+        return { success: false, failure: { code: 'GENERATION_PROVIDER_NO_BALANCE' } }
+      }
       const fingerprint = gate && resolveAutoProbeFingerprint(model)
       if (gate && fingerprint && !controller.signal.aborted) {
         if (response.thinking || response.usage?.reasoningTokens) gate.invalidateNegativeCache(model.id, fingerprint, model.apiKey)

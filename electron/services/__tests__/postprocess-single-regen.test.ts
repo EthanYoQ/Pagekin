@@ -984,7 +984,7 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     })
   })
 
-  it('无账本历史定稿章首次单步刷新失败或取消后保持可重试，且提交冲突只读推断 CONTINUITY_GENERATION_STALE 与 FINALIZED_CHARACTER_FIELD_CONFLICT', async () => {
+  it.each(['GENERATION_PROVIDER_AUTH_FAILED', 'GENERATION_PROVIDER_NO_BALANCE'])('无账本历史定稿章首次单步刷新失败（%s）或取消后保持可重试，且提交冲突只读推断 CONTINUITY_GENERATION_STALE 与 FINALIZED_CHARACTER_FIELD_CONFLICT', async code => {
     const f = createBookFixture()
     const s1 = f.finalizeChapter(1)
     SummaryRepository.saveFinalizedContinuity({
@@ -1008,7 +1008,7 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     expect(f.owner.readFinalizationGeneration({ slot: notesSlot })).toBeNull()
     expect(canRegenerateFinalizationStep(null, true)).toBe(true)
 
-    f.setReply(() => { throw new Error('GENERATION_PROVIDER_AUTH_FAILED') })
+    f.setReply(() => { throw new Error(code) })
     const firstFailedNotes = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'model-b', refreshMode: true })
     const failedExec = await f.owner.executeFinalizationGeneration({ handle: firstFailedNotes.view.handle })
     expect(failedExec.outcome.status).toBe('incomplete')
@@ -1016,7 +1016,7 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     const afterFailedNotes = f.owner.readFinalizationGeneration({ slot: notesSlot })
     expect(afterFailedNotes?.effect).toBeUndefined()
     expect(afterFailedNotes?.context.refreshMode).toBe(true)
-    expect(afterFailedNotes?.latestRefresh).toMatchObject({ state: 'failed', failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' })
+    expect(afterFailedNotes?.latestRefresh).toMatchObject({ state: 'failed', failureCode: code })
     expect(canRegenerateFinalizationStep(afterFailedNotes, true)).toBe(true)
 
     const firstCancelledCards = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'model-b', refreshMode: true })

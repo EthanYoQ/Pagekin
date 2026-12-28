@@ -96,6 +96,12 @@ describe('连接测试失败时按原因说明（#1250 F1）', () => {
   })
 
   it.each([
+    ['429 容量不足', 429, 'insufficient capacity', RATE_LIMITED],
+    ['429 权限不足', 429, 'insufficient permissions', RATE_LIMITED],
+    ['429 负载均衡', 429, 'load balancer unavailable', RATE_LIMITED],
+    ['403 欠费码', 403, '{"error":{"code":"NO_FUNDS"}}', NO_BALANCE],
+    ['500 欠费', 500, 'account in arrears', NO_BALANCE],
+    ['422 点数不足', 422, 'insufficient credits', NO_BALANCE],
     ['429 只说 quota，算太频繁', 429, '{"error":"quota exceeded"}', RATE_LIMITED],
     ['429 说 insufficient_quota，算额度', 429, '{"error":{"code":"insufficient_quota"}}', NO_BALANCE],
     ['429 说余额不足，算余额', 429, '{"error":"账户余额不足"}', NO_BALANCE],

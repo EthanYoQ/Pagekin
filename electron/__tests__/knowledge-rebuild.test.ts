@@ -296,6 +296,14 @@ describe('撞上限额', () => {
     expect(pauses).toEqual([120_000])
   })
 
+  it('已保存部分结果后，500 欠费也不重试', async () => {
+    await library(3)
+    respond = ({ texts }, turn) => turn === 1 ? answer(texts) : new Response('NO_FUNDS', { status: 500 })
+    expect(await rebuild()).toMatchObject({ success: false, processed: 1, failed: 2, error: 'EMBEDDING_NO_BALANCE' })
+    expect(requests).toHaveLength(2)
+    expect(pauses).toEqual([])
+  })
+
   it('服务说要等的时间超过 10 分钟，立刻停下说明，不再去问', async () => {
     await library(3)
     respond = ({ texts }, turn) => turn === 1 ? answer(texts) : limited({ 'retry-after': '3600' })

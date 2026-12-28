@@ -47,6 +47,15 @@ afterEach(() => {
 })
 
 describe('reasoning policy settings', () => {
+  it.each(['auto', 'off', 'low', 'medium', 'high', 'xhigh', 'max'] as const)('describes the latency risk for %s only when relevant', reasoningOverride => {
+    useLocaleStore.setState({ locale: 'zh-CN' })
+    useProjectStore.setState({ currentProject: null })
+    const markup = renderToStaticMarkup(<ReasoningPolicySettings model={{ ...grok, reasoningOverride }} onModelChange={() => {}} />)
+    const visible = !['auto', 'off', 'low'].includes(reasoningOverride)
+    expect(markup.includes('思考可能耗时较长，甚至没有正文。可改选「低」')).toBe(visible)
+    expect(markup).not.toContain('部分模型在规划和审稿时可能需要更久')
+  })
+
   it('shows both persistence scopes and the requested-to-effective result', () => {
     useLocaleStore.setState({ locale: 'zh-CN' })
     useProjectStore.setState({
@@ -92,6 +101,7 @@ describe('reasoning policy settings', () => {
       <ReasoningPolicySettings model={grok} onModelChange={() => {}} />,
     )
 
+    expect(markup).toContain('Reasoning may take longer and leave no text. Try Low.')
     expect(markup).toContain('>Off<')
     expect(markup).toContain('>Low<')
     expect(markup).toContain('>Medium<')

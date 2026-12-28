@@ -116,6 +116,17 @@ afterEach(async () => {
 })
 
 describe('probeOpenAIReasoning', () => {
+  it.each([200, 400, 402, 403, 422, 429, 500])('stops on HTTP %i balance errors without rejecting the directive', async status => {
+    const error = '{"error":{"message":"unsupported reasoning_effort: NO_FUNDS"}}'
+    const fetch = vi.fn(async () => new Response(status === 200 ? 'data: ' + error + '\n\n' : status === 402 ? '' : error, { status }))
+    vi.stubGlobal('fetch', fetch)
+    const onRejected = vi.fn()
+    const result = await probeModelReasoning(makeModel('https://relay.example'), undefined, { onRejected })
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_NO_BALANCE', attempts: [{ outcome: 'error' }] })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(onRejected).not.toHaveBeenCalled()
+  })
+
   it('returns unsupported-protocol for non-openai protocols without fetching', async () => {
     const result = await probeOpenAIReasoning(makeModel('http://127.0.0.1:1', { protocol: 'gemini' }))
     expect(result).toEqual({ status: 'unsupported-protocol', attempts: [] })
@@ -252,6 +263,20 @@ describe('probeOpenAIReasoning', () => {
       supportedEfforts: ['off', 'low'],
       providerValues: { off: 'none', low: 'low' },
     })
+  })
+
+  it('discards a provisional winner when a later candidate runs out of funds', async () => {
+    const onRejected = vi.fn()
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(eventStream(normalEvents({ reasoning: '短'.repeat(50), reasoningTokens: 60 })))
+      .mockResolvedValueOnce(eventStream(normalEvents({ reasoning: '长'.repeat(800), reasoningTokens: 700 })))
+      .mockResolvedValueOnce(new Response('NO_FUNDS', { status: 500 }))
+    vi.stubGlobal('fetch', fetch)
+    const result = await probeModelReasoning(makeModel('https://relay.example'), undefined, { onRejected })
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_NO_BALANCE' })
+    expect(result.mapping).toBeUndefined()
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(onRejected).not.toHaveBeenCalled()
   })
 
   it('preserves low when reasoning_effort=none is rejected with HTTP 400', async () => {
@@ -960,15 +985,9 @@ describe('universal reasoning discovery', () => {
   it('stops with PROBE_TIMEOUT without extra requests when a 502 error body stalls until timeout', async () => {
     vi.useFakeTimers()
     let calls = 0
-    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async () => {
       calls += 1
-      return {
-        ok: false,
-        status: 502,
-        text: () => new Promise<string>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
-        }),
-      }
+      return new Response(new ReadableStream(), { status: 502 })
     })
     try {
       const pending = probeModelReasoning(makeModel('https://relay.example.test/v1'))

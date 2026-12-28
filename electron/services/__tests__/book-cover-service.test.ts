@@ -14,6 +14,7 @@ vi.mock('electron', () => ({
 }))
 
 import { BookCoverService, compressCoverImage, writeFileAtomic, type BookCoverStoryBrief } from '../book-cover-service'
+import { readProviderJson } from '../../llm/provider-http-failure'
 import { DEFAULT_BOOK_COVER, defaultRouteBMotifSvg } from '../../../src/shared/book-cover'
 import { createAutoReasoningProbeCoordinator } from '../../llm/auto-reasoning-probe'
 import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
@@ -335,6 +336,52 @@ describe('BookCoverService', () => {
       expect(failed).toEqual({
         success: false,
         failure: { code: 'BOOK_COVER_AI_FAILED' },
+      })
+    }
+  })
+
+  it.each(['route-a', 'route-b'] as const)('keeps balance advice for %s', async route => {
+    const service = new BookCoverService({ callLlm: async () => ({
+      success: false, content: '', finishReason: 'error', error: 'LLM_REQUEST_FAILED',
+      advice: 'error.connectionTestNoBalance', httpFailure: { status: 402, body: '' },
+    }) })
+    expect(await service.generateAiCover({ route }, FAKE_MODEL, BRIEF)).toEqual({
+      success: false, failure: { code: 'GENERATION_PROVIDER_NO_BALANCE' },
+    })
+  })
+
+  it('preserves strict balance verdict from full provider responses without misclassifying HTML or generic quota errors', async () => {
+    const longJson = JSON.stringify({ error: { message: `${'a'.repeat(2_200)} insufficient_quota` } })
+    const longRead = await readProviderJson(new Response(longJson, { status: 400, headers: { 'content-type': 'application/json' } }), FAKE_MODEL)
+    expect(longRead.ok).toBe(false)
+    if (!longRead.ok) {
+      const service = new BookCoverService({ callLlm: async () => longRead.failure })
+      expect(await service.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)).toEqual({
+        success: false, failure: { code: 'GENERATION_PROVIDER_NO_BALANCE' },
+      })
+    }
+
+    const htmlRead = await readProviderJson(
+      new Response('<div>Your account balance is insufficient</div>', { status: 400, headers: { 'content-type': 'text/html' } }),
+      FAKE_MODEL,
+    )
+    expect(htmlRead.ok).toBe(false)
+    if (!htmlRead.ok) {
+      const service = new BookCoverService({ callLlm: async () => htmlRead.failure })
+      expect(await service.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)).toEqual({
+        success: false, failure: { code: 'BOOK_COVER_AI_FAILED' },
+      })
+    }
+
+    const quotaRead = await readProviderJson(
+      new Response('{"error":{"message":"max_tokens exceeds the per-request quota"}}', { status: 400, headers: { 'content-type': 'application/json' } }),
+      FAKE_MODEL,
+    )
+    expect(quotaRead.ok).toBe(false)
+    if (!quotaRead.ok) {
+      const service = new BookCoverService({ callLlm: async () => quotaRead.failure })
+      expect(await service.generateAiCover({ route: 'route-b' }, FAKE_MODEL, BRIEF)).toEqual({
+        success: false, failure: { code: 'BOOK_COVER_AI_FAILED' },
       })
     }
   })
