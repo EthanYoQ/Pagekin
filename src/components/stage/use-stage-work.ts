@@ -23,6 +23,7 @@ import { isTerminalRunStatus, useWorkflowStore, type WorkflowRun } from '../../s
 import { shouldRefreshBlueprints } from '../editor/blueprint-refresh'
 import { captureProjectSession, isProjectSessionCurrent } from '../project-session-gate'
 import { toast } from '../ui/Toast'
+import { pushToast } from '../ui/ToastStack'
 import { renameChapterTabs } from './chapter/chapter-tab-routing'
 
 const stageWorkReads = new LatestRequestGate()
@@ -89,11 +90,37 @@ function workflowRefreshKey(runs: readonly WorkflowRun[], history: readonly Work
 
 export function useStageWorkRefresh(): void {
   const projectPath = useProjectStore(s => s.currentProject?.path)
+  const leaseId = useProjectStore(s => s.currentProject?.sessionLease)
   const epoch = useProjectStore(s => s.projectSessionEpoch)
   const workflowKey = useWorkflowStore(s => workflowRefreshKey(s.activeRuns, s.history, projectPath))
   const identity = projectPath === undefined ? null : `${projectPath}\n${epoch}`
   const refreshedIdentity = useRef<string | null | undefined>(undefined)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    let dismiss: (() => void) | undefined
+    const off = globalEventBus.on('STORY_FACTS_SAVED', ({ projectSession }) => {
+      const work = useStageStore.getState().work
+      if (!work || !isProjectSessionCurrent(projectSession) || !sameProjectSessionContext(projectSession, work.session)) return
+      const architecture = Object.values(work.architecture).some(Boolean)
+      const blueprints = work.blueprints.length > 0
+      if (!architecture && !blueprints) return
+      const text = useLocaleStore.getState().text
+      const materials = architecture && blueprints
+        ? text('架构和蓝图', 'story architecture and blueprints', '物語の構成とブループリント')
+        : architecture ? text('架构', 'story architecture', '物語の構成') : text('蓝图', 'blueprints', 'ブループリント')
+      dismiss?.()
+      dismiss = pushToast({ tone: 'info', duration: 8000, message: text(
+        `已保存的设定有变\n\n已有${materials}不会自动更新，写作前请核对。`,
+        `Saved setup changed\n\nYour existing ${materials} won’t update automatically. Check before writing.`,
+        `保存済みの設定が変わりました\n\n既存の${materials}は自動で更新されません。執筆前に確認してください。`,
+      ) })
+    })
+    return () => {
+      off()
+      dismiss?.()
+    }
+  }, [projectPath, leaseId])
 
   const schedule = useRef(() => {
     if (timer.current) clearTimeout(timer.current)
