@@ -32,9 +32,9 @@ describe('报错改短后，影响作者判断的信息三种语言都在', () =
     expect(appErrorMessage(shown(locale), new Error(code))).toBe(expected)
     const text = (zh: string, en: string, ja: string) => ({ 'zh-CN': zh, 'en-US': en, 'ja-JP': ja })[locale]
     expect(describeFinalizationStepError(code, text)).toMatch({
-      'zh-CN': /调低或关闭思考.*重新打开修改.*重新定稿本章/u,
-      'en-US': /lower.*off.*Reopen to edit.*finalize this chapter again/iu,
-      'ja-JP': /思考レベルを下げるか.*オフ.*開き直して編集.*この章を定稿し直して/u,
+      'zh-CN': /调低或关闭思考.*打开已有重开稿.*重新打开本章修改.*定稿/u,
+      'en-US': /lower.*off.*open the existing reopened draft.*reopen this chapter for editing.*finalize/iu,
+      'ja-JP': /思考レベルを下げるか.*オフ.*開き直した原稿.*なければ.*この章を開き直し.*定稿/u,
     }[locale])
     expect(describeFinalizationRefreshError(code, text)).toBe(expected)
   })
