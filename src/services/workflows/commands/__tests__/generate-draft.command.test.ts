@@ -438,6 +438,7 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     knowledgeResults?: Array<{ text: string; score: number; fileName: string }>
     materialBudget?: MaterialBudget
     continuityNodes?: ContinuityNode[]
+    chapterPurpose?: string
     keyEvents?: string
     suspenseHook?: string
     knowledgeQueryHint?: string
@@ -641,7 +642,7 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
       chapterNumber: options.chapterNumber ?? 1,
       title: options.chapterNumber === 2 ? 'Chapter Two' : '第一章',
       role: '开端',
-      purpose: '建立冲突',
+      purpose: options.chapterPurpose ?? '建立冲突',
       keyEvents: options.keyEvents ?? '开端',
       suspenseHook: options.suspenseHook,
       characters: options.characters ?? [],
@@ -2148,13 +2149,20 @@ ${heading}${sourced}`)
     expect(runtime.complete).toHaveBeenCalledOnce()
   })
 
+  const proseOnlyTemplate = {
+    ...BUILTIN_PROMPTS.find(template => template.key === 'first_chapter_draft')!,
+    writingLanguage: 'zh-CN' as const,
+    content: '自定义正文任务。',
+    systemSuffix: '',
+    requiredContextVariables: [],
+  }
+
   it('retains all three author fields in the final task when a custom draft template omits chapter_info', async () => {
     let observedTask: GenerationTask | undefined
     const runtime = fakeRuntime((_attempt, task) => {
       observedTask = task
       return outcome('正'.repeat(900), 'stop')
     })
-    const builtin = BUILTIN_PROMPTS.find(template => template.key === 'first_chapter_draft')!
     const keyEvents = '顾弦把潮印交给陆霁。'
     const suspenseHook = '来源留待下一章揭示。'
     const userGuidance = '保持克制，潮印由陆霁保管。'
@@ -2164,13 +2172,7 @@ ${heading}${sourced}`)
       keyEvents,
       suspenseHook,
       userGuidance,
-      customDraftTemplate: {
-        ...builtin,
-        writingLanguage: 'zh-CN',
-        content: '自定义正文任务。',
-        systemSuffix: '',
-        requiredContextVariables: [],
-      },
+      customDraftTemplate: proseOnlyTemplate,
     })
 
     await command.execute({ step: {}, context, callbacks })
@@ -3329,6 +3331,49 @@ ${headingPrefix}第3章：潮门
   })
 
   describe('automatic short outline', () => {
+    const budgetBoundary = {
+      customDraftTemplate: proseOnlyTemplate,
+      chapterPurpose: '寻'.repeat(2900),
+      knowledgeResults: [oldItem('渡口', 0.9, '船票'.repeat(500), 1)],
+      materialBudget: materialBudgetFrom({ contextWindowTokens: 8704, contextWindowSource: 'endpoint', reservedOutputTokens: 4096, safetyMarginTokens: 512 }),
+    }
+
+    it('自定义模板省略章节信息时，8600 字必需事件只规划一次，保留桥接字段与伏笔', async () => {
+      const runtime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
+      const keyEvents = '写'.repeat(8600)
+      const materialBudget = materialBudgetFrom({ contextWindowTokens: 16_384, contextWindowSource: 'endpoint', reservedOutputTokens: 4_096, safetyMarginTokens: 512 })
+      const bridge = { startState: '船未靠岸', endState: '已经上岸', mustAvoid: '不揭晓船主', povCharacter: '林岚' }
+      const f = setup({ runtime, wordsTarget: 900, customDraftTemplate: proseOnlyTemplate, keyEvents, materialBudget,
+        bridge, characters: ['林岚'], suspenseHook: '船票上的印章', userGuidance: '只写夜里',
+        narrativeThreads: [threadView(7, '北塔密钥', 1, 1)] })
+      await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
+      expect(runtime.outline).toHaveBeenCalledTimes(1)
+      expect(runtime.complete).toHaveBeenCalledTimes(1)
+      const outline = runtime.outline.mock.calls[0]![0].messages[0]!.content
+      const draft = runtime.complete.mock.calls[0]![0].messages.map(message => message.content).join('')
+      expect(draft).toContain(proseOnlyTemplate.content)
+      expect(outline).not.toContain(proseOnlyTemplate.content)
+      for (const prompt of [outline, draft]) {
+        for (const fact of [...Object.values(bridge), '船票上的印章', '只写夜里', '北塔密钥要有交代。']) expect(prompt).toContain(fact)
+        expect(prompt.split(keyEvents).length - 1).toBe(1)
+        expect(prompt.length).toBeLessThanOrEqual(materialBudget.inputTokens)
+      }
+    })
+
+    it.each(['规划', '正文'])('可选材料准入预留两个请求中较大的固定开销，%s 较长', async longer => {
+      const runtime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
+      const f = setup({ runtime, wordsTarget: 900, ...budgetBoundary,
+        chapterPurpose: longer === '规划' ? budgetBoundary.chapterPurpose : '寻人' })
+      await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
+      const assembly = vi.mocked(assembleChapterMaterials)
+      const { text } = await assembly.mock.results.at(-1)!.value as Awaited<ReturnType<typeof assembleChapterMaterials>>
+      const costs = [runtime.outline.mock.calls[0]![0], runtime.complete.mock.calls[0]![0]].map(task =>
+        new TextEncoder().encode(task.messages.map(message => message.content).join('').replace(text + '\n\n', '')).length)
+      expect(costs[0]! > costs[1]!).toBe(longer === '规划')
+      expect(assembly.mock.calls.at(-1)![0].nonMaterialUnits).toBeGreaterThanOrEqual(Math.max(...costs))
+      expect(text.includes(budgetBoundary.knowledgeResults[0]!.text)).toBe(longer === '正文')
+    })
+
     it.each(['zh-CN', 'en-US'] as const)('短细纲只规划本章，%s 正文和续写仍使用写作 Skill 与文风', async writingLanguage => {
       const runtime = fakeOutcomes(outcome('初'.repeat(100), 'length'), outcome('续'.repeat(400), 'stop'))
       const plan = writingLanguage === 'en-US' ? '- Test the lock.\n- Return the key.' : '- 试开门锁。\n- 归还钥匙。'
@@ -3473,14 +3518,17 @@ ${headingPrefix}第3章：潮门
         if (finish === 'cancelled') expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:cancel')).toHaveLength(1)
       },
     )
-    it.each(['before-prose', 'after-prose', 'legacy', 'legacy-before-skill', 'legacy-prose', 'legacy-rewrite', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
+    it.each(['before-prose', 'before-budget', 'after-prose', 'legacy', 'legacy-budget', 'legacy-before-skill', 'legacy-prose', 'legacy-rewrite', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
       const hash = (text: string) => createHash('sha256').update(text).digest('hex')
       const planningRuntime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
-      const initial = setup({ runtime: planningRuntime, wordsTarget: 900 })
+      const previous = state.endsWith('-budget') ? budgetBoundary : undefined
+      const initial = setup({ runtime: planningRuntime, wordsTarget: 900, ...previous,
+        materialBudget: state === 'legacy-budget' ? PREPARED_MATERIAL_BUDGET : previous?.materialBudget })
       await initial.command.execute({ step: {}, context: initial.context, callbacks: initial.callbacks })
       const initialTask = structuredClone(planningRuntime.complete.mock.calls[0]![0])
       const plan = '目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。'
       const base = stripDraftShortOutlineBlock(initialTask.messages[1]!.content, plan)!
+      if (previous) expect(base.includes(previous.knowledgeResults[0]!.text)).toBe(state === 'legacy-budget')
       const legacyProse = '夜灯熄了。窗下传来三声渔鼓。'.repeat(100)
       const raw = state === 'legacy-rewrite' ? legacyProse + plan : legacyProse
       if (state === 'legacy-prose' || state === 'legacy-rewrite') initialTask.messages[1]!.content = initialTask.messages[1]!.content.replace(plan, raw)
@@ -3490,10 +3538,10 @@ ${headingPrefix}第3章：潮门
       const promptHash = state.startsWith('legacy') ? hash(skill + legacyDraftShortOutlinePrompt('zh-CN', base))
         : state === 'changed-hash' ? hash('另一章') : planningRuntime.createRuntime.mock.calls[0]![1]!.selection.materialDecision!.shortOutlinePromptHash
       if (state === 'changed-prompt') initialTask.messages[1]!.content += '不同的原始提示'
-      const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: 'lease-generation-runtime', rootActionId: 'outline-root', runId: 'outline-run' }
-      const f = setup({ runtime: fakeOutcomes(), mainDefault: true, resumeHandle: handle, wordsTarget: 900 })
+      const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: initial.context.projectSession.leaseId, rootActionId: 'outline-root', runId: 'outline-run' }
+      const f = setup({ runtime: fakeOutcomes(), mainDefault: true, resumeHandle: handle, wordsTarget: 900, ...previous })
       f.context.generationModelId = '合成模型'
-      const before = state === 'before-prose' || state === 'legacy-before-skill'
+      const before = state === 'before-prose' || state === 'legacy-before-skill' || !!previous
       if (skill) f.context.writingSkills = { drafting }
       const seed = '潮'.repeat(500), addition = '灯'.repeat(400)
       const expected = before ? '潮'.repeat(900) : composeDraftVisibleContinuation(seed, addition)
@@ -3505,7 +3553,8 @@ ${headingPrefix}第3章：潮门
         if (channel === 'generation:read-context') return { draftSave: { kind: 'absent' }, handle, operation: 'chapter-draft', chapterNumber: 1,
           authorInputs: planningRuntime.createRuntime.mock.calls[0]![1]!.selection.authorInputs,
           selectedDraftIds: [], selectedFinalizedDraftIds: [], selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
-          knowledgeSnapshot: { version: 1, state: 'empty', storageState: 'absent', query: '第一章 开端', topK: 5, canonicalRevision: null, documentsRevision: null, items: [] },
+          ...(previous ? { materialAdmission: { kind: 'budget', budget: previous.materialBudget } } : {}),
+          knowledgeSnapshot: previous ? oldSnapshot(...previous.knowledgeResults) : { version: 1, state: 'empty', storageState: 'absent', query: '第一章 开端', topK: 5, canonicalRevision: null, documentsRevision: null, items: [] },
           composition: before ? null : { algorithm: DRAFT_VISIBLE_TEXT_VERSION, text: seed, textHash: hash(seed), artifactIds: ['original'], sources: [] },
           lastCompositionFinishReason: before ? null : 'length',
           attemptedPurposes: before ? ['chapter-draft-short-outline'] : ['chapter-draft-short-outline', 'chapter-draft'],
@@ -3530,6 +3579,7 @@ ${headingPrefix}第3章：潮门
       } else {
         await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
         expect(executed.map(task => task.purpose)).toEqual([before ? 'chapter-draft' : 'chapter-draft-continuation'])
+        if (previous) expect(executed[0]!.messages.at(-1)!.content).toContain(base)
         if (skill) expect(executed[0]!.messages.at(-1)!.content).toContain(skill)
         if (state === 'legacy-rewrite') expect(executed[0]!.messages.at(-1)!.content).not.toContain('窗下传来三声渔鼓')
         if (state === 'legacy-prose') expect(executed[0]!.messages.at(-1)!.content).not.toContain('窗下传来三声渔鼓')
