@@ -1,4 +1,5 @@
 import { ipc } from './ipc-client'
+import { randomUUID } from '../utils/id'
 import { exportFileStem } from '../shared/project-file-name'
 import { type ActionName, requireIpcSuccess } from './ipc-result'
 import { useWorkflowStore } from '../stores/workflow-store'
@@ -18,7 +19,6 @@ import {
   sameProjectSessionContext,
 } from '../shared/project-session-context'
 import type { WritingLanguage } from '../shared/writing-language'
-import { randomUUID } from '../utils/id'
 import { pluralEn } from '../shared/plural-en'
 import { stripLeadingDuplicateChapterHeading } from '../shared/manuscript-heading-dedup'
 
@@ -277,7 +277,8 @@ export async function exportNovel(
     ), uiLocale)
 
     let outputPath = ''
-    const projectFileStem = exportFileStem(project.name)
+    const { stem, renamedDevice } = exportFileStem(project.name)
+    const projectFileStem = options.format === 'split-md' || renamedDevice ? `${stem}-${randomUUID()}` : stem
 
     switch (options.format) {
       case 'merged-md': {
@@ -320,7 +321,7 @@ export async function exportNovel(
       }
 
       case 'split-md': {
-        const splitDir = `${projectFileStem}-${randomUUID()}`
+        const splitDir = projectFileStem
         const authorityCurrent = await ipc.invokeWithProjectSession(
           projectSession,
           'db:draft-export-authority-current',

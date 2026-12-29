@@ -267,6 +267,8 @@
 
 ### `electron/services/project-access.ts`
 
+- 打开已有作品时按选定的目录识别项目，不按新建命名规则改写路径。Windows 下可以识别某些尾点旧目录的项目清单，但原生文件助手可能无法访问该根目录。有相邻同名目录时，根身份校验会阻止读写另一部作品。
+
 - `ProjectRootRequiredError`：所选目录缺少有效项目清单或可信旧版指纹。
 - `ProjectSessionStaleCode`：请求携带的会话已被换开或重开的作品取代；属于预期竞态，不是故障。 租约不符、声称的项目根不符、主进程当前数据库不符分开记码，便于反馈定位；界面按同一种情况说明。
 - `ProjectSessionCredential`：渲染层只传递租约的公开凭证，不取得以规范根路径直接授权的能力。（原文：Renderer-visible portion of a lease. #21 can pass this through additional project-level IPC channels without exposing the canonical root as authority.）

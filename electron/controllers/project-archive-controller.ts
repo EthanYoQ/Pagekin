@@ -12,6 +12,7 @@ import type {
   PortableProjectRestoreRequest,
 } from '../../src/shared/ipc-channels'
 import { CANONICAL_PROJECT_DATABASE, CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
+import { protectWindowsDeviceName } from '../../src/shared/project-file-name'
 import { getCurrentProjectPath, onProjectDatabaseBeforeClose } from '../database'
 import {
   ExternalFileGrantService,
@@ -130,9 +131,8 @@ function safeSuggestedName(value: unknown, fallback: string): string {
   const safe = Array.from(value.trim(), character => (
     character.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(character) ? '-' : character
   )).join('')
-    .replace(/[. ]+$/g, '')
     .slice(0, 80)
-  return safe || fallback
+  return protectWindowsDeviceName(safe).slice(0, 80).replace(/[. ]+$/u, '') || fallback
 }
 
 function availableRestoreTarget(parent: string, suggestedName: string): string {

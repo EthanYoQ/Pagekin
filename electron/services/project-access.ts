@@ -1,5 +1,5 @@
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
-import { projectDirectoryName } from '../../src/shared/project-file-name'
+import { PROJECT_DIRECTORY_OUTSIDE_PARENT, projectDirectoryName } from '../../src/shared/project-file-name'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { probeProjectSqlite } from './sqlite-project-migration'
@@ -132,7 +132,7 @@ export class ProjectAccessService {
       || relative.startsWith(`..${path.sep}`)
       || path.isAbsolute(relative)
     ) {
-      throw new Error('PROJECT_DIRECTORY_OUTSIDE_PARENT')
+      throw new Error(PROJECT_DIRECTORY_OUTSIDE_PARENT)
     }
     assertProjectStoragePathSupported(requestedRoot, this.storagePreflightOptions)
     if (fs.existsSync(requestedRoot)) {
