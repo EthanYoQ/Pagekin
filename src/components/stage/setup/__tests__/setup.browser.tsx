@@ -6,13 +6,15 @@ import { userEvent } from 'vitest/browser'
 import { createRoot, type Root } from 'react-dom/client'
 
 import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
+import { createImportWorkflow } from '../../../../services/workflows/import-workflow'
+import { IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION, type ImportRunSnapshot } from '../../../../shared/import-run'
 import { globalEventBus } from '../../../../shared/event-bus'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useEditorStore } from '../../../../stores/editor-store'
 import { useDraftStore } from '../../../../stores/draft-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
-import { useLocaleStore } from '../../../../stores/locale-store'
+import { currentInterfaceLocale, useLocaleStore } from '../../../../stores/locale-store'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
@@ -660,6 +662,91 @@ describe('设定保存后核对已有内容', () => {
     await revise()
     await click(byName(/^保存/))
     expect(reminders()).toEqual([expect.stringContaining('已有架构不会自动更新')])
+  })
+
+  it.each([
+    { premise: '', oldChapter: 0, expected: '' },
+    { premise: '旧前提', oldChapter: 0, expected: '架构' },
+    { premise: '', oldChapter: 1, expected: '蓝图' },
+    { premise: '', oldChapter: 7, expected: '蓝图' },
+    { premise: '旧前提', oldChapter: 7, expected: '架构和蓝图' },
+    { premise: '旧前提', oldChapter: 7, expected: '架构', failure: '收据' },
+    { premise: '旧前提', oldChapter: 7, expected: '蓝图', failure: '架构' },
+    { premise: '旧前提', oldChapter: 7, expected: '', failure: '提交' },
+    { premise: '旧前提', oldChapter: 7, expected: '', failure: '重开' },
+  ])('续导原稿补齐设定时只核对本次导入前的材料 %o', async ({ premise, oldChapter, expected, failure }) => {
+    await openBook(false, false)
+    await act(async () => project({}))
+    const checkpoint = '1-1-cccccccc'
+    const run: ImportRunSnapshot = {
+      id: 'resume', rootRunId: 'resume', effectNamespace: 'import:author-manuscript:resume',
+      purpose: 'author-manuscript', authorInference: true, blueprintsBeforeGlobal: true, locale: 'zh-CN',
+      stage: 'global', status: 'running', completedBatches: { blueprints: [checkpoint] },
+      sourceDisplay: [], resumable: true, cancelRequested: false, totalChapters: 1, completedChapters: 1,
+      totalContentSize: 20, manifestChapterCount: 1, manifestContentSize: 20, manifestWordCount: 20,
+      createdAt: '2026-01-01', updatedAt: '2026-01-01',
+    }
+    const execution = { owner: 'author', epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
+    const prepared = {
+      runId: run.id, effectNamespace: run.effectNamespace, schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+      effectKey: 'global-facts', stage: 'global', batchId: 'done', kind: 'project-global-facts', state: 'prepared',
+    }
+    const first = { chapterNumber: 1, title: oldChapter === 1 ? '旧蓝图' : '新蓝图' }
+    const input = oldChapter === 1 ? { ...first, retainedByFillEmpty: true } : first
+    const blueprintReceipt = {
+      runId: run.id, stage: 'blueprints', batchId: checkpoint, kind: 'chapter-blueprint-range', state: 'committed',
+      effectReceipt: { characterSyncInput: [input], snapshot: [first] },
+    }
+    const before = { ...BLANK, narrativePov: BLANK.narrativePOV, premise }
+    const after = { ...before, coreOutline: outline, premise: premise || '新前提' }
+    const committed = { ...prepared, state: 'committed', effectReceipt: { mode: 'fill-empty', core: after, suggestions: [] } }
+    let saved = false
+    let finishRead!: () => void
+    vi.stubGlobal('aiNovelAPI', {
+      invoke: async (channel: string, _id: string, stage: string) => {
+        switch (channel) {
+          case 'db:import-run-get': return run
+          case 'db:import-run-start-resume': return { success: true, start: { run, execution } }
+          case 'db:import-run-renew-execution': return { success: true, execution }
+          case 'db:story-secrets-get':
+          case 'db:import-run-list-chapters': return []
+          case 'db:import-run-list-effect-receipts':
+            if (failure === '收据') throw new Error('读收据失败')
+            return [blueprintReceipt]
+          case 'db:import-run-effect-receipt-get':
+            if (stage === 'blueprints') return blueprintReceipt
+            return saved ? committed : prepared
+          case 'db:import-run-effect-receipt-commit':
+            if (failure === '提交') throw new Error('提交失败')
+            saved = true
+            return { success: true, result: { receipt: committed, run, cancelApplied: false } }
+          case 'db:import-run-advance-stage': return { success: true, run: { ...run, stage: 'refresh' } }
+          case 'db:project-core-get':
+            if (saved) return after
+            if (failure === '架构') throw new Error('读架构失败')
+            if (failure === '重开') return new Promise(resolve => { finishRead = () => resolve(before) })
+            return before
+          case 'db:blueprint-get-all': return oldChapter > 1 ? [first, { chapterNumber: oldChapter, title: '旧蓝图' }] : [first]
+          default: throw new Error(channel)
+        }
+      },
+    })
+    const workflow = createImportWorkflow({ run, projectPath: PATH, projectSession: SESSION, executionOwner: execution.owner, authorChapterNumbers: [1] })
+    const step = workflow.steps.find(item => item.name.key === 'import.global')!
+    await act(async () => {
+      const result = step.executor({ id: run.id, name: step.name, status: 'running', logs: [] }, {
+        runId: run.id, projectPath: PATH, projectSession: SESSION, writingLanguage: 'zh-CN', uiLocale: 'zh-CN',
+        interfaceLocale: currentInterfaceLocale(), data: {}, cancelled: false,
+      }, { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })
+      if (failure === '提交') await expect(result).rejects.toThrow('提交失败')
+      else await result
+    })
+    expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(failure === '提交' ? '' : outline)
+    if (failure === '重开') {
+      await act(async () => reopen())
+      await act(async () => finishRead())
+    }
+    expect(reminders()).toEqual(expected ? [expect.stringContaining(`已有${expected}不会自动更新`)] : [])
   })
 
   it.each(['none', 'current', 'unsaved-edits'] as const)('采纳或复制时只提醒实际写入的核心设定，保留策略 %s', async keep => {
