@@ -1,5 +1,5 @@
-import { once } from 'node:events'
-import { Worker } from 'node:worker_threads'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -21,25 +21,17 @@ describe('draft unit counting', () => {
     expect(countDraftUnits('林岚 walked into the room.')).toBe(6)
   })
 
-  it('counts a 500,000-character chapter with a bounded heap', async () => {
+  it('counts a 500,000-character chapter with a bounded heap', async ({ signal }) => {
     const moduleUrl = new URL('../draft-units.ts', import.meta.url)
     const source = `
-      import { parentPort } from 'node:worker_threads'
       import { countDraftUnits } from ${JSON.stringify(moduleUrl.href)}
-      parentPort.postMessage(countDraftUnits('风'.repeat(500_000)))
+      console.log(countDraftUnits('风'.repeat(500_000)))
     `
-    const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(source)), {
-      execArgv: ['--experimental-strip-types'],
-      resourceLimits: { maxOldGenerationSizeMb: 24, maxYoungGenerationSizeMb: 4 },
-    })
-    let units: unknown
-    worker.once('message', value => { units = value })
-    try {
-      expect(await once(worker, 'exit')).toEqual([0])
-      expect(units).toBe(500_000)
-    } finally {
-      await worker.terminate()
-    }
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--max-old-space-size=24', '--max-semi-space-size=2', '--experimental-strip-types',
+      '--input-type=module', '--eval', source,
+    ], { env: { ...process.env, NODE_OPTIONS: '' }, signal, windowsHide: true })
+    expect(stdout.trim()).toBe('500000')
   })
 
   it('keeps accented and decomposed Unicode words whole', () => {
