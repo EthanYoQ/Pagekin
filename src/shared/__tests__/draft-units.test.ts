@@ -29,9 +29,17 @@ describe('draft unit counting', () => {
       parentPort.postMessage(countDraftUnits('风'.repeat(500_000)))
     `
     const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(source)), {
+      execArgv: ['--experimental-strip-types'],
       resourceLimits: { maxOldGenerationSizeMb: 24, maxYoungGenerationSizeMb: 4 },
     })
-    expect(await once(worker, 'message')).toEqual([500_000])
+    let units: unknown
+    worker.once('message', value => { units = value })
+    try {
+      expect(await once(worker, 'exit')).toEqual([0])
+      expect(units).toBe(500_000)
+    } finally {
+      await worker.terminate()
+    }
   })
 
   it('keeps accented and decomposed Unicode words whole', () => {
@@ -57,6 +65,7 @@ describe('draft unit counting', () => {
 
   it('counts the full text on a cache miss and leaves the span cursor alone on a hit', () => {
     const text = "𠮷Cafe\u0301’s猫 ２０२６"
+    countDraftUnits('')
     DRAFT_UNIT_SPAN_PATTERN.lastIndex = 2
     expect(countDraftUnits(text)).toBe(7)
     expect(DRAFT_UNIT_SPAN_PATTERN.lastIndex).toBe(0)
