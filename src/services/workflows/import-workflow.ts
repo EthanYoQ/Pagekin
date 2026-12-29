@@ -16,6 +16,8 @@ import type { BlueprintRangeCommitReceipt } from '../../../electron/repositories
 import type { FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
 import { sameProjectSessionContext, projectSessionContextFromProject } from '../../shared/project-session-context'
 import { ipc } from '../ipc-client'
+import { readArchitecturePresence } from '../architecture-service'
+import type { StoryFactsImport } from '../../shared/event-bus'
 import { useProjectStore } from '../../stores/project-store'
 import { currentInterfaceLocale } from '../../stores/locale-store'
 import { workflowResourceKey, type StepCallbacks, type WorkflowContext, type WorkflowDefinition, type WorkflowStep } from '../../stores/workflow-store'
@@ -132,6 +134,7 @@ function productionDependencies(
 ): ImportRunOrchestratorDependencies {
   const session = context.projectSession
   const projectPath = context.projectPath
+  let sourceImport: StoryFactsImport | undefined
   const required = <T extends { success: boolean; failure?: Failure }>(result: T, fallback: AuthorNote): T => {
     if (!result.success) throw authorError(context.interfaceLocale, titledFallback(fallback, resultFailure(result)))
     return result
@@ -163,14 +166,15 @@ function productionDependencies(
       context.data.importRunExecution = renewed
       return renewed
     },
-    getEffectReceipt: (runId, stage, checkpoint) => ipc.invokeWithProjectSession(
-      session,
-      'db:import-run-effect-receipt-get',
-      runId,
-      stage,
-      checkpoint,
-      projectPath,
-    ),
+    getEffectReceipt: async (runId, stage, checkpoint) => {
+      const receipt = await ipc.invokeWithProjectSession(
+        session, 'db:import-run-effect-receipt-get', runId, stage, checkpoint, projectPath,
+      )
+      if (receipt?.kind === 'project-global-facts' && receipt.state === 'prepared') {
+        sourceImport = { runId, hadArchitecture: readArchitecturePresence(session) }
+      }
+      return receipt
+    },
     prepareEffectReceipt: async (request, execution) => required(
       await ipc.invokeWithProjectSession(
         session,
@@ -245,7 +249,7 @@ function productionDependencies(
       )) {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.importProjectChangedBeforeRestore') })
       }
-      useProjectStore.getState().publishSavedNovelConfig(configFieldsFromCore(core), session, 'unsaved-edits')
+      useProjectStore.getState().publishSavedNovelConfig(configFieldsFromCore(core), session, 'unsaved-edits', sourceImport)
       context.data.novelConfigSummary = currentNovelConfigSummary(context.writingLanguage)
     },
     listChapters,

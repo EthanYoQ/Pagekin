@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react'
-import { checkArchConfirmed, getBlueprintCount } from '../../services/architecture-service'
+import { checkArchConfirmed, getBlueprintCount, readArchitecturePresence } from '../../services/architecture-service'
 import { ipc } from '../../services/ipc-client'
 import { globalEventBus } from '../../shared/event-bus'
-import { ignoreFailure } from '../../shared/ignore-failure'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
 import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/project-session-context'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
@@ -101,16 +100,14 @@ export function useStageWorkRefresh(): void {
   useEffect(() => {
     let dismiss: (() => void) | undefined
     const reads = new LatestRequestGate()
-    const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession }) => {
+    const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession, sourceImport }) => {
       if (!isProjectSessionCurrent(projectSession)) return
       const request = reads.begin()
-      const [core, count] = await Promise.all([
-        ignoreFailure('saved architecture unavailable', () =>
-          ipc.invokeWithProjectSession(projectSession, 'db:project-core-get', projectSession.projectPath)),
-        getBlueprintCount(projectSession),
+      const [architecture, count] = await Promise.all([
+        sourceImport?.hadArchitecture ?? readArchitecturePresence(projectSession),
+        getBlueprintCount(projectSession, sourceImport?.runId),
       ])
       if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
-      const architecture = [core?.premise, core?.worldbuilding, core?.charactersArch, core?.synopsis].some(value => value?.trim())
       const blueprints = count > 0
       if (!architecture && !blueprints) return
       const text = useLocaleStore.getState().text

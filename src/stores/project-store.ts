@@ -10,7 +10,7 @@ import type {
   NovelConfig,
 } from '../shared/ipc-channels'
 import { configText, type AiSources } from '../shared/novel-config-ai-sources'
-import { globalEventBus } from '../shared/event-bus'
+import { globalEventBus, type StoryFactsImport } from '../shared/event-bus'
 import { LatestRequestGate } from '../shared/latest-request-gate'
 import { alertError } from '../components/ui/AlertDialog'
 import { showFinalizationRepairNotice } from '../components/finalization-repair-notice'
@@ -267,10 +267,10 @@ function savedConfigBeforeWrite(project: ProjectData) {
   return getProjectEditorDraft(readConfigDraftLedger(), project.path)?.baseValue ?? project.novelConfig
 }
 
-function announceStoryFactChanges(projectSession: ProjectSessionContext, base: NovelConfig, saved: Partial<NovelConfig>) {
+function announceStoryFactChanges(projectSession: ProjectSessionContext, base: NovelConfig, saved: Partial<NovelConfig>, sourceImport?: StoryFactsImport) {
   const fields = ['coreOutline', 'worldSetting', 'goldenFinger', 'protagonistProfile'] as const
   if (fields.some(key => Object.hasOwn(saved, key) && configText(base[key]).trim() !== configText(saved[key]).trim())) {
-    globalEventBus.emit('STORY_FACTS_SAVED', { projectSession })
+    globalEventBus.emit('STORY_FACTS_SAVED', { projectSession, sourceImport })
   }
 }
 
@@ -451,7 +451,7 @@ interface ProjectState {
   saveProject: (expectedProjectSession?: ProjectSessionContext) => Promise<boolean>
   updateNovelConfig: (config: Partial<NovelConfig>, expectedProjectSession?: ProjectSessionContext) => void
   setAiSources: (sources: AiSources, expectedProjectSession: ProjectSessionContext) => void
-  publishSavedNovelConfig: (saved: Partial<NovelConfig>, expectedProjectSession: ProjectSessionContext, keep: 'none' | 'unsaved-edits' | 'current') => void
+  publishSavedNovelConfig: (saved: Partial<NovelConfig>, expectedProjectSession: ProjectSessionContext, keep: 'none' | 'unsaved-edits' | 'current', sourceImport?: StoryFactsImport) => void
   commitGeneratedNovelConfig: (config: Partial<NovelConfig>, expectedConfig: NovelConfig, expectedProjectSession: ProjectSessionContext,
     generationRunHandle: import('../services/generation/generation-runtime').MainGenerationRunHandle,
     persistEffect?: () => Promise<Partial<NovelConfig> | void>,
@@ -1018,7 +1018,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     return true
   },
 
-  publishSavedNovelConfig: (saved, expectedProjectSession, keep) => {
+  publishSavedNovelConfig: (saved, expectedProjectSession, keep, sourceImport) => {
     const project = get().currentProject
     if (!project || !sameProjectSessionContext(expectedProjectSession, projectSessionContextFromProject(project))) return
     const ledger = readConfigDraftLedger()
@@ -1030,7 +1030,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     }
     set({ currentProject: { ...project, novelConfig: next } })
     persistConfigDraftLedger(settleProjectEditorSave(ledger, project.path, { ...base, ...saved }, next))
-    announceStoryFactChanges(expectedProjectSession, base, saved)
+    announceStoryFactChanges(expectedProjectSession, base, saved, sourceImport)
   },
 
   updateNovelConfig: (config, expectedProjectSession) => {

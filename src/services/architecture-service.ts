@@ -1,4 +1,6 @@
 import { ignoreFailure } from '../shared/ignore-failure'
+import type { BlueprintRangeCommitReceipt } from '../../electron/repositories/blueprint-repository'
+import type { ProjectCoreData } from '../../electron/repositories/project-core-repository'
 import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
 import type { GenerationRecoveryContext } from '../shared/generation-owner-contract'
 import { CANONICAL_PROJECT_DIRECTORY } from '../shared/project-format'
@@ -89,14 +91,36 @@ export async function checkArchConfirmed(
   return { ...judgeArchCore(core, progress.kind).confirmed, characters: roster.status === 'ready' }
 }
 
-export async function getBlueprintCount(projectSession: ProjectSessionContext): Promise<number> {
+export function hasArchitectureText(core: ProjectCoreData | null | undefined): boolean {
+  return [core?.premise, core?.worldbuilding, core?.charactersArch, core?.synopsis].some(value => value?.trim())
+}
+
+export async function readArchitecturePresence(session: ProjectSessionContext): Promise<boolean> {
+  const core = await ignoreFailure('saved architecture unavailable', () =>
+    ipc.invokeWithProjectSession(session, 'db:project-core-get', session.projectPath))
+  return hasArchitectureText(core)
+}
+
+export async function getBlueprintCount(projectSession: ProjectSessionContext, excludeImportRunId?: string): Promise<number> {
   try {
     const blueprints = await ipc.invokeWithProjectSession(
       projectSession,
       'db:blueprint-get-all',
       projectSession.projectPath,
     )
-    return blueprints.length
+    if (!excludeImportRunId || !blueprints.length) return blueprints.length
+    const receipts = await ipc.invokeWithProjectSession(
+      projectSession, 'db:import-run-list-effect-receipts', excludeImportRunId, projectSession.projectPath,
+    )
+    const created = new Set<number>()
+    for (const receipt of receipts) {
+      if (receipt.kind !== 'chapter-blueprint-range' || receipt.state !== 'committed') continue
+      const range = receipt.effectReceipt as BlueprintRangeCommitReceipt
+      for (const item of range.characterSyncInput) {
+        if (!item.retainedByFillEmpty) created.add(item.chapterNumber)
+      }
+    }
+    return blueprints.filter(item => !created.has(item.chapterNumber)).length
   } catch {
     return 0
   }

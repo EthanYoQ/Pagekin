@@ -1,5 +1,10 @@
 import type { ProjectSessionContext } from './ipc-channels'
 
+export interface StoryFactsImport {
+  runId: string
+  hadArchitecture: boolean | Promise<boolean>
+}
+
 export type GlobalEventType =
   | 'REFRESH_RESOURCE'
   | 'WORKFLOW_COMPLETE'
@@ -54,6 +59,7 @@ export interface EventPayloadMap {
   }
   'STORY_FACTS_SAVED': {
     projectSession: ProjectSessionContext
+    sourceImport?: StoryFactsImport
   }
   'FINALIZE_COMPLETE': {
     tabId: string
