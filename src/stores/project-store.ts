@@ -1030,6 +1030,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     }
     set({ currentProject: { ...project, novelConfig: next } })
     persistConfigDraftLedger(settleProjectEditorSave(ledger, project.path, { ...base, ...saved }, next))
+    announceStoryFactChanges(expectedProjectSession, base, saved)
   },
 
   updateNovelConfig: (config, expectedProjectSession) => {

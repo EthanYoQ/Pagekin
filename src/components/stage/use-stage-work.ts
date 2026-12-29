@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react'
-import { checkArchConfirmed } from '../../services/architecture-service'
+import { checkArchConfirmed, getBlueprintCount } from '../../services/architecture-service'
 import { ipc } from '../../services/ipc-client'
 import { globalEventBus } from '../../shared/event-bus'
+import { ignoreFailure } from '../../shared/ignore-failure'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
 import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/project-session-context'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
@@ -99,11 +100,18 @@ export function useStageWorkRefresh(): void {
 
   useEffect(() => {
     let dismiss: (() => void) | undefined
-    const off = globalEventBus.on('STORY_FACTS_SAVED', ({ projectSession }) => {
-      const work = useStageStore.getState().work
-      if (!work || !isProjectSessionCurrent(projectSession) || !sameProjectSessionContext(projectSession, work.session)) return
-      const architecture = Object.values(work.architecture).some(Boolean)
-      const blueprints = work.blueprints.length > 0
+    const reads = new LatestRequestGate()
+    const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession }) => {
+      if (!isProjectSessionCurrent(projectSession)) return
+      const request = reads.begin()
+      const [core, count] = await Promise.all([
+        ignoreFailure('saved architecture unavailable', () =>
+          ipc.invokeWithProjectSession(projectSession, 'db:project-core-get', projectSession.projectPath)),
+        getBlueprintCount(projectSession),
+      ])
+      if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
+      const architecture = [core?.premise, core?.worldbuilding, core?.charactersArch, core?.synopsis].some(value => value?.trim())
+      const blueprints = count > 0
       if (!architecture && !blueprints) return
       const text = useLocaleStore.getState().text
       const materials = architecture && blueprints
@@ -118,6 +126,7 @@ export function useStageWorkRefresh(): void {
     })
     return () => {
       off()
+      reads.begin()
       dismiss?.()
     }
   }, [projectPath, leaseId])
