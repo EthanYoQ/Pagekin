@@ -7,6 +7,9 @@ import { normalizeSecureRelativePath } from '../../security/windows-safe-file-sy
 describe('resolveProjectDir', () => {
   it.each([
     ['CON', '_CON'],
+    ['CON .星夜', '_CON .星夜'],
+    ['...', '未命名项目'],
+    ['   ', '未命名项目'],
     ['cOn.alpha', '_cOn.alpha'],
     ['LPT¹.卷一', '_LPT¹.卷一'],
     ['测试书... ', '测试书'],

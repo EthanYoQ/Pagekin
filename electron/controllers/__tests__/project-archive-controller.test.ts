@@ -216,6 +216,10 @@ describe('project archive choosers issue sender-bound grants instead of raw path
     ['dialog:select-project-restore-target', 'cOn.星夜...-恢复副本', '_cOn.星夜...-恢复副本'],
     ['dialog:select-project-restore-target', 'CON-恢复副本', 'CON-恢复副本'],
     ['dialog:select-project-restore-target', `cOn.${'a'.repeat(74)}.副本`, `_cOn.${'a'.repeat(74)}`],
+    ['dialog:select-project-archive-export', `CON.${'a'.repeat(74)}𠮷`, `_CON.${'a'.repeat(74)}.ainovel`],
+    ['dialog:select-project-restore-target', `CON.${'a'.repeat(73)}𠮷`, `_CON.${'a'.repeat(73)}𠮷`],
+    ['dialog:select-project-restore-target', `${'a'.repeat(79)}𠮷`, 'a'.repeat(79)],
+    ['dialog:select-project-restore-target', `CON${' '.repeat(76)}𠮷`, '_CON'],
   ] as const)('为 %s 的建议名称 %s 签发可用的位置', async (channel, suggestion, expected) => {
     const root = tempRoot('pk-archive-')
     if (channel === 'dialog:select-project-archive-export') {

@@ -75,6 +75,15 @@ afterEach(() => {
 })
 
 describe('exportNovel project session ownership', () => {
+  it.each(['txt', 'split-md'] as const)('%s 导出设备名时只使用一个随机后缀', async format => {
+    const result = await exportNovel(
+      { format, grantId: 'export-grant' }, { ...projectSnapshot, name: 'CON .星夜' }, projectSession,
+    )
+    const parts = /^_CON \.星夜-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\.txt)?$/iu.exec(result.path ?? '')
+    expect(parts).not.toBeNull()
+    expect(parts?.[1]).toBe(format === 'txt' ? '.txt' : undefined)
+  })
+
   it('freezes the English UI locale for export logs while the request is running', async () => {
     useLocaleStore.setState({ locale: 'en-US' })
     let resolveSnapshot: ((value: unknown[]) => void) | undefined
