@@ -15,7 +15,7 @@ let roots
 const hash = text => createHash('sha256').update(text).digest('hex')
 const syntheticKey = 'synthetic-draft-acceptance-no-network'
 const visibleText = Array.from({ length: 80 }, (_, index) => `林岚数到第${index + 1}块青石，仍能看见灯塔上的微光。`).join('\n')
-const outlineText = '原目标：沿岸调查。前驱完成情况沿用原文。本章行动：林岚沿北岸数过青石并观察灯塔；结果：抵达能看见灯塔的位置。结尾保持调查状态。'
+const outlineText = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'
 const model = { id: 'synthetic-draft', name: '合成正文模型', provider: 'openai', protocol: 'openai', modelName: 'gpt-4.1',
   baseUrl: 'https://api.openai.com/v1', apiKey: syntheticKey, maxTokens: 4096, temperature: 0.7, purposes: ['generation'] }
 const results = []
@@ -88,7 +88,7 @@ async function close(session) {
 }
 const knowledgeQuery = { version: 2, fields: [{ kind: 'author-hint', text: '作者追加关键词' }, { kind: 'title', text: '灯塔' }] }
 export async function prepare(page, context, chapterNumber, selectedDraftIds = []) {
-  const { assembleChapterMaterials, draftShortOutlinePrompt, DRAFT_SHORT_OUTLINE_PURPOSE, countDraftUnits } = await helpers()
+  const { assembleChapterMaterials, draftShortOutlinePrompt, draftShortOutlineTask, countDraftUnits } = await helpers()
   const authorInputs = [{ id: 'draft:target-units', text: String(countDraftUnits(visibleText)) },
     { id: 'draft:chapter-info', text: JSON.stringify({ chapterNumber, title: '灯塔', characters: [], keyEvents: '沿岸调查' }) }]
   const promptKeys = [chapterNumber === 1 ? 'first_chapter_draft' : 'next_chapter_draft']
@@ -101,8 +101,12 @@ export async function prepare(page, context, chapterNumber, selectedDraftIds = [
     references: prepared.knowledgeSnapshot.passages.map(passage => ({ text: passage.text, rendered: `[${passage.fileName}]\n${passage.text}`, sourceId: `kb:${passage.documentId}:${passage.chunkId}`, ...(passage.lane === 'author' ? { tier: 'author-knowledge' } : {}) })),
     finalized: [], candidates: prepared.selectedDrafts, relevanceTerms: ['灯塔', '沿岸调查'], admission: { kind: 'fresh', budget: prepared.materialBudget }, nonMaterialUnits: 0 })
   const sourcePrompt = `依据以下材料撰写第 ${chapterNumber} 章合成中文正文。\n\n${materials.text}`
-  const outlineTask = { purpose: DRAFT_SHORT_OUTLINE_PURPOSE, output: 'visible-text', reasoningStage: 'planning',
-    messages: [{ role: 'user', content: draftShortOutlinePrompt('zh-CN', sourcePrompt) }] }
+  const outlineTask = draftShortOutlineTask('zh-CN', draftShortOutlinePrompt('zh-CN', {
+    materials: materials.text, chapter: authorInputs[1].text,
+    architecture: '', guidance: '', facts: '', authorItems: '', secrets: '',
+  }))
+  assert.ok(outlineTask.messages[0].content.includes(prepared.knowledgeSnapshot.passages[0].text))
+  assert.ok(outlineTask.messages[0].content.includes('沿岸调查'))
   return { prepared, sourcePrompt, outlineTask, selection: { operation: 'chapter-draft', uiActionNonce: randomUUID(), modelId: model.id,
     chapterNumber, promptKeys, skillStages: ['drafting'], authorInputs, selectedDraftIds, selectedFinalizedDraftIds: [],
     selectedBlueprintChapterNumbers: Array.from({ length: 6 }, (_, index) => chapterNumber + index),
@@ -123,6 +127,7 @@ export async function plan(page, context, prepared) {
       { role: 'system', content: '只输出本章合成正文。' },
       { role: 'user', content: `${prepared.sourcePrompt}\n\n${draftShortOutlineBlock('zh-CN', outlineText)}` },
     ] } }
+  assert.ok(expected.initialDraftTask.messages[1].content.includes(outlineText))
   assertShortOutlineRecovery(await invoke(page, 'generation:read-context', { handle: run.handle }, context), expected, false)
   return { handle: run.handle, expected, chapterNumber: prepared.selection.chapterNumber, outlineTask: prepared.outlineTask }
 }
@@ -181,6 +186,8 @@ if (process.argv.includes('--help')) {
       const prepared = await prepare(session.page, context, 1)
       assert.equal(prepared.prepared.knowledgeSnapshot.passages[0].documentId, imported.docId)
       firstPlan = await plan(session.page, context, prepared)
+      const requests = await session.app.evaluate(() => globalThis.__draftAcceptance.requests)
+      assert.deepEqual(requests[0].messages, prepared.outlineTask.messages)
       results.push({ name: 'prepare-real-knowledge-and-complete-outline', outcome: 'PASS', originalDocumentIdentity: true,
         rootActionId: firstPlan.handle.rootActionId, outlineArtifactId: firstPlan.expected.artifactId, outlinePromptHash: firstPlan.expected.promptHash })
     } finally { await close(session) }

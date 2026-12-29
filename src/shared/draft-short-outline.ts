@@ -2,6 +2,13 @@ import type { WritingLanguage } from './writing-language'
 
 export const DRAFT_SHORT_OUTLINE_PURPOSE = 'chapter-draft-short-outline' as const
 export const DRAFT_SHORT_OUTLINE_UNITS = 500
+const reservedText = '字'.repeat(DRAFT_SHORT_OUTLINE_UNITS)
+const utf8 = new TextEncoder()
+const reservedBytes = utf8.encode(reservedText).byteLength
+
+export function draftShortOutlineReservedBytes(language: WritingLanguage): number {
+  return utf8.encode(renderDraftShortOutlineBlock(language, reservedText)).byteLength
+}
 
 export function draftShortOutlinePrompt(language: WritingLanguage, brief: {
   materials: string
@@ -36,16 +43,26 @@ export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: 
     messages: [{ role: 'user' as const, content: outlinePrompt }] }
 }
 
-export function draftShortOutlineBlock(language: WritingLanguage, text: string): string {
-  const lines = text.trim().split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
-  if (!lines.length) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
-  const plan = lines.length <= 6 && lines.every(line => {
+const chineseLabel = /^(?:第\d+章[:：])?(?:本章原目标|原?目标|前驱|前章已完成(?:的事)?|时点与约束|行动(?:与结果)?|结果|约束|结尾(?:状态)?)[:：]/u
+const englishLabel = /^(?:(?:original )?goals?|predecessor|previous chapter|timing and constraints|actions?(?: and results)?|results?|constraints?|ending(?: state)?)[:：]/iu
+
+export function isDraftShortOutlinePlan(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || utf8.encode(trimmed).byteLength > reservedBytes) return false
+  const lines = trimmed.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+  if (/^(?:短细纲|本章短细纲|(?:short )?(?:chapter )?outline)[:：]$/iu.test(lines[0]!)) lines.shift()
+  return lines.length > 0 && lines.length <= 6 && lines.every(line => {
     const item = line.replace(/^(?:[-*•]|\d+[.)、])\s*/u, '')
-    const labelled = /^(?:第\d+章[:：])?(?:原?目标|前驱|行动|结果|约束|结尾|goal|predecessor|action|result|constraint|ending)[:：]/iu.test(item)
+    const labelled = chineseLabel.test(item) || englishLabel.test(item)
     if (item === line && !labelled && !(lines.length === 1 && /[。.]$/u.test(item))) return false
-    return !!item && !/(?:[。！？!?]|\.(?=\s))\s*\S/u.test(item)
+    const sentence = item.replace(/\b(?:Mr|Mrs|Ms|Dr|Prof|No|[ap]\.m|e\.g|i\.e)\.(?=\s)/giu, '')
+    return !!item && !/[。！？!?](?![”’"'」』])\s*\S|\.\s+\S/u.test(sentence)
   })
-  if (!plan) return language === 'en-US'
+}
+
+export function draftShortOutlineBlock(language: WritingLanguage, text: string): string {
+  if (!text.trim()) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
+  if (!isDraftShortOutlinePlan(text)) return language === 'en-US'
     ? '[Use the original chapter goals, author constraints and prior material directly.]'
     : '【直接按本章原目标、作者约束和已有材料执行。】'
   return renderDraftShortOutlineBlock(language, text)

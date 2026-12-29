@@ -19,7 +19,7 @@ import type { CreativeStrategy } from '../../src/shared/reasoning-types'
 import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, type GenerationFailureCode } from '../../src/shared/generation-contract'
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
 import { DRAFT_RECONCILE_PURPOSE, stripDraftReconciliationBlock, withoutDraftReconciliationArtifacts } from '../../src/shared/draft-reconciliation'
-import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
+import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, legacyDraftShortOutlinePrompt, renderDraftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
 import { GenerationRunRepository, UNSEALED_ROOT, textHash, type DurableGenerationRun, type RunBinding, type GenerationExecutionReceipt } from '../repositories/generation-run-repository'
 import { candidateRunIds, runIndexOf } from '../repositories/generation-run-index'
 import { isLedgerUnreadable } from '../repositories/generation-ledger-admission'
@@ -311,9 +311,45 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const firstDraft = attempts.find(attempt => attempt.purpose === 'chapter-draft')
     const usage = firstDraft ? deps.database.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(firstDraft.attemptId) as string : null
     const initialDraftTask = usage ? JSON.parse(usage).replayTask as GenerationTask | undefined : undefined
+    const output = completed?.artifact && splitDraftReply(completed.artifact, DRAFT_SHORT_OUTLINE_PURPOSE)
     return { artifactIds: receipts.flatMap(receipt => receipt.artifact ? [receipt.artifact.artifactId] : []),
-      completedOutput: completed?.artifact ? splitDraftReply(completed.artifact, DRAFT_SHORT_OUTLINE_PURPOSE).kept : null, promptHash: decision.shortOutlinePromptHash, retry: shortOutlineRetry(run),
+      completedOutput: output?.kept ?? null, promptHash: decision.shortOutlinePromptHash, retry: shortOutlineRetry(run),
+      ...(initialDraftTask && output?.legacyKept ? { legacyCompletedOutput: output.legacyKept } : {}),
       ...(initialDraftTask ? { initialDraftTask } : {}) }
+  }
+  const legacyBatchRetryTask = (run: DurableGenerationRun, outline: NonNullable<GenerationRecoveryContext['draftShortOutline']>, nonce: string) => {
+    const original = outline.initialDraftTask
+    if (!original || !outline.completedOutput || !run.binding.sourceManifest.batchId) return null
+    const drafts = runAttempts(run.runId).filter(item => item.status !== 'cancelled-before-dispatch' && item.purpose === 'chapter-draft')
+    const existing = drafts.findIndex(item => item.invocationNonce === nonce)
+    if (existing < 0 && (repository.readVisibleComposition(run.runId) || draftEffects.readCommit(run.runId))) return null
+    const previous = existing < 0 ? drafts : drafts.slice(0, existing)
+    if (!previous.length || previous.some(item => {
+      const receipt = volatileReceipts.get(item.attemptId) ?? repository.receipt(item.attemptId)
+      return receipt.unsavedTail || !receipt.artifact || receipt.artifact.text.trim() || receipt.result?.finishReason != null
+        || receipt.failureCode !== 'NETWORK_ERROR' && receipt.failureCode !== 'GENERATION_PROVIDER_FAILED'
+    })) return null
+    const usage = JSON.parse(deps.database.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(drafts[0]!.attemptId) as string)
+    const { modelLeaseRevision, policyHash } = run.binding.fingerprint
+    if (textHash(JSON.stringify([original, modelLeaseRevision, policyHash])) !== usage.requestHash) return null
+    const expected = structuredClone(original)
+    const users = expected.messages.filter(message => message.role === 'user')
+    if (users.length !== 1) return null
+    const user = users[0]!
+    const skill = expected.promptBudget?.sections.find(section => section.sectionName === 'writing-skill')
+    const prefix = skill ? skill.finalText + '\n\n' : ''
+    const bytes = () => new TextEncoder().encode(expected.messages.map(message => message.content).join('')).byteLength
+    if (!user.content.startsWith(prefix) || expected.promptBudget && (!skill || expected.promptBudget.limitUtf8Bytes !== bytes())) return null
+    for (const language of ['zh-CN', 'en-US'] as const) {
+      const suffix = '\n\n' + renderDraftShortOutlineBlock(language, outline.legacyCompletedOutput ?? outline.completedOutput)
+      if (!user.content.endsWith(suffix)) continue
+      const base = user.content.slice(prefix.length, -suffix.length)
+      if (textHash(prefix + legacyDraftShortOutlinePrompt(language, base)) !== outline.promptHash) return null
+      user.content = prefix + base + '\n\n' + draftShortOutlineBlock(language, outline.completedOutput)
+      if (expected.promptBudget) expected.promptBudget.limitUtf8Bytes = bytes()
+      return expected
+    }
+    return null
   }
   const snapshotOf = (receipt: GenerationExecutionReceipt, visiblePurpose?: { purpose: string }): MainGenerationSnapshot | null => {
     const artifact = receipt.artifact
@@ -713,7 +749,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           if (task.purpose === 'chapter-draft') {
             const stripped = userPrompt === null ? null : stripDraftShortOutlineBlock(userPrompt, outline.completedOutput)
             if (stripped === null || textHash(stripped) !== materialDecision.promptHash
-              || original && !isDeepStrictEqual(original, task)) throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
+              || original && !isDeepStrictEqual(original, task) && !isDeepStrictEqual(legacyBatchRetryTask(run, outline, request.invocationNonce), task))
+              throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
           } else if (!original || !['chapter-draft-continuation', 'chapter-draft-no-progress-recovery', 'chapter-draft-condense'].includes(task.purpose)
             || !task.messages.some(message => message.role === 'user' && ['zh-CN', 'en-US'].some(language => message.content.includes(draftShortOutlineBlock(language as 'zh-CN' | 'en-US', outline.completedOutput!))))
             || !isDeepStrictEqual(task.messages.filter(message => message.role === 'system'), original.messages.filter(message => message.role === 'system')))

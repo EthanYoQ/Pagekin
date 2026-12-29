@@ -168,7 +168,7 @@ export interface GenerationRecoveryContext {
   batchId?: string
   knowledgeSnapshot?: GenerationKnowledgeSnapshot
   draftReconciliation?: { artifactIds: string[]; completedOutput: string | null }
-  draftShortOutline?: { artifactIds: string[]; completedOutput: string | null; promptHash: string; initialDraftTask?: GenerationTask; retry: ShortOutlineRetry }
+  draftShortOutline?: { artifactIds: string[]; completedOutput: string | null; legacyCompletedOutput?: string; promptHash: string; initialDraftTask?: GenerationTask; retry: ShortOutlineRetry }
   selectedDrafts?: PreparedDraftContext['selectedDrafts']
   materialAdmission?: MaterialAdmission
 }

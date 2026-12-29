@@ -16,7 +16,7 @@ import { sanitizeDraftText, splitDraftReply, composeDraftVisibleContinuation, DR
 import { DRAFT_RECONCILE_PURPOSE, draftReconciliationBlock } from '../../../shared/draft-reconciliation'
 import { DEFAULT_MATERIAL_ADMISSION } from '../../../shared/generation-owner-contract'
 import {
-  DRAFT_SHORT_OUTLINE_PURPOSE, DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlinePrompt, draftShortOutlineBlock,
+  DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineReservedBytes, draftShortOutlinePrompt, draftShortOutlineBlock,
   draftShortOutlineTask, legacyDraftShortOutlinePrompt, renderDraftShortOutlineBlock,
 } from '../../../shared/draft-short-outline'
 import { isWorkflowCancellation, WorkflowCancelledError } from '../workflow-cancellation'
@@ -907,7 +907,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         writingLanguage,
         admission: prepared ? { kind: 'fresh', budget: prepared.materialBudget } : earlyRecovery?.materialAdmission ?? DEFAULT_MATERIAL_ADMISSION,
         nonMaterialUnits: utf8Units(withSkill(composeInitialPrompt('', ''))) + utf8Units(systemRole)
-          + utf8Units(renderDraftShortOutlineBlock(writingLanguage, '字'.repeat(DRAFT_SHORT_OUTLINE_UNITS)))
+          + draftShortOutlineReservedBytes(writingLanguage)
           - characterMaterial.timelineUnits,
         authorProjectFacts: authoredConfigFacts,
         characterProfiles: characterMaterial.text,
@@ -1143,12 +1143,16 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
               if (recovery.draftSave.kind === 'changed') throw new Error('GENERATION_DRAFT_RECEIPT_INVALID')
             }
           }
-          if (recovery?.draftShortOutline?.retry?.kind === 'available') {
-            const frozenOutlineHash = recovery.draftShortOutline.promptHash
+          const frozenOutline = recovery?.draftShortOutline
+          const legacyOutline = frozenOutline && frozenOutline.promptHash !== shortOutlinePromptHash
+          if (legacyOutline && (shortOutline || frozenOutline.retry?.kind === 'available')
+            && frozenOutline.promptHash !== await hashAuthorText(withSkill(legacyDraftShortOutlinePrompt(writingLanguage, prompt))))
+            throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
+          if (frozenOutline?.retry?.kind === 'available') {
             this.assertNotCancelled(context)
             callbacks.log(uiText('重新生成短细纲...', 'Retrying the short chapter outline...'))
             const retried = await ipc.invokeWithProjectSession(projectSession, 'generation:retry-draft-short-outline', {
-              handle: context.mainGenerationRunHandle!, failedAttemptId: recovery.draftShortOutline.retry.failedAttemptId,
+              handle: context.mainGenerationRunHandle!, failedAttemptId: frozenOutline.retry.failedAttemptId,
             })
             outlined = retried.outcome
             logDraftAttempt(callbacks, context, { zhCN: '短细纲', enUS: 'Short outline' }, outlined.receipt)
@@ -1158,7 +1162,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
               recovery = await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: context.mainGenerationRunHandle! })
               if (recovery.draftSave.kind === 'changed') throw new Error('GENERATION_DRAFT_RECEIPT_INVALID')
               shortOutline = recovery.draftShortOutline?.completedOutput ?? ''
-              if (recovery.draftShortOutline?.promptHash !== frozenOutlineHash
+              if (recovery.draftShortOutline?.promptHash !== frozenOutline.promptHash
                 || shortOutline !== keptContent(outlined, DRAFT_SHORT_OUTLINE_PURPOSE)
                 || !recovery.draftShortOutline?.artifactIds.includes(outlined.receipt.visibleArtifact.artifactId))
                 throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
@@ -1177,23 +1181,19 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
                 : note('短细纲生成失败：模型未正常完成输出。正文尚未开始。', 'The short chapter outline failed: the model did not complete the output normally. Drafting has not started.', 'モデルの出力が正常に終了せず、章の短いアウトラインを生成できませんでした。本文の執筆はまだ始まっていません。') })
           }
           if (recovery?.draftShortOutline && !shortOutline) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
-          const frozenOutline = recovery?.draftShortOutline
-          const legacyOutline = frozenOutline && frozenOutline.promptHash !== shortOutlinePromptHash
-          if (legacyOutline && frozenOutline.promptHash !== await hashAuthorText(withSkill(legacyDraftShortOutlinePrompt(writingLanguage, prompt))))
-            throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
           const outlineBlock = shortOutline ? draftShortOutlineBlock(writingLanguage, shortOutline) : ''
           const reconciliationBlock = [recordedReconciliation ? draftReconciliationBlock(writingLanguage, recordedReconciliation) : '',
             outlineBlock].filter(Boolean).join('\n\n')
           const initialPrompt = outlineBlock ? `${prompt}\n\n${outlineBlock}`
             : composeInitialPrompt(chapterMaterials.text, reconciliationBlock)
-          const originalDraftTask = frozenOutline?.initialDraftTask
+          const originalDraftTask = recovery?.draftShortOutline?.initialDraftTask
           if (recovery?.draftShortOutline && recovery.attemptedPurposes.includes('chapter-draft') && !originalDraftTask)
             throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
           if (originalDraftTask) {
             const originalPrompt = originalDraftTask.messages.find(message => message.role === 'user')?.content
             if (originalDraftTask.messages.find(message => message.role === 'system')?.content !== systemRole
-              || originalPrompt !== withSkill(initialPrompt) && !(legacyOutline && recovery?.composition
-                && originalPrompt === withSkill(`${prompt}\n\n${renderDraftShortOutlineBlock(writingLanguage, shortOutline)}`)))
+              || originalPrompt !== withSkill(initialPrompt) && !(legacyOutline && (recovery?.composition || retryFailedBatch)
+                && originalPrompt === withSkill(`${prompt}\n\n${renderDraftShortOutlineBlock(writingLanguage, frozenOutline.legacyCompletedOutput ?? shortOutline)}`)))
               throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
           }
           planning = false
