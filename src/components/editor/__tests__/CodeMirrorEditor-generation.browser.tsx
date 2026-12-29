@@ -118,8 +118,8 @@ afterEach(async () => {
 })
 
 describe('CodeMirror editor AI generation boundary', () => {
-  it('句号和空白不能润色，仍可在句号处续写或添加批注', async () => {
-    await act(async () => root.render(<CodeMirrorEditor content="雨。  " mode="prose" />))
+  it('句号、空白、零宽字符和表情不能润色，仍可在句号处续写或添加批注', async () => {
+    await act(async () => root.render(<CodeMirrorEditor content={'雨。  \u200b\u2764\ufe0f'} mode="prose" />))
     const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!
     const refine = page.getByRole('button', { name: '润色' })
     const select = async (anchor: number, head: number) => {
@@ -129,6 +129,10 @@ describe('CodeMirror editor AI generation boundary', () => {
     await select(1, 2)
     expect.soft(refine.element()).toBeDisabled()
     await select(2, 4)
+    expect.soft(refine.element()).toBeDisabled()
+    await select(4, 5)
+    expect.soft(refine.element()).toBeDisabled()
+    await select(5, 7)
     expect.soft(refine.element()).toBeDisabled()
     await select(0, 1)
     expect(refine.element()).toBeEnabled()

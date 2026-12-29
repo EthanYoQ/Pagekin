@@ -1,7 +1,6 @@
 import { buildEditorInlineContext, editorInlineTask, validateEditorInlineInput } from '../editor-inline-generation'
 import { composePromptSystemRole, getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates'
 import { editorInlineInsertsAfterSelection, type EditorInlineContext } from '../../../src/shared/editor-inline-generation'
-import * as draftUnits from '../../../src/shared/draft-units'
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -53,7 +52,10 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch']) {
 import { createHash } from 'node:crypto'
 const input={action:'refine' as const,documentText:'甲😀林岚\r\n乙',from:1,to:5,selectedText:'😀林岚'}
 const request={input,modelId:'synthetic',uiActionNonce:'作者润色'}
-it.each(['。', '  \n\t', '「……」！？', '— ✨'])('选区 %j 没有正文，润色不创建运行', selectedText => {
+it.each([
+  '。', '  \n\t', '「……」！？', '— ✨',
+  '\u200b', '\u200d', '\u0301', '\ufe0f', '\u115f', '\u3164', '\u2764\ufe0f', '👩\u200d💻',
+])('选区 %j 没有正文，润色不创建运行', selectedText => {
   const f = fixture()
   const roots = rootCount(f.db)
   const selection = { action: 'refine' as const, documentText: `甲${selectedText}乙`, from: 1, to: 1 + selectedText.length, selectedText }
@@ -61,7 +63,7 @@ it.each(['。', '  \n\t', '「……」！？', '— ✨'])('选区 %j 没有正
   expect(rootCount(f.db)).toBe(roots)
   expect(f.spy).not.toHaveBeenCalled()
 })
-it.each(['字', '「go！」', '7', 'I'])('选区 %j 可直接润色，原文与位置不变', selectedText => {
+it.each(['字', '「go！」', '7', 'I', 'e\u0301', '字\u{e0100}', '٧'])('选区 %j 可直接润色，原文与位置不变', selectedText => {
   const f = fixture()
   const selection = { action: 'refine' as const, documentText: `甲${selectedText}乙`, from: 1, to: 1 + selectedText.length, selectedText }
   expect(f.owner.beginEditorInline({ ...request, input: selection }).context).toMatchObject(selection)
@@ -84,7 +86,7 @@ const replying=(text:string,finishReason:'stop'|'length'):GenerationRunServiceDe
 it('重开旧版的句号润色任务，只保留已经生成的建议，未发送的不再续跑', async () => {
   const f = fixture(replying('旧建议', 'stop'))
   const selection = { ...input, documentText: '雨。', selectedText: '。', to: 2 }
-  const oldRule = vi.spyOn(draftUnits, 'hasDraftUnits').mockReturnValue(true)
+  const oldRule = vi.spyOn(await import('../../../src/shared/editor-inline-generation'), 'canStartEditorInline').mockReturnValue(true)
   const sent = f.owner.beginEditorInline({ ...request, input: selection }).view.handle
   await f.owner.executeEditorInline(sent)
   const unsent = f.owner.beginEditorInline({ ...request, input: selection, uiActionNonce: '未发送' }).view.handle

@@ -1385,6 +1385,7 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     const review = page.getByRole('button', { name: 'AI 审稿', exact: true })
     await expect.element(review).toBeVisible()
     await act(async () => page.getByText('雨从傍晚开始就没有停过。', { exact: true }).click({ clickCount: 3 }))
+    await expect.element(page.getByRole('button', { name: '润色', exact: true })).toBeEnabled()
     await click('润色')
     const replace = page.getByRole('button', { name: '替换', exact: true })
     await expect.element(replace).toBeEnabled()
