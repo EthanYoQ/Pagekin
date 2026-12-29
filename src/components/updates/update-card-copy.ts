@@ -26,7 +26,14 @@ export function getUpdateCardCopy(
     case 'downloading':
       return { title: text('正在下载更新', 'Downloading update', '更新をダウンロード中'), description: text(`${version} 正在后台下载，您可以继续创作。`, `${version} is downloading in the background. You can keep writing.`, `${version}をバックグラウンドでダウンロードしています。そのまま執筆を続けられます。`) }
     case 'downloaded':
-      return { title: text('更新已准备就绪', 'Update ready to install', '更新の準備ができました'), description: text(`${version} 已下载完成。重启后将开始安装。`, `${version} has finished downloading. Restart to begin installation.`, `${version}のダウンロードが完了しました。再起動するとインストールが始まります。`) }
+      return {
+        title: text('更新已准备就绪', 'Update ready to install', '更新の準備ができました'),
+        description: text(
+          `安装 ${version} 时书童会关闭，成功后自动重开。期间请勿手动打开。`,
+          `Pagekin will close to install ${version} and reopen automatically if the update succeeds. Do not open it manually during installation.`,
+          `書童は${version}のインストール時に終了し、更新に成功すると自動で起動します。その間は手動で起動しないでください。`,
+        ),
+      }
     case 'manual-error':
       return { title: text('无法完成更新操作', 'Could not complete update action', '更新操作を完了できませんでした'), description: failureText(locale, (manualActionError ?? stateProblem(state.error))?.failure, { fallback: catalogNote('error.updateOperationFailed') }) }
     default:
