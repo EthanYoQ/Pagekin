@@ -6,6 +6,7 @@ import { userEvent } from 'vitest/browser'
 import { createRoot, type Root } from 'react-dom/client'
 
 import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
+import { globalEventBus } from '../../../../shared/event-bus'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useEditorStore } from '../../../../stores/editor-store'
 import { useDraftStore } from '../../../../stores/draft-store'
@@ -569,20 +570,25 @@ describe('设定保存后核对已有内容', () => {
     useProjectStore.setState(state => ({ currentProject: { ...state.currentProject!, sessionLease: 'reopened' } }))
   }
 
-  async function openBook(architecture = true, blueprint = true) {
+  type Core = { premise?: string; synopsis?: string }
+
+  async function openBook(architecture: boolean | Core = true, blueprint = true, checkpoint?: Promise<void>) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const core = vi.fn<() => Promise<Core>>()
+      .mockResolvedValue(typeof architecture === 'object' ? architecture : { premise: architecture ? '岛上靠潮汐计时。'.repeat(9) : '' })
+    const source = { core, blueprint }
     project({ coreOutline: outline, genre: '悬疑', targetAudience: '全龄' })
     useProjectStore.setState({ saveProject: useProjectStore.getInitialState().saveProject })
     dirtyConfigTab()
     vi.stubGlobal('aiNovelAPI', {
       invoke: async (channel: string, _id: string, data: ProjectData) => {
         switch (channel) {
-          case 'db:project-core-get': return { premise: architecture ? '岛上靠潮汐计时。'.repeat(9) : '' }
+          case 'db:project-core-get': return source.core()
           case 'db:character-roster-read': return { status: 'empty', entries: [] }
-          case 'db:blueprint-get-all': return blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
+          case 'db:blueprint-get-all': return source.blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
           case 'db:draft-list-all':
           case 'db:story-secrets-get': return []
-          case 'fs:read-json': return { success: false }
+          case 'fs:read-json': await checkpoint; return { success: false }
           case 'project:save': return save(data)
           case 'db:project-core-commit-generated': return { success: true }
           default: throw new Error(channel)
@@ -590,7 +596,8 @@ describe('设定保存后核对已有内容', () => {
       },
     })
     await mount(true)
-    expect(useStageStore.getState().work?.session).toEqual(SESSION)
+    if (!checkpoint) expect(useStageStore.getState().work?.session).toEqual(SESSION)
+    return source
   }
 
   afterEach(async () => {
@@ -611,6 +618,96 @@ describe('设定保存后核对已有内容', () => {
     expect(useStageStore.getState().work).toMatchObject({ architecture: { premise: true }, blueprints: [{ title: '第四日涨潮' }] })
     expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
     await act(async () => reopen())
+    expect(reminders()).toEqual([])
+  })
+
+  it('提醒避开设定页底栏，“下一步”上沿可以点击', async () => {
+    await openBook()
+    host!.style.cssText = 'position:fixed;inset:10px;display:block;height:auto;width:auto;'
+    await revise()
+    await click(byName(/^保存/))
+    const card = document.querySelector<HTMLElement>('.pi-toast:not([data-exiting])')!
+    await Promise.all(card.getAnimations().map(animation => animation.finished))
+    const button = next().getBoundingClientRect()
+    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(button.top)
+    expect(document.elementFromPoint(button.left + button.width / 2, button.top + 5)?.closest('button')).toBe(next())
+  })
+
+  it('初次读取架构检查点未完成时保存，不漏掉已落库的架构', async () => {
+    let ready!: () => void
+    await openBook(true, false, new Promise<void>(resolve => { ready = resolve }))
+    expect(useStageStore.getState().work).toBeNull()
+    await revise()
+    await click(byName(/^保存/))
+    expect(useEditorStore.getState().tabs[0].dirty).toBe(false)
+    await act(async () => ready())
+    expect(reminders()).toEqual([expect.stringContaining('已有架构不会自动更新')])
+  })
+
+  it('首章蓝图已写入而流程进度还没刷新，快捷键保存设定仍会提醒', async () => {
+    const source = await openBook(false, false)
+    await revise()
+    source.blueprint = true
+    globalEventBus.emit('REFRESH_RESOURCE', { resources: ['blueprints'], projectSession: SESSION, projectPath: PATH })
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ...COMMAND, bubbles: true, cancelable: true })) })
+    expect(useStageStore.getState().work?.blueprints).toHaveLength(0)
+    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
+  })
+
+  it.each([{ premise: '岛上以潮汐计时。' }, { synopsis: '第1章：岛上第一次涨潮。' }])('已有短前提或部分情节大纲 %o，未确认也提醒', async core => {
+    await openBook(core, false)
+    expect(Object.values(useStageStore.getState().work!.architecture).some(Boolean)).toBe(false)
+    await revise()
+    await click(byName(/^保存/))
+    expect(reminders()).toEqual([expect.stringContaining('已有架构不会自动更新')])
+  })
+
+  it.each(['none', 'current', 'unsaved-edits'] as const)('采纳或复制时只提醒实际写入的核心设定，保留策略 %s', async keep => {
+    await openBook(false, true)
+    await revise()
+    const publish = (fields: Partial<NovelConfig>) => act(async () => useProjectStore.getState().publishSavedNovelConfig(fields, SESSION, keep))
+    await publish({ writingStyle: '白描' })
+    expect(reminders()).toEqual([])
+    await publish({ coreOutline: '第三日涨潮。' })
+    expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(keep === 'none' ? '第三日涨潮。' : '第六日涨潮。')
+    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
+  })
+
+  it('检查读取失败不影响本次保存和下次提醒，较早保存的迟到读取不覆盖最新结果', async () => {
+    const source = await openBook(true, false)
+    source.core.mockRejectedValueOnce(new Error('read failed'))
+    await revise()
+    await click(byName(/^保存/))
+    expect(useEditorStore.getState().tabs[0].dirty).toBe(false)
+    expect(reminders()).toEqual([])
+    let finish!: () => void
+    source.core.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ premise: '大潮。' }) }))
+    await revise('第七日涨潮。')
+    await click(byName(/^保存/))
+    expect(useEditorStore.getState().tabs[0].dirty).toBe(false)
+    source.core.mockResolvedValue({})
+    source.blueprint = true
+    await revise('第八日涨潮。')
+    await click(byName(/^保存/))
+    await act(async () => finish())
+    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
+  })
+
+  it.each(['重开同书', '切到另一部作品'])('保存已返回后%s，迟到的材料检查不会提示', async change => {
+    const source = await openBook(true, false)
+    let finish!: () => void
+    source.core.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ premise: '大潮。' }) }))
+    await revise()
+    await click(byName(/^保存/))
+    await act(async () => {
+      if (change === '重开同书') return reopen()
+      const other = { projectId: 'harbor', leaseId: 'lease-2', projectPath: 'C:\\novels\\harbor' }
+      setActiveProjectSessionContext(other)
+      useProjectStore.setState(state => ({
+        currentProject: { ...state.currentProject!, id: other.projectId, path: other.projectPath, sessionLease: other.leaseId },
+      }))
+    })
+    await act(async () => finish())
     expect(reminders()).toEqual([])
   })
 
