@@ -153,6 +153,11 @@
   white-space: nowrap;
 }
 
+.stage-setup-length--book {
+  gap: 0;
+  padding-inline: var(--s-1);
+}
+
 .stage-setup-field:has(.stage-setup-label[data-missing]) .stage-setup-length {
   border-color: var(--danger-line);
 }

@@ -265,12 +265,15 @@
   min-width: 0;
 }
 
+.import-dialog-foot-right {
+  flex: none;
+}
+
 .import-dialog-foot-note {
   font-size: var(--fs-12);
   color: var(--ink-3);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 560px) {

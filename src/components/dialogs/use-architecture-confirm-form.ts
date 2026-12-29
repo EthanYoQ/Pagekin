@@ -127,8 +127,13 @@ export function useArchitectureConfirmForm({
 
   const synopsisEffectNote = (): string | null => {
     if (!synopsisEffect) return null
-    if (synopsisEffect.kind === 'continue' && synopsisEffect.after === 0) return text(`接在序章之后写第 ${from}–${to} 章，序章不动。`, `Chapters ${from}–${to} follow the prologue; the prologue stays as it is.`, `プロローグに続けて第${from}–${to}章を書きます。プロローグはそのまま残します。`)
-    if (synopsisEffect.kind === 'continue') return text(`接在第 ${synopsisEffect.after} 章之后写第 ${from}–${to} 章，已有章节不动。`, `Chapters ${from}–${to} follow chapter ${synopsisEffect.after}; existing chapters stay as they are.`, `第${synopsisEffect.after}章に続けて第${from}–${to}章を書きます。既存の章はそのまま残します。`)
+    if (synopsisEffect.kind === 'continue') {
+      const range = from === to ? String(from) : `${from}–${to}`
+      const follow = from === to ? `Chapter ${from} follows` : `Chapters ${range} follow`
+      return synopsisEffect.after === 0
+        ? text(`接在序章之后写第 ${range} 章，序章不动。`, `${follow} the prologue. The prologue stays as it is.`, `プロローグに続けて第${range}章を書きます。プロローグはそのまま残します。`)
+        : text(`接在第 ${synopsisEffect.after} 章之后写第 ${range} 章，已有章节不动。`, `${follow} chapter ${synopsisEffect.after}. Existing chapters stay as they are.`, `第${synopsisEffect.after}章に続けて第${range}章を書きます。既存の章はそのまま残します。`)
+    }
     if (synopsisEffect.kind !== 'overwrite') return null
     if (synopsisEffect.whole) return text('已有大纲没有按章的标题，整份按本次结果替换。', 'The existing outline has no chapter headings, so it is replaced whole.', '既存のアウトラインに章ごとの見出しがないため、全体を今回の結果で置き換えます。')
     const chapters = [
