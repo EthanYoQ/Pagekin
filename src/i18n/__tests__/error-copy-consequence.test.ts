@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { assertCheckpointDbMirrorCurrent, synopsisFactsFingerprint } from '../../shared/plot-outline-checkpoint'
-import { describeFinalizationStepError } from '../../shared/finalization-step-error'
+import { describeFinalizationRefreshError, describeFinalizationStepError, planFinalizationRetry } from '../../shared/finalization-step-error'
 import { appErrorMessage, authorError } from '../app-errors'
 import { translate } from '../core'
 import { shown } from './shown-locale'
@@ -27,10 +27,22 @@ describe('报错改短后，影响作者判断的信息三种语言都在', () =
     ['zh-CN', '本次生成因思考超限停止。可调低或关闭思考后重试。'],
     ['en-US', 'Generation stopped at the reasoning limit. Try again with reasoning set lower or turned off.'],
     ['ja-JP', '思考が上限に達したため、今回の生成は停止しました。思考レベルを下げるか、思考をオフにして再試行してください。'],
-  ] as const)('旧思考上限回执在两处均给出可操作的说明：%s', (locale, expected) => {
+  ] as const)('旧思考上限回执区分普通生成、定稿与重算的后续操作：%s', (locale, expected) => {
     const code = 'GENERATION_REASONING_LIMIT_EXCEEDED'
     expect(appErrorMessage(shown(locale), new Error(code))).toBe(expected)
-    expect(describeFinalizationStepError(code, (zh, en, ja) => ({ 'zh-CN': zh, 'en-US': en, 'ja-JP': ja })[locale])).toBe(expected)
+    const text = (zh: string, en: string, ja: string) => ({ 'zh-CN': zh, 'en-US': en, 'ja-JP': ja })[locale]
+    expect(describeFinalizationStepError(code, text)).toMatch({
+      'zh-CN': /调低或关闭思考.*重新打开修改.*重新定稿本章/u,
+      'en-US': /lower.*off.*Reopen to edit.*finalize this chapter again/iu,
+      'ja-JP': /思考レベルを下げるか.*オフ.*開き直して編集.*この章を定稿し直して/u,
+    }[locale])
+    expect(describeFinalizationRefreshError(code, text)).toBe(expected)
+  })
+
+  it('旧思考上限不开放定稿步骤或整卡的重试', () => {
+    const plan = planFinalizationRetry({ chapter_notes: { ok: false, error: 'GENERATION_REASONING_LIMIT_EXCEEDED' } })
+    expect(plan.rows.has('chapter_notes')).toBe(false)
+    expect(plan.card).toEqual([])
   })
 
   it.each(LOCALES)('磁盘放不了知识库：%s 的定稿步骤说明写明退出书童、移到哪里、再重试', locale => {
