@@ -81,6 +81,33 @@ afterEach(() => {
 })
 
 describe('ProjectAccessService project session seam', () => {
+  it('标题生成的目录重名时保留原作品', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const created = access.createProject(parent, '星夜...')
+    expect(path.basename(created.rootPath)).toBe('星夜')
+    expect(() => access.createProject(parent, '星夜')).toThrow('PROJECT_DIRECTORY_EXISTS')
+    expect(access.probeExistingProject(created.rootPath)).toEqual(created)
+  })
+
+  it('按选中的旧目录重开，即使同名的新目录已经存在', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const oldBook = access.createProject(parent, '旧书')
+    const oldPath = path.join(parent, '旧书...')
+    fs.renameSync(oldBook.rootPath, oldPath)
+    const newBook = access.createProject(parent, '旧书')
+    expect(access.probeExistingProject(oldPath)).toMatchObject({
+      projectId: oldBook.projectId, rootPath: fs.realpathSync.native(oldPath),
+    })
+    expect(access.probeExistingProject(newBook.rootPath)).toEqual(newBook)
+    for (const dotSegment of ['.', '..']) {
+      expect(() => access.createProject(parent, dotSegment)).toThrow('PROJECT_DIRECTORY_OUTSIDE_PARENT')
+    }
+  })
+
   it('rejects a Windows project whose derived native storage path is unsafe before creating the project root', () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-storage-preflight-'))
     temporaryRoots.push(parent)

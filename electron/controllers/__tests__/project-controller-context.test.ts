@@ -821,6 +821,19 @@ describe('project controller project identity', () => {
     expect(mocks.initCalls).not.toContain(projectC)
   })
 
+  it('新建作品时将原展示名写入作品资料和书架', async () => {
+    const title = 'cOn.星夜...'
+    const rootPath = path.resolve('C:/projects/_cOn.星夜')
+    mocks.projectAccess.createProject.mockReturnValueOnce({ kind: 'manifest', projectId: 'book', rootPath })
+    await expect(handler('project:create')(
+      { sender: { id: 17 } },
+      { name: title, parentGrantId: 'selected:C:/projects', genre: '', targetAudience: '' },
+      'create-with-display-title',
+    )).resolves.toMatchObject({ success: true, projectPath: rootPath })
+    expect(mocks.projectCoreInit).toHaveBeenCalledWith(title, expect.any(String))
+    expect(mocks.recentProjects).toContainEqual(expect.objectContaining({ name: title, path: rootPath }))
+  })
+
   it('新建时报错只在 code 上带登记码、message 是说明文字：回这个码，说明文字不过 IPC', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.projectAccess.createProject.mockImplementationOnce(() => {

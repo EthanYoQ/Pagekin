@@ -2,8 +2,23 @@ import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { resolveProjectDir } from '../project-path'
+import { normalizeSecureRelativePath } from '../../security/windows-safe-file-system'
 
 describe('resolveProjectDir', () => {
+  it.each([
+    ['CON', '_CON'],
+    ['cOn.alpha', '_cOn.alpha'],
+    ['LPT¹.卷一', '_LPT¹.卷一'],
+    ['测试书... ', '测试书'],
+    ['COM10', 'COM10'],
+    ['目录/第一卷\\书\u0001名', '书_名'],
+  ])('作品名 %s 生成可用于文件操作的目录段', (title, expected) => {
+    const parent = path.resolve('books')
+    const directory = path.relative(parent, resolveProjectDir(parent, title))
+    expect(normalizeSecureRelativePath(directory)).toBe(expected)
+    expect(directory).toBe(expected)
+  })
+
   it('does not append a Windows absolute path as a child project name', () => {
     const projectDir = resolveProjectDir('C:\\SoftWare\\FUN\\Taven', 'C:\\Users\\Example\\OneDrive\\Desktop\\蓝天航空公司的空姐')
 
