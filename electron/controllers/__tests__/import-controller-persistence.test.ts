@@ -83,7 +83,10 @@ afterEach(() => {
 })
 
 describe('current-project import parsing persistence', () => {
-  it('作者多文件选稿遇到序章时按当前语言提示改号，不留下部分导入', async () => {
+  it.each([
+    ['en-US', /prologue.*chapter 0.*1.*again/i],
+    ['ja-JP', /序章.*第0章.*1.*選び直し/],
+  ] as const)('作者多文件选稿遇到序章时按请求语言 %s 提示改号，不留下部分导入', async (locale, expected) => {
     const first = path.join(parent, 'a.txt')
     const second = path.join(parent, 'b.txt')
     fs.writeFileSync(first, 'Chapter 1\nDaybreak.')
@@ -95,9 +98,9 @@ describe('current-project import parsing persistence', () => {
 
     await expect(mocks.handlers.get('dialog:select-novel-files')!(
       { sender: { id: 54, once: vi.fn() } },
-      { runId: 'author-zero', purpose: 'author-manuscript', locale: 'en-US', expectedProjectPath: projectRoot },
+      { runId: 'author-zero', purpose: 'author-manuscript', locale, expectedProjectPath: projectRoot },
       session,
-    )).resolves.toEqual({ success: false, error: expect.stringMatching(/prologue.*chapter 0.*1.*again/i) })
+    )).resolves.toEqual({ success: false, error: expect.stringMatching(expected) })
     expect(importRows()).toEqual({ runs: [], sources: [] })
     expect(inspections.activeCount()).toBe(0)
     expect(grants.activeCount()).toBe(0)
