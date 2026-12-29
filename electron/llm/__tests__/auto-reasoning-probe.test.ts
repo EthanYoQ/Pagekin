@@ -678,7 +678,12 @@ describe('first use readiness', () => {
       expect(await pending).toEqual({
         kind: 'provisional',
         directive: { adapter: 'openai-thinking-budget', thinkingBudget: 256 },
-        mapping: { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 256 } },
+        mapping: {
+          adapter: 'openai-thinking-budget',
+          supportedEfforts: ['off', 'low'],
+          providerValues: { off: 'none', low: 256 },
+          adapterByEffort: { off: 'openai-reasoning-effort' },
+        },
       })
     } finally {
       gate.cancelAll()

@@ -838,7 +838,10 @@ export async function probeModelReasoning(
       )) {
         lowWinner = deferredFallback.fallback
         if (!signal?.aborted && Date.now() < deadlineAt) {
-          options?.onProvisionalReady?.(deferredFallback.fallback.directive, deferredFallback.fallback.mapping)
+          options?.onProvisionalReady?.(
+            deferredFallback.fallback.directive,
+            mergeWinningMappings(offWinner, deferredFallback.fallback) ?? deferredFallback.fallback.mapping,
+          )
         }
       }
     } finally {
