@@ -158,6 +158,16 @@
   padding-inline: var(--s-1);
 }
 
+.stage-setup-length--book:lang(en) {
+  padding-inline-start: 0;
+  font-size: var(--fs-12);
+}
+
+.stage-setup-length--book:lang(en) .stage-setup-num-input {
+  padding-inline: var(--s-1);
+  font-size: var(--fs-13);
+}
+
 .stage-setup-field:has(.stage-setup-label[data-missing]) .stage-setup-length {
   border-color: var(--danger-line);
 }

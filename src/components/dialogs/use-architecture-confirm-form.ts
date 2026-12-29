@@ -5,10 +5,13 @@ import { ARCH_STEP_NAMES, createDefaultArchitectureSelection, type ArchStepKey }
 import { toast } from '../ui/Toast'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { ipc } from '../../services/ipc-client'
+import { pluralEn } from '../../shared/plural-en'
 import { assertPlanningActionRange, DEFAULT_PLANNING_ACTION_CHAPTERS, DEFAULT_PLANNING_TARGET_UNITS, parsePlanningTargetUnits, PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRangeEffect, type PlotOutlineRangeEffect, type PlotOutlineRangeSource } from '../../shared/plot-outline-contract'
 import { failureText, displayedErrorMessage } from '../../i18n/app-errors'
 
 export type ArchStepMark = 'overwrite' | 'keep' | 'new' | 'continue' | 'invalid'
+
+const chapterRange = (from: number, to: number) => from === to ? String(from) : `${from}–${to}`
 
 const MARK_TEXT: Record<ArchStepMark, readonly [string, string, string]> = {
   overwrite: ['将覆盖', 'Overwrite', '上書き'],
@@ -128,7 +131,7 @@ export function useArchitectureConfirmForm({
   const synopsisEffectNote = (): string | null => {
     if (!synopsisEffect) return null
     if (synopsisEffect.kind === 'continue') {
-      const range = from === to ? String(from) : `${from}–${to}`
+      const range = chapterRange(from, to)
       const follow = from === to ? `Chapter ${from} follows` : `Chapters ${range} follow`
       return synopsisEffect.after === 0
         ? text(`接在序章之后写第 ${range} 章，序章不动。`, `${follow} the prologue. The prologue stays as it is.`, `プロローグに続けて第${range}章を書きます。プロローグはそのまま残します。`)
@@ -136,19 +139,31 @@ export function useArchitectureConfirmForm({
     }
     if (synopsisEffect.kind !== 'overwrite') return null
     if (synopsisEffect.whole) return text('已有大纲没有按章的标题，整份按本次结果替换。', 'The existing outline has no chapter headings, so it is replaced whole.', '既存のアウトラインに章ごとの見出しがないため、全体を今回の結果で置き換えます。')
+    const { from: first, to: last, lastChapter, prologue } = synopsisEffect
+    const range = chapterRange(first, last)
     const chapters = [
-      ...(synopsisEffect.from > 1 ? [`1–${synopsisEffect.from - 1}`] : []),
-      ...(synopsisEffect.lastChapter > synopsisEffect.to ? [`${synopsisEffect.to + 1}–${synopsisEffect.lastChapter}`] : []),
+      ...(first > 1 ? [chapterRange(1, first - 1)] : []),
+      ...(lastChapter > last ? [chapterRange(last + 1, lastChapter)] : []),
     ]
-    const replaced = text(`第 ${synopsisEffect.from}–${synopsisEffect.to} 章按本次结果替换`, `Chapters ${synopsisEffect.from}–${synopsisEffect.to} are replaced`, `第${synopsisEffect.from}–${synopsisEffect.to}章を今回の結果で置き換え`)
-    const keptChapters = chapters.length ? text(`第 ${chapters.join('、')} 章`, `chapters ${chapters.join(', ')}`, `第${chapters.join('、')}章`) : ''
-    if (synopsisEffect.prologue) {
+    const replacedCount = last - first + 1
+    const keptCount = lastChapter - replacedCount
+    const replaced = text(
+      `第 ${range} 章按本次结果替换`,
+      `${pluralEn(replacedCount, 'Chapter')} ${range} ${pluralEn(replacedCount, 'is', 'are')} replaced`,
+      `第${range}章を今回の結果で置き換え`,
+    )
+    const keptChapters = chapters.length ? text(
+      `第 ${chapters.join('、')} 章`,
+      `${pluralEn(keptCount, prologue ? 'chapter' : 'Chapter')} ${chapters.join(' and ')}`,
+      `第${chapters.join('、')}章`,
+    ) : ''
+    if (prologue) {
       return keptChapters
-        ? text(`${replaced}，序章与${keptChapters}原样保留。`, `${replaced}; the prologue and ${keptChapters} stay as they are.`, `${replaced}、プロローグと${keptChapters}はそのまま残します。`)
-        : text(`${replaced}，序章原样保留。`, `${replaced}; the prologue stays as it is.`, `${replaced}、プロローグはそのまま残します。`)
+        ? text(`${replaced}，序章与${keptChapters}原样保留。`, `${replaced}. The prologue and ${keptChapters} stay as they are.`, `${replaced}、プロローグと${keptChapters}はそのまま残します。`)
+        : text(`${replaced}，序章原样保留。`, `${replaced}. The prologue stays as it is.`, `${replaced}、プロローグはそのまま残します。`)
     }
     return keptChapters
-      ? text(`${replaced}，${keptChapters}原样保留。`, `${replaced}; ${keptChapters} stay as they are.`, `${replaced}、${keptChapters}はそのまま残します。`)
+      ? text(`${replaced}，${keptChapters}原样保留。`, `${replaced}. ${keptChapters} ${pluralEn(keptCount, 'stays as it is', 'stay as they are')}.`, `${replaced}、${keptChapters}はそのまま残します。`)
       : text(`${replaced}。`, `${replaced}.`, `${replaced}ます。`)
   }
 
@@ -162,7 +177,8 @@ export function useArchitectureConfirmForm({
   const markLabel = (key: ArchStepKey): string => {
     const mark = stepMark(key)
     if (key === 'synopsis' && mark === 'overwrite' && synopsisEffect?.kind === 'overwrite' && !synopsisEffect.whole) {
-      return text(`将覆盖第 ${synopsisEffect.from}–${synopsisEffect.to} 章`, `Overwrite ch. ${synopsisEffect.from}–${synopsisEffect.to}`, `第${synopsisEffect.from}–${synopsisEffect.to}章を上書き`)
+      const range = chapterRange(synopsisEffect.from, synopsisEffect.to)
+      return text(`将覆盖第 ${range} 章`, `Overwrite ch. ${range}`, `第${range}章を上書き`)
     }
     return text(...MARK_TEXT[mark])
   }
