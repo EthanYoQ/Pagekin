@@ -1,3 +1,5 @@
+import { once } from 'node:events'
+import { Worker } from 'node:worker_threads'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -19,6 +21,19 @@ describe('draft unit counting', () => {
     expect(countDraftUnits('林岚 walked into the room.')).toBe(6)
   })
 
+  it('counts a 500,000-character chapter with a bounded heap', async () => {
+    const moduleUrl = new URL('../draft-units.ts', import.meta.url)
+    const source = `
+      import { parentPort } from 'node:worker_threads'
+      import { countDraftUnits } from ${JSON.stringify(moduleUrl.href)}
+      parentPort.postMessage(countDraftUnits('风'.repeat(500_000)))
+    `
+    const worker = new Worker(new URL('data:text/javascript,' + encodeURIComponent(source)), {
+      resourceLimits: { maxOldGenerationSizeMb: 24, maxYoungGenerationSizeMb: 4 },
+    })
+    expect(await once(worker, 'message')).toEqual([500_000])
+  })
+
   it('keeps accented and decomposed Unicode words whole', () => {
     expect(countDraftUnits('Café naïve résumé déjà vu')).toBe(5)
     expect(countDraftUnits('Cafe\u0301')).toBe(1)
@@ -38,6 +53,17 @@ describe('draft unit counting', () => {
 
   it('counts each text on its own when two texts of the same length alternate', () => {
     expect(['林岚推门', '....', '林岚推门', '....'].map(countDraftUnits)).toEqual([4, 0, 4, 0])
+  })
+
+  it('counts the full text on a cache miss and leaves the span cursor alone on a hit', () => {
+    const text = "𠮷Cafe\u0301’s猫 ２０२６"
+    DRAFT_UNIT_SPAN_PATTERN.lastIndex = 2
+    expect(countDraftUnits(text)).toBe(7)
+    expect(DRAFT_UNIT_SPAN_PATTERN.lastIndex).toBe(0)
+    DRAFT_UNIT_SPAN_PATTERN.lastIndex = 2
+    expect(countDraftUnits(text)).toBe(7)
+    expect(DRAFT_UNIT_SPAN_PATTERN.lastIndex).toBe(2)
+    expect(collectDraftUnitSpans(text.normalize('NFC'))).toHaveLength(7)
   })
 
   it('defines the inclusive persisted draft target range', () => {
