@@ -1,4 +1,5 @@
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
+import { projectDirectoryName } from '../../src/shared/project-file-name'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { probeProjectSqlite } from './sqlite-project-migration'
@@ -87,17 +88,6 @@ function isContainedPath(rootPath: string, targetPath: string): boolean {
   )
 }
 
-function sanitizeProjectDirectoryName(name: string): string {
-  const trimmed = name.trim()
-  const baseName = trimmed.split(/[\\/]/).pop() || trimmed
-  const withoutReservedCharacters = baseName.replace(/[<>:"/\\|?*]/g, '_')
-  const sanitized = [...withoutReservedCharacters]
-    .map(character => (character.charCodeAt(0) < 32 ? '_' : character))
-    .join('')
-    .trim()
-  return sanitized || '未命名项目'
-}
-
 function isProjectManifest(value: unknown): value is ProjectManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const manifest = value as Partial<ProjectManifest>
@@ -133,7 +123,7 @@ export class ProjectAccessService {
 
   createProject(parentPath: string, projectName: string): TrustedProject {
     const canonicalParent = this.canonicalExistingDirectory(parentPath)
-    const directoryName = sanitizeProjectDirectoryName(projectName)
+    const directoryName = projectDirectoryName(projectName)
     const requestedRoot = path.resolve(canonicalParent, directoryName)
     const relative = path.relative(canonicalParent, requestedRoot)
     if (

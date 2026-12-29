@@ -1,4 +1,5 @@
 import { ipc } from './ipc-client'
+import { exportFileStem } from '../shared/project-file-name'
 import { type ActionName, requireIpcSuccess } from './ipc-result'
 import { useWorkflowStore } from '../stores/workflow-store'
 import { currentInterfaceLocale, useLocaleStore } from '../stores/locale-store'
@@ -433,16 +434,6 @@ export async function exportNovel(
     addLog('error', text(`导出失败: ${errorMessage}`, `Export failed: ${errorMessage}`), uiLocale)
     return { success: false, error: errorMessage }
   }
-}
-
-function exportFileStem(name: string): string {
-  const normalized = Array.from(name, (character) => (
-    character.charCodeAt(0) < 32 ? '_' : character
-  )).join('')
-    .replace(/[<>:"/\\|?*]/g, '_')
-    .replace(/[. ]+$/g, '')
-    .trim()
-  return normalized || 'novel'
 }
 
 function formatLabel(format: ExportFormat, locale: Locale): string {
