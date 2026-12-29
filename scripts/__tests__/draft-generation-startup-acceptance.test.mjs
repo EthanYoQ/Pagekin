@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { it, vi } from 'vitest'
 vi.mock('playwright', () => ({ _electron: { launch: () => { throw new Error('UNIT_TEST_MUST_NOT_LAUNCH_ELECTRON') } } }))
-import { assertShortOutlineRecovery, generate, prepare } from '../draft-generation-startup-acceptance.mjs'
+import { assertShortOutlineRecovery, generate, plan, prepare } from '../draft-generation-startup-acceptance.mjs'
 import { countDraftUnits, draftTargetUnitRange } from '../../src/shared/draft-units'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
@@ -102,8 +102,30 @@ it('startup preparation consumes captured sources through production material an
     assert.ok(decision.included.some(item => item.sourceId === 'kb:knowledge-native-id:chunk-0'))
     assert.ok(result.sourcePrompt.includes('林岚走到北岸。'))
     assert.ok(result.sourcePrompt.includes('灯塔在北岸。'))
+    const planning = result.outlineTask.messages[0].content
+    for (const fact of ['林岚走到北岸。', '灯塔在北岸。', '沿岸调查']) assert.ok(planning.includes(fact), fact)
+    assert.ok(!planning.includes('合成中文正文'))
     const fixtureProse = Array.from({ length: 80 }, (_, index) => `林岚数到第${index + 1}块青石，仍能看见灯塔上的微光。`).join('\n')
     const target = Number(result.selection.authorInputs.find(input => input.id === 'draft:target-units').text)
     assert.ok(countDraftUnits(fixtureProse) <= draftTargetUnitRange(target).maximum, 'synthetic prose must pass the unchanged production length gate')
   } finally { globalThis.window = previousWindow }
+})
+
+it('启动验收将合成计划实际注入首稿', async () => {
+  const handle = { runId: 'run' }
+  const text = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'
+  const page = { evaluate: async (_, { channel }) => {
+    if (channel === 'generation:begin') return { handle }
+    if (channel === 'generation:execute') return { outcome: { finishReason: 'stop' },
+      run: { artifacts: [{ artifactId: 'outline', status: 'completed', compositionEligible: false, text }] } }
+    assert.equal(channel, 'generation:read-context')
+    return { attemptedPurposes: ['chapter-draft-short-outline'], draftShortOutline: {
+      artifactIds: ['outline'], completedOutput: text, promptHash: hash('outline'), retry: { kind: 'unavailable' },
+    } }
+  } }
+  const planned = await plan(page, {}, { selection: { chapterNumber: 1, materialDecision: { shortOutlinePromptHash: hash('outline') } },
+    sourcePrompt: '合成正文任务', outlineTask: {} })
+  const prompt = planned.expected.initialDraftTask.messages[1].content
+  assert.ok(prompt.includes('合成正文任务'))
+  assert.ok(prompt.includes(text))
 })

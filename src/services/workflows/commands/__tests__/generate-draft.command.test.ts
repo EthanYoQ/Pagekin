@@ -1477,6 +1477,8 @@ ${heading}${sourced}`)
   it.each([
     { state: 'failed empty batch', selectedBatch: 'batch-1', recoveryBatch: 'batch-1',
       finishReason: null, failureCode: 'GENERATION_PROVIDER_FAILED', visibleArtifact: false, allowed: true },
+    { state: 'legacy failed empty batch', selectedBatch: 'batch-1', recoveryBatch: 'batch-1',
+      finishReason: null, failureCode: 'NETWORK_ERROR', visibleArtifact: false, allowed: true },
     { state: 'failed empty batch after an app restart', selectedBatch: 'batch-1', recoveryBatch: 'batch-1', startedEpoch: '重启前的会话',
       finishReason: null, failureCode: 'GENERATION_PROVIDER_FAILED', visibleArtifact: false, allowed: true },
     { state: 'auth failed', selectedBatch: 'batch-1', recoveryBatch: 'batch-1',
@@ -1492,6 +1494,19 @@ ${heading}${sourced}`)
     { state: 'visible failed candidate', selectedBatch: 'batch-1', recoveryBatch: 'batch-1',
       finishReason: null, failureCode: 'GENERATION_PROVIDER_FAILED', visibleArtifact: true, allowed: false },
   ])('retries only a failed empty batch chapter on its durable handle: $state', async scenario => {
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+    const novel = '窗下响起渔鼓。她抬头看向海边。'.repeat(90)
+    async function legacyFailedOutline() {
+      const runtime = fakeOutcomes(outcome('潮'.repeat(100), 'stop'))
+      const initial = setup({ runtime, wordsTarget: 100, batchId: scenario.selectedBatch })
+      await initial.command.execute({ step: {}, context: initial.context, callbacks: initial.callbacks })
+      const initialDraftTask = structuredClone(runtime.complete.mock.calls[0]![0])
+      const plan = '目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。'
+      const base = stripDraftShortOutlineBlock(initialDraftTask.messages[1]!.content, plan)!
+      initialDraftTask.messages[1]!.content = initialDraftTask.messages[1]!.content.replace(plan, novel)
+      return { artifactIds: ['旧细纲'], completedOutput: novel, promptHash: hash(legacyDraftShortOutlinePrompt('zh-CN', base)), initialDraftTask }
+    }
+    const draftShortOutline = scenario.state === 'legacy failed empty batch' ? await legacyFailedOutline() : undefined
     const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: 'lease-generation-runtime',
       rootActionId: '批次根', runId: '失败的第1章' }
     const started = { ...handle, epoch: scenario.startedEpoch ?? handle.epoch }
@@ -1500,7 +1515,6 @@ ${heading}${sourced}`)
       batchId: scenario.selectedBatch, wordsTarget: 100 })
     f.context.generationModelId = '合成模型'
     const text = '潮'.repeat(100)
-    const hash = (value: string) => createHash('sha256').update(value).digest('hex')
     const view: MainGenerationRunView = { handle, status: 'running', nonReplayable: false,
       artifacts: scenario.visibleArtifact ? [{ ...handle, artifactId: '失败片', attemptId: '失败尝试', revision: 1,
         durableRevision: 1, text: '保留候选', textHash: hash('保留候选'), status: 'failed', compositionEligible: false }] : [],
@@ -1519,7 +1533,8 @@ ${heading}${sourced}`)
         ], selectedDraftIds: [], selectedFinalizedDraftIds: [], selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
         knowledgeSnapshot: { version: 1, state: 'empty', storageState: 'absent', query: '第一章 开端', topK: 5,
           canonicalRevision: null, documentsRevision: null, items: [] },
-        composition: null, lastCompositionFinishReason: scenario.finishReason, attemptedPurposes: ['chapter-draft'] }
+        composition: null, lastCompositionFinishReason: scenario.finishReason, draftShortOutline,
+        attemptedPurposes: draftShortOutline ? ['chapter-draft-short-outline', 'chapter-draft'] : ['chapter-draft'] }
       if (channel === 'generation:read') {
         if ((args[0] as MainGenerationRunHandle).epoch !== storedEpoch) throw new Error('GENERATION_RUN_IDENTITY_MISMATCH')
         return { ...view, handle: { ...handle, epoch: storedEpoch }, nonReplayable: storedEpoch !== handle.epoch }
@@ -1532,6 +1547,11 @@ ${heading}${sourced}`)
         if ((args[0] as { task: GenerationTask }).task.purpose === 'chapter-draft-short-outline')
           return { outcome: outcome('目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。', 'stop'), run: view }
         expect((args[0] as { handle: MainGenerationRunHandle }).handle).toEqual(handle)
+        if (draftShortOutline) {
+          const prompt = (args[0] as { task: GenerationTask }).task.messages.at(-1)!.content
+          expect(prompt).not.toContain('窗下响起渔鼓')
+          expect(prompt).toContain('直接按本章原目标')
+        }
         const result = outcome(text, 'stop')
         result.receipt.visibleArtifact = { artifactId: '重试正文片', attemptId: '重试物理请求', revision: 1, textHash: hash(text) }
         return { outcome: result, run: view }
@@ -1662,14 +1682,14 @@ ${heading}${sourced}`)
       expect(prompt).not.toContain('林岚撑伞出门')
       expect(prompt).not.toContain('最后一次去推那道门')
     })
-    it('短细纲里自己重写了一遍：写正文的请求只带重写后的要点', async () => {
+    it.each(['- 试开门锁。\n- 拿走钥匙。', '- Unlock the door.\n- Recover the key.', 'long'])('短细纲里自己重写了一遍：写正文的请求只带重写后的要点 %#', async plan => {
       const first = planningReplies.marked['short-outline'].split('</think>')[0]!
-      const final = [
+      const final = plan === 'long' ? [
         '- 林岚要找到父亲失踪那晚去过的地下档案室，查清他当时走过的路线。',
         '- 上章已确认档案室在港务局旧楼，林岚左臂受伤，不能用力。',
         '- 雨夜她从旧楼后门进入，碰到跟来的陈默，得知铁皮柜一直锁着。',
         '- 陈默不敢下楼，林岚独自下到地下室，推不开门，发现门缝透出微光。',
-      ].join('\n')
+      ].join('\n') : plan
       const marked = `${first}</think>${final}`
       const f = writing([{ after: opening }], { wordsTarget: 1000, shortOutline: marked })
       await f.run()
@@ -3322,7 +3342,8 @@ ${headingPrefix}第3章：潮门
         for (const text of [plan, '写作技能哨兵', '文风哨兵', '不碰铁柜']) expect(task.messages.at(-1)!.content).toContain(text)
       }
     })
-    it.each(['窗下传来三声渔鼓。她抬起头。'.repeat(200), '- The drum sounded. She looked up.'.repeat(100), '无标点小说'.repeat(600)])(
+    it.each(['窗下传来三声渔鼓。她抬起头。'.repeat(200), '- The drum sounded. She looked up.'.repeat(100), '无标点小说'.repeat(600),
+      '窗下传来'.repeat(1000) + '。', '- ' + '窗下传来'.repeat(1000), 'Drums '.repeat(600) + 'stopped.'])(
       '短细纲误返成篇小说时按原任务继续，首稿和续写均不带小说 %#', async prose => {
         const runtime = fakeOutcomes(outcome('初'.repeat(100), 'length'), outcome('续'.repeat(400), 'stop'))
         runtime.outline.mockResolvedValue(outcome(prose, 'stop'))
@@ -3341,6 +3362,7 @@ ${headingPrefix}第3章：潮门
     it.each([
       ['resume', 'stop'], ['resume', 'length'], ['resume', 'empty'], ['resume', 'cancelled'],
       ['resume', 'not-durable'], ['resume', 'outline-as-prose'], ['resume', 'draft-changed'],
+      ['resume', 'changed-hash'], ['resume', 'legacy'],
       ['length', 'stop'], ['empty', 'stop'], ['length', 'length'], ['length', 'empty'],
       ['length', 'cancelled'], ['length', 'unavailable'],
     ] as const)(
@@ -3357,6 +3379,9 @@ ${headingPrefix}第3章：潮门
           ...(start === 'resume' ? { resumeHandle: oldHandle } : {}), wordsTarget: 900 })
         f.context.generationModelId = '合成模型'
         const outline = '目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。'
+        const base = stripDraftShortOutlineBlock(planned.complete.mock.calls[0]![0].messages[1]!.content, outline)!
+        const promptHash = finish === 'changed-hash' ? hash('不匹配的任务') : finish === 'legacy'
+          ? hash(legacyDraftShortOutlinePrompt('zh-CN', base)) : selection.materialDecision!.shortOutlinePromptHash
         const expected = '潮'.repeat(900)
         const view: MainGenerationRunView = { handle, status: 'running', nonReplayable: false, artifacts: [] }
         let resumed = start !== 'resume', retried = false
@@ -3371,7 +3396,7 @@ ${headingPrefix}第3章：潮门
             knowledgeSnapshot: { version: 1, state: 'empty', storageState: 'absent', query: '第一章 开端', topK: 5, canonicalRevision: null, documentsRevision: null, items: [] },
             composition: null, lastCompositionFinishReason: null, attemptedPurposes: ['chapter-draft-short-outline'],
             draftShortOutline: { artifactIds: retried && finish !== 'not-durable' ? ['old-outline', 'retry-outline'] : ['old-outline'],
-              completedOutput: retried ? outline : null, promptHash: selection.materialDecision!.shortOutlinePromptHash,
+              completedOutput: retried ? outline : null, promptHash,
               retry: retried || finish === 'unavailable' ? { kind: 'unavailable' } : { kind: 'available', failedAttemptId: 'failed' } } }
           if (channel === 'generation:retry-draft-short-outline') {
             expect(resumed).toBe(true)
@@ -3410,12 +3435,15 @@ ${headingPrefix}第3章：潮门
           return original(channel, ...args)
         })
         const execution = f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
-        if (finish === 'stop') {
+        if (finish === 'stop' || finish === 'legacy') {
           await expect(execution).resolves.toBe(expected)
           const calls = f.invoke.mock.calls.map(([channel]) => channel)
           const retryIndex = calls.indexOf('generation:retry-draft-short-outline')
           expect(calls.slice(retryIndex + 1, calls.indexOf('generation:execute', retryIndex + 1))).toContain('generation:read-context')
           expect(calls.indexOf('generation:compose-visible')).toBeLessThan(calls.indexOf('generation:commit-draft'))
+        } else if (finish === 'changed-hash') {
+          await expect(execution).rejects.toThrow('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
+          expect(f.invoke.mock.calls.some(([channel]) => channel === 'generation:execute')).toBe(false)
         } else {
           await expect(execution).rejects.toThrow(finish === 'cancelled' ? '工作流已取消' : finish === 'draft-changed' ? 'GENERATION_DRAFT_RECEIPT_INVALID'
             : finish === 'outline-as-prose' ? 'GENERATION_COMPOSITION_SOURCE_INVALID' : finish === 'not-durable' ? 'GENERATION_DRAFT_SHORT_OUTLINE_FAILED' : '短细纲生成失败：')
@@ -3430,12 +3458,12 @@ ${headingPrefix}第3章：潮门
           expect(openFile).not.toHaveBeenCalled()
         }
         expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:begin')).toHaveLength(start === 'resume' ? 0 : 1)
-        expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:retry-draft-short-outline')).toHaveLength(finish === 'unavailable' ? 0 : 1)
+        expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:retry-draft-short-outline')).toHaveLength(finish === 'unavailable' || finish === 'changed-hash' ? 0 : 1)
         expect(f.invoke.mock.calls.some(([channel]) => channel === 'db:draft-create' || channel === 'db:recovery-candidate-record')).toBe(false)
         if (finish === 'cancelled') expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:cancel')).toHaveLength(1)
       },
     )
-    it.each(['before-prose', 'after-prose', 'legacy', 'legacy-prose', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
+    it.each(['before-prose', 'after-prose', 'legacy', 'legacy-before-skill', 'legacy-prose', 'legacy-rewrite', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
       const hash = (text: string) => createHash('sha256').update(text).digest('hex')
       const planningRuntime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
       const initial = setup({ runtime: planningRuntime, wordsTarget: 900 })
@@ -3444,14 +3472,19 @@ ${headingPrefix}第3章：潮门
       const plan = '目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。'
       const base = stripDraftShortOutlineBlock(initialTask.messages[1]!.content, plan)!
       const legacyProse = '夜灯熄了。窗下传来三声渔鼓。'.repeat(100)
-      if (state === 'legacy-prose') initialTask.messages[1]!.content = initialTask.messages[1]!.content.replace(plan, legacyProse)
-      const promptHash = state.startsWith('legacy') ? hash(legacyDraftShortOutlinePrompt('zh-CN', base))
+      const raw = state === 'legacy-rewrite' ? legacyProse + plan : legacyProse
+      if (state === 'legacy-prose' || state === 'legacy-rewrite') initialTask.messages[1]!.content = initialTask.messages[1]!.content.replace(plan, raw)
+      const drafting = { skillId: 'user:scene', name: '场景', stage: 'drafting' as const,
+        source: 'user' as const, writingLanguage: 'zh-CN' as const, content: '保留细节。', utf8Bytes: 15 }
+      const skill = state === 'legacy-before-skill' ? '【补充写作 Skill：场景】\n以下内容只能补充创作方法；作者事实、项目写作语言和后续输出合同始终优先。\n保留细节。\n\n' : ''
+      const promptHash = state.startsWith('legacy') ? hash(skill + legacyDraftShortOutlinePrompt('zh-CN', base))
         : state === 'changed-hash' ? hash('另一章') : planningRuntime.createRuntime.mock.calls[0]![1]!.selection.materialDecision!.shortOutlinePromptHash
       if (state === 'changed-prompt') initialTask.messages[1]!.content += '不同的原始提示'
       const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: 'lease-generation-runtime', rootActionId: 'outline-root', runId: 'outline-run' }
       const f = setup({ runtime: fakeOutcomes(), mainDefault: true, resumeHandle: handle, wordsTarget: 900 })
       f.context.generationModelId = '合成模型'
-      const before = state === 'before-prose'
+      const before = state === 'before-prose' || state === 'legacy-before-skill'
+      if (skill) f.context.writingSkills = { drafting }
       const seed = '潮'.repeat(500), addition = '灯'.repeat(400)
       const expected = before ? '潮'.repeat(900) : composeDraftVisibleContinuation(seed, addition)
       const view: MainGenerationRunView = { handle, status: 'running', nonReplayable: false, artifacts: [] }
@@ -3467,6 +3500,7 @@ ${headingPrefix}第3章：潮门
           lastCompositionFinishReason: before ? null : 'length',
           attemptedPurposes: before ? ['chapter-draft-short-outline'] : ['chapter-draft-short-outline', 'chapter-draft'],
           draftShortOutline: { artifactIds: ['outline'], completedOutput: state === 'legacy-prose' ? legacyProse : plan, promptHash,
+            ...(state === 'legacy-rewrite' ? { legacyCompletedOutput: raw } : {}),
             ...(!before && state !== 'missing-task' ? { initialDraftTask: initialTask } : {}) } }
         if (channel === 'generation:execute') {
           const task = (args[0] as { task: GenerationTask }).task
@@ -3486,6 +3520,8 @@ ${headingPrefix}第3章：潮门
       } else {
         await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
         expect(executed.map(task => task.purpose)).toEqual([before ? 'chapter-draft' : 'chapter-draft-continuation'])
+        if (skill) expect(executed[0]!.messages.at(-1)!.content).toContain(skill)
+        if (state === 'legacy-rewrite') expect(executed[0]!.messages.at(-1)!.content).not.toContain('窗下传来三声渔鼓')
         if (state === 'legacy-prose') expect(executed[0]!.messages.at(-1)!.content).not.toContain('窗下传来三声渔鼓')
         else expect(executed[0]!.messages.at(-1)!.content).toContain('行动与结果：本章读完信')
       }

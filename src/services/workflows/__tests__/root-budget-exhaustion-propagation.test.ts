@@ -251,7 +251,7 @@ function draftSetup(options: {
       dependencies: { createRuntime },
     },
   )
-  return { invoke, context, callbacks, command }
+  return { invoke, context, callbacks, command, createRuntime }
 }
 
 const initialEditorState = useEditorStore.getState()
@@ -321,6 +321,9 @@ describe('GenerateDraftCommand 全四点 ROOT_BUDGET_EXHAUSTED 无损透传', ()
   })
 
   it('重试短细纲收到 ROOT_BUDGET_EXHAUSTED 时直接透传错误码且不落盘', async () => {
+    const initial = draftSetup({ complete: vi.fn(async () => makeOutcome('', 'length')) })
+    await expect(initial.command.execute({ step: {}, context: initial.context, callbacks: initial.callbacks })).rejects.toThrow('短细纲生成失败')
+    const promptHash = initial.createRuntime.mock.calls[0]![1]!.selection.materialDecision!.shortOutlinePromptHash
     const handle: MainGenerationRunHandle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: '根1', runId: '运行1' }
     const f = draftSetup({
       mainOwned: true,
@@ -348,7 +351,7 @@ describe('GenerateDraftCommand 全四点 ROOT_BUDGET_EXHAUSTED 无损透传', ()
             draftShortOutline: {
               artifactIds: ['outline-fail'],
               completedOutput: null,
-              promptHash: 'a'.repeat(64),
+              promptHash,
               retry: { kind: 'available', failedAttemptId: 'attempt-outline-1' },
             },
           }
