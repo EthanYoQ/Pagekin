@@ -87,7 +87,7 @@ describe.each([
 ] as const)('%s 的 Windows 更新提示', (_entry, Card) => {
   describe.each([
     ['zh-CN', 'v1.2.3 已准备就绪', '更新已准备就绪', '书童将先关闭，安装成功后自动重开。请勿手动打开。'],
-    ['en-US', 'v1.2.3 is ready to install', 'Update ready to install', 'Pagekin will close to install the update and reopen automatically on success. Do not open it manually.'],
+    ['en-US', 'v1.2.3 is ready to install', 'Update ready to install', 'Pagekin closes for installation. On success, it reopens automatically. Do not open it manually.'],
     ['ja-JP', 'v1.2.3の準備ができました', '更新の準備ができました', '書童はインストール前に終了し、成功後に自動で起動します。手動で起動しないでください。'],
   ] as const)('已下载（%s）', (locale, versionTitle, genericTitle, guidance) => {
     it.each([
