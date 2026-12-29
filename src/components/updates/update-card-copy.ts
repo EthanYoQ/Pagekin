@@ -27,11 +27,13 @@ export function getUpdateCardCopy(
       return { title: text('正在下载更新', 'Downloading update', '更新をダウンロード中'), description: text(`${version} 正在后台下载，您可以继续创作。`, `${version} is downloading in the background. You can keep writing.`, `${version}をバックグラウンドでダウンロードしています。そのまま執筆を続けられます。`) }
     case 'downloaded':
       return {
-        title: text('更新已准备就绪', 'Update ready to install', '更新の準備ができました'),
+        title: state.availableVersion
+          ? text(`${version} 已准备就绪`, `${version} is ready to install`, `${version}の準備ができました`)
+          : text('更新已准备就绪', 'Update ready to install', '更新の準備ができました'),
         description: text(
-          `安装 ${version} 时书童会关闭，成功后自动重开。期间请勿手动打开。`,
-          `Pagekin will close to install ${version} and reopen automatically if the update succeeds. Do not open it manually during installation.`,
-          `書童は${version}のインストール時に終了し、更新に成功すると自動で起動します。その間は手動で起動しないでください。`,
+          '书童将先关闭，安装成功后自动重开。请勿手动打开。',
+          'Pagekin will close to install the update and reopen automatically on success. Do not open it manually.',
+          '書童はインストール前に終了し、成功後に自動で起動します。手動で起動しないでください。',
         ),
       }
     case 'manual-error':
