@@ -63,7 +63,8 @@ async function render(node: React.ReactNode) {
 }
 
 beforeEach(() => {
-  useLocaleStore.setState({ locale: 'zh-CN' })
+  const { interfaceLocale, locale } = useLocaleStore.getState()
+  useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
   useProjectStore.setState({ currentProject: null })
   useLLMStore.setState({
     models: [customModel()],
@@ -74,6 +75,7 @@ beforeEach(() => {
     autoProbeStates: {},
     loaded: true,
   })
+  return () => useLocaleStore.setState({ interfaceLocale, locale })
 })
 
 afterEach(async () => {
