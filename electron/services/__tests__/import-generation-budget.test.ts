@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { readMainGenerationPolicy } from '../main-generation-plan'
+import { GenerationRunRepository } from '../../repositories/generation-run-repository'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
 import type { BeginGenerationRequest } from '../../../src/shared/generation-owner-contract'
 import { planBlueprintGenerationCost } from '../../../src/services/workflows/blueprint-batch-policy'
@@ -91,4 +92,28 @@ it('keeps one import ordinal and commits the result after a budgeted compatibili
   } })
   expect(next.run.ledger?.physicalRequests).toBe(3)
   commitSlot(f, slot, execution, globalEffect(f, slot.runId)(handle))
+})
+
+it('暂停后重开导入，累计等待超过旧上限仍可完成下一次请求', async () => {
+  let now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const f = fixture(3, async (request, options) => {
+    now += 106_000
+    return stop(request, options)
+  })
+  const slot = { runId: '长篇导入', stage: 'global', batchId: 'done' } as const
+  const execution = ImportRunRepository.startOrResume(slot.runId, '合成执行器').execution
+  const { handle, receipt } = generateSlot(f, slot, execution)
+  expect((await receipt).outcome.status).toBe('completed')
+  const task = { purpose: 'import-global', output: 'structured-data' as const, messages: [{ role: 'user' as const, content: '下一条' }] }
+  for (const ordinal of [1, 2]) {
+    expect((await f.owner.executeImportGeneration({ handle, ordinal, execution, task })).outcome.status).toBe('completed')
+  }
+  f.owner.pause(handle)
+  const reopened = f.openOwner('epoch-2')
+  const resumed = await reopened.resume(handle)
+  const result = await reopened.executeImportGeneration({ handle: resumed.handle, ordinal: 3, execution, task })
+  expect(result.outcome.status).toBe('completed')
+  const budget = new GenerationRunRepository(() => f.db).budget(handle.rootActionId)
+  expect(budget.attempts.map(attempt => attempt.preAnswerMs)).toEqual([106_000, 106_000, 106_000, 106_000])
 })
