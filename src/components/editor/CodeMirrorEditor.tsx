@@ -14,7 +14,7 @@ import MergeView from '../stage/chapter/MergeView'
 import { useThemeStore } from '../../stores/theme-store'
 import type { MainGenerationRunHandle } from '../../services/generation/generation-runtime'
 import { createEditorInlineGeneration } from '../../services/editor-inline-generation'
-import { EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, editorInlineInsertsAfterSelection, type EditorInlineAnnotation, type EditorInlineRequest } from '../../shared/editor-inline-generation'
+import { EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, canStartEditorInline, editorInlineInsertsAfterSelection, type EditorInlineAnnotation, type EditorInlineRequest } from '../../shared/editor-inline-generation'
 import { prepareEditorChapterContext } from '../../services/editor-chapter-context'
 import { continuationInsert } from './continuation-insert'
 import { pluralEn } from '../../shared/plural-en'
@@ -275,6 +275,7 @@ export default function CodeMirrorEditor({
   )
   const [copyFailedFor, setCopyFailedFor] = useState<string | null>(null)
   const [activeAIAction, setActiveAIAction] = useState<EditorInlineRequest['action'] | null>(null)
+  const [canRefine, setCanRefine] = useState(false)
   const [activeNote, setActiveNote] = useState<string | null>(null)
   const [loadingDots, setLoadingDots] = useState('.')
   const hasActiveAI = aiResult !== null || aiError !== null
@@ -288,6 +289,7 @@ export default function CodeMirrorEditor({
     bubbleRef,
     bubbleLeft,
     bubbleTop,
+    previewMaxHeight,
     bubbleInSight,
     bubblePinned,
     anchorBatchRevision,
@@ -519,6 +521,7 @@ export default function CodeMirrorEditor({
         } else {
           setSelectionRange({ from: sel.from, to: sel.to })
           if (v.selectionSet || v.docChanged) {
+            setCanRefine(canStartEditorInline({ action: 'refine', selectedText: v.state.sliceDoc(sel.from, sel.to) }))
             setBubbleOpen(true)
           }
         }
@@ -902,7 +905,11 @@ export default function CodeMirrorEditor({
           </>
         )}
         {AI_ACTIONS.map((action, index) => (
-          <Button key={action.key} variant="text" size="sm" className="cm-selbar-tool" onClick={() => handleAIAction({ action: action.key })}>
+          <Button
+            key={action.key} variant="text" size="sm" className="cm-selbar-tool"
+            disabled={action.key === 'refine' && !canRefine}
+            onClick={() => handleAIAction({ action: action.key })}
+          >
             {index === 0 && <Sparkles size={13} aria-hidden="true" />}
             {uiText(...action.label)}
           </Button>
@@ -1013,7 +1020,7 @@ export default function CodeMirrorEditor({
           data-theme={inkThemeName}
           data-preview={aiResult !== null || undefined}
           data-pinned={bubblePinned || undefined}
-          style={{ top: bubbleTop, left: bubbleLeft }}
+          style={{ top: bubbleTop, left: bubbleLeft, maxHeight: aiResult !== null ? previewMaxHeight : undefined }}
           onMouseDown={(e) => { if (!(e.target instanceof HTMLTextAreaElement)) e.preventDefault() }}
         >
           {bubbleContent}

@@ -1,5 +1,6 @@
 import type { MainGenerationRunHandle, MainGenerationRunView, MainGenerationExecuteReceipt } from '../services/generation/generation-runtime'
 import type { PromptTemplate } from '../services/builtin-prompt-templates'
+import { hasDraftUnits } from './draft-units'
 import type { WritingLanguage } from './writing-language'
 
 export const EDITOR_INLINE_INSTRUCTION_MAX_LENGTH = 2000
@@ -65,6 +66,8 @@ export type EditorInlineContext = EditorInlineInput & {
   template: PromptTemplate
   materials?: EditorInlineMaterials
 }
+export const canStartEditorInline = ({ action, selectedText }: Pick<EditorInlineInput, 'action' | 'selectedText'>) =>
+  action !== 'refine' || hasDraftUnits(selectedText)
 export const editorInlineInsertsAfterSelection = (context: Pick<EditorInlineContext, 'action' | 'materials'>) =>
   context.action === 'continue' && context.materials !== undefined
 export interface EditorInlineRecovery {
