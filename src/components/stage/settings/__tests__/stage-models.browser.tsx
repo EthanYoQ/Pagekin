@@ -76,6 +76,22 @@ afterEach(async () => {
 })
 
 describe('分工模型设置页', () => {
+  it.each([
+    ['zh-CN', '「写作此章」等部分操作', '「分工模型」', '每次运行前'],
+    ['en-US', 'Some actions, such as “Write this chapter”', 'Models by stage', 'before each run'],
+    ['ja-JP', '「この章を執筆」など一部の操作', '「工程別モデル」', '実行前にその回だけ変更'],
+  ] as const)('%s 仅部分操作能临时换模型，AI 模型页指向分工设置', async (interfaceLocale, scope, settings, promise) => {
+    useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
+    useLLMStore.setState({ stageModelIds: { planning: 'glm', review: 'glm' } })
+    await mount()
+    const lede = () => host!.querySelector('.stage-set-lede')?.textContent
+    expect.soft(lede()).toContain(scope)
+    expect.soft(lede()).not.toContain(promise)
+    await act(async () => useLayoutStore.setState({ settingsSection: 'llm' }))
+    expect.soft(lede()).toContain(settings)
+    expect.soft(lede()).not.toContain(promise)
+  })
+
   it('五个环节各一行，第一项跟随默认并写出默认模型，只列生成模型', async () => {
     await mount()
     expect(host!.querySelector('h1')?.textContent).toBe('分工模型')
