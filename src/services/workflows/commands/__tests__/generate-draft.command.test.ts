@@ -37,7 +37,7 @@ import { BUILTIN_PROMPTS } from '../../../prompt-templates'
 import { composeDraftVisibleContinuation, DRAFT_VISIBLE_TEXT_VERSION, splitDraftReply, type DraftVisibleTextVersion } from '../../../../shared/draft-visible-text'
 import replies from '../../../../shared/__tests__/fixtures/draft-final-start.json'
 import planningReplies from '../../../../shared/__tests__/fixtures/planning-final-start.json'
-import { draftShortOutlinePrompt, stripDraftShortOutlineBlock } from '../../../../shared/draft-short-outline'
+import { legacyDraftShortOutlinePrompt, stripDraftShortOutlineBlock } from '../../../../shared/draft-short-outline'
 import { parseDraftReconciliation, renderDraftReconciliationBlock } from '../../../../shared/draft-reconciliation'
 import { appendVisibleTextContinuation } from '../../bounded-completion'
 import * as generateDraftModule from '../generate-draft.command'
@@ -3435,7 +3435,7 @@ ${headingPrefix}第3章：潮门
         if (finish === 'cancelled') expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:cancel')).toHaveLength(1)
       },
     )
-    it.each(['before-prose', 'after-prose', 'legacy', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
+    it.each(['before-prose', 'after-prose', 'legacy', 'legacy-prose', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
       const hash = (text: string) => createHash('sha256').update(text).digest('hex')
       const planningRuntime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
       const initial = setup({ runtime: planningRuntime, wordsTarget: 900 })
@@ -3443,7 +3443,9 @@ ${headingPrefix}第3章：潮门
       const initialTask = structuredClone(planningRuntime.complete.mock.calls[0]![0])
       const plan = '目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。'
       const base = stripDraftShortOutlineBlock(initialTask.messages[1]!.content, plan)!
-      const promptHash = state === 'legacy' ? hash(draftShortOutlinePrompt('zh-CN', base))
+      const legacyProse = '夜灯熄了。窗下传来三声渔鼓。'.repeat(100)
+      if (state === 'legacy-prose') initialTask.messages[1]!.content = initialTask.messages[1]!.content.replace(plan, legacyProse)
+      const promptHash = state.startsWith('legacy') ? hash(legacyDraftShortOutlinePrompt('zh-CN', base))
         : state === 'changed-hash' ? hash('另一章') : planningRuntime.createRuntime.mock.calls[0]![1]!.selection.materialDecision!.shortOutlinePromptHash
       if (state === 'changed-prompt') initialTask.messages[1]!.content += '不同的原始提示'
       const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: 'lease-generation-runtime', rootActionId: 'outline-root', runId: 'outline-run' }
@@ -3464,7 +3466,7 @@ ${headingPrefix}第3章：潮门
           composition: before ? null : { algorithm: DRAFT_VISIBLE_TEXT_VERSION, text: seed, textHash: hash(seed), artifactIds: ['original'], sources: [] },
           lastCompositionFinishReason: before ? null : 'length',
           attemptedPurposes: before ? ['chapter-draft-short-outline'] : ['chapter-draft-short-outline', 'chapter-draft'],
-          draftShortOutline: { artifactIds: ['outline'], completedOutput: plan, promptHash,
+          draftShortOutline: { artifactIds: ['outline'], completedOutput: state === 'legacy-prose' ? legacyProse : plan, promptHash,
             ...(!before && state !== 'missing-task' ? { initialDraftTask: initialTask } : {}) } }
         if (channel === 'generation:execute') {
           const task = (args[0] as { task: GenerationTask }).task
@@ -3484,7 +3486,8 @@ ${headingPrefix}第3章：潮门
       } else {
         await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
         expect(executed.map(task => task.purpose)).toEqual([before ? 'chapter-draft' : 'chapter-draft-continuation'])
-        expect(executed[0]!.messages.at(-1)!.content).toContain('行动与结果：本章读完信')
+        if (state === 'legacy-prose') expect(executed[0]!.messages.at(-1)!.content).not.toContain('窗下传来三声渔鼓')
+        else expect(executed[0]!.messages.at(-1)!.content).toContain('行动与结果：本章读完信')
       }
     })
     it('consumes one outline before drafting and continuing under the same runtime', async () => {
