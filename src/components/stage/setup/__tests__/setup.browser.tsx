@@ -557,7 +557,7 @@ describe('设定保存后核对已有内容', () => {
   const revise = (value = '第六日涨潮。') => write(field(/^核心大纲/) as HTMLTextAreaElement, value)
   const restoreDrafts = snapshot(useDraftStore)
   const restoreWork = snapshot(useStageStore)
-  const save = vi.fn<(data: ProjectData) => Promise<{ success: boolean }>>().mockResolvedValue({ success: true })
+  const save = vi.fn<(data: ProjectData) => Promise<{ success: boolean }>>(async () => ({ success: true }))
 
   function delaySave() {
     let finish!: () => void
@@ -606,7 +606,7 @@ describe('设定保存后核对已有内容', () => {
     vi.unstubAllGlobals()
     restoreWork()
     restoreDrafts()
-    save.mockClear()
+    save.mockReset()
   })
 
   it('点保存后只提醒一次，旧架构与蓝图不动，重开同书后通知消失', async () => {
@@ -793,6 +793,28 @@ describe('设定保存后核对已有内容', () => {
       state.updateNovelConfig({ coreOutline: outline }, SESSION)
       await expect(saving).rejects.toThrow('GENERATION_SAVED_WITH_NEWER_AUTHOR_DRAFT')
     })
+    expect(reminders()).toEqual([])
+  })
+
+  it('AI 只写文风时作者改回大纲，保存后没有未保存标记，再改文风不提醒核对', async () => {
+    await openBook()
+    await revise()
+    const state = useProjectStore.getState()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const saving = state.commitGeneratedNovelConfig({ writingStyle: '白描' }, state.currentProject!.novelConfig, SESSION, handle, () => pending)
+    await revise(outline)
+    expect(useEditorStore.getState().tabs[0].dirty).toBe(false)
+    await act(async () => {
+      finish()
+      await expect(saving).rejects.toThrow('GENERATION_SAVED_WITH_NEWER_AUTHOR_DRAFT')
+    })
+    expect(useProjectStore.getState().currentProject?.novelConfig).toMatchObject({ coreOutline: outline, writingStyle: '白描' })
+    expect.soft(useEditorStore.getState().tabs[0].dirty).toBe(false)
+    expect(reminders()).toEqual([])
+    await write(sheetRow('文风').querySelector('textarea')!, '简练')
+    await click(byName(/^保存/))
+    expect(save.mock.calls[0][0].novelConfig).toMatchObject({ coreOutline: outline, writingStyle: '简练' })
     expect(reminders()).toEqual([])
   })
 })
