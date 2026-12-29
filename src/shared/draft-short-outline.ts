@@ -45,6 +45,8 @@ export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: 
 
 const chineseLabel = /^(?:第\d+章[:：])?(?:本章原目标|原?目标|前驱|前章已完成(?:的事)?|时点与约束|行动(?:与结果)?|结果|约束|结尾(?:状态)?)[:：]/u
 const englishLabel = /^(?:(?:original )?goals?|predecessor|previous chapter|timing and constraints|actions?(?: and results)?|results?|constraints?|ending(?: state)?)[:：]/iu
+const nextSentence = /[。！？!?](?![”’"'」』])\s*\S|(?<![.\p{L}])\p{Ll}+\.\s+\p{Lu}/u
+const nextSentenceAfterQuote = /[。！？!?.][”’"'」』]+\s*[“‘"「『\p{Lu}]|。[”’"'」』]+\s*\p{Script=Han}/u
 
 export function isDraftShortOutlinePlan(text: string): boolean {
   const trimmed = text.trim()
@@ -55,8 +57,7 @@ export function isDraftShortOutlinePlan(text: string): boolean {
     const item = line.replace(/^(?:[-*•]|\d+[.)、])\s*/u, '')
     const labelled = chineseLabel.test(item) || englishLabel.test(item)
     if (item === line && !labelled && !(lines.length === 1 && /[。.]$/u.test(item))) return false
-    const sentence = item.replace(/\b(?:Mr|Mrs|Ms|Dr|Prof|No|[ap]\.m|e\.g|i\.e)\.(?=\s)/giu, '')
-    return !!item && !/[。！？!?](?![”’"'」』])\s*\S|\.\s+\S/u.test(sentence)
+    return !!item && !nextSentence.test(item) && !nextSentenceAfterQuote.test(item)
   })
 }
 

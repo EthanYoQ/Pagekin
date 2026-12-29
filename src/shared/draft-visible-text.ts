@@ -1,5 +1,5 @@
 import { countDraftUnits } from './draft-units'
-import { DRAFT_SHORT_OUTLINE_PURPOSE, isDraftShortOutlinePlan } from './draft-short-outline'
+import { DRAFT_SHORT_OUTLINE_PURPOSE } from './draft-short-outline'
 import type { VisibleArtifact } from './generation-contract'
 import { parsePlotOutlinePurpose } from './plot-outline-contract'
 import { composeVisibleContinuation, VISIBLE_CONTINUATION_VERSION } from './visible-continuation'
@@ -40,7 +40,7 @@ export function splitDraftReply({ text, finalStart }: Pick<VisibleArtifact, 'tex
   const replaced = text.slice(0, finalStart).trim(), kept = text.slice(finalStart)
   if (!replaced) return { kept: text }
   if (countDraftUnits(kept) >= minimum) return { kept, replaced }
-  if (purpose === DRAFT_SHORT_OUTLINE_PURPOSE && isDraftShortOutlinePlan(kept)) return { kept, replaced, legacyKept: text }
+  if (purpose === DRAFT_SHORT_OUTLINE_PURPOSE && kept.trim()) return { kept, replaced, legacyKept: text }
   return { kept: text }
 }
 
