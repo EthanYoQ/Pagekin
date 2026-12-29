@@ -559,6 +559,52 @@ async function splitEvidenceRun(writingLanguage?:'en-US',replies:((characterId:s
 const joined=(offsets:boolean)=>(characterId:string)=>({updates:[{characterId,currentState:{location:'记录室'},evidence:offsets?{start:0,end:joinedQuote.length,text:joinedQuote}:{text:joinedQuote}}]})
 const single=(characterId:string)=>({updates:[{characterId,currentState:{location:'记录室'},evidence:{text:'林岚更正记录：核查仍未开始，原定安排等待雨停。'}}]})
 
+async function keyItemRun(replies: string[][], writingLanguage?: 'en-US') {
+  const first = '沈砚拿到铜镜。'
+  const second = '林岚收下了玉佩、钥匙和地图。'
+  const f = fixture(undefined, { content: first + second, writingLanguage, secondCharacter: true })
+  for (const items of replies) {
+    f.dispatch.mockImplementationOnce(reply(JSON.stringify({ updates: [
+      { characterId: 'character-shen', currentState: { recentEvents: first }, evidence: { text: first },
+        keyItemsDelta: [{ op: 'acquire', item: '铜镜' }] },
+      { characterId: f.characterId, currentState: { recentEvents: second }, evidence: { text: second },
+        keyItemsDelta: items.map(item => ({ op: 'acquire', item })) },
+    ] })))
+  }
+  const slot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+  const handle = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic' }).view.handle
+  const result = await f.owner.executeFinalizationGeneration({ handle })
+  return { ...f, slot, commit: () => f.owner.commitFinalizationGeneration({ handle, artifact: f.artifactOf(result) }) }
+}
+
+it.each([
+  [undefined, '、', '；'],
+  ['en-US', ';', '\n'],
+] as const)('道具修补逐轮指出本轮违规位置和分隔符，逐件返回后才写入（%s）', async (language, first, second) => {
+  const f = await keyItemRun([['玉佩', `钥匙${first}地图`], [`玉佩${second}钥匙`, '地图'], ['玉佩', '钥匙', '地图']], language)
+  expect(f.dispatch).toHaveBeenCalledTimes(3)
+  for (const [call, index, separator] of [[1, 1, first], [2, 0, second]] as const) {
+    const repair = lastUserMessage(f.dispatch.mock.calls[call]![0])
+    expect(repair).toContain(`updates[1].keyItemsDelta[${index}].item`)
+    expect(repair).toContain(JSON.stringify(separator))
+    expect(repair).toContain(language ? 'Do not change or invent evidence' : '不得改写或虚构证据')
+    expect(repair).not.toMatch(/玉佩|钥匙|地图/)
+  }
+  expect(f.commit()).toMatchObject({ success: true })
+  expect(f.db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(f.characterId)).toBe('玉佩、钥匙、地图')
+})
+
+it('道具修补两轮仍非法时保留错误码，整次拒写', async () => {
+  const invalid = ['玉佩\r钥匙']
+  const f = await keyItemRun([invalid, invalid, invalid])
+  expect(f.dispatch).toHaveBeenCalledTimes(3)
+  expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('updates[1].keyItemsDelta[0].item')
+  expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('"\\r"')
+  expect(f.commit).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  expect(f.owner.readFinalizationGeneration({ slot: f.slot })?.effect).toBeUndefined()
+  expect(f.db.prepare("SELECT COUNT(*) FROM characters WHERE COALESCE(cs_key_items, '') <> ''").pluck().get()).toBe(0)
+})
+
 it('characters初始提示要求evidence为单一连续片段（中英）',async()=>{
  const zh=await splitEvidenceRun(undefined,[single])
  expect(lastUserMessage(zh.dispatch.mock.calls[0]![0])).toContain('不得跨段落或空行拼接')
