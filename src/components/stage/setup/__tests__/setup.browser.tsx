@@ -5,6 +5,7 @@ import { act } from 'react'
 import { userEvent } from 'vitest/browser'
 import { createRoot, type Root } from 'react-dom/client'
 
+import '../../../../index.css'
 import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useEditorStore } from '../../../../stores/editor-store'
@@ -530,13 +531,28 @@ describe('设定页', () => {
     expect(input.value).toBe('3')
   })
 
-  it('桌面宽度下篇幅分隔文字「章 · 每章」不被截断', async () => {
+  it.each([
+    ['zh-CN', '章 · 每章', '字'],
+    ['en-US', 'ch. ·', 'characters'],
+    ['ja-JP', '章 · 各', '字'],
+  ] as const)('篇幅在宽窄窗口完整显示数字、分隔文字与单位（%s）', async (interfaceLocale, separator, unit) => {
+    useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
     project({ totalChapters: 100, wordsPerChapter: 3000 })
     await mount()
-    const separator = [...host!.querySelectorAll<HTMLElement>('.stage-setup-length > span')]
-      .find(node => node.textContent === '章 · 每章')
-    expect(separator).toBeTruthy()
-    expect(separator!.scrollWidth).toBeLessThanOrEqual(separator!.clientWidth)
+    host!.lang = interfaceLocale
+    const length = host!.querySelector<HTMLElement>('[role="group"] .stage-setup-length')!
+    const labels = [...length.querySelectorAll('span')]
+    const numbers = [...length.querySelectorAll('input')]
+    expect(labels.map(node => node.textContent)).toEqual([separator, unit])
+    expect(numbers.map(node => node.value)).toEqual(['100', '3000'])
+    await document.fonts.ready
+    for (const width of [1280, 900, 1440]) {
+      host!.style.width = `${width - 276 - 10}px`
+      for (const node of [length, ...labels, ...numbers]) {
+        expect.soft(node.clientWidth, `${width} · ${node.outerHTML}`).toBeGreaterThan(0)
+        expect.soft(node.scrollWidth, `${width} · ${node.outerHTML}`).toBeLessThanOrEqual(node.clientWidth)
+      }
+    }
   })
 })
 
