@@ -32,7 +32,7 @@ export function getUpdateCardCopy(
           : text('更新已准备就绪', 'Update ready to install', '更新の準備ができました'),
         description: text(
           '书童将先关闭，安装成功后自动重开。请勿手动打开。',
-          'Pagekin will close to install the update and reopen automatically on success. Do not open it manually.',
+          'Pagekin closes for installation. On success, it reopens automatically. Do not open it manually.',
           '書童はインストール前に終了し、成功後に自動で起動します。手動で起動しないでください。',
         ),
       }
