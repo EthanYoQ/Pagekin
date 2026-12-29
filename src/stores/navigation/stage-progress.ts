@@ -1,6 +1,7 @@
 import { configText } from '../../shared/novel-config-ai-sources'
 import type { DraftMeta } from '../../../electron/repositories/draft-repository'
 import { chapterTitleOf } from '../../shared/chapter-label'
+import { reopenedFinal } from '../../shared/chapter-reopen'
 import type { NovelConfig } from '../../shared/ipc-channels'
 import type { ReviewCycleProjection } from '../../shared/review-cycle'
 import type { EditorTab } from '../editor-store'
@@ -86,7 +87,10 @@ export function deriveStages(facts: WorkFacts, chapters: readonly ChapterRow[] =
   const filled = ARCHITECTURE_SECTIONS.filter(section => facts.architecture[section]).length
   const total = Math.max(0, facts.config.totalChapters || 0)
   const planned = facts.blueprints.length
-  const finalized = chapters.filter(row => row.phase === 'final').length
+  const reopened = chapters.filter(row => row.hasFinal && row.phase !== 'final'
+    && row.draft?.dependenciesStale === false && reopenedFinal(row.draft)?.kind === 'finalized').length
+  const finalized = chapters.filter(row => row.phase === 'final').length + reopened
+  const complete = total > 0 && finalized >= total && reopened === 0
   const started = chapters.some(begun)
   return [
     { stage: 'setup', missing,
@@ -94,7 +98,7 @@ export function deriveStages(facts: WorkFacts, chapters: readonly ChapterRow[] =
     { stage: 'architecture', filled, total: ARCHITECTURE_SECTIONS.length, progress: fraction(filled, ARCHITECTURE_SECTIONS.length) },
     { stage: 'blueprint', planned, total, progress: planned > 0 ? DONE : TODO },
     { stage: 'manuscript', finalized, total,
-      progress: total > 0 && finalized >= total ? DONE : started ? { state: 'active', ratio: total > 0 ? finalized / total : 0 } : TODO },
+      progress: complete ? DONE : started ? { state: 'active', ratio: total > 0 ? Math.min(1, finalized / total) : 0 } : TODO },
   ]
 }
 
