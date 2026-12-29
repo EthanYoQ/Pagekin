@@ -191,7 +191,7 @@ export function createAutoReasoningProbeCoordinator(
     const { model, controller, fingerprint } = run
     const id = model.id
     const runTimeoutMs = timeoutMs ?? probeDeadlineMs(model) + 10_000
-    run.deadlineAt = clock() + runTimeoutMs
+    run.deadlineAt = performance.now() + runTimeoutMs
     run.timer = setTimeout(() => {
       controller.abort()
       transient(run)
@@ -342,9 +342,11 @@ export function createAutoReasoningProbeCoordinator(
     if (fresh) return { kind: 'uncontrolled', reason: record.status }
     const run = start(model)
     if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
-    const startedAt = clock()
-    run.waitUntil ??= startedAt + waitMs
-    const waitUntil = Math.min(run.waitUntil, startedAt + waitMs)
+    const startedAt = performance.now()
+    const modelWaitMs = readinessWaitMs(model)
+    run.waitUntil ??= startedAt + modelWaitMs
+    const waitUntil = run.waitUntil
+    const callerDeadline = waitMs < modelWaitMs ? startedAt + waitMs : Infinity
     return new Promise<ReadinessResult>(resolve => {
       let timer: ReturnType<typeof setTimeout> | undefined
       let onFallbackEnded: (() => void) | undefined
@@ -370,8 +372,8 @@ export function createAutoReasoningProbeCoordinator(
           return
         }
         if (current(run) && run.numericFallbackActive && !run.resolved) {
-          const graceUntil = Math.min(waitUntil + readinessGraceMs(model), run.deadlineAt ?? Infinity)
-          const extension = graceUntil - clock()
+          const graceUntil = Math.min(waitUntil + readinessGraceMs(model), run.deadlineAt ?? Infinity, callerDeadline)
+          const extension = graceUntil - performance.now()
           if (extension > 0) {
             onFallbackEnded = () => done({ kind: 'uncontrolled', reason: 'wait-timeout' })
             run.onNumericFallbackEnded.add(onFallbackEnded)
@@ -382,7 +384,8 @@ export function createAutoReasoningProbeCoordinator(
         done({ kind: 'uncontrolled', reason: 'wait-timeout' })
       }
       if (!run.resolved) {
-        if (waitUntil > startedAt) timer = setTimeout(onTimeout, waitUntil - startedAt)
+        const remaining = Math.min(waitUntil, callerDeadline) - startedAt
+        if (remaining > 0) timer = setTimeout(onTimeout, remaining)
         else onTimeout()
       }
       if (settled) return
