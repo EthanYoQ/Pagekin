@@ -148,14 +148,15 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             const events = new Map<string, string>();
             const notify = () => ignoreFailureSync(`Failed to notify snapshot listener for run ${run.runId}`, () =>
                 deps.onSnapshot?.({ attemptId, visibleText: text, durableText: durable, durableRevision: revision, storageFailed, diagnostics }));
+            const saveSnapshot = (next: string) => {
+                const artifact = deps.repository.snapshot(attemptId, revision, next, finalStart);
+                revision = artifact.revision;
+                durable = artifact.text;
+            };
             const flush = () => {
                 if (storageFailed || text === durable)
                     return;
-                try {
-                    const artifact = deps.repository.snapshot(attemptId, revision, text, finalStart);
-                    revision = artifact.revision;
-                    durable = artifact.text;
-                }
+                try { saveSnapshot(text); }
                 catch {
                     storageFailed = true;
                     unsavedTails.set(attemptId, Object.freeze({ attemptId, artifactId: receipt.artifact!.artifactId,
@@ -168,12 +169,16 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 notify();
             };
             let preAnswerStarted: number | undefined;
-            const recordPreAnswerTime = () => {
+            const recordPreAnswerTime = (pendingText = text) => {
                 if (preAnswerStarted === undefined) return;
                 const elapsed = Math.max(0, Math.round(performance.now() - preAnswerStarted));
                 preAnswerStarted = undefined;
                 try { deps.repository.recordPreAnswer(attemptId, elapsed); }
                 catch {
+                    if (pendingText !== durable)
+                        ignoreFailureSync(`Failed to save pending import output for run ${run.runId} after pre-answer storage failure`, () => saveSnapshot(pendingText));
+                    text = durable;
+                    unsavedTails.delete(attemptId);
                     storageFailed = true;
                     failedRoots.add(run.rootActionId);
                     controller.abort();
@@ -246,7 +251,10 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             controller.abort();
                             return;
                         }
-                        if (preAnswerStarted !== undefined && event.text.trim()) recordPreAnswerTime();
+                        if (preAnswerStarted !== undefined && event.text.trim()) {
+                            recordPreAnswerTime(next);
+                            if (storageFailed) return;
+                        }
                         text = next;
                         notify();
                         if (Buffer.byteLength(text) - Buffer.byteLength(durable) >= 4096)
@@ -267,7 +275,8 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     endReason: controller.signal.aborted ? 'cancelled' : 'failed' };
                 flush();
                 try {
-                    if (suspended) return { ...receipt, ...(storageFailed ? { unsavedTail: text.slice(durable.length) } : {}), failureCode: 'GENERATION_PROJECT_CLOSED' };
+                    if (suspended) return { ...receipt, ...(storageFailed ? { unsavedTail: text.slice(durable.length) } : {}),
+                        failureCode: storageFailed ? 'GENERATION_STORAGE_FAILED' : 'GENERATION_PROJECT_CLOSED' };
                     const current = deps.repository.receipt(attemptId);
                     if (current.attempt.status === 'dispatch-marked') {
                         const networkCode = diagnostics?.causeCode ?? diagnostics?.errorCode;
