@@ -69,8 +69,9 @@ const RE_CN_PROSE_BODY_START = /^[\p{L}\p{N}\p{Pe}\p{Pf}]/u
 
 const RE_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
 
-const RE_PROLOGUE_NAME = /^(?:序章|序言|楔子|引子|前言|prologue)/iu
-const RE_TITLE_SEPARATOR = /^[\s:：·、.－–—_｜《【「“"（(-]/u
+const RE_PROLOGUE_NAME = /(?:^|\s)(?:序章|序言|楔子|引子|前言)|^prologue/iu
+const RE_TITLE_SEPARATOR = /^(?:[\s:：·、.－–—_｜《【「“"（(]|-(?![a-z]))/iu
+const RE_SOURCE_SEPARATOR = /[_.－–—、·：:]|(?<![a-z])-|-(?![a-z])/iu
 const RE_TEXT_SUBTITLE = /^\s*(?:[:：]|[-－–—]\s)/u
 const RE_AUTHOR_CHAPTER = /第\s*([一二三四五六七八九十百千零〇\d]+)\s*章|Chapter\s+(\d+)/iu
 const RE_ZERO = /^[零〇0]+$/u
@@ -185,44 +186,48 @@ function referenceChapterNumber(label: string): number | undefined {
   return Number(/Chapter\s+(\d+)/i.exec(label)?.[1]) || undefined
 }
 
-function authorChapterNumber(line: string, source: 'text' | 'filename' | 'page'): number | undefined {
+function authorHeading(line: string, source: 'text' | 'filename' | 'page' | 'enclosed') {
   const structured = source !== 'text' || RE_MARKDOWN_PREFIX.test(line)
   const label = line.replace(RE_MARKDOWN_PREFIX, '')
+  const marker = RE_AUTHOR_CHAPTER.exec(label)
   const named = RE_PROLOGUE_NAME.exec(label)
-  if (named) {
-    const suffix = label.slice(named[0].length)
+  if (named && (named.index === 0 || (source === 'filename' && !marker))) {
+    const suffix = label.slice(named.index + named[0].length)
     if (!suffix || (structured ? RE_TITLE_SEPARATOR : RE_TEXT_SUBTITLE).test(suffix)) {
       throw new Error('AUTHOR_MANUSCRIPT_PROLOGUE')
     }
   }
-  const marker = RE_AUTHOR_CHAPTER.exec(label)
   if (!marker) return undefined
-  const zero = RE_ZERO.test(marker[1] ?? marker[2])
-  if (marker.index !== 0 && (source !== 'filename' || zero)) return undefined
-  if (source === 'text' && !isChapterHeading(line)) {
-    if (!zero) return undefined
-    if (!structured && (!marker[1] || !isChineseHeadingSuffix(label.slice(marker[0].length)))) return undefined
+  const suffix = label.slice(marker.index + marker[0].length)
+  const completeLabel = !suffix || RE_TITLE_SEPARATOR.test(suffix)
+  if (source === 'enclosed' && !completeLabel) return undefined
+  if (marker.index !== 0) {
+    if (source !== 'filename') return undefined
+    if (RE_ZERO.test(marker[1] ?? marker[2]) && (!marker[1] || !completeLabel)) return undefined
+  }
+  if (!structured) {
+    if (marker[1] && !isChineseHeadingSuffix(suffix)) return undefined
+    if (marker[2] && !RE_EN_CHAPTER_HEADING.test(label)) return undefined
   }
   const number = marker[1] ? chineseNumToArabic(marker[1].replaceAll('〇', '零'), 'author-manuscript') : Number(marker[2])
   if (number === 0) throw new Error('AUTHOR_MANUSCRIPT_PROLOGUE')
   if (!Number.isSafeInteger(number)) throw new Error('AUTHOR_MANUSCRIPT_CHAPTER_TOO_LARGE')
-  return number
+  return { number, title: suffix.replace(/^[\s：:·—-]+/u, '').trim() || line }
 }
 
 function authorSourceNumber(title: string, source: 'filename' | 'page'): number | undefined {
-  let label = title.trim()
+  const label = title.trim()
   const enclosed = /^《([^》]+)》/u.exec(label)
-  if (enclosed) {
-    const inner = enclosed[1].trim()
-    if (RE_AUTHOR_CHAPTER.exec(inner)?.[0] === inner) return authorChapterNumber(inner, source)
-    label = label.slice(enclosed[0].length).trim()
+  const outer = enclosed ? label.slice(enclosed[0].length).trim() : label
+  if (RE_ZERO.test(outer)) throw new Error('AUTHOR_MANUSCRIPT_PROLOGUE')
+  for (const part of outer.replace(/^\d+\s+/u, '').split(RE_SOURCE_SEPARATOR)) {
+    const heading = authorHeading(part.trim(), source)
+    if (heading) return heading.number
   }
-  if (RE_ZERO.test(label)) throw new Error('AUTHOR_MANUSCRIPT_PROLOGUE')
-  for (const part of label.replace(/^\d+\s+/u, '').split(/[-_－–—.]/u)) {
-    const number = authorChapterNumber(part.trim(), source)
-    if (number !== undefined) return number
-  }
-  return undefined
+  if (!enclosed) return undefined
+  const inner = enclosed[1].trim()
+  if (RE_ZERO.test(inner)) throw new Error('AUTHOR_MANUSCRIPT_PROLOGUE')
+  return authorHeading(inner, 'enclosed')?.number
 }
 
 function isChapterHeading(line: string): boolean {
@@ -273,32 +278,34 @@ function sourceMediaType(displayName: string): string {
 function splitSingleFileContent(content: string, maxChapters: number, purpose: ImportPurpose = 'reference'): ParsedChapter[] {
   const lines = content.split('\n')
   const chapters: ParsedChapter[] = []
-  let currentChapter: { headerLine: string; lines: string[] } | null = null
+  let currentChapter: { title: string; number?: number; lines: string[] } | null = null
   let autoNumber = 0
 
   const finishChapter = () => {
     if (!currentChapter) return
     autoNumber++
-    const number = purpose === 'reference'
-      ? referenceChapterNumber(currentChapter.headerLine)
-      : authorChapterNumber(currentChapter.headerLine.trim(), 'text')
     const text = currentChapter.lines.join('\n').trim()
     if (!text) return
     if (chapters.length >= maxChapters) {
       throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
     }
     chapters.push({
-      number: number ?? autoNumber,
-      title: extractTitle(currentChapter.headerLine),
+      number: currentChapter.number ?? autoNumber,
+      title: currentChapter.title,
       content: text,
       wordCount: countDraftUnits(text),
     })
   }
 
   for (const line of lines) {
-    if (!currentChapter || isChapterHeading(line)) {
+    const heading = purpose === 'author-manuscript' ? authorHeading(line.trim(), 'text') : undefined
+    if (!currentChapter || heading || (purpose === 'reference' && isChapterHeading(line))) {
       finishChapter()
-      currentChapter = { headerLine: line, lines: [] }
+      currentChapter = {
+        title: heading?.title ?? extractTitle(line),
+        number: purpose === 'reference' ? referenceChapterNumber(line) : heading?.number,
+        lines: [],
+      }
     } else {
       currentChapter.lines.push(line)
     }
@@ -308,12 +315,23 @@ function splitSingleFileContent(content: string, maxChapters: number, purpose: I
   return chapters
 }
 
-function inspectChapterHeadings(content: string, purpose: ImportPurpose = 'reference'): boolean {
-  const lines = content.split('\n')
-  if (purpose === 'author-manuscript') {
-    for (const line of lines) authorChapterNumber(line.trim(), 'text')
-  }
-  return lines.some(isChapterHeading)
+function parseSourceChapters(
+  content: string,
+  title: string,
+  purpose: ImportPurpose,
+  maxChapters: number,
+  pageNumber?: number,
+): ParsedChapter[] {
+  const firstHeading = content.split('\n').findIndex(line => purpose === 'author-manuscript'
+    ? authorHeading(line.trim(), 'text') !== undefined
+    : isChapterHeading(line))
+  const source = pageNumber === undefined ? 'filename' : 'page'
+  const sourceNumber = purpose === 'author-manuscript' && firstHeading !== 0
+    ? authorSourceNumber(title, source)
+    : undefined
+  if (firstHeading >= 0) return splitSingleFileContent(content, maxChapters, purpose)
+  const number = purpose === 'reference' && source === 'filename' ? referenceChapterNumber(title) : sourceNumber
+  return [{ number: number ?? pageNumber ?? 1, title, content, wordCount: countDraftUnits(content) }]
 }
 
 export function registerImportController(
@@ -524,22 +542,9 @@ export function registerImportController(
               maxExtractedBytes: Math.min(EPUB_MAX_EXTRACTED_BYTES, remainingBytes),
             })
             contentBytes = reserveSourceBytes(extracted.map(chapter => chapter.content).join(''))
-            parsed = extracted.flatMap((chapter, index) => {
-              const pageNumber = purpose === 'author-manuscript' ? authorSourceNumber(chapter.title, 'page') : undefined
-              if (inspectChapterHeadings(chapter.content, purpose)) {
-                return splitSingleFileContent(
-                  chapter.content,
-                  limits.maxChapters - chapterCount,
-                  purpose,
-                )
-              }
-              return [{
-                number: pageNumber ?? index + 1,
-                title: chapter.title,
-                content: chapter.content,
-                wordCount: countDraftUnits(chapter.content),
-              }]
-            })
+            parsed = extracted.flatMap((chapter, index) => parseSourceChapters(
+              chapter.content, chapter.title, purpose, limits.maxChapters - chapterCount, index + 1,
+            ))
           } else {
             content = await fileSystem.readText(capability, remainingBytes)
             assertFrozenProject()
@@ -555,18 +560,8 @@ export function registerImportController(
               }
               continue
             }
-            if (inspectChapterHeadings(content, purpose)) {
-              parsed = splitSingleFileContent(content, limits.maxChapters - chapterCount, purpose)
-            } else {
-              const title = path.basename(sourceFileName, path.extname(sourceFileName))
-              const number = purpose === 'author-manuscript' ? authorSourceNumber(title, 'filename') : referenceChapterNumber(title)
-              parsed = [{
-                number: number ?? 1,
-                title,
-                content,
-                wordCount: countDraftUnits(content),
-              }]
-            }
+            const title = path.basename(sourceFileName, path.extname(sourceFileName))
+            parsed = parseSourceChapters(content, title, purpose, limits.maxChapters - chapterCount)
           }
           sources.push({
             ...encoded,
@@ -766,7 +761,7 @@ export function registerImportController(
         }
       }
       const MAX_STYLE_SAMPLE_CHARS = 12_000
-      if (inspectChapterHeadings(trimmed)) {
+      if (trimmed.split('\n').some(isChapterHeading)) {
         const chapters = splitSingleFileContent(trimmed, limits.maxChapters)
         if (chapters.length === 0) {
           return {
