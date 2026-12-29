@@ -899,16 +899,24 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       .join('\n\n')
     const withSkill = (content: string) => injectWritingSkillIntoTask({ purpose: 'chapter-draft', output: 'visible-text',
       messages: [{ role: 'user', content }] }, context, 'drafting').task.messages[0]!.content
+    const { chapterNumber, title, role, purpose, characters } = writerChapterInfo
+    const composeOutlinePrompt = (materials: string) => draftShortOutlinePrompt(writingLanguage, {
+      materials, architecture, guidance: mergedGuidance, facts: novelConfigFactsJson,
+      chapter: JSON.stringify({ chapterNumber, title, role, purpose, characters }),
+      authorItems: chapterExecutionContract.authorItems, secrets: epistemicSecrets.combinedText,
+    })
+    const legacyOutlineHash = (prompt: string) => hashAuthorText(withSkill(legacyDraftShortOutlinePrompt(writingLanguage, prompt)))
     const utf8Units = (text: string) => new TextEncoder().encode(text).length
+    const draftUnits = utf8Units(withSkill(composeInitialPrompt('', ''))) + utf8Units(systemRole)
+      + draftShortOutlineReservedBytes(writingLanguage) - characterMaterial.timelineUnits
+    const fixedUnits = Math.max(draftUnits, utf8Units(composeOutlinePrompt('')))
     let chapterMaterials: ChapterMaterialAssembly
     try {
-      chapterMaterials = await assembleChapterMaterials({
+      const assemble = (nonMaterialUnits: number) => assembleChapterMaterials({
         identity: { projectId: projectSession.projectId, epoch: projectSession.leaseId },
         writingLanguage,
         admission: prepared ? { kind: 'fresh', budget: prepared.materialBudget } : earlyRecovery?.materialAdmission ?? DEFAULT_MATERIAL_ADMISSION,
-        nonMaterialUnits: utf8Units(withSkill(composeInitialPrompt('', ''))) + utf8Units(systemRole)
-          + draftShortOutlineReservedBytes(writingLanguage)
-          - characterMaterial.timelineUnits,
+        nonMaterialUnits,
         authorProjectFacts: authoredConfigFacts,
         characterProfiles: characterMaterial.text,
         futurePlans: futureBlueprintsStr,
@@ -924,6 +932,12 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           ...this.chapterInfo.characters,
         ],
       })
+      if (earlyRecovery && draftUnits < fixedUnits) {
+        chapterMaterials = await assemble(draftUnits)
+        const frozen = earlyRecovery.draftShortOutline
+        if (frozen && frozen.promptHash !== await legacyOutlineHash(composeInitialPrompt(chapterMaterials.text, '')))
+          chapterMaterials = await assemble(fixedUnits)
+      } else chapterMaterials = await assemble(fixedUnits)
     } catch (error) {
       if (!(error instanceof ChapterMaterialCapacityError)) throw error
       const blocked = error.decision.decision === 'capacity-conflict'
@@ -973,11 +987,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       ))
     }
     const prompt = composeInitialPrompt(chapterMaterials.text, '')
-    const outlinePrompt = draftShortOutlinePrompt(writingLanguage, {
-      materials: chapterMaterials.text, architecture, guidance: mergedGuidance, facts: novelConfigFactsJson,
-      chapter: JSON.stringify(promptChapterInfo(writerChapterInfo)), authorItems: chapterExecutionContract.authorItems,
-      secrets: epistemicSecrets.combinedText,
-    })
+    const outlinePrompt = composeOutlinePrompt(chapterMaterials.text)
     const shortOutlinePromptHash = await hashAuthorText(outlinePrompt)
     const materialDecision = { ...chapterMaterials.decision, promptHash: await hashAuthorText(withSkill(prompt)),
       ...(!this.resumeHandle ? { shortOutlinePromptHash } : {}) }
@@ -1146,7 +1156,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           const frozenOutline = recovery?.draftShortOutline
           const legacyOutline = frozenOutline && frozenOutline.promptHash !== shortOutlinePromptHash
           if (legacyOutline && (shortOutline || frozenOutline.retry?.kind === 'available')
-            && frozenOutline.promptHash !== await hashAuthorText(withSkill(legacyDraftShortOutlinePrompt(writingLanguage, prompt))))
+            && frozenOutline.promptHash !== await legacyOutlineHash(prompt))
             throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
           if (frozenOutline?.retry?.kind === 'available') {
             this.assertNotCancelled(context)
