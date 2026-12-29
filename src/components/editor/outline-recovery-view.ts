@@ -48,9 +48,11 @@ export function outlineRecoveryView(
       text('点「保存恢复大纲」存进正式大纲。', 'Click “Save recovered outline” to add them to the outline.', '「復元したアウトラインを保存」で正式なアウトラインに保存してください。'))
   }
   if (stopped === null) return view('info', text('大纲没有写完', 'The outline is unfinished', 'アウトラインは未完成です'), null)
-  return view(guide.tone, text(`第 ${stopped} 章没写成`, `Chapter ${stopped} was not written`, `第${stopped}章は未完成`), guide.note ?? (continuable
+  const instruction = continuable && !guide.note
     ? text(`点「继续生成缺少的章节」重新生成；也可以自己补全（以「${heading}」开头）后保存。`,
       `Click “Generate remaining chapters” to try again, or complete it yourself (start with “${heading}”) and save.`,
       `「不足している章を生成」で再生成できます。「${heading}」から書き足して保存することもできます。`)
-    : text(`自己补全它（以「${heading}」开头）后保存。`, `Complete it yourself (start with “${heading}”) and save.`, `「${heading}」から書き足して保存してください。`)), reply)
+    : text(`自己补全它（以「${heading}」开头）后保存。`, `Complete it yourself (start with “${heading}”) and save.`, `「${heading}」から書き足して保存してください。`)
+  return view(guide.tone, text(`第 ${stopped} 章没写成`, `Chapter ${stopped} was not written`, `第${stopped}章は未完成`),
+    [guide.note, instruction].filter(Boolean).join(locale === 'en-US' ? ' ' : ''), reply)
 }

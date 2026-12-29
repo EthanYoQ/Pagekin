@@ -1,3 +1,4 @@
+import { failureKey } from '../../i18n/app-errors'
 import { copyLocale, translate, type InterfaceLocale, type LocalizedText } from '../../i18n/core'
 import type { Locale } from '../../i18n/types'
 import type { MainGenerationRunHandle, MainGenerationRunView } from '../../services/generation/generation-runtime'
@@ -223,8 +224,10 @@ export function outlineRecoveryGuide(recovery: OutlineRecoverySource, snapshot: 
       t('生成结束后才能保存或继续。恢复稿可以先编辑、复制。', 'Save or continue after it finishes. You can edit or copy this draft meanwhile.'))
   }
   if (!outline) return unavailable()
-  if (candidate.failureCode && outline.cursor.kind === 'stopped' && outline.cursor.reason === 'unknown-completion') {
-    const note = translate(interfaceLocale, candidate.failureCode === 'GENERATION_PROVIDER_NO_BALANCE' ? 'error.connectionTestNoBalance' : 'error.generationProviderAuthFailed')
+  const key = candidate.failureCode && failureKey({ code: candidate.failureCode })
+  if (key && outline.cursor.kind === 'stopped' && outline.cursor.reason === 'unknown-completion') {
+    const message = translate(interfaceLocale, key)
+    const note = candidate.failureCode === 'GENERATION_PROVIDER_NO_BALANCE' && candidate.httpStatus === 402 ? `HTTP 402 · ${message}` : message
     return { ...guide('editable', 'warn', null, note), primary: 'save' }
   }
   return guide('editable', 'info', null, null)

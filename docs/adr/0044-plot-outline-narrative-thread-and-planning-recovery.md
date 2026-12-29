@@ -64,7 +64,8 @@
 ### `src/shared/plot-outline-contract.ts`
 
 - `rejectedReply`：停下那一章最后一次的回复（自动生成没写成的那份），不在正文里，只在「原始候选」里给作者看和复制；没有回复时为 null。
-- `PlotOutlineRecovery.failureCode`（#1569）记录可编辑大纲恢复稿的停止原因。即使回复为空，主进程也能从本次运行、当前章最后一个有效请求的回执中读取余额不足或鉴权失败码。此字段只用于提示，不改变保存或续写资格。旧回执没有明确错误码时，沿用章节进度提示。
+- `PlotOutlineRecovery.failureCode`（#1569）可选，取值为 `GENERATION_PROVIDER_NO_BALANCE`（余额不足）或 `GENERATION_PROVIDER_AUTH_FAILED`（鉴权失败）。大纲恢复稿可写、运行未取消且当前章因 `unknown-completion` 停止时，主进程只读取本次运行当前章最后一个有效请求的回执，即使回复为空也能读取原因。仅在余额不足且同一回执的 `diagnostics.httpStatus` 为 402 时，才返回可选的 `httpStatus: 402`。旧回执没有明确错误码时，沿用章节进度提示。
+- 恢复卡和编辑器优先提示上述停止原因。编辑器将保存设为主操作，保留手动补写的标题格式提示，不再建议立即续写。保存和续写的资格仍由原有规则决定。
 - `inFormalOutline`：本批生成完的整段内容现在原样在正式大纲里。来源变了以后，正常保存过的一批与正式保存被拒的一批在游标和写回状态上一模一样， 只有看正式大纲才知道作者要不要从本批起始章重新生成；只比章号不够，重写已有的章时旧大纲早就写到了那里。
 - `kind: 'stopped'`：source-invalid：开跑时冻结的大纲按现行规则无效（升级前开跑、章节乱序或重复），只能读出与复制，不能续写或写回。
 - `confirmedPrefix`：冻结大纲按现行规则无效（cursor 为 stopped/source-invalid）时为 null：没有可续写的前缀。
