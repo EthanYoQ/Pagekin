@@ -536,7 +536,9 @@ describe('设定页', () => {
     ['en-US', 'ch. ·', 'characters', 100, 3000],
     ['ja-JP', '章 · 各', '字', 100, 3000],
     ['en-US', 'ch. ·', 'characters', 1200, 12000],
+    ['zh-CN', '章 · 每章', '字', 10000, 12000],
     ['en-US', 'ch. ·', 'characters', 10000, 12000],
+    ['ja-JP', '章 · 各', '字', 10000, 12000],
   ] as const)('篇幅在宽窄窗口完整显示数字、分隔文字与单位（%s，%s，%s，%i，%i）', async (interfaceLocale, separator, unit, totalChapters, wordsPerChapter) => {
     useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
     project({ totalChapters, wordsPerChapter })
@@ -548,9 +550,10 @@ describe('设定页', () => {
     expect(labels.map(node => node.textContent)).toEqual([separator, unit])
     expect(numbers.map(node => node.value)).toEqual([String(totalChapters), String(wordsPerChapter)])
     await document.fonts.ready
-    for (const width of [1280, 900, 1134, 1440]) {
+    for (const width of [1280, 900, 946, 1134, 1440]) {
       host!.style.width = `${width - 276 - 10}px`
       if (width === 1134) expect(length.getBoundingClientRect().width).toBe(180)
+      if (width === 1280) expect(length.getBoundingClientRect().width).toBe(188)
       for (const node of [length, ...labels, ...numbers]) {
         expect.soft(node.clientWidth, `${width} · ${node.outerHTML}`).toBeGreaterThan(0)
         expect.soft(node.scrollWidth, `${width} · ${node.outerHTML}`).toBeLessThanOrEqual(node.clientWidth)
