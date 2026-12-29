@@ -211,6 +211,24 @@ afterEach(() => {
 })
 
 describe('project archive choosers issue sender-bound grants instead of raw paths', () => {
+  it.each([
+    ['dialog:select-project-archive-export', 'cOn.星夜...', '_cOn.星夜.ainovel'],
+    ['dialog:select-project-restore-target', 'cOn.星夜...-恢复副本', '_cOn.星夜...-恢复副本'],
+    ['dialog:select-project-restore-target', 'CON-恢复副本', 'CON-恢复副本'],
+    ['dialog:select-project-restore-target', `cOn.${'a'.repeat(74)}.副本`, `_cOn.${'a'.repeat(74)}`],
+  ] as const)('为 %s 的建议名称 %s 签发可用的位置', async (channel, suggestion, expected) => {
+    const root = tempRoot('pk-archive-')
+    if (channel === 'dialog:select-project-archive-export') {
+      mocks.showSaveDialog.mockImplementationOnce(({ defaultPath }: { defaultPath: string }) =>
+        Promise.resolve({ canceled: false, filePath: path.join(root, path.basename(defaultPath)) }))
+    } else {
+      mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [root] })
+    }
+    const grant = await handler(channel)(event(), suggestion) as ExternalFileGrant
+    expect(grants.resolveExactPath({ grantId: grant.grantId, webContentsId: SENDER_ID, operation: 'create' }))
+      .toBe(path.join(fs.realpathSync.native(root), expected))
+  })
+
   it('selects constrained archive paths and a fresh restore-copy target as opaque grants', async () => {
     const root = tempRoot('b01-controller-picker-')
     const realRoot = fs.realpathSync.native(root)

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createSecureFileCapability, createWindowsSafeFileSystem } from '../../security/windows-safe-file-system'
 import {
   PROJECT_MANIFEST_RELATIVE_PATH,
   ProjectAccessService,
@@ -91,7 +92,7 @@ describe('ProjectAccessService project session seam', () => {
     expect(access.probeExistingProject(created.rootPath)).toEqual(created)
   })
 
-  it('按选中的旧目录重开，即使同名的新目录已经存在', () => {
+  it('按选中的旧目录识别清单，即使同名的新目录已经存在', () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
     temporaryRoots.push(parent)
     const access = new ProjectAccessService()
@@ -105,6 +106,23 @@ describe('ProjectAccessService project session seam', () => {
     expect(access.probeExistingProject(newBook.rootPath)).toEqual(newBook)
     for (const dotSegment of ['.', '..']) {
       expect(() => access.createProject(parent, dotSegment)).toThrow('PROJECT_DIRECTORY_OUTSIDE_PARENT')
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('尾点旧目录的文件读取不会返回相邻作品的内容', async () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const oldPath = path.join(parent, '星夜...')
+    const newPath = path.join(parent, '星夜')
+    fs.mkdirSync(oldPath)
+    fs.mkdirSync(newPath)
+    fs.writeFileSync(path.join(oldPath, 'note.txt'), '旧书')
+    fs.writeFileSync(path.join(newPath, 'note.txt'), '新书')
+    const capability = createSecureFileCapability(oldPath, path.join(oldPath, 'note.txt'))
+    try {
+      expect(await createWindowsSafeFileSystem().readText(capability)).toBe('旧书')
+    } catch (error) {
+      expect(error).toMatchObject({ message: 'SECURE_FS_ROOT_CHANGED' })
     }
   })
 

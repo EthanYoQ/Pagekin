@@ -48,9 +48,12 @@ afterEach(() => {
 })
 
 describe('authoritative finalized export integration', () => {
-  it.runIf(process.platform === 'win32').each(['merged-md', 'split-md', 'txt'] as const)(
-    '%s 经真实文件助手导出设备名作品，正文保留书名',
-    async (format) => {
+  it.runIf(process.platform === 'win32').each([
+    ['merged-md', 'CON'], ['txt', 'CON'],
+    ['merged-md', 'cOn.星夜'], ['split-md', 'cOn.星夜'], ['txt', 'cOn.星夜'],
+  ] as const)(
+    '%s 经真实文件助手导出 %s，保留原有文件和正文书名',
+    async (format, name) => {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-export-'))
       temporaryRoots.push(directory)
       const grants = new ExternalFileGrantService()
@@ -63,7 +66,8 @@ describe('authoritative finalized export integration', () => {
       setActiveProjectSessionContext(session)
       const event = { sender: { id: 17, once: vi.fn() } }
       const content = '月亮升起来了。'
-      const name = 'cOn.星夜'
+      const otherBook = path.join(directory, `_${name}.${format === 'txt' ? 'txt' : 'md'}`)
+      fs.writeFileSync(otherBook, '另一部作品的定稿', 'utf8')
       vi.stubGlobal('window', { aiNovelAPI: {
         invoke: async (channel: string, ...args: unknown[]) => {
           if (channel === 'db:draft-export-snapshot') return [{
@@ -86,6 +90,7 @@ describe('authoritative finalized export integration', () => {
       const file = format === 'split-md' ? path.join(output, 'chapter_1.md') : output
       const saved = fs.readFileSync(file, 'utf8')
       expect(saved).toContain(content)
+      expect(fs.readFileSync(otherBook, 'utf8')).toBe('另一部作品的定稿')
       if (format !== 'split-md') expect(saved).toContain(name)
     },
   )
