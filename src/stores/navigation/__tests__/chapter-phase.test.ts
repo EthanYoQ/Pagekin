@@ -239,6 +239,37 @@ describe('打开作品的落点不等审稿与修稿记录：落到哪个阶段�
     expect(open({ 1: emptyAfterFinal })).toEqual({ landing: 'manuscript', focus: 1, manuscript: { state: 'active', ratio: 0 } })
     expect(open({ 1: [draft(15, 1, 'draft')], 2: emptyAfterFinal.map(meta => ({ ...meta, chapterNumber: 2 })) }).focus).toBe(2)
   })
+
+  it('重开第 4 章后仍有 6 章定稿，继续修改第 4 章，放弃修改后正文才恢复完成', () => {
+    const finals = Object.fromEntries(work.blueprints.map(({ chapterNumber }) =>
+      [chapterNumber, [{ ...draft(chapterNumber, chapterNumber, 'finalized'), finalizationId: `f${chapterNumber}` }]]))
+    const edit: DraftMeta = {
+      ...draft(7, 4, 'revised'), version: 2, source: 'rewrite',
+      sourceDependencies: [{ kind: 'finalized', chapterNumber: 4, draftId: 4, finalizationId: 'f4', contentHash: 'a'.repeat(64) }],
+    }
+    const reopened = { ...work, drafts: { ...finals, 4: [...finals[4], edit] } }
+    const rows = deriveChapters(reopened)
+    expect(focusChapter(rows)).toMatchObject({ number: 4, phase: 'revised', draft: { id: 7 } })
+    expect(deriveStages(reopened, rows).at(-1)).toMatchObject({ finalized: 6, progress: { state: 'active', ratio: 1 } })
+    expect(deriveStages({ ...reopened, config: { ...work.config, totalChapters: 5 } }).at(-1)?.progress).toEqual({ state: 'active', ratio: 1 })
+    expect(deriveStages({ ...work, drafts: finals }).at(-1)).toMatchObject({ finalized: 6, progress: { state: 'done' } })
+  })
+
+  it('只有修改稿、定稿已被替换或重开关系已失效时，不把旧来源算作定稿', () => {
+    const edit: DraftMeta = {
+      ...draft(2, 1, 'draft'), version: 2, source: 'rewrite',
+      sourceDependencies: [{ kind: 'finalized', chapterNumber: 1, draftId: 1, finalizationId: 'f1', contentHash: 'a'.repeat(64) }],
+    }
+    const legacy: DraftMeta = { ...edit, sourceDependencies: [{ kind: 'legacy-finalized', chapterNumber: 1, draftId: 1, contentHash: 'a'.repeat(64) }] }
+    for (const drafts of [
+      [edit],
+      [draft(1, 1, 'superseded'), edit],
+      [draft(1, 1, 'finalized'), { ...edit, dependenciesStale: true }],
+      [draft(1, 1, 'finalized'), legacy],
+    ]) {
+      expect(deriveStages({ ...work, drafts: { 1: drafts } }).at(-1)).toMatchObject({ finalized: 0, progress: { state: 'active', ratio: 0 } })
+    }
+  })
 })
 
 describe('章列表的章名', () => {
