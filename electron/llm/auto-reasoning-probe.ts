@@ -347,6 +347,11 @@ export function createAutoReasoningProbeCoordinator(
     run.waitUntil ??= startedAt + modelWaitMs
     const waitUntil = run.waitUntil
     const callerDeadline = waitMs < modelWaitMs ? startedAt + waitMs : Infinity
+    const remaining = Math.min(waitUntil, callerDeadline) - startedAt
+    if (!run.resolved && remaining <= 0) {
+      await Promise.resolve()
+      if (signal.aborted) return { kind: 'cancelled' }
+    }
     return new Promise<ReadinessResult>(resolve => {
       let timer: ReturnType<typeof setTimeout> | undefined
       let onFallbackEnded: (() => void) | undefined
@@ -384,7 +389,6 @@ export function createAutoReasoningProbeCoordinator(
         done({ kind: 'uncontrolled', reason: 'wait-timeout' })
       }
       if (!run.resolved) {
-        const remaining = Math.min(waitUntil, callerDeadline) - startedAt
         if (remaining > 0) timer = setTimeout(onTimeout, remaining)
         else onTimeout()
       }
