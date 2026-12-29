@@ -1003,7 +1003,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     const current = get().currentProject
     if (!current || !sameProjectSessionContext(expectedProjectSession, projectSessionContextFromProject(current))) return false
     const ledger = readConfigDraftLedger()
-    const saved = { ...(getProjectEditorDraft(ledger, project.path)?.baseValue ?? expectedConfig), ...config }
+    const saved = { ...(getProjectEditorDraft(ledger, project.path)?.baseValue ?? current.novelConfig), ...config }
     const unchanged = JSON.stringify(current.novelConfig) === JSON.stringify(expectedConfig)
     const next = unchanged ? { ...expectedConfig, ...config } : { ...current.novelConfig }
     if (!unchanged) {
