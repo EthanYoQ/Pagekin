@@ -24,7 +24,9 @@ import type { GenerationTransportDiagnostics } from '../../../../shared/generati
 import { RetitleChapterCommand, type RetitleChapterParams } from '../../../../services/workflows/commands/retitle-chapter.command'
 import { CHAPTER_CARD_TAB_ID } from '../../../editor/chapter-card-draft-ledger'
 import { toast } from '../../../ui/Toast'
+import StageSpine from '../../StageSpine'
 import StageWorkspace from '../../StageWorkspace'
+import { useStageView } from '../../use-stage-work'
 import { BLUEPRINT, ORIGINAL, SESSION, chapterProject, createChapterBackend, generationModel, reopenOf } from './chapter-fixture'
 
 vi.mock('../../../../services/workflows/chapter-workflow', { spy: true })
@@ -45,13 +47,35 @@ let root: Root | undefined
 let host: HTMLDivElement | undefined
 let backend: ReturnType<typeof createChapterBackend>
 
+function renderRetitleHost() {
+  const Host = () => {
+    const view = useStageView()
+    return (
+      <>
+        <StageSpine
+          stages={view.stages}
+          chapters={view.chapters}
+          location={view.location}
+          settingsOpen={false}
+          onStage={() => {}}
+          onChapter={() => {}}
+          onResource={() => {}}
+          onSettings={() => {}}
+        />
+        <StageWorkspace library={false} focus={false} />
+      </>
+    )
+  }
+  return <Host />
+}
+
 async function mount() {
   host = document.createElement('div')
   host.className = 'paper-ink stage-shell'
-  host.style.cssText = 'display:flex;flex-direction:column;height:900px;width:1028px'
+  host.style.cssText = 'display:flex;height:900px;width:1280px'
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => root!.render(<StageWorkspace library={false} focus={false} />))
+  await act(async () => root!.render(renderRetitleHost()))
 }
 
 async function openDraft(draftId: number) {
@@ -206,9 +230,30 @@ describe('改章名', () => {
     await expect.element(dialog()).not.toBeInTheDocument()
     expect(backend.writes('db:blueprint-set-title')).toEqual([[{ chapterNumber: 3, expectedTitle: BLUEPRINT.title, title: '末班车不停' }, SESSION.projectPath, SESSION]])
     await expect.element(page.getByRole('heading', { name: '末班车不停' })).toBeVisible()
+    expect(document.querySelector('.stage-spine .stage-chapter-title')?.textContent).toBe('末班车不停')
     expect(useEditorStore.getState().tabs.map(tab => tab.name)).toEqual(['第 3 章 · 末班车不停'])
     expect(success).toHaveBeenCalledWith('章名已改为《末班车不停》')
     expect(backend.writes('db:blueprint-upsert')).toEqual([])
+  })
+
+  it('改名确认后即使后台蓝图全量刷新还没返回，左侧章节栏也立即显示新章名', async () => {
+    await openRetitle()
+    const api = window.aiNovelAPI!
+    const invoke = api.invoke as (...all: unknown[]) => Promise<unknown>
+    let releaseReload!: () => void
+    const reloadHeld = new Promise<void>(resolve => { releaseReload = resolve })
+    api.invoke = (async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-get-all') await reloadHeld
+      return invoke(channel, ...args)
+    }) as never
+    expect(document.querySelector('.stage-spine .stage-chapter-title')?.textContent).toBe(BLUEPRINT.title)
+    await act(async () => dialog().getByText('末班车不停').click())
+    await press('用这个章名')
+    await expect.element(dialog()).not.toBeInTheDocument()
+    expect(document.querySelector('.stage-spine .stage-chapter-title')?.textContent).toBe('末班车不停')
+    expect(useEditorStore.getState().tabs.map(tab => tab.name)).toEqual(['第 3 章 · 末班车不停'])
+    await act(async () => releaseReload())
+    expect(document.querySelector('.stage-spine .stage-chapter-title')?.textContent).toBe('末班车不停')
   })
 
   it('正文有未保存的修改时先保存，再按改过的正文起名', async () => {

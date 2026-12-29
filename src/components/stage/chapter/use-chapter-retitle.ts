@@ -15,6 +15,7 @@ import { CHAPTER_CARD_TAB_ID, getChapterCardProjectDraft, parseChapterCardDraftL
 import type { useDraftActions } from '../../editor/use-draft-actions'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { toast } from '../../ui/Toast'
+import { updateStageBlueprintTitle } from '../use-stage-work'
 import { renameChapterTabs } from './chapter-tab-routing'
 
 export const recoveryPendingText = (text: LocalizedText) => text('有恢复候选没处理。用完后到「运行」放弃，再改章名。', 'A recovery candidate is pending. When done with it, discard it in Run, then rename.', '未処理の復元候補があります。使い終えたら「実行」で破棄してから変更してください。')
@@ -168,6 +169,7 @@ export function useChapterRetitle({ chapterNumber, projectKey, body, draft }: {
         }
       }
       renameChapterTabs(projectKey, new Map([[chapterNumber, title]]))
+      updateStageBlueprintTitle(projectSession, chapterNumber, title)
       globalEventBus.emit('REFRESH_RESOURCE', { resources: ['blueprints'], projectPath: projectSession.projectPath, projectSession })
       draft.reload()
       toast.success(text(`章名已改为《${title}》`, `Title changed to “${title}”`, `章タイトルを「${title}」に変更しました`))

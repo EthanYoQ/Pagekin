@@ -23,6 +23,11 @@ on:
         description: Tag of the published release
         required: true
         type: string
+      allow_non_runtime_ancestor:
+        description: Allow a strictly non-runtime ancestor commit when source_sha differs from release_tag
+        required: false
+        default: false
+        type: boolean
       publish:
         description: Write to the release page. Leave off to verify only
         required: true
@@ -69,6 +74,7 @@ jobs:
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          ALLOW_NON_RUNTIME_ANCESTOR: ${{ inputs.allow_non_runtime_ancestor }}
         run: |
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip

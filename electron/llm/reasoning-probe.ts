@@ -673,6 +673,7 @@ interface ProbeOptions {
   onRejected?: (directive: ProviderReasoningDirective) => void
   onProvisionalSuppressed?: (directive: ProviderReasoningDirective) => void
   onProvisionalReady?: (directive: ProviderReasoningDirective, mapping: VerifiedReasoningMapping) => void
+  onNumericFallbackStateChange?: (active: boolean) => void
 }
 
 export async function probeModelReasoning(
@@ -798,17 +799,22 @@ export async function probeModelReasoning(
   if (!lowWinner) {
     const probeBudget = lowProbeBudget(base.reasoningTokens)
     const fallback = lowBudgetCandidate(gemini, probeBudget)
-    const call = await run(PRIMARY, fallback, Infinity, false)
-    if (call) {
-      const attempt = recordLow(fallback, call, PRIMARY)
-      if (await verifyLow(fallback, call, attempt, false)) {
-        lowWinner = fallback
-        if (!signal?.aborted && Date.now() < deadlineAt) options?.onProvisionalReady?.(fallback.directive, fallback.mapping)
-      } else if (attempt.outcome === 'inconclusive') {
-        deferredFallback = { fallback, call, attempt }
+    options?.onNumericFallbackStateChange?.(true)
+    try {
+      const call = await run(PRIMARY, fallback, Infinity, false)
+      if (call) {
+        const attempt = recordLow(fallback, call, PRIMARY)
+        if (await verifyLow(fallback, call, attempt, false)) {
+          lowWinner = fallback
+          if (!signal?.aborted && Date.now() < deadlineAt) options?.onProvisionalReady?.(fallback.directive, fallback.mapping)
+        } else if (attempt.outcome === 'inconclusive') {
+          deferredFallback = { fallback, call, attempt }
+        }
+      } else {
+        complete = false
       }
-    } else {
-      complete = false
+    } finally {
+      options?.onNumericFallbackStateChange?.(false)
     }
   }
   for (const candidate of offCandidates) {
@@ -824,10 +830,20 @@ export async function probeModelReasoning(
       break
     }
   }
-  if (!lowWinner && deferredFallback && await verifyLow(
-    deferredFallback.fallback, deferredFallback.call, deferredFallback.attempt, true, !offWinner,
-  )) {
-    lowWinner = deferredFallback.fallback
+  if (!lowWinner && deferredFallback) {
+    options?.onNumericFallbackStateChange?.(true)
+    try {
+      if (await verifyLow(
+        deferredFallback.fallback, deferredFallback.call, deferredFallback.attempt, true, !offWinner,
+      )) {
+        lowWinner = deferredFallback.fallback
+        if (!signal?.aborted && Date.now() < deadlineAt) {
+          options?.onProvisionalReady?.(deferredFallback.fallback.directive, deferredFallback.fallback.mapping)
+        }
+      }
+    } finally {
+      options?.onNumericFallbackStateChange?.(false)
+    }
   }
   if (signal?.aborted || failure === 'PROBE_NO_BALANCE') return incomplete(baseline)
   const merged = mergeWinningMappings(offWinner, lowWinner)

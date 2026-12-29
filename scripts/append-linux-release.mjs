@@ -9,6 +9,13 @@ const QUALIFICATION_WORKFLOW = '.github/workflows/linux-x64-cloud-build.yml'
 const RECORD = 'linux-release.json'
 const SECTION_HEADING = '## Linux 预览版（Ubuntu 24.04 桌面版，x64）'
 const GUIDE = 'https://github.com/EthanYoQ/Pagekin/blob/master/docs/guide'
+const MAX_COMPARE_COMMITS = 250
+const MAX_COMPARE_FILES = 300
+const NON_RUNTIME_ANCESTOR_PATTERNS = [
+  /^\.github\/workflows\/(?:windows|macos)-[^/]+\.yml$/u,
+  /^scripts\/release-evidence-v2\.mjs$/u,
+  /^(?:src|electron|scripts|test)\/(?:[^/]+\/)*__tests__\/[^/].*\.(?:ts|tsx|js|mjs|cjs)$/u,
+]
 const INPUT_FORMATS = {
   runId: /^[1-9]\d*$/,
   runAttempt: /^[1-9]\d*$/,
@@ -19,6 +26,29 @@ const INPUT_FORMATS = {
 
 const digestOf = file => `sha256:${createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`
 const isOurs = (record, name) => record.files.some(file => file.name === name)
+const isNonRuntimeAncestorPath = filePath => typeof filePath === 'string'
+  && !filePath.includes('\\')
+  && !filePath.split('/').some(segment => segment === '' || segment === '.' || segment === '..')
+  && NON_RUNTIME_ANCESTOR_PATTERNS.some(pattern => pattern.test(filePath))
+const parseBooleanFlag = value => value === true || value === 'true'
+
+async function verifySourceMatchesTag(github, { sourceSha, tagSha, allowNonRuntimeAncestor }) {
+  if (sourceSha === tagSha) return { allowNonRuntimeAncestor: false, nonRuntimeDiffFiles: [] }
+  assert.equal(allowNonRuntimeAncestor, true, 'Linux 源提交和发布标签提交不一致')
+  const diff = await github.repo(`/compare/${sourceSha}...${tagSha}`)
+  assert.equal(diff.status, 'ahead', 'Linux 源提交不是发布标签的祖先提交')
+  assert.ok(typeof diff.ahead_by === 'number' && diff.ahead_by > 0 && diff.ahead_by <= MAX_COMPARE_COMMITS, '源提交与标签差异过大或无法完整核对')
+  assert.ok(Array.isArray(diff.files) && diff.files.length > 0 && diff.files.length < MAX_COMPARE_FILES, '源提交与标签的改动文件清单不完整')
+  const paths = []
+  for (const file of diff.files) {
+    assert.ok(isNonRuntimeAncestorPath(file?.filename), `差异包含运行时或受保护文件：${file?.filename ?? 'unknown'}`)
+    paths.push(file.filename)
+    if (file.previous_filename !== undefined) {
+      assert.ok(isNonRuntimeAncestorPath(file.previous_filename), `差异包含运行时或受保护文件：${file.previous_filename}`)
+    }
+  }
+  return { allowNonRuntimeAncestor: true, nonRuntimeDiffFiles: paths.sort() }
+}
 
 function connect({ repository, token, fetcher = fetch }) {
   const request = async (url, { method = 'GET', headers = {}, body } = {}) => {
@@ -38,13 +68,16 @@ async function readRelease({ repo }, tag) {
 
 function linuxSection({ tag, tagSha, sourceSha, runUrl, files }) {
   const [deb] = files
+  const provenanceLine = sourceSha === tagSha
+    ? `The Linux package is built from the ${tag} tag commit.`
+    : `The Linux package is built from a verified non-runtime ancestor commit of the ${tag} tag.`
   return `${SECTION_HEADING}
 
 Linux 版还在预览。下载 ${deb.name}，按[安装指南](${GUIDE}/install.zh.md)安装。安装包未签名。Linux 版没有应用内更新，有新版时请到本页下载，覆盖安装。
 
 The Linux build is a preview for Ubuntu 24.04 Desktop (x64). Download ${deb.name} and follow the [installation guide](${GUIDE}/install.en.md). The package is unsigned. There are no in-app updates on Linux. Download new versions from this page and install them over the old one.
 
-The Linux package is built from its own commit, which can differ from the commit of the ${tag} tag.
+${provenanceLine}
 
 - Linux source: ${sourceSha}
 - ${tag} tag: ${tagSha}
@@ -103,7 +136,12 @@ export async function verifyLinuxPackage({ repository, token, fetcher, inputs, a
   assert.equal(fs.readFileSync(path.join(packageDirectory, names[1]), 'utf8'), `${files[0].digest.slice('sha256:'.length)}  ${deb}\n`, 'deb 和校验文件不一致')
 
   const { release, tagSha } = await readRelease(github, tag)
-  const record = { tag, tagSha, sourceSha, runUrl: run.html_url, files }
+  const provenance = await verifySourceMatchesTag(github, {
+    sourceSha,
+    tagSha,
+    allowNonRuntimeAncestor: parseBooleanFlag(inputs.allowNonRuntimeAncestor),
+  })
+  const record = { tag, tagSha, sourceSha, runUrl: run.html_url, files, ...provenance }
   const { uploads, body } = planAppend(release, record)
   fs.writeFileSync(path.join(packageDirectory, RECORD), `${JSON.stringify(record, null, 2)}\n`)
   return { uploads: uploads.map(({ name }) => name), body, record }
@@ -116,6 +154,12 @@ export async function publishLinuxPackage({ repository, token, fetcher, packageD
 
   const before = await readRelease(github, record.tag)
   assert.equal(before.tagSha, record.tagSha, '标签在核对后变了')
+  const provenance = await verifySourceMatchesTag(github, {
+    sourceSha: record.sourceSha,
+    tagSha: before.tagSha,
+    allowNonRuntimeAncestor: parseBooleanFlag(record.allowNonRuntimeAncestor),
+  })
+  assert.deepEqual(provenance.nonRuntimeDiffFiles, record.nonRuntimeDiffFiles ?? [], '源提交与标签差异在核对后变了')
   const { uploads } = planAppend(before.release, record)
   for (const { name } of uploads) {
     const url = new URL(before.release.upload_url.replace(/\{.*$/, ''))
@@ -137,10 +181,10 @@ export async function publishLinuxPackage({ repository, token, fetcher, packageD
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { positionals: [command], values } = parseArgs({ allowPositionals: true, options: { archive: { type: 'string' }, package: { type: 'string' } } })
-  const { GITHUB_REPOSITORY: repository, GITHUB_TOKEN: token, RUN_ID: runId, RUN_ATTEMPT: runAttempt, ARTIFACT_ID: artifactId, SOURCE_SHA: sourceSha, RELEASE_TAG: releaseTag } = process.env
+  const { GITHUB_REPOSITORY: repository, GITHUB_TOKEN: token, RUN_ID: runId, RUN_ATTEMPT: runAttempt, ARTIFACT_ID: artifactId, SOURCE_SHA: sourceSha, RELEASE_TAG: releaseTag, ALLOW_NON_RUNTIME_ANCESTOR: allowNonRuntimeAncestor } = process.env
   const common = { repository, token, packageDirectory: values.package }
   if (command === 'verify') {
-    const { uploads, body, record } = await verifyLinuxPackage({ ...common, archive: values.archive, inputs: { runId, runAttempt, artifactId, sourceSha, releaseTag } })
+    const { uploads, body, record } = await verifyLinuxPackage({ ...common, archive: values.archive, inputs: { runId, runAttempt, artifactId, sourceSha, releaseTag, allowNonRuntimeAncestor } })
     console.log(`核对通过。要上传：${uploads.join('、') || '无，已经在发布页'}\n${JSON.stringify(record, null, 2)}\n\n追加后的发布说明：\n${body}`)
   } else {
     assert.equal(command, 'publish', '命令只有 verify 和 publish')

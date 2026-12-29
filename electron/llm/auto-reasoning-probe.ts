@@ -64,6 +64,10 @@ interface ActiveRun {
   runId: number
   local: boolean
   suppressedProvisional: ProviderReasoningDirective[]
+  deadlineAt?: number
+  numericFallbackActive: boolean
+  resolved: boolean
+  onNumericFallbackEnded: Set<() => void>
   timer?: ReturnType<typeof setTimeout>
   firstUsable: Promise<ReadinessResult>
   resolve: (result: ReadinessResult) => void
@@ -73,6 +77,10 @@ const delays = [60_000, 300_000, 1_800_000, 21_600_000]
 
 export function readinessWaitMs(model: ModelProfile): number {
   return isLocalModelEndpoint(model) ? 120_000 : 60_000
+}
+
+export function readinessGraceMs(model: ModelProfile): number {
+  return isLocalModelEndpoint(model) ? 30_000 : 15_000
 }
 
 export function applyLearnedReasoning(model: ModelProfile, readiness: ReadinessResult): ModelProfile {
@@ -162,6 +170,8 @@ export function createAutoReasoningProbeCoordinator(
     const modelId = run.model.id
     if (active.get(modelId) !== run) return
     clearTimeout(run.timer)
+    run.numericFallbackActive = false
+    run.onNumericFallbackEnded.clear()
     active.delete(modelId)
     run.resolve(result)
     emitSafely({ modelId, phase, runId: run.runId })
@@ -179,10 +189,12 @@ export function createAutoReasoningProbeCoordinator(
   const execute = async (run: ActiveRun) => {
     const { model, controller, fingerprint } = run
     const id = model.id
+    const runTimeoutMs = timeoutMs ?? probeDeadlineMs(model) + 10_000
+    run.deadlineAt = clock() + runTimeoutMs
     run.timer = setTimeout(() => {
       controller.abort()
       transient(run)
-    }, timeoutMs ?? probeDeadlineMs(model) + 10_000)
+    }, runTimeoutMs)
     run.timer.unref?.()
     try {
       const result = await probe(model, controller.signal, {
@@ -194,6 +206,15 @@ export function createAutoReasoningProbeCoordinator(
         },
         onProvisionalReady: (directive, mapping) => {
           if (current(run) && !denied(id, directive)) run.resolve({ kind: 'provisional', directive, mapping })
+        },
+        onNumericFallbackStateChange: activeFallback => {
+          if (!current(run)) return
+          run.numericFallbackActive = activeFallback
+          if (!activeFallback && !run.resolved) {
+            const listeners = [...run.onNumericFallbackEnded]
+            run.onNumericFallbackEnded.clear()
+            for (const listener of listeners) listener()
+          }
         },
       })
       if (!current(run)) return
@@ -262,10 +283,26 @@ export function createAutoReasoningProbeCoordinator(
       invalidateConfig(modelId)
     }
     if ((backoff.get(modelId)?.until ?? 0) > clock()) return
-    let resolve!: ActiveRun['resolve']
-    const firstUsable = new Promise<ReadinessResult>(done => { resolve = done })
-    const run: ActiveRun = { model: structuredClone(model), runId: nextRunId++, fingerprint, configEpoch: epoch(modelId),
-      controller: new AbortController(), local: isLocalModelEndpoint(model), suppressedProvisional: [], firstUsable, resolve }
+    let resolvePromise!: ActiveRun['resolve']
+    const firstUsable = new Promise<ReadinessResult>(done => { resolvePromise = done })
+    const run: ActiveRun = {
+      model: structuredClone(model),
+      runId: nextRunId++,
+      fingerprint,
+      configEpoch: epoch(modelId),
+      controller: new AbortController(),
+      local: isLocalModelEndpoint(model),
+      suppressedProvisional: [],
+      numericFallbackActive: false,
+      resolved: false,
+      onNumericFallbackEnded: new Set(),
+      firstUsable,
+      resolve: result => {
+        if (run.resolved) return
+        run.resolved = true
+        resolvePromise(result)
+      },
+    }
     active.set(modelId, run)
     emitSafely({ modelId, phase: 'running', runId: run.runId })
     pump()
@@ -305,18 +342,43 @@ export function createAutoReasoningProbeCoordinator(
     const run = start(model)
     if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
     return new Promise<ReadinessResult>(resolve => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let onFallbackEnded: (() => void) | undefined
+      let graceGranted = false
+      let settled = false
       const done = (result: ReadinessResult) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
+        if (onFallbackEnded) {
+          run.onNumericFallbackEnded.delete(onFallbackEnded)
+          onFallbackEnded = undefined
+        }
         signal.removeEventListener('abort', abort)
         resolve(result)
       }
       const abort = () => done({ kind: 'cancelled' })
       const suppressed = (directive: ProviderReasoningDirective) =>
         run.suppressedProvisional.some(value => isDeepStrictEqual(value, directive))
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         const { directive, mapping: low } = standardLowCandidate(model)
-        done(denied(model.id, directive) || suppressed(directive) ? { kind: 'uncontrolled', reason: 'wait-timeout' }
-          : { kind: 'provisional', directive, mapping: low })
+        if (!denied(model.id, directive) && !suppressed(directive)) {
+          done({ kind: 'provisional', directive, mapping: low })
+          return
+        }
+        if (!graceGranted && current(run) && run.numericFallbackActive && !run.resolved) {
+          const maxGrace = readinessGraceMs(model)
+          const remaining = run.deadlineAt === undefined ? maxGrace : Math.max(0, run.deadlineAt - clock())
+          const extension = Math.min(maxGrace, remaining)
+          if (extension > 0) {
+            graceGranted = true
+            onFallbackEnded = () => done({ kind: 'uncontrolled', reason: 'wait-timeout' })
+            run.onNumericFallbackEnded.add(onFallbackEnded)
+            timer = setTimeout(() => done({ kind: 'uncontrolled', reason: 'wait-timeout' }), extension)
+            return
+          }
+        }
+        done({ kind: 'uncontrolled', reason: 'wait-timeout' })
       }, waitMs)
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()

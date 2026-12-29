@@ -4,6 +4,7 @@ import { ipc } from '../../services/ipc-client'
 import { globalEventBus } from '../../shared/event-bus'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
 import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/project-session-context'
+import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { useDraftStore } from '../../stores/draft-store'
 import { useEditorStore } from '../../stores/editor-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -25,6 +26,23 @@ import { toast } from '../ui/Toast'
 import { renameChapterTabs } from './chapter/chapter-tab-routing'
 
 const stageWorkReads = new LatestRequestGate()
+
+export function updateStageBlueprintTitle(
+  session: ProjectSessionContext,
+  chapterNumber: number,
+  title: string,
+): void {
+  useStageStore.setState(state => {
+    if (!state.work || !sameProjectSessionContext(state.work.session, session)) return state
+    let changed = false
+    const blueprints = state.work.blueprints.map(item => {
+      if (item.chapterNumber !== chapterNumber || item.title === title) return item
+      changed = true
+      return { ...item, title }
+    })
+    return changed ? { work: { ...state.work, blueprints } } : state
+  })
+}
 
 export async function refreshStageWork(text: LocalizedText): Promise<void> {
   const { currentProject, projectSessionEpoch } = useProjectStore.getState()

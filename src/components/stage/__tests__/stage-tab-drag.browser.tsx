@@ -231,25 +231,51 @@ describe('拖动标签调整顺序', () => {
   it('关闭按钮上按下不开始拖动，点它仍是关闭；右键也不拖', async () => {
     await render(four(), '甲')
     const home = box('甲').left
-    await press(closeButton('甲'))
-    await moveTo(middle(label('丙')).x)
-    expect(box('甲').left).toBeCloseTo(home, 0)
-    await release()
-    expect(order()).toBe('甲乙丙丁')
+    const trace: string[] = []
+    const targetStrip = strip()
+    const onContextMenu = (event: MouseEvent) => {
+      trace.push(`contextmenu:${(event.target as HTMLElement | null)?.className ?? 'unknown'}`)
+      event.preventDefault()
+    }
+    const onPointer = (event: PointerEvent) => {
+      trace.push(`${event.type}:b=${event.button}:bs=${event.buttons}:x=${Math.round(event.clientX)}`)
+    }
+    targetStrip.addEventListener('contextmenu', onContextMenu, true)
+    for (const name of ['pointerdown', 'gotpointercapture', 'lostpointercapture', 'pointercancel', 'pointerup'] as const) {
+      targetStrip.addEventListener(name, onPointer, true)
+    }
+    try {
+      await press(closeButton('甲'))
+      await moveTo(middle(label('丙')).x)
+      expect(box('甲').left).toBeCloseTo(home, 0)
+      await release()
+      expect(order()).toBe('甲乙丙丁')
 
-    await press(label('甲'), 'right')
-    await moveTo(middle(label('丙')).x, 'right')
-    expect(box('甲').left).toBeCloseTo(home, 0)
-    await release('right')
-    expect(order()).toBe('甲乙丙丁')
+      await press(label('甲'), 'right')
+      await moveTo(middle(label('丙')).x, 'right')
+      expect(box('甲').left).toBeCloseTo(home, 0)
+      await release('right')
+      expect(order()).toBe('甲乙丙丁')
 
-    await dragOnto('甲', '丙')
-    await release()
-    expect(order(), '同样的距离按在名字上就换位置').not.toBe('甲乙丙丁')
+      const start = middle(label('甲'))
+      expect(document.elementFromPoint(start.x, start.y), `左键拖动前命中目标 (${trace.join(', ')})`).toBe(label('甲'))
+      await dragOnto('甲', '丙')
+      expect(label('甲').parentElement!.hasAttribute('data-dragging'), `左键拖动已进入拖动状态 (${trace.join(', ')})`).toBe(true)
+      await settled()
+      expect(box('乙').left, `相邻标签已让位 (${trace.join(', ')})`).toBeCloseTo(home, 0)
+      await release()
+      expect(order(), `同样的距离按在名字上就换位置 (${trace.join(', ')})`).toBe('乙丙甲丁')
+      await atHome('乙丙甲丁')
 
-    await press(closeButton('甲'))
-    await release()
-    expect(order()).toBe('乙丙丁')
+      await press(closeButton('甲'))
+      await release()
+      expect(order()).toBe('乙丙丁')
+    } finally {
+      targetStrip.removeEventListener('contextmenu', onContextMenu, true)
+      for (const name of ['pointerdown', 'gotpointercapture', 'lostpointercapture', 'pointercancel', 'pointerup'] as const) {
+        targetStrip.removeEventListener(name, onPointer, true)
+      }
+    }
   })
 
   describe('标签多到要横向滚动', () => {

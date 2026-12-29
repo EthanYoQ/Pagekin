@@ -8,6 +8,7 @@ import { StructuredContractDiagnostic } from '../../../shared/structured-contrac
 import type { NovelConfig } from '../../../shared/ipc-channels'
 import type { WritingLanguage } from '../../../shared/writing-language'
 import { promptLanguageText } from '../../prompt-language'
+import { recoverSingleTerminalClosingDelimiter } from '../structured-syntax-repair'
 
 type InferredNovelConfig = Omit<NovelConfig, 'totalChapters' | 'wordsPerChapter'>
 
@@ -801,6 +802,7 @@ function reconcileTargetsCoveredByCardAliases(
 export interface DecodeRecoveredImportOptions {
   batchSize?: number
   legacyReplay?: boolean
+  repairEndpointDeltas?: boolean
 }
 
 export function decodeRecoveredImportInference(
@@ -815,6 +817,7 @@ export function decodeRecoveredImportInference(
     : batchSizeOrOptions
   const batchSize = options.batchSize ?? IMPORT_CARD_BATCH_SIZE
   const legacyReplay = options.legacyReplay === true
+  const repairEndpointDeltas = !legacyReplay && options.repairEndpointDeltas !== false
   const root = parseImportInferenceJsonObject(original)
   const excluded = parseExcludedCandidates(root)
   let cards = legacyReplay
@@ -837,7 +840,15 @@ export function decodeRecoveredImportInference(
     let mergedAdded: Array<Record<string, unknown>>
     const batchFilled = new Set<ImportRecoveryTarget>()
     try {
-      added = parseImportEndpointCorrectionDelta(delta, batch, text)
+      let candidateDelta = delta
+      if (repairEndpointDeltas) {
+        const trimmedDelta = trimEdgeWrapperResidue(delta)
+        if (trimmedDelta.startsWith('{')) {
+          const repaired = recoverSingleTerminalClosingDelimiter(trimmedDelta)
+          if (repaired !== trimmedDelta) candidateDelta = repaired
+        }
+      }
+      added = parseImportEndpointCorrectionDelta(candidateDelta, batch, text)
       mergedAdded = added.map(card => {
         const cardName = decodedLabel(card.name)!
         const target = batch.find(item => item.name === cardName && !filled.has(item) && !batchFilled.has(item))

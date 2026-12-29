@@ -62,7 +62,12 @@ function importCharacterEntriesFromArtifacts(
     const deltas = endpoint.map(output)
     const primary = decodeRecoveredImportInference(original, deltas, (_zh, en) => en, castIndex, { batchSize: IMPORT_CARD_BATCH_SIZE })
     if (isDeepStrictEqual(primary.result.characterCards, expectedEntries)) return primary.result.characterCards
-    if (primary.accepted === deltas.length) {
+    const withoutEndpointRepair = decodeRecoveredImportInference(original, deltas, (_zh, en) => en, castIndex, {
+      batchSize: IMPORT_CARD_BATCH_SIZE,
+      repairEndpointDeltas: false,
+    })
+    if (isDeepStrictEqual(withoutEndpointRepair.result.characterCards, expectedEntries)) return withoutEndpointRepair.result.characterCards
+    if (withoutEndpointRepair.accepted === deltas.length) {
       const preAliasMerge = decodeRecoveredImportInference(original, deltas, (_zh, en) => en, castIndex, {
         batchSize: IMPORT_CARD_BATCH_SIZE,
         legacyReplay: true,

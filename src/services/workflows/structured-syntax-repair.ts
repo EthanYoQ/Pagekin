@@ -192,6 +192,105 @@ export function recoverStructuredJsonPunctuation(content: string): string {
   return normalized
 }
 
+interface JsonRepairToken {
+  start: number
+  kind: '{' | '}' | '[' | ']' | ':' | ',' | 'scalar'
+}
+
+function tokenizeStrictJsonForDelimiterRepair(source: string): JsonRepairToken[] | undefined {
+  const tokens: JsonRepairToken[] = []
+  const scalar = /"(?:[^"\\]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/uy
+  for (let index = 0; index < source.length;) {
+    const character = source[index]
+    if (/\s/u.test(character)) {
+      index++
+      continue
+    }
+    if (character === '{' || character === '}' || character === '[' || character === ']' || character === ':' || character === ',') {
+      tokens.push({ start: index, kind: character })
+      index++
+      continue
+    }
+    scalar.lastIndex = index
+    const raw = scalar.exec(source)?.[0]
+    if (!raw) return undefined
+    if (character === '"') {
+      try {
+        JSON.parse(raw)
+      } catch {
+        return undefined
+      }
+    }
+    tokens.push({ start: index, kind: 'scalar' })
+    index = scalar.lastIndex
+  }
+  return tokens
+}
+
+export function recoverSingleTerminalClosingDelimiter(content: string): string {
+  const trimmed = content.trim()
+  if (!isRepairableDirectJsonSyntaxFailure(trimmed)) return content
+  const tokens = tokenizeStrictJsonForDelimiterRepair(trimmed)
+  if (!tokens || tokens.length < 2) return content
+  if (tokens[0].kind !== '{') return content
+
+  let tailStart = tokens.length
+  while (tailStart > 0 && (tokens[tailStart - 1].kind === '}' || tokens[tailStart - 1].kind === ']')) {
+    tailStart--
+  }
+  if (tailStart === 0) return content
+
+  const stack: Array<'{' | '['> = []
+  for (let index = 0; index < tailStart; index++) {
+    const { kind } = tokens[index]
+    if (kind === '{' || kind === '[') {
+      stack.push(kind)
+    } else if (kind === '}' || kind === ']') {
+      const expected = kind === '}' ? '{' : '['
+      if (stack.at(-1) !== expected) return content
+      stack.pop()
+      if (stack.length === 0) return content
+    }
+  }
+
+  let insertion: { offset: number; char: '}' | ']' } | null = null
+  for (let index = tailStart; index < tokens.length; index++) {
+    const token = tokens[index]
+    const top = stack.at(-1)
+    if (!top) return content
+    const want: '}' | ']' = top === '{' ? '}' : ']'
+    if (token.kind === want) {
+      stack.pop()
+      continue
+    }
+    if (insertion !== null || stack.length < 2) return content
+    const parentWant: '}' | ']' = stack.at(-2) === '{' ? '}' : ']'
+    if (token.kind !== parentWant) return content
+    insertion = { offset: token.start, char: want }
+    stack.pop()
+    stack.pop()
+  }
+
+  if (insertion !== null) {
+    if (stack.length !== 0) return content
+  } else {
+    if (stack.length !== 1) return content
+    const lastKind = tokens.at(-1)!.kind
+    if (lastKind === '{' || lastKind === '[' || lastKind === ',' || lastKind === ':') return content
+    insertion = { offset: trimmed.length, char: stack[0] === '{' ? '}' : ']' }
+  }
+
+  const repaired = `${trimmed.slice(0, insertion.offset)}${insertion.char}${trimmed.slice(insertion.offset)}`
+  try {
+    const parsed: unknown = JSON.parse(repaired)
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return content
+  } catch {
+    return content
+  }
+  if (!lexicalEvidence(repaired, false, true)) return content
+  return repaired
+}
+
 export function preservesStructuredJsonEvidence(candidate: string, repaired: string): boolean {
   try {
     JSON.parse(repaired.trim())
