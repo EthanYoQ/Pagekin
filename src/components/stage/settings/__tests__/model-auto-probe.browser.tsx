@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ModelProfile } from '../../../../shared/ipc-channels'
 import { resolveAutoProbeFingerprint } from '../../../../shared/reasoning-auto-probe'
 import { useLLMStore } from '../../../../stores/llm-store'
+import { copyLocale } from '../../../../i18n/core'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import ModelConnectedNotice from '../ModelConnectedNotice'
@@ -197,7 +198,20 @@ describe('auto reasoning probe UI', () => {
     model.reasoningAutoProbe = { version: 2, status: phase, probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString() }
     await render(<ModelConnectedNotice model={model} />)
     expect(host!.querySelector('[data-auto-probe-notice]')?.getAttribute('data-auto-probe-notice')).toBe(phase)
-    expect(host!.textContent).toContain(phase === 'non-reasoning' ? '未检测到思考输出' : '安全上限')
+    if (phase === 'non-reasoning') expect(host!.textContent).toContain('未检测到思考输出')
+    else {
+      for (const [locale, message] of [
+        ['zh-CN', '未能验证此模型的思考档位。'],
+        ['en-US', 'Could not verify this model’s reasoning levels.'],
+        ['ja-JP', 'このモデルの思考レベルを確認できませんでした。'],
+      ] as const) {
+        await act(async () => {
+          useLocaleStore.setState({ interfaceLocale: locale, locale: copyLocale(locale) })
+          root!.render(<ModelConnectedNotice model={model} />)
+        })
+        expect(host!.querySelector('[data-auto-probe-notice]')?.textContent).toBe(message)
+      }
+    }
     await act(async () => { root!.render(<ModelConnectedNotice model={customModel()} />) })
     expect(host!.querySelector('[data-auto-probe-notice]')).toBeNull()
   })

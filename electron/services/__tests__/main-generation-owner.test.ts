@@ -6041,6 +6041,7 @@ describe('reasoning readiness before dispatch', () => {
     expect(JSON.parse(String(fetch.mock.calls[0][1].body)).reasoning_effort).toBe('low')
     expect(result.outcome.status).toBe('completed')
     expect(result.outcome.content).toBe(answer)
+    expect(f.db.prepare('SELECT success, error_message FROM llm_calls').all()).toEqual([{ success: 1, error_message: '' }])
     expect(fetch).toHaveBeenCalledOnce()
   })
 

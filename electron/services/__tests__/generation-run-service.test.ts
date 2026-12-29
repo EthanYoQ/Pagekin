@@ -483,6 +483,46 @@ describe('回答前的生成与导入计时', () => {
         expect(receipt.attempt.preAnswerMs).toBe(300);
     });
 
+    it.each(['pause', 'suspendForProjectClose'] as const)('%s 时导入计时失败仍保存已收到的空白', async action => {
+        const f = fixture();
+        vi.spyOn(f.repository, 'recordPreAnswer').mockImplementation(() => { throw new Error('disk full'); });
+        const service = createGenerationRunService({ repository: f.repository, dispatch: async (_request, options) => {
+            options.onVisible({ kind: 'delta', text: ' \r\n' });
+            return new Promise(() => {});
+        } });
+        const run = service.open(f.open);
+        const pending = service.execute({ ...f.request(run.runId), ...importTiming });
+        service[action](run.rootActionId);
+        const receipt = await pending;
+        expect(receipt.failureCode).toBe('GENERATION_STORAGE_FAILED');
+        expect(f.repository.receipt(receipt.attempt.attemptId).artifact?.text).toBe(' \r\n');
+        expect(f.repository.budget(run.rootActionId).blockedCode).toBe('GENERATION_STORAGE_FAILED');
+        expect(service.readUnsavedTails()).toEqual([]);
+        expect(() => service.suspendForProjectClose()).not.toThrow();
+    });
+
+    it('计时与快照都失败时，首段不会显示，空白也不会阻止关闭', async () => {
+        const f = fixture();
+        const shown: string[] = [];
+        vi.spyOn(f.repository, 'recordPreAnswer').mockImplementation(() => { throw new Error('计时写入失败'); });
+        vi.spyOn(f.repository, 'snapshot').mockImplementation(() => { throw new Error('快照写入失败'); });
+        const service = createGenerationRunService({ repository: f.repository,
+            onSnapshot: snapshot => shown.push(snapshot.visibleText),
+            dispatch: async (_request, options) => {
+                options.onVisible({ kind: 'delta', text: ' ' });
+                options.onVisible({ kind: 'delta', text: '首段。' });
+                return { usage, finishReason: 'stop' };
+            } });
+        const run = service.open(f.open);
+        const receipt = await service.execute({ ...f.request(run.runId), ...importTiming });
+        expect(shown).toContain(' ');
+        expect(shown.some(text => text.includes('首段。'))).toBe(false);
+        expect(receipt.failureCode).toBe('GENERATION_STORAGE_FAILED');
+        expect(receipt.artifact?.text).toBe('');
+        expect(service.readUnsavedTails()).toEqual([]);
+        expect(() => service.suspendForProjectClose()).not.toThrow();
+    });
+
     it.each(['首段正文', '无正文结束'])('%s 时保存导入计时失败会封锁根操作', async boundary => {
         const f = fixture();
         vi.spyOn(f.repository, 'recordPreAnswer').mockImplementation(() => { throw new Error('disk full'); });
@@ -497,5 +537,7 @@ describe('回答前的生成与导入计时', () => {
         expect(f.repository.budget(run.rootActionId).blockedCode).toBe('GENERATION_STORAGE_FAILED');
         await expect(service.execute({ ...f.request(run.runId, 'next'), ...importTiming })).rejects.toThrow('GENERATION_STORAGE_FAILED');
         expect(dispatch).toHaveBeenCalledOnce();
+        expect(service.readUnsavedTails()).toEqual([]);
+        expect(() => service.suspendForProjectClose()).not.toThrow();
     });
 });

@@ -23,6 +23,16 @@ describe('报错改短后，影响作者判断的信息三种语言都在', () =
     expect(text).not.toContain('保存されます')
   })
 
+  it.each([
+    ['zh-CN', '本次生成因思考超限停止。可调低或关闭思考后重试。'],
+    ['en-US', 'Generation stopped at the reasoning limit. Try again with reasoning set lower or turned off.'],
+    ['ja-JP', '思考が上限に達したため、今回の生成は停止しました。思考レベルを下げるか、思考をオフにして再試行してください。'],
+  ] as const)('旧思考上限回执在两处均给出可操作的说明：%s', (locale, expected) => {
+    const code = 'GENERATION_REASONING_LIMIT_EXCEEDED'
+    expect(appErrorMessage(shown(locale), new Error(code))).toBe(expected)
+    expect(describeFinalizationStepError(code, (zh, en, ja) => ({ 'zh-CN': zh, 'en-US': en, 'ja-JP': ja })[locale])).toBe(expected)
+  })
+
   it.each(LOCALES)('磁盘放不了知识库：%s 的定稿步骤说明写明退出书童、移到哪里、再重试', locale => {
     const text = describeFinalizationStepError('KNOWLEDGE_BASE_VOLUME_UNSUPPORTED', (zh, en, ja) => ({ 'zh-CN': zh, 'en-US': en, 'ja-JP': ja })[locale])
     expect(text).toMatch({ 'zh-CN': /退出书童.*NTFS\/APFS.*重试/u, 'en-US': /Quit Pagekin.*NTFS or APFS.*retry/u, 'ja-JP': /アプリを終了.*NTFS か APFS.*再試行/u }[locale])
