@@ -1416,6 +1416,29 @@ describe('automatic short outline binding', () => {
     await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'replace', task: draftTask(composed + '改目标') })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
     expect(dispatch).toHaveBeenCalledTimes(2)
   })
+  it('细纲误返小说时保留原回执，重开后拒绝把小说当计划回灌', async () => {
+    const novel = '门外响起脚步声。她把信塞进袖子里。'.repeat(200)
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: novel })
+      return { finishReason: 'stop', usage: null }
+    })
+    const f = fixture(dispatch)
+    const run = f.owner.begin({ ...f.begin, materialDecision: decision })
+    const planned = await f.owner.execute({ handle: run.handle, invocationNonce: 'outline', task: outlineTask })
+    expect(planned.run.artifacts[0]).toMatchObject({ text: novel, compositionEligible: false })
+    const owner = f.reopen()
+    const resumed = await owner.resume(run.handle)
+    expect(owner.readContext(resumed.handle).draftShortOutline?.completedOutput).toBe(novel)
+    const leaked = composed.replace(outline, novel)
+    await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'leak', task: draftTask(leaked) }))
+      .rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    const safe = draftShortOutlineBlock('zh-CN', novel)
+    expect(safe).not.toContain('门外响起脚步声')
+    await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'draft', task: draftTask(`${base}\n\n${safe}`) }))
+      .resolves.toMatchObject({ outcome: { status: 'completed' } })
+    expect(dispatch).toHaveBeenCalledTimes(2)
+  })
   it('短细纲先写一遍又自己重写：交给正文的只有重写后的一遍，重开后仍是那一遍', async () => {
     const marked = planningReplies.marked['short-outline'], final = marked.split('</think>')[1]!
     let reply = marked
