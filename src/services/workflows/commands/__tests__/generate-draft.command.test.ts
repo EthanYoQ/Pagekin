@@ -1674,6 +1674,16 @@ ${heading}${sourced}`)
       return { ...f, run, shown, requests, replaced: () => replaced }
     }
 
+    it('短细纲重写后的短文本不是要点时，首稿和续写不采用前后两遍', async () => {
+      const f = writing([{ after: opening, finish: 'length' }, { after: final }], { shortOutline: '- 放弃搜查</think>继续搜查' })
+      await f.run()
+      expect(f.requests.map(task => task.purpose)).toEqual(['chapter-draft', 'chapter-draft-continuation'])
+      for (const task of f.requests) {
+        const prompt = task.messages.at(-1)!.content
+        expect(prompt).not.toMatch(/放弃搜查|继续搜查/u)
+        expect(prompt).toContain('直接按本章原目标')
+      }
+    })
     it('短细纲重写后仍为整篇小说时，两遍都不带入正文', async () => {
       const marked = planningReplies.marked['short-outline']
       const f = writing([{ after: opening }], { wordsTarget: 1000, shortOutline: marked })

@@ -1497,9 +1497,12 @@ describe('automatic short outline binding', () => {
       .resolves.toMatchObject({ outcome: { status: 'completed' } })
     expect(dispatch).toHaveBeenCalledTimes(2)
   })
-  it.each([planningReplies.marked['short-outline'].split('</think>')[1]!, '- 打开铁柜。\n- 核对档案。'])('短细纲重写后重开仍按第二遍核对正文 %#', async final => {
-    const first = planningReplies.marked['short-outline'].split('</think>')[0]!
-    const marked = first + '</think>' + final
+  it.each([
+    planningReplies.marked['short-outline'],
+    planningReplies.marked['short-outline'].split('</think>')[0]! + '</think>- 打开铁柜。\n- 核对档案。',
+    '- 放弃搜查</think>继续搜查',
+  ])('短细纲重写后重开仍按第二遍核对正文 %#', async marked => {
+    const [first, final] = marked.split('</think>') as [string, string]
     let reply = marked
     vi.stubGlobal('fetch', vi.fn(async () => new Response([{ choices: [{ delta: { content: reply } }] }, { choices: [{ delta: {}, finish_reason: 'stop' }] }]
       .map(event => JSON.stringify(event)).concat('[DONE]').map(data => `data: ${data}\n\n`).join(''))))
@@ -1513,13 +1516,17 @@ describe('automatic short outline binding', () => {
     expect(owner.readContext(resumed.handle).draftShortOutline?.completedOutput).toBe(final)
     reply = '正文。'
     const block = draftShortOutlineBlock('zh-CN', final)
-    if (final.startsWith('- ')) {
-      expect(block).toContain(final)
+    if (final.startsWith('- ')) expect(block).toContain(final)
+    else expect(block).not.toContain(final)
+    if (first.startsWith('- ') || final.startsWith('- ')) {
       await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'old',
-        task: draftTask(`${base}\n\n${draftShortOutlineBlock('zh-CN', first)}`) })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
-    } else expect(block).not.toContain(final)
+        task: draftTask(`${base}\n\n${draftShortOutlineBlock('zh-CN', first + final)}`) })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    }
     await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'prose',
       task: draftTask(`${base}\n\n${block}`) })).resolves.toMatchObject({ outcome: { status: 'completed' } })
+    if (first.startsWith('- ')) expect(owner.readContext(resumed.handle).draftShortOutline).toMatchObject({
+      completedOutput: final, legacyCompletedOutput: first + final,
+    })
   })
   it.each(['length', 'error', 'empty'] as const)('never admits prose or resends a failed outline: %s', async failure => {
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
