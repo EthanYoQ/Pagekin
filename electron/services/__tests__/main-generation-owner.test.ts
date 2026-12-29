@@ -322,13 +322,17 @@ describe('chapter outline main authority', () => {
   })
 
   it.each([
-    [1, 'GENERATION_PROVIDER_AUTH_FAILED', ''],
-    [2, 'GENERATION_PROVIDER_NO_BALANCE', ''],
-    [2, 'GENERATION_PROVIDER_NO_BALANCE', '候选片段'],
-  ] as const)('大纲第 %i 章因 %s 停止，重开后列表和编辑器都能读到原因（%s）', async (chapter, failureCode, partial) => {
+    [1, 'GENERATION_PROVIDER_AUTH_FAILED', '', 401],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 402],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '候选片段', 200],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 429],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '', undefined],
+  ] as const)('大纲第 %i 章因 %s 停止，重开后列表和编辑器都能读到原因（%s，状态 %s）', async (chapter, failureCode, partial, httpStatus) => {
     const f = fixture(async (request, options) => {
       if ((request as { task: GenerationTask }).task.purpose === plotOutlinePurpose(chapter, 'normal')) {
         if (partial) options.onVisible({ kind: 'delta', text: partial })
+        if (httpStatus) options.onDiagnostics?.({ startedAt: 0, elapsedMs: 1, firstResponseMs: 1, lastResponseMs: 1,
+          lastOutputMs: null, phase: 'response', visibleEvents: partial ? 1 : 0, reasoningEvents: 0, httpStatus })
         throw new Error(failureCode)
       }
       options.onVisible({ kind: 'delta', text: outlineEntry(1) })
@@ -345,9 +349,15 @@ describe('chapter outline main authority', () => {
     const context = owner.readContext(run.handle)
     expect(context.plotOutline!.cursor).toEqual({ kind: 'stopped', chapterNumber: chapter, reason: 'unknown-completion' })
     expect(context.plotOutlineRecovery).toMatchObject({ failureCode, rejectedReply: partial || null, completeChapters: chapter === 2 ? [1] : [] })
-    expect(owner.listRecovery().planning[0]?.plotOutlineRecovery).toMatchObject({ failureCode })
+    const listed = owner.listRecovery().planning[0]?.plotOutlineRecovery
+    expect(listed).toMatchObject({ failureCode })
+    for (const recovery of [listed, context.plotOutlineRecovery]) {
+      if (httpStatus === 402) expect(recovery).toHaveProperty('httpStatus', 402)
+      else expect(recovery).not.toHaveProperty('httpStatus')
+    }
     f.model.modelName = 'changed'
     expect(owner.readContext(run.handle).plotOutlineRecovery).not.toHaveProperty('failureCode')
+    expect(owner.readContext(run.handle).plotOutlineRecovery).not.toHaveProperty('httpStatus')
   })
 
   it('大纲的短写请求失败只认本次回执，续写成功后不再提示旧错误', async () => {
