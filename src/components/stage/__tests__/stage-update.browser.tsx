@@ -81,6 +81,24 @@ afterEach(async () => {
   for (const restore of restores) restore()
 })
 
+describe.each([
+  ['书房', LibraryUpdateCard],
+  ['设置', UpdateSettings],
+] as const)('%s 的 Windows 更新提示', (_entry, Card) => {
+  it.each([
+    ['zh-CN', /安装 v1\.2\.3 时书童会关闭.*成功后自动重开.*请勿手动打开/u],
+    ['en-US', /close to install v1\.2\.3.*reopen automatically.*succeeds.*do not open it manually/iu],
+    ['ja-JP', /v1\.2\.3のインストール時に終了.*成功すると自動で起動.*手動で起動しないでください/u],
+  ] as const)('已下载（%s）：安装前说明关闭和自动重开的顺序，提醒不要手动打开', async (locale, guidance) => {
+    useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'ja-JP' ? 'en-US' : locale })
+    await mount(<Card />)
+    const status = host!.querySelector<HTMLElement>('[role="status"]')
+    expect(status?.checkVisibility()).toBe(true)
+    expect(status?.innerText).toMatch(guidance)
+    expect(calls('update:quit-and-install')).toHaveLength(0)
+  })
+})
+
 describe('书房的更新提示', () => {
   it('有未保存修改时拦下重启，「返回保存」不安装', async () => {
     dirtyTab()
@@ -145,6 +163,13 @@ describe('书房的更新提示', () => {
     await click(button('下载更新'))
     await vi.waitFor(() => expect(calls('update:download')).toHaveLength(1))
     expect(calls('update:quit-and-install')).toHaveLength(0)
+  })
+
+  it('下载中显示进度，尚不能重启安装', async () => {
+    state = { ...DOWNLOADED, status: 'downloading', downloadProgress: { percent: 42, transferred: 42, total: 100, bytesPerSecond: 10 } }
+    await mount()
+    expect(host!.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('42')
+    expect(button('立即重启更新')).toBeUndefined()
   })
 
   it('macOS 上的新版本：打开固定的下载页，不在应用里下载', async () => {
