@@ -587,6 +587,8 @@ it.each([
     const repair = lastUserMessage(f.dispatch.mock.calls[call]![0])
     expect(repair).toContain(`updates[1].keyItemsDelta[${index}].item`)
     expect(repair).toContain(JSON.stringify(separator))
+    expect(repair).toContain(language ? 'Use separate entries for separate items' : '多件物品分条列出')
+    if (language === 'en-US') expect(repair).not.toMatch(/\p{Script=Han}/u)
     expect(repair).toContain(language ? 'Do not change or invent evidence' : '不得改写或虚构证据')
     expect(repair).not.toMatch(/玉佩|钥匙|地图/)
   }
