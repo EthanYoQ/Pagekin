@@ -1393,7 +1393,7 @@ describe('导入同名资料', () => {
       await vi.waitFor(() => expect(opened() || words.toasts.length).toBeTruthy())
       expect(opened()?.textContent).toBeUndefined()
       expect(words.toasts).toEqual(['资料已存在，内容没有变化。'])
-      expect(button('导入创作资料')!.disabled).toBe(false)
+      await vi.waitFor(() => expect(button('导入创作资料')?.disabled).toBe(false))
     })
   }
 
