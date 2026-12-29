@@ -41,9 +41,9 @@ const FINALIZATION_STEP_ERRORS = [
     zh: '上一次请求还没结束，这一步没有生成。', en: 'The last request is still running, so this step did not run.',
     ja: '前回のリクエストが終わっていないため、このステップは生成していません。' },
   { code: /^GENERATION_REASONING_LIMIT_EXCEEDED$/, retry: 'never',
-    zh: '本次生成因思考超限停止。调低或关闭思考后，点「重新打开修改」，再重新定稿本章。',
-    en: 'Generation stopped at the reasoning limit. Lower the reasoning level or turn it off, then choose “Reopen to edit” and finalize this chapter again.',
-    ja: '思考が上限に達したため、今回の生成は停止しました。思考レベルを下げるか、思考をオフにしてから、「開き直して編集」を選び、この章を定稿し直してください。',
+    zh: '本次生成因思考超限停止。调低或关闭思考后，打开已有重开稿，或重新打开本章修改，再定稿。',
+    en: 'Generation stopped at the reasoning limit. Lower the reasoning level or turn it off. Open the existing reopened draft or reopen this chapter for editing, then finalize it again.',
+    ja: '思考が上限に達したため、今回の生成は停止しました。思考レベルを下げるか、思考をオフにしてください。開き直した原稿があればそれを開き、なければこの章を開き直して、もう一度定稿してください。',
     refresh: {
       zh: '本次生成因思考超限停止。可调低或关闭思考后重试。',
       en: 'Generation stopped at the reasoning limit. Try again with reasoning set lower or turned off.',
