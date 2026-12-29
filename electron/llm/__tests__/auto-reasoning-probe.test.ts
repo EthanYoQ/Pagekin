@@ -458,6 +458,46 @@ describe('first use readiness', () => {
     }
   })
 
+  it.each([
+    ['替换模型', { kind: 'cancelled' }],
+    ['取消调用', { kind: 'cancelled' }],
+    ['拒绝低档', { kind: 'uncontrolled', reason: 'wait-timeout' }],
+    ['停用低档', { kind: 'uncontrolled', reason: 'wait-timeout' }],
+    ['数字回退就绪', { kind: 'provisional', directive: { adapter: 'openai-thinking-budget', thinkingBudget: 512 } }],
+  ] as const)('共享等待到期后，交付前%s不再返回标准低档', async (action, expected) => {
+    vi.useFakeTimers()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => new Promise(() => {}))
+    const { gate, ready, stored } = setup(probe)
+    try {
+      const first = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const low = { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } as const
+      expect(await first).toMatchObject({ kind: 'provisional', directive: low })
+      const options = probe.mock.calls[0][2]
+      const caller = new AbortController()
+      const received = vi.fn()
+      void ready(caller.signal).then(received)
+      if (action === '替换模型') {
+        stored().modelName = 'new-model'
+        gate.invalidateConfig(stored().id)
+      } else if (action === '取消调用') caller.abort()
+      else if (action === '停用低档') options?.onProvisionalSuppressed?.(low)
+      else {
+        options?.onRejected?.(low)
+        if (action === '数字回退就绪') {
+          options?.onProvisionalReady?.({ adapter: 'openai-thinking-budget', thinkingBudget: 512 },
+            { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 512 } })
+        }
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expect.objectContaining(expected))
+      expect(probe).toHaveBeenCalledOnce()
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
   it('等待超时后重新检查标准低档，拒绝后仍能使用刚验证的数字回退', async () => {
     vi.useFakeTimers()
     const pending = deferred<ReasoningProbeResult>()
