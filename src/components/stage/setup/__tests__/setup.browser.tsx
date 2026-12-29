@@ -8,6 +8,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useEditorStore } from '../../../../stores/editor-store'
+import { useDraftStore } from '../../../../stores/draft-store'
+import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useLLMStore } from '../../../../stores/llm-store'
@@ -15,6 +17,7 @@ import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
 import { IS_MAC } from '../../shortcut-keys'
 import { useStageShortcuts } from '../../use-stage-shortcuts'
+import { useStageWorkRefresh } from '../../use-stage-work'
 import { recordAiSources, type AiSources } from '../../../../shared/novel-config-ai-sources'
 import StageSetup from '../StageSetup'
 
@@ -49,13 +52,18 @@ function Shortcuts() {
   return null
 }
 
-async function mount() {
+function WorkRefresh() {
+  useStageWorkRefresh()
+  return null
+}
+
+async function mount(withWork = false) {
   host = document.createElement('div')
   host.className = 'paper-ink stage-shell'
   host.style.cssText = 'width: 1200px; height: 900px;'
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => root!.render(<><Shortcuts /><StageSetup projectKey={PATH} /></>))
+  await act(async () => root!.render(<><Shortcuts />{withWork && <WorkRefresh />}<StageSetup projectKey={PATH} /></>))
 }
 
 const alertText = () => [...host!.querySelectorAll('[role="alert"]')].map(node => node.textContent).join(' | ')
@@ -537,6 +545,158 @@ describe('设定页', () => {
       .find(node => node.textContent === '章 · 每章')
     expect(separator).toBeTruthy()
     expect(separator!.scrollWidth).toBeLessThanOrEqual(separator!.clientWidth)
+  })
+})
+
+describe('设定保存后核对已有内容', () => {
+  const outline = '第四日涨潮。'
+  const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'setup', runId: 'fill' }
+  const reminders = () => [...document.querySelectorAll('.pi-toast:not([data-exiting])')]
+    .map(item => item.textContent).filter(message => message?.includes('核对'))
+  const revise = (value = '第六日涨潮。') => write(field(/^核心大纲/) as HTMLTextAreaElement, value)
+  const restoreDrafts = snapshot(useDraftStore)
+  const restoreWork = snapshot(useStageStore)
+  const save = vi.fn<(data: ProjectData) => Promise<{ success: boolean }>>().mockResolvedValue({ success: true })
+
+  function delaySave() {
+    let finish!: () => void
+    const pending = new Promise<{ success: boolean }>(resolve => { finish = () => resolve({ success: true }) })
+    save.mockReturnValueOnce(pending)
+    return finish
+  }
+
+  function reopen() {
+    useProjectStore.setState(state => ({ currentProject: { ...state.currentProject!, sessionLease: 'reopened' } }))
+  }
+
+  async function openBook(architecture = true, blueprint = true) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    project({ coreOutline: outline, genre: '悬疑', targetAudience: '全龄' })
+    useProjectStore.setState({ saveProject: useProjectStore.getInitialState().saveProject })
+    dirtyConfigTab()
+    vi.stubGlobal('aiNovelAPI', {
+      invoke: async (channel: string, _id: string, data: ProjectData) => {
+        switch (channel) {
+          case 'db:project-core-get': return { premise: architecture ? '岛上靠潮汐计时。'.repeat(9) : '' }
+          case 'db:character-roster-read': return { status: 'empty', entries: [] }
+          case 'db:blueprint-get-all': return blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
+          case 'db:draft-list-all':
+          case 'db:story-secrets-get': return []
+          case 'fs:read-json': return { success: false }
+          case 'project:save': return save(data)
+          case 'db:project-core-commit-generated': return { success: true }
+          default: throw new Error(channel)
+        }
+      },
+    })
+    await mount(true)
+    expect(useStageStore.getState().work?.session).toEqual(SESSION)
+  }
+
+  afterEach(async () => {
+    await act(async () => { await vi.runAllTimersAsync() })
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    restoreWork()
+    restoreDrafts()
+    save.mockClear()
+  })
+
+  it('点保存后只提醒一次，旧架构与蓝图不动，重开同书后通知消失', async () => {
+    await openBook()
+    await revise()
+    expect(reminders()).toEqual([])
+    await click(byName(/^保存/))
+    expect(save.mock.calls[0][0].novelConfig.coreOutline).toBe('第六日涨潮。')
+    expect(useStageStore.getState().work).toMatchObject({ architecture: { premise: true }, blueprints: [{ title: '第四日涨潮' }] })
+    expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
+    await act(async () => reopen())
+    expect(reminders()).toEqual([])
+  })
+
+  it('下一步保存世界观后，转到架构仍能看到提醒，无蓝图不提蓝图', async () => {
+    await openBook(true, false)
+    await write(sheetRow('世界观').querySelector('textarea')!, '岛上以月相计时。')
+    await click(next())
+    expect(useEditorStore.getState().tabs.map(tab => tab.type)).toContain('world-building')
+    await act(async () => root!.render(<><Shortcuts /><WorkRefresh /></>))
+    expect(reminders()).toEqual([expect.stringContaining('已有架构不会自动更新')])
+  })
+
+  it('Ctrl S 在途改回原文，仍提示核对已保存的那次更改，并保留新输入', async () => {
+    await openBook(false, true)
+    const finish = delaySave()
+    await revise()
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ...COMMAND, bubbles: true, cancelable: true })) })
+    await revise(outline)
+    expect(reminders()).toEqual([])
+    await act(async () => finish())
+    expect(useEditorStore.getState().tabs[0].dirty).toBe(true)
+    expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(outline)
+    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
+  })
+
+  it('改回大纲只存文风、保存失败均不提醒，重试成功才提醒', async () => {
+    await openBook()
+    await revise()
+    await revise(outline)
+    await write(sheetRow('文风').querySelector('textarea')!, '白描')
+    await click(byName(/^保存/))
+    expect(reminders()).toEqual([])
+    await revise()
+    save.mockResolvedValueOnce({ success: false })
+    await click(byName(/^保存/))
+    expect(alertText()).toContain(SAVE_FAILED)
+    expect(reminders()).toEqual([])
+    await click(byName(/^保存/))
+    expect(reminders()).toHaveLength(1)
+  })
+
+  it('保存期间重开同书，旧会话的回执不提示', async () => {
+    await openBook()
+    const finish = delaySave()
+    await revise()
+    await click(next())
+    await act(async () => {
+      reopen()
+      finish()
+    })
+    expect(reminders()).toEqual([])
+    expect(useEditorStore.getState().tabs.map(tab => tab.type)).toEqual(['config'])
+  })
+
+  it('还没有架构或蓝图时不提醒', async () => {
+    await openBook(false, false)
+    await revise()
+    await click(byName(/^保存/))
+    expect(useEditorStore.getState().tabs[0].dirty).toBe(false)
+    expect(reminders()).toEqual([])
+  })
+
+  it('AI 直接写入时只看落库字段，未保存的大纲继续标脏', async () => {
+    await openBook()
+    await revise()
+    const generate = (fields: Partial<NovelConfig>) => act(async () => {
+      const state = useProjectStore.getState()
+      await state.commitGeneratedNovelConfig(fields, state.currentProject!.novelConfig, SESSION, handle)
+    })
+    await generate({ writingStyle: '白描' })
+    expect(reminders()).toEqual([])
+    await generate({ protagonistProfile: '洪水中长大的船夫。', goldenFinger: '能令潮汐逆转。' })
+    expect(useEditorStore.getState().tabs[0].dirty).toBe(true)
+    expect(reminders()).toHaveLength(1)
+  })
+
+  it('AI 提交期间作者改回原文，AI 实际写回的也是原文，不误报', async () => {
+    await openBook()
+    await revise()
+    const state = useProjectStore.getState()
+    await act(async () => {
+      const saving = state.commitGeneratedNovelConfig({ coreOutline: outline }, state.currentProject!.novelConfig, SESSION, handle)
+      state.updateNovelConfig({ coreOutline: outline }, SESSION)
+      await expect(saving).rejects.toThrow('GENERATION_SAVED_WITH_NEWER_AUTHOR_DRAFT')
+    })
+    expect(reminders()).toEqual([])
   })
 })
 
