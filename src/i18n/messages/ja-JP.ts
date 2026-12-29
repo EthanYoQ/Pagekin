@@ -180,6 +180,8 @@ export const jaJP = {
   'error.styleAnalysisTemplateMissing': '文体分析のプロンプトテンプレートが見つかりません。',
   'error.styleAnalysisSaveFailed': '文体の特徴を保存できませんでした。',
   'error.styleAnalysisNotApplied': 'プロジェクトが切り替わったため、文体分析の結果を画面に反映しませんでした。',
+  'error.authorManuscriptPrologue': '序章や第0章には対応していません。1から章番号を付けて選び直してください。',
+  'error.authorManuscriptChapterTooLarge': '章番号が大きすぎます。小さい番号に直して選び直してください。',
   'error.authorManuscriptDuplicateChapter': '作者原稿に第 {number} 章が重複しています。章番号を直してから選び直してください。',
   'error.importSourceCountExceeded': '選択したファイル数が取り込みの上限（最大 {max} 個）を超えています。',
   'error.importSourceBytesExceededMb': 'ファイルの合計が {megabytes} MB を超えています。何回かに分けて取り込んでください。',
