@@ -848,6 +848,65 @@ describe('InferGlobalSettingsCommand relationship endpoint recovery', () => {
     expect(recovered.result.characterCards.map(entry => entry.name)).toEqual(['陆舟', '苏绾', '顾岩', '韩烁', '叶宁'])
   })
 
+  it('recovers a complete endpoint card delta missing one closing brace before the final array closure while preserving legacy replay rejection', () => {
+    const initial = validInference()
+    initial.characterCards[0].relationships.push({ target: '赵德全', relation: '钱庄债主' })
+    initial.characterCards[1].relationships.push({ target: '赵德全', relation: '连夜退据' })
+    const validDelta = JSON.stringify({
+      characterCards: [{
+        ...card('赵德全', 'antagonist'),
+        relationships: [
+          { target: '陆舟', relation: '债主与欠债人' },
+          { target: '苏绾', relation: '旧案关联' },
+        ],
+        currentState: {
+          location: '盐河本地',
+          powerLevel: '凡人钱庄掌柜',
+          physicalState: '（待确认）',
+          mentalState: '闻风自保',
+          keyItems: '八万两借据',
+          recentEvents: '连夜退还借据',
+          updatedAtChapter: 3,
+        },
+      }],
+    })
+    const malformedDelta = validDelta.replace('}}]}', '}]}')
+    expect(() => JSON.parse(malformedDelta)).toThrow()
+
+    const recovered = decodeRecoveredImportInference(JSON.stringify(initial), [malformedDelta], zh => zh)
+    expect(recovered.accepted).toBe(1)
+    expect(recovered.missing).toEqual([])
+    expect(recovered.droppedRelationships).toEqual([])
+    const zhao = recovered.result.characterCards.find(entry => entry.name === '赵德全')
+    expect(zhao?.relationships).toEqual([
+      { target: '陆舟', relation: '债主与欠债人' },
+      { target: '苏绾', relation: '旧案关联' },
+    ])
+
+    const legacy = decodeRecoveredImportInference(JSON.stringify(initial), [malformedDelta], zh => zh, undefined, { legacyReplay: true })
+    expect(legacy.accepted).toBe(0)
+    expect(legacy.missing.map(target => target.name)).toEqual(['赵德全'])
+    expect(legacy.droppedRelationships).toHaveLength(2)
+
+    const initialWithMergedAlias = {
+      ...initial,
+      excludedCandidates: [{ rawName: '阿舟', reason: 'alias-merged', mergedInto: '陆舟' }],
+    }
+    const noRepair = decodeRecoveredImportInference(JSON.stringify(initialWithMergedAlias), [malformedDelta], zh => zh, undefined, { repairEndpointDeltas: false })
+    expect(noRepair.accepted).toBe(0)
+    expect(noRepair.result.characterCards.find(entry => entry.name === '陆舟')?.aliases).toEqual(['阿舟'])
+
+    const fullWidthColonDelta = validDelta.replaceAll('":', '"：')
+    expect(decodeRecoveredImportInference(JSON.stringify(initial), [fullWidthColonDelta], zh => zh).accepted).toBe(0)
+    const malformedArrayDelta = `[1,${malformedDelta}]`
+    expect(decodeRecoveredImportInference(JSON.stringify(initial), [malformedArrayDelta], zh => zh).accepted).toBe(0)
+
+    const truncatedDelta = validDelta.slice(0, -12)
+    const rejected = decodeRecoveredImportInference(JSON.stringify(initial), [truncatedDelta], zh => zh)
+    expect(rejected.accepted).toBe(0)
+    expect(rejected.missing.map(target => target.name)).toEqual(['赵德全'])
+  })
+
   it('preserves invalid non-string aliases so decodeOptionalAliases rejects them with invalid_type', () => {
     const initial = {
       ...validInference(),

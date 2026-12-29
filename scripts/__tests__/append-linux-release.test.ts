@@ -7,7 +7,8 @@ import { beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { publishLinuxPackage, verifyLinuxPackage } from '../append-linux-release.mjs'
 
 const REPOSITORY = 'EthanYoQ/Pagekin'
-const SOURCE_SHA = 'b'.repeat(40)
+const SOURCE_SHA = 'a'.repeat(40)
+const ANCESTOR_SHA = 'b'.repeat(40)
 const TAG_SHA = 'a'.repeat(40)
 const DEB = 'ai-novel-writer-linux-x64-1.5.6.deb'
 const ORIGINAL_BODY = '# 1.5.6\n\n原来的说明'
@@ -22,7 +23,15 @@ function fakeGitHub() {
       head_sha: SOURCE_SHA, html_url: 'https://github.com/EthanYoQ/Pagekin/actions/runs/71',
     },
     artifact: { id: 72, name: `ai-novel-writer-linux-x64-1.5.6-${SOURCE_SHA}-1`, expired: false, digest: digest('zip'), workflow_run: { id: 71, head_sha: SOURCE_SHA } },
-    comparison: 'ahead',
+    comparison: 'identical',
+    tagComparison: {
+      status: 'ahead',
+      ahead_by: 2,
+      files: [
+        { filename: '.github/workflows/macos-x64-cloud-build.yml' },
+        { filename: 'src/components/stage/__tests__/stage-tab-drag.browser.tsx' },
+      ],
+    },
     tagSha: TAG_SHA,
     latest: 'v1.5.6',
     release: {
@@ -41,7 +50,9 @@ function fakeGitHub() {
       case 'GET ': return reply({ default_branch: 'master' })
       case 'GET /actions/runs/71/attempts/1': return reply(state.run)
       case 'GET /actions/artifacts/72': return reply(state.artifact)
-      case `GET /compare/${SOURCE_SHA}...master`: return reply({ status: state.comparison })
+      case `GET /compare/${SOURCE_SHA}...master`:
+      case `GET /compare/${ANCESTOR_SHA}...master`: return reply({ status: state.comparison })
+      case `GET /compare/${ANCESTOR_SHA}...${TAG_SHA}`: return reply(state.tagComparison)
       case 'GET /git/ref/tags/v1.5.6': return reply({ object: { type: 'tag', sha: 'f'.repeat(40) } })
       case 'GET /commits/tags/v1.5.6': return reply({ sha: state.tagSha })
       case 'GET /releases/latest': return reply({ tag_name: state.latest })
@@ -68,7 +79,7 @@ function fakeGitHub() {
 
 let github: ReturnType<typeof fakeGitHub>
 let directory: string
-const inputs = { runId: '71', runAttempt: '1', artifactId: '72', sourceSha: SOURCE_SHA, releaseTag: 'v1.5.6' }
+const inputs = { runId: '71', runAttempt: '1', artifactId: '72', sourceSha: SOURCE_SHA, releaseTag: 'v1.5.6', allowNonRuntimeAncestor: false }
 const connection = () => ({ repository: REPOSITORY, token: 'test', fetcher: github.fetcher })
 const verify = (changes: Partial<typeof inputs> = {}) =>
   verifyLinuxPackage({ ...connection(), inputs: { ...inputs, ...changes }, archive: join(directory, 'artifact.zip'), packageDirectory: join(directory, 'package') })
@@ -98,7 +109,7 @@ describe('核对', () => {
   it.each([
     ['运行没有成功', () => { github.state.run.conclusion = 'failure' }],
     ['运行来自别的工作流', () => { github.state.run.path = '.github/workflows/pr-ci.yml' }],
-    ['运行的提交不是给定的源提交', () => { github.state.run.head_sha = TAG_SHA }],
+    ['运行的提交不是给定的源提交', () => { github.state.run.head_sha = ANCESTOR_SHA }],
     ['源提交不在默认分支上', () => { github.state.comparison = 'diverged' }],
     ['产物属于另一次尝试', () => { github.state.artifact.name = github.state.artifact.name.replace(/-1$/, '-2') }],
     ['产物属于另一次运行', () => { github.state.artifact.workflow_run.id = 70 }],
@@ -120,6 +131,43 @@ describe('核对', () => {
     ['releaseTag', 'latest'],
   ])('%s 的格式不对时拒绝', async (name, value) => {
     await expect(verify({ [name]: value })).rejects.toThrow(name)
+  })
+
+  it('源提交和发布标签不一致时，默认拒绝，显式豁免且差异仅含非运行时文件才放行', async () => {
+    github.state.run.head_sha = ANCESTOR_SHA
+    github.state.artifact.workflow_run.head_sha = ANCESTOR_SHA
+    github.state.artifact.name = `ai-novel-writer-linux-x64-1.5.6-${ANCESTOR_SHA}-1`
+    github.state.comparison = 'ahead'
+
+    await expect(verify({ sourceSha: ANCESTOR_SHA })).rejects.toThrow('不一致')
+
+    const plan = await verify({ sourceSha: ANCESTOR_SHA, allowNonRuntimeAncestor: true })
+    expect(plan.record.allowNonRuntimeAncestor).toBe(true)
+    expect(plan.record.nonRuntimeDiffFiles).toEqual([
+      '.github/workflows/macos-x64-cloud-build.yml',
+      'src/components/stage/__tests__/stage-tab-drag.browser.tsx',
+    ])
+    await publish()
+    expect(github.writes).toEqual([`upload ${DEB}`, `upload ${DEB}.sha256`, 'edit body'])
+  })
+
+  it.each([
+    ['源提交不是标签祖先', () => { github.state.tagComparison = { status: 'diverged', ahead_by: 2, files: [{ filename: '.github/workflows/macos-x64-cloud-build.yml' }] } }],
+    ['差异包含运行时源码', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 1, files: [{ filename: 'electron/main.ts' }] } }],
+    ['差异包含 Linux 构建工作流', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 1, files: [{ filename: '.github/workflows/linux-x64-cloud-build.yml' }] } }],
+    ['差异包含打包进 dist 的 public/__tests__ 文件', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 1, files: [{ filename: 'public/__tests__/payload.js' }] } }],
+    ['差异包含打包进安装包的 build/__tests__ 文件', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 1, files: [{ filename: 'build/__tests__/hook.js' }] } }],
+    ['差异包含父目录穿越路径段', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 1, files: [{ filename: 'src/../electron/__tests__/escape.test.ts' }] } }],
+    ['差异从运行时文件重命名进测试目录', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 1, files: [{ filename: 'src/__tests__/moved.test.ts', previous_filename: 'src/App.tsx' }] } }],
+    ['差异文件清单被截断或为空', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 1, files: [] } }],
+    ['提交距离超出完整核对上限', () => { github.state.tagComparison = { status: 'ahead', ahead_by: 251, files: [{ filename: '.github/workflows/macos-x64-cloud-build.yml' }] } }],
+  ])('显式豁免下遇到%s时仍然拒绝', async (_label, breakDiff) => {
+    github.state.run.head_sha = ANCESTOR_SHA
+    github.state.artifact.workflow_run.head_sha = ANCESTOR_SHA
+    github.state.artifact.name = `ai-novel-writer-linux-x64-1.5.6-${ANCESTOR_SHA}-1`
+    github.state.comparison = 'ahead'
+    breakDiff()
+    await expect(verify({ sourceSha: ANCESTOR_SHA, allowNonRuntimeAncestor: true })).rejects.toThrow()
   })
 })
 

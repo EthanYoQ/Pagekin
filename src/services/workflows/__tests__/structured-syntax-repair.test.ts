@@ -5,6 +5,7 @@ import {
   buildStructuredSyntaxRepairTask,
   isRepairableDirectJsonSyntaxFailure,
   preservesStructuredJsonEvidence,
+  recoverSingleTerminalClosingDelimiter,
   recoverStructuredJsonPunctuation,
 } from '../structured-syntax-repair'
 
@@ -20,6 +21,37 @@ describe('recoverStructuredJsonPunctuation', () => {
     '{"a":[,]}', '{"a":1,,}', '{"a":"motivation：", "b":"unchanged"}',
   ])('leaves ambiguous or unrelated input alone: %s', candidate => {
     expect(recoverStructuredJsonPunctuation(candidate)).toBe(candidate)
+  })
+})
+
+describe('recoverSingleTerminalClosingDelimiter', () => {
+  it('inserts one missing object closing brace before the terminal array closure', () => {
+    const malformed = '{"characterCards":[{"name":"赵德全","currentState":{"location":"盐河本地","updatedAtChapter":3}]}'
+    const repaired = recoverSingleTerminalClosingDelimiter(malformed)
+    expect(repaired).toBe('{"characterCards":[{"name":"赵德全","currentState":{"location":"盐河本地","updatedAtChapter":3}}]}')
+    expect(JSON.parse(repaired)).toEqual({
+      characterCards: [{ name: '赵德全', currentState: { location: '盐河本地', updatedAtChapter: 3 } }],
+    })
+  })
+
+  it('inserts one missing root closing brace at EOF when all nested containers are closed', () => {
+    const malformed = '{"characterCards":[{"name":"赵德全","aliases":[]}]}'.slice(0, -1)
+    expect(recoverSingleTerminalClosingDelimiter(malformed)).toBe('{"characterCards":[{"name":"赵德全","aliases":[]}]}')
+  })
+
+  it.each([
+    '{"characterCards":[{"name":"赵德全","currentState":{"location":"盐河本地","updatedAtChapter":3}}]}',
+    '{"characterCards":[{"name":"赵德全"',
+    '{"characterCards":[{"name":"赵德全",',
+    '{"characterCards":[{"name":"赵德全":',
+    '{"characterCards":[{"name":"赵德全","currentState":{"location":"盐河本地"}',
+    '{"characterCards":[{"name":"赵德全","name":"重复","currentState":{"updatedAtChapter":3}]}',
+    '{"characterCards":[{"name":"a"}}{"characterCards":[{"name":"b"}]}',
+    '{"a":[1},"b":2]}',
+    '{',
+    '{"a":[',
+  ])('leaves valid, truncated, duplicated, or structurally ambiguous JSON unchanged: %s', candidate => {
+    expect(recoverSingleTerminalClosingDelimiter(candidate)).toBe(candidate)
   })
 })
 

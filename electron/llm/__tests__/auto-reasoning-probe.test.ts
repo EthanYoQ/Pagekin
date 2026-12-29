@@ -545,6 +545,153 @@ describe('first use readiness', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('grants one bounded grace window when standard low is rejected and numeric fallback completes shortly after 60s', async () => {
+    vi.useFakeTimers()
+    const valid = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+    const sse = (reasoningTokens: number) => new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: valid }, finish_reason: 'stop' }], usage: { completion_tokens_details: { reasoning_tokens: reasoningTokens } } })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+    let call = 0
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      call++
+      if (call === 1) return Promise.resolve(new Response('{"error":{"message":"unsupported reasoning_effort"}}', { status: 400 }))
+      if (call === 2) {
+        return new Promise<Response>(resolve => { setTimeout(() => resolve(sse(1379)), 50_000) })
+      }
+      if (call === 3) {
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(sse(513)), 14_400)
+          init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('cancelled')) }, { once: true })
+        })
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { gate, ready } = setup(probeModelReasoning, modelProfile({ baseUrl: 'https://relay.example' }))
+    try {
+      const firstWaiter = ready()
+      const secondWaiter = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      let settled = false
+      void firstWaiter.then(() => { settled = true })
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(4_500)
+      const expected = {
+        kind: 'provisional',
+        directive: { adapter: 'openai-thinking-budget', thinkingBudget: 512 },
+        mapping: { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 512 } },
+      }
+      expect(await firstWaiter).toEqual(expected)
+      expect(await secondWaiter).toEqual(expected)
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('releases waiters immediately when an active numeric fallback finishes without winning during grace', async () => {
+    vi.useFakeTimers()
+    let endFallback!: () => void
+    const { gate, ready } = setup((_model, _signal, options) => {
+      options?.onRejected?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+      options?.onNumericFallbackStateChange?.(true)
+      endFallback = () => options?.onNumericFallbackStateChange?.(false)
+      return new Promise(() => {})
+    })
+    try {
+      const pending = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      endFallback()
+      expect(await pending).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('caps grace for a stalled numeric fallback and honors caller cancellation during grace', async () => {
+    vi.useFakeTimers()
+    const { gate, stored } = setup((_model, _signal, options) => {
+      options?.onRejected?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+      options?.onNumericFallbackStateChange?.(true)
+      return new Promise(() => {})
+    })
+    try {
+      const model = stored()
+      const cancelledController = new AbortController()
+      const cancelled = gate.ensureReady(model, { signal: cancelledController.signal, waitMs: 60_000 })
+      const stalled = gate.ensureReady(model, { signal: new AbortController().signal, waitMs: 60_000 })
+      await vi.advanceTimersByTimeAsync(62_000)
+      cancelledController.abort()
+      expect(await cancelled).toEqual({ kind: 'cancelled' })
+      await vi.advanceTimersByTimeAsync(13_000)
+      expect(await stalled).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('grants bounded grace while a deferred numeric fallback retry is actively verifying after off probes', async () => {
+    vi.useFakeTimers()
+    const primaryAnswer = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+    const secondaryAnswer = '{"witnessConsistent":true,"holder1037":"Ada","blue1042":4,"redFinal":8}'
+    const sse = (content: string, reasoningTokens: number) => new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }], usage: { completion_tokens_details: { reasoning_tokens: reasoningTokens } } })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+    let call = 0
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      call++
+      if (call === 1) return Promise.resolve(new Response('{"error":{"message":"unsupported reasoning_effort"}}', { status: 400 }))
+      if (call === 2) return Promise.resolve(sse(primaryAnswer, 600))
+      if (call === 3) return Promise.resolve(sse(primaryAnswer, 420))
+      if (call === 4) {
+        return new Promise<Response>(resolve => { setTimeout(() => resolve(sse(primaryAnswer, 0)), 50_000) })
+      }
+      if (call === 5) {
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(sse(secondaryAnswer, 260)), 11_000)
+          init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('cancelled')) }, { once: true })
+        })
+      }
+      if (call === 6) return Promise.resolve(sse(secondaryAnswer, 700))
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { gate, ready } = setup(probeModelReasoning, modelProfile({ baseUrl: 'https://relay.example' }))
+    try {
+      const pending = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      let settled = false
+      void pending.then(() => { settled = true })
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await pending).toEqual({
+        kind: 'provisional',
+        directive: { adapter: 'openai-thinking-budget', thinkingBudget: 256 },
+        mapping: {
+          adapter: 'openai-thinking-budget',
+          supportedEfforts: ['off', 'low'],
+          providerValues: { off: 'none', low: 256 },
+          adapterByEffort: { off: 'openai-reasoning-effort' },
+        },
+      })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('limits concurrency independently for local and cloud endpoints', async () => {
     const models = Array.from({ length: 5 }, (_, index) => modelProfile({ id: String(index),
       ...(index > 2 && { baseUrl: 'http://localhost:11434/v1' }) }))
