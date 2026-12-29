@@ -85,17 +85,24 @@ describe.each([
   ['书房', LibraryUpdateCard],
   ['设置', UpdateSettings],
 ] as const)('%s 的 Windows 更新提示', (_entry, Card) => {
-  it.each([
-    ['zh-CN', /安装 v1\.2\.3 时书童会关闭.*成功后自动重开.*请勿手动打开/u],
-    ['en-US', /close to install v1\.2\.3.*reopen automatically.*succeeds.*do not open it manually/iu],
-    ['ja-JP', /v1\.2\.3のインストール時に終了.*成功すると自動で起動.*手動で起動しないでください/u],
-  ] as const)('已下载（%s）：安装前说明关闭和自动重开的顺序，提醒不要手动打开', async (locale, guidance) => {
-    useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'ja-JP' ? 'en-US' : locale })
-    await mount(<Card />)
-    const status = host!.querySelector<HTMLElement>('[role="status"]')
-    expect(status?.checkVisibility()).toBe(true)
-    expect(status?.innerText).toMatch(guidance)
-    expect(calls('update:quit-and-install')).toHaveLength(0)
+  describe.each([
+    ['zh-CN', 'v1.2.3 已准备就绪', '更新已准备就绪', '书童将先关闭，安装成功后自动重开。请勿手动打开。'],
+    ['en-US', 'v1.2.3 is ready to install', 'Update ready to install', 'Pagekin will close to install the update and reopen automatically on success. Do not open it manually.'],
+    ['ja-JP', 'v1.2.3の準備ができました', '更新の準備ができました', '書童はインストール前に終了し、成功後に自動で起動します。手動で起動しないでください。'],
+  ] as const)('已下载（%s）', (locale, versionTitle, genericTitle, guidance) => {
+    it.each([
+      ['有版本号', '1.2.3', versionTitle],
+      ['无版本号', undefined, genericTitle],
+    ] as const)('%s时说明关闭、安装和自动重开的顺序，提醒不要手动打开', async (_, availableVersion, title) => {
+      state = { ...DOWNLOADED, availableVersion }
+      useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'ja-JP' ? 'en-US' : locale })
+      await mount(<Card />)
+      const status = host!.querySelector<HTMLElement>('[role="status"]')
+      expect(status?.checkVisibility()).toBe(true)
+      expect(status?.innerText).toContain(title)
+      expect(status?.innerText).toContain(guidance)
+      expect(calls('update:quit-and-install')).toHaveLength(0)
+    })
   })
 })
 
