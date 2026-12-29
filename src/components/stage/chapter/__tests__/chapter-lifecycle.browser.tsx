@@ -1356,6 +1356,56 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
   }
 
+  it.each([[1280, 900], [1024, 640]])('%d × %d 审稿后长润色预览仍可操作，且不挡住按意见修稿按钮', async (width, height) => {
+    const draft = backend.addDraft({ status: 'draft' })
+    const answer = backend.invoke.getMockImplementation()!
+    const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'inline' }
+    const content = '雨打在灰色站台上。'.repeat(150)
+    let context: object
+    const run = { handle, status: 'completed', artifacts: [{ ...handle, text: content, status: 'completed', compositionEligible: true, artifactId: 'proof', textHash: 'proof-hash' }] }
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'editor-inline:begin') {
+        const input = (args[0] as { input: { documentText: string } }).input
+        const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.documentText))
+        const documentHash = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+        context = { ...input, kind: 'author-draft', documentHash }
+        return { view: { handle, status: 'running', artifacts: [] }, modelId: 'grok', sourceStatus: 'current', context }
+      }
+      if (channel === 'editor-inline:execute') {
+        return { run, sourceStatus: 'current', outcome: { status: 'completed', content, finishReason: 'stop', receipt: { finishReason: 'stop' } } }
+      }
+      if (channel === 'editor-inline:read-recovery') return { view: run, modelId: 'grok', sourceStatus: 'current', context }
+      if (channel === 'editor-inline:delivered') return undefined
+      return answer(channel, ...args)
+    })
+    await page.viewport(width, height)
+    await mount()
+    host!.style.cssText = `display:flex;flex-direction:column;position:absolute;left:276px;top:85px;width:${width - 276}px;height:${height - 95}px`
+    await openDraft(draft.id)
+    const review = page.getByRole('button', { name: 'AI 审稿', exact: true })
+    await expect.element(review).toBeVisible()
+    await act(async () => page.getByText('雨从傍晚开始就没有停过。', { exact: true }).click({ clickCount: 3 }))
+    await click('润色')
+    const replace = page.getByRole('button', { name: '替换', exact: true })
+    await expect.element(replace).toBeEnabled()
+    await act(async () => {
+      review.element().focus()
+      await userEvent.keyboard('{Enter}')
+    })
+    await vi.waitFor(() => expect(workflows.createReviewOnlyWorkflow).toHaveBeenCalledOnce())
+    backend.addReview(draft)
+    await act(async () => globalEventBus.emit('WORKFLOW_COMPLETE', { type: 'review', projectPath: SESSION.projectPath, projectSession: SESSION, runId: 'chapter-run' }))
+    const revise = page.getByRole('button', { name: '按 2 项意见修稿' })
+    await expect.element(revise).toBeEnabled()
+    await expect.element(page.getByRole('complementary', { name: /审稿/ })).toBeVisible()
+    await expect.element(page.getByText(content)).toBeVisible()
+    await vi.waitFor(() => {
+      expect(hits(replace.element())).toBe(true)
+      expect(hits(revise.element())).toBe(true)
+    })
+    expect(activeTab()?.content).toBe(ORIGINAL)
+  })
+
   async function searchFromMiddle() {
     const scroller = document.querySelector<HTMLElement>('.stage-ch-scroll')!
     await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight * 4))
