@@ -1,4 +1,4 @@
-import type { LocalizedText } from '../../i18n/core'
+import { copyLocale, translate, type InterfaceLocale, type LocalizedText } from '../../i18n/core'
 import type { Locale } from '../../i18n/types'
 import type { MainGenerationRunHandle, MainGenerationRunView } from '../../services/generation/generation-runtime'
 import type { GenerationBudgetDiagnostic } from '../../services/generation/task-budget-planner'
@@ -178,7 +178,8 @@ export interface OutlineRecoveryGuide {
   restart: { from: number; to: number } | null
 }
 
-export function outlineRecoveryGuide(recovery: OutlineRecoverySource, snapshot: 'pending' | 'saved' | undefined, locale: Locale): OutlineRecoveryGuide {
+export function outlineRecoveryGuide(recovery: OutlineRecoverySource, snapshot: 'pending' | 'saved' | undefined, interfaceLocale: InterfaceLocale): OutlineRecoveryGuide {
+  const locale = copyLocale(interfaceLocale)
   const t = lang(locale)
   const candidate = recovery.plotOutlineRecovery, outline = recovery.plotOutline, continuation = recovery.planningContinuation
   const continuable = Boolean(continuation?.remainingRange) && ['ready', 'continued'].includes(continuation?.state ?? '')
@@ -221,7 +222,12 @@ export function outlineRecoveryGuide(recovery: OutlineRecoverySource, snapshot: 
     return guide('waiting', 'info', t('大纲还在生成', 'The outline is still generating'),
       t('生成结束后才能保存或继续。恢复稿可以先编辑、复制。', 'Save or continue after it finishes. You can edit or copy this draft meanwhile.'))
   }
-  return outline ? guide('editable', 'info', null, null) : unavailable()
+  if (!outline) return unavailable()
+  if (candidate.failureCode && outline.cursor.kind === 'stopped' && outline.cursor.reason === 'unknown-completion') {
+    const note = translate(interfaceLocale, candidate.failureCode === 'GENERATION_PROVIDER_NO_BALANCE' ? 'error.connectionTestNoBalance' : 'error.generationProviderAuthFailed')
+    return { ...guide('editable', 'warn', null, note), primary: 'save' }
+  }
+  return guide('editable', 'info', null, null)
 }
 
 export function outlineRecoveryViewOnly(guide: Pick<OutlineRecoveryGuide, 'kind'> | null): boolean {
@@ -275,9 +281,10 @@ export function outlineSourceChangedNote(recovery: Pick<GenerationRecoveryContex
       'The settings or model changed, so the recovery draft can only be viewed or copied. Generate the plot outline again.')
 }
 
-function planningEntry(recovery: GenerationRecoveryContext, locale: Locale, earlier: PlanningEntry[] = []): PlanningEntry {
+function planningEntry(recovery: GenerationRecoveryContext, interfaceLocale: InterfaceLocale, earlier: PlanningEntry[] = []): PlanningEntry {
+  const locale = copyLocale(interfaceLocale)
   const t = lang(locale)
-  const guide = recovery.plotOutlineRecovery ? outlineRecoveryGuide(recovery, undefined, locale) : null
+  const guide = recovery.plotOutlineRecovery ? outlineRecoveryGuide(recovery, undefined, interfaceLocale) : null
   return {
     kind: 'planning',
     key: recovery.handle.runId,
@@ -294,7 +301,7 @@ function planningEntry(recovery: GenerationRecoveryContext, locale: Locale, earl
   }
 }
 
-function groupPlanning(recoveries: readonly GenerationRecoveryContext[], locale: Locale): PlanningEntry[] {
+function groupPlanning(recoveries: readonly GenerationRecoveryContext[], locale: InterfaceLocale): PlanningEntry[] {
   const groups = new Map<string, GenerationRecoveryContext[]>()
   for (const recovery of recoveries) {
     const range = recovery.planningDraft?.requestedRange
@@ -553,9 +560,10 @@ export function abandonHandle(entry: RecoveryEntry): MainGenerationRunHandle | u
   }
 }
 
-export function buildRecoveryEntries(sources: RecoverySources, locale: Locale): RecoveryEntry[] {
+export function buildRecoveryEntries(sources: RecoverySources, interfaceLocale: InterfaceLocale): RecoveryEntry[] {
+  const locale = copyLocale(interfaceLocale)
   return [
-    ...groupPlanning(sources.planning, locale),
+    ...groupPlanning(sources.planning, interfaceLocale),
     ...sources.editors.map(recovery => editorEntry(recovery, locale)),
     ...sources.reviews.map(item => reviewEntry(item, locale)),
     ...sources.batches.map(batch => batchEntry(batch, locale)),

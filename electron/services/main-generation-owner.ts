@@ -73,7 +73,7 @@ import { readPortableRuntimeFreeze } from './portable-runtime-freeze'
 import { readLegacyRosterSource, adoptLegacyCards } from './legacy-roster-source'
 import { buildLegacyRosterJsonRepairTask, buildLegacyRosterReplacementTask, parseLegacyRosterJson } from '../../src/shared/legacy-roster-generation-pure'
 import { finalizedChapters, graphGenerationOperations, validateGraphGenerationInput, readGraphGenerationContext } from './graph-generation-source'
-import { planningTargetInstruction, parsePlanningTargetUnits, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
+import { planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
 import { ProjectCoreRepository, type ProjectCoreSynopsisExpected, type ProjectCoreSynopsisCommitRequest } from '../repositories/project-core-repository'
 const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const graphOperations = graphGenerationOperations
@@ -1028,9 +1028,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const plotOutlineRecovery = (run: DurableGenerationRun, outline: PlotOutlineProgress): PlotOutlineRecovery => {
     const saved = repository.readPlotOutlineAuthorEdit(run.runId)
     const cursor = outline.cursor
-    const currentAttempts = new Set(cursor.kind === 'request' || cursor.kind === 'stopped'
-      ? runAttempts(run.runId).filter(attempt => attempt.purpose?.startsWith(`plot-outline:chapter:${cursor.chapterNumber}:`)).map(attempt => attempt.attemptId) : [])
-    const latest = [...(viewOf(run).candidates ?? [])].reverse().find(candidate => currentAttempts.has(candidate.attemptId))
+    const currentAttempts = cursor.kind === 'request' || cursor.kind === 'stopped'
+      ? runAttempts(run.runId).filter(attempt => attempt.status !== 'cancelled-before-dispatch'
+        && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
+    const view = viewOf(run)
+    const latest = [...(view.candidates ?? [])].reverse().find(candidate => currentAttempts.includes(candidate.attemptId))
+    let failureCode: PlotOutlineRecovery['failureCode']
     let draft = plotOutlineRecoveryDraft(outline)
     let writeState: PlotOutlineRecovery['writeState'] = { kind: 'blocked', reason: 'source-changed' }
     ignoreFailureSync(`Failed to check outline write access for run ${run.runId}, keeping frozen proposal read-only`, () => {
@@ -1043,9 +1046,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         }
       } else if (!repository.readPlanningContinuation(run.runId) && compareGenerationSourceBindings(run.binding, deps.rebuildBinding(run.binding, currentModelReceipt(run.binding)))) {
         writeState = projectGenerationInFlight() ? { kind: 'blocked', reason: 'in-flight' } : { kind: 'ready' }
+        if (writeState.kind === 'ready' && run.status !== 'cancelled' && cursor.kind === 'stopped' && cursor.reason === 'unknown-completion') {
+          const code = view.budgetDiagnostics?.find(item => item.attemptId === currentAttempts.at(-1))?.failureCode
+          if (code === 'GENERATION_PROVIDER_NO_BALANCE' || code === 'GENERATION_PROVIDER_AUTH_FAILED') failureCode = code
+        }
       }
     })
     return { sourceHandle: handleOf(run), leaseEpoch: deps.epoch, draft, rejectedReply: latest?.text.trim() || null, inFormalOutline: plotOutlineBatchInFormalOutline(outline),
+      ...(failureCode ? { failureCode } : {}),
       completeChapters: [...(outline.composition?.chapters?.map(chapter => chapter.chapterNumber) ?? []),
         ...(outline.cursor.kind === 'accept' ? [outline.cursor.chapterNumber] : [])],
       writeState, saved }

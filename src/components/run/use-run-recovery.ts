@@ -8,7 +8,7 @@ import { projectSessionContextFromProject, sameProjectSessionContext } from '../
 import { openPlanningRecoveryDraft, useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useStageStore, type StageSheet } from '../../stores/navigation/stage-store'
 import { isChapterViewTab } from '../stage/chapter/chapter-tab-routing'
-import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
 import { useWorkflowStore, type WorkflowDefinition } from '../../stores/workflow-store'
 import {
@@ -68,7 +68,7 @@ export interface RunRecovery {
 }
 
 export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): RunRecovery {
-  const locale = useLocaleStore(s => s.locale)
+  const locale = useLocaleStore(activeInterfaceLocale)
   const project = useProjectStore(s => s.currentProject)
   const session = useMemo(() => projectSessionContextFromProject(project), [project])
   const lastEnded = useWorkflowStore(s => s.history[0] ? `${s.history[0].id}:${s.history[0].completedAt ?? ''}` : '')

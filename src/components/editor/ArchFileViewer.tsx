@@ -629,9 +629,9 @@ function ArchFileViewerSession({
         notices={<>
           {editable && annotationRevisionBannerNode}
           {visibleBlockedMessage && <Notice tone="warn" title={visibleBlockedMessage} />}
-          <Notice tone={view.notice.tone} title={view.notice.title}>
+          {projectMatches && <Notice tone={view.notice.tone} title={view.notice.title}>
             {view.notice.lines.map(line => <p key={line}>{line}</p>)}
-          </Notice>
+          </Notice>}
         </>}
         error={recoveryError}
         original={recovery.plotOutlineRecovery?.rejectedReply ?? recoveryTab?.originalContent}

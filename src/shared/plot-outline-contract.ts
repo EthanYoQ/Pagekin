@@ -56,6 +56,7 @@ export interface PlotOutlineRecovery {
   leaseEpoch: string
   draft: string
   rejectedReply: string | null
+  failureCode?: 'GENERATION_PROVIDER_NO_BALANCE' | 'GENERATION_PROVIDER_AUTH_FAILED'
   completeChapters: number[]
   writeState: { kind: 'ready' } | { kind: 'blocked'; reason: 'in-flight' | 'source-changed' | 'author-saved' | 'source-invalid' }
   saved: PlotOutlineAuthorEditReceipt | null
