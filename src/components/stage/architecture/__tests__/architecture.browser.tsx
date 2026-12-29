@@ -334,6 +334,26 @@ describe('架构阶段', () => {
     await click('AI 重新生成此节…')
   }
 
+  it('覆盖单章时标记和说明按实际章节数显示，首尾保留的单章不重复章号', async () => {
+    core = { ...core, synopsis: outlineBody(1, 3) }
+    await render()
+    await openOutlineRegenerate()
+    await range(2, 2)
+    expect.soft(mark('synopsis')).toBe('将覆盖第 2 章')
+    expect.soft(effect()).toBe('第 2 章按本次结果替换，第 1、3 章原样保留。')
+    expect(submit().disabled).toBe(false)
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+    expect.soft(mark('synopsis')).toBe('Overwrite ch. 2')
+    expect.soft(effect()).toBe('Chapter 2 is replaced. Chapters 1 and 3 stay as they are.')
+    await typeInto('First chapter of this batch', '1')
+    expect.soft(effect()).toBe('Chapters 1–2 are replaced. Chapter 3 stays as it is.')
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'ja-JP' }))
+    expect.soft(effect()).toBe('第1–2章を今回の結果で置き換え、第3章はそのまま残します。')
+    await typeInto('今回の生成範囲の開始章', '2')
+    expect.soft(mark('synopsis')).toBe('第2章を上書き')
+    expect.soft(effect()).toBe('第2章を今回の結果で置き換え、第1、3章はそのまま残します。')
+  })
+
   it('大纲范围按主进程开跑时的同一判定：起始章不超过已有章节是覆盖该范围、其余保留，紧接已有章节是续写，只有跳章无效', async () => {
     seedPartialOutline()
     await render()
@@ -739,6 +759,10 @@ ${outlineBody(1, 5)}` }
       expect(effect()).toBe('第 1–2 章按本次结果替换，序章与第 3–5 章原样保留。')
       await range(1, 5)
       expect(effect()).toBe('第 1–5 章按本次结果替换，序章原样保留。')
+      await range(1, 4)
+      expect(effect()).toBe('第 1–4 章按本次结果替换，序章与第 5 章原样保留。')
+      await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+      expect(effect()).toBe('Chapters 1–4 are replaced. The prologue and chapter 5 stay as they are.')
     })
   })
 })

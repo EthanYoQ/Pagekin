@@ -532,22 +532,25 @@ describe('设定页', () => {
   })
 
   it.each([
-    ['zh-CN', '章 · 每章', '字'],
-    ['en-US', 'ch. ·', 'characters'],
-    ['ja-JP', '章 · 各', '字'],
-  ] as const)('篇幅在宽窄窗口完整显示数字、分隔文字与单位（%s）', async (interfaceLocale, separator, unit) => {
+    ['zh-CN', '章 · 每章', '字', 100, 3000],
+    ['en-US', 'ch. ·', 'characters', 100, 3000],
+    ['ja-JP', '章 · 各', '字', 100, 3000],
+    ['en-US', 'ch. ·', 'characters', 1200, 12000],
+    ['en-US', 'ch. ·', 'characters', 10000, 12000],
+  ] as const)('篇幅在宽窄窗口完整显示数字、分隔文字与单位（%s，%s，%s，%i，%i）', async (interfaceLocale, separator, unit, totalChapters, wordsPerChapter) => {
     useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
-    project({ totalChapters: 100, wordsPerChapter: 3000 })
+    project({ totalChapters, wordsPerChapter })
     await mount()
     host!.lang = interfaceLocale
     const length = host!.querySelector<HTMLElement>('[role="group"] .stage-setup-length')!
     const labels = [...length.querySelectorAll('span')]
     const numbers = [...length.querySelectorAll('input')]
     expect(labels.map(node => node.textContent)).toEqual([separator, unit])
-    expect(numbers.map(node => node.value)).toEqual(['100', '3000'])
+    expect(numbers.map(node => node.value)).toEqual([String(totalChapters), String(wordsPerChapter)])
     await document.fonts.ready
-    for (const width of [1280, 900, 1440]) {
+    for (const width of [1280, 900, 1134, 1440]) {
       host!.style.width = `${width - 276 - 10}px`
+      if (width === 1134) expect(length.getBoundingClientRect().width).toBe(180)
       for (const node of [length, ...labels, ...numbers]) {
         expect.soft(node.clientWidth, `${width} · ${node.outerHTML}`).toBeGreaterThan(0)
         expect.soft(node.scrollWidth, `${width} · ${node.outerHTML}`).toBeLessThanOrEqual(node.clientWidth)
