@@ -250,6 +250,101 @@ describe('novel import external-file capability', () => {
     expect(grants.activeCount()).toBe(0)
   })
 
+  it.each([
+    ['原稿.txt', '序章\n旧案。\n第1章 晨曦\n次日。'],
+    ['原稿.md', '## 楔子：雨夜\n旧案。'],
+    ['原稿.md', '# 书名\n## 序章\n旧案。\n## 第1章 晨曦\n次日。'],
+    ['原稿.txt', '书名\n序章\n旧案。\n第1章 晨曦\n次日。'],
+    ['原稿.txt', '引子\n第1章 晨曦\n次日。'],
+    ['原稿.txt', '序言\n旧案。'],
+    ['原稿.txt', '第零章\n旧案。'],
+    ['原稿.txt', '第000章\n第1章 晨曦\n次日。'],
+    ['原稿.txt', '第 000 章\n旧案。'],
+    ['原稿.txt', '第1章 晨曦\n次日。\n第0章\n旧案。'],
+    ['原稿.md', '# Chapter 0\nBefore dawn.'],
+    ['前言.txt', '旧案。'],
+    ['第000章《雨夜》（序章）.txt', '旧案。'],
+    ['Prologue.txt', 'Before dawn.'],
+    ['000.txt', '旧案。'],
+    ['0.txt', '旧案。'],
+    ['零.txt', '旧案。'],
+  ])('作者选稿遇到序章或零章时提示改号并释放授权（%s，%s）', async (name, content) => {
+    const file = path.join(temporaryRoot, name)
+    fs.writeFileSync(file, content)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+
+    await expect(handler('dialog:select-novel-files')(event(), 'author-manuscript')).resolves.toEqual({
+      success: false, error: expect.stringMatching(/序章.*第 ?0 ?章.*1.*重选/),
+    })
+    expect(grants.activeCount()).toBe(0)
+    expect(inspections.activeCount()).toBe(0)
+    expect(fs.readFileSync(file, 'utf8')).toBe(content)
+  })
+
+  it('作者选稿拒绝 EPUB 中只有页面标题标为序章的正文', async () => {
+    const file = path.join(temporaryRoot, '序文.epub')
+    fs.writeFileSync(file, storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': '<package><manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p"/></spine></package>',
+      'p.xhtml': '<html><head><title>序章</title></head><body><p>旧案。</p></body></html>',
+    }))
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    await expect(handler('dialog:select-novel-files')(event(), 'author-manuscript')).resolves.toEqual({
+      success: false, error: expect.stringMatching(/序章.*重选/),
+    })
+  })
+
+  it('作者原稿章号过大时提示改号', async () => {
+    const file = path.join(temporaryRoot, '超大章号.txt')
+    fs.writeFileSync(file, '第9007199254740993章 归来\n正文。')
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    await expect(handler('dialog:select-novel-files')(event(), 'author-manuscript')).resolves.toEqual({
+      success: false, error: expect.stringMatching(/章号过大.*重选/),
+    })
+  })
+
+  it.each([
+    ['author-manuscript', '原稿.txt', '序章结束后，他合上书。\n第1章结束。', '序章结束后，他合上书。\n第1章结束。'],
+    ['author-manuscript', '原稿.txt', '序章 结束了。\n次日。', '序章 结束了。\n次日。'],
+    ['author-manuscript', '原稿.txt', 'Prologue was the first word.\nThen silence.', 'Prologue was the first word.\nThen silence.'],
+    ['author-manuscript', '第1章 序章.txt', '序章的最后一页。', '序章的最后一页。'],
+    ['author-manuscript', '原稿.md', '# 第1章 序章\n序章结束。\n第0章，他没有回头。', '序章结束。\n第0章，他没有回头。'],
+    ['author-manuscript', '原稿.md', '# Chapter 1 第0章的故事\n次日。', '次日。'],
+    ['reference', '原稿.txt', '第0章 序章\n旧案。\n第1章 晨曦\n次日。', '旧案。'],
+  ])('%s 保留正常稿件的首章正文（%s，%s）', async (purpose, name, content, expected) => {
+    const file = path.join(temporaryRoot, name)
+    fs.writeFileSync(file, content)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const result = await handler('dialog:select-novel-files')(event(), purpose) as {
+      inspection: { inspectionId: string }
+    }
+    expect(result).toMatchObject({ success: true })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 29)
+    expect(chapters[0]).toMatchObject({ number: 1, content: expected })
+    expect(chapters.map(chapter => chapter.number)).toEqual(purpose === 'reference' ? [1, 2] : [1])
+  })
+
+  it.each([
+    '比分是\n0-1\n最后一球输了。',
+    '倒计时开始了。\n3\n2\n1\n0\n雨落了。',
+    '他看了眼计时器。\n0:00:03\n再等一下。',
+    '0\n屏幕上的数字不再变化。',
+    '零\n这是他写下的最后一个字。',
+    '0 degrees Celsius\nThe lake was still.',
+    '她将一句话断成两行。\n序章 和尾声之间\n藏了一个秘密。',
+    'The word\nPrologue appeared on the screen\nand then vanished.',
+  ])('无标题原稿保留比分、计时和分行叙述（%s）', async content => {
+    const file = path.join(temporaryRoot, '第1章.txt')
+    fs.writeFileSync(file, content)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const result = await handler('dialog:select-novel-files')(event(), 'author-manuscript') as {
+      inspection: { inspectionId: string }
+    }
+    expect(result).toMatchObject({ success: true })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 29)
+    expect(chapters).toMatchObject([{ number: 1, content }])
+  })
+
   it('keeps body prose starting with a chapter marker inside the chapter instead of flagging a duplicate (#1369)', async () => {
     const selected = path.join(temporaryRoot, 'prose-chapter-marker.md')
     const content = [

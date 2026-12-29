@@ -83,6 +83,26 @@ afterEach(() => {
 })
 
 describe('current-project import parsing persistence', () => {
+  it('作者多文件选稿遇到序章时按当前语言提示改号，不留下部分导入', async () => {
+    const first = path.join(parent, 'a.txt')
+    const second = path.join(parent, 'b.txt')
+    fs.writeFileSync(first, 'Chapter 1\nDaybreak.')
+    fs.writeFileSync(second, 'Prologue\nBefore dawn.')
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [first, second] })
+    const grants = new ExternalFileGrantService()
+    const inspections = new ImportInspectionStore()
+    registerImportController(nodeTestSecureFileSystem, undefined, {}, grants, inspections, secret)
+
+    await expect(mocks.handlers.get('dialog:select-novel-files')!(
+      { sender: { id: 54, once: vi.fn() } },
+      { runId: 'author-zero', purpose: 'author-manuscript', locale: 'en-US', expectedProjectPath: projectRoot },
+      session,
+    )).resolves.toEqual({ success: false, error: expect.stringMatching(/prologue.*chapter 0.*1.*again/i) })
+    expect(importRows()).toEqual({ runs: [], sources: [] })
+    expect(inspections.activeCount()).toBe(0)
+    expect(grants.activeCount()).toBe(0)
+  })
+
   it.each([
     {
       kind: 'source count', locale: 'zh-CN', limits: { maxSourceFiles: 1 },
