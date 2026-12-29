@@ -18,7 +18,7 @@ const CONFLICT = '知识库里已有同名资料'
 const EXTRACT = '把资料发给模型提取角色卡？'
 const DIALOG_WORDS = {
   'zh-CN': { start: '导入创作资料', title: CONFLICT, buttons: ['取消', '替换旧的', '两份都留'], edited: '改过' },
-  'en-US': { start: 'Import planning material', title: 'Material with this name already exists', buttons: ['Cancel', 'Replace the old', 'Keep both'], edited: 'Edited' },
+  'en-US': { start: 'Import material', title: 'Material with this name already exists', buttons: ['Cancel', 'Replace the old', 'Keep both'], edited: 'Edited' },
   'ja-JP': { start: '創作資料をインポート', title: '同じ名前の資料があります', buttons: ['キャンセル', '古い資料を置き換え', '両方残す'], edited: '編集済み' },
 }
 
@@ -142,13 +142,17 @@ export const KBSAME_SCENARIOS = {
     await chapterView.finalize(page, 3, { untilReadOnly: false })
     await runSheet.waitForRunDone(page)
     const afterFinalize = await library(context)
-    const asked = await importFiles(context, [sourceFile(context, '提纲', name, HARBOR)])
+    await chooseToImport(context, [sourceFile(context, '提纲', name, HARBOR)])
+    const unchanged = stage.toastStack(page).getByText('资料已存在，内容没有变化。', { exact: true })
+    await unchanged.or(refs.dialog(page)).waitFor({ state: 'visible', timeout: 30_000 })
+    const asked = await refs.dialog(page).isVisible()
+    assert.equal(asked, false, '同名同内容不询问替换或提取角色卡')
+    await context.shoot('kbsame-unchanged')
     const afterImport = await library(context)
     for (const documents of [afterFinalize, afterImport]) {
       assert.deepEqual(documents.map(document => [document.role, document.fileName]).sort(), [['author-material', name], ['finalized-chapter', name]], `资料与定稿同名时都在：${JSON.stringify({ afterFinalize, afterImport }, (key, value) => key === 'content' ? value?.slice(0, 20) : value)}`)
       assert.deepEqual(authorTexts(documents), [HARBOR])
     }
-    assert.equal(asked, false, '内容相同不问')
     return { asked }
   } },
 }

@@ -6,7 +6,7 @@ import { chunkText, generateEmbeddings } from './embedding'
 import { embeddingBatchSize, normalizeEmbeddingOptions, type EmbeddingModel } from '../src/shared/embedding-options'
 import type { ImportRunExecutionAuthority } from '../src/shared/import-run'
 import { knowledgeDocumentRole, type KnowledgeMaterialRole } from '../src/shared/knowledge-document-role'
-import type { PlanningImportConflict, PlanningReplacement } from '../src/shared/planning-import'
+import type { PlanningImportConflict, PlanningImportOutcome, PlanningReplacement } from '../src/shared/planning-import'
 import { rebuildEmbeddings } from './embedding-rebuild'
 import { EmbeddingRequestError, EmbeddingResponseValidationError } from './services/embedding-response-error'
 import { knowledgeFillRunning, runKnowledgeFill } from './services/knowledge-fill'
@@ -363,7 +363,7 @@ function parseChapterMetaFromFileName(fileName: string): { chapterNumber?: numbe
   return undefined
 }
 
-type KnowledgeImportResult = { success: boolean; docId?: string; chunkCount?: number; replaced?: string[]; error?: string; errorCode?: typeof LEGACY_VECTOR_MIGRATION_BLOCKED }
+type KnowledgeImportResult = PlanningImportOutcome & { success: boolean; chunkCount?: number; error?: string; errorCode?: typeof LEGACY_VECTOR_MIGRATION_BLOCKED }
 
 const importedChunks = (text: string, model: EmbeddingModel) => {
   const { chunkSize, chunkOverlap } = normalizeEmbeddingOptions(model.embeddingOptions)
@@ -504,7 +504,7 @@ export async function importPlanningMaterial(
         }
         const replaced: string[] = []
         for (const old of superseded) if (old !== id && await removeDocFromStore(projectPath, old)) replaced.push(old)
-        return { success: true, docId: id, chunkCount: kept, replaced }
+        return { success: true, docId: id, chunkCount: kept, replaced, contentUnchanged: true }
       }
       const taken = new Set(shelf.documents.filter(document => !superseded.has(document.id)).map(document => document.fileName))
       let freeName = fileName

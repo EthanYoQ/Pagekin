@@ -480,7 +480,7 @@
 - `saveDocument`：保存和重试是同一件事。返回的副本直接写回这一格，不再读一次；文字存住、检索没更新成时列表和这一页都标着，重试再存一次。补向量不等，作者可以接着改。
 - `search`：查找。只有最后一次查找写结果、结束「查找中」，先发的晚到不算。
 - `changeLimit`：改「最多显示」：按最近一次提交的词（还在查的也算）与新的条数重查，不用已显示结果的旧词。
-- `importPlanningMaterials`：导入创作资料：存进本地知识库；配了检索模型且索引匹配时，同时把这份正文发给检索模型建向量（ADR-0004）。配置了生成模型时，再经 confirmExtraction 征得同意，把选中的文本发给模型提取角色卡。
+- `importPlanningMaterials` 将创作资料存进本地知识库。配了检索模型且索引匹配时，按 ADR-0004 为资料建向量。导入成功后，若每份资料都返回 `contentUnchanged: true`（ADR-0063），只提示内容未变。其他批次仍按原流程处理。配置了生成模型时，经 `confirmExtraction` 征得同意后，把本次选中的全部文本发给模型提取角色卡。
 
 ### `src/components/stage/plot/use-plot-threads.ts`
 
