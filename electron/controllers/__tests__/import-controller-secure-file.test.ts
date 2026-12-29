@@ -251,6 +251,27 @@ describe('novel import external-file capability', () => {
   })
 
   it.each([
+    ['雨城 第0章 雨夜.txt', '雨城 第1章 晨曦.txt', '暂不支持序章'],
+    ['《第 12 章》第1章 晨曦.txt', '《第 12 章》第2章 黄昏.txt', [1, 2]],
+    ['《第 5 章》第2章 晨曦.txt', '《第 6 章》第2章 黄昏.txt', '重复的第 2 章'],
+    ['《第12章 晨曦》.txt', '《第12章 黄昏》.txt', '重复的第 12 章'],
+    ['《第0章 序》.txt', '《第1章 晨曦》.txt', '暂不支持序章'],
+  ] as const)('作者多文件选稿优先使用书名外的章号，整章标题被括起时保留原号（%s，%s）', async (first, second, expected) => {
+    const filePaths = [first, second].map(name => path.join(temporaryRoot, name))
+    fs.writeFileSync(filePaths[0], '旧案。')
+    fs.writeFileSync(filePaths[1], '第二天。')
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths })
+    const result = await handler('dialog:select-novel-files')(event(), 'author-manuscript')
+    if (typeof expected === 'string') {
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining(expected) })
+      expect(inspections.activeCount()).toBe(0)
+    } else {
+      expect(result).toMatchObject({ success: true, inspection: { preview: expected.map(number => ({ number })) } })
+    }
+    expect(grants.activeCount()).toBe(0)
+  })
+
+  it.each([
     ['原稿.txt', '序章\n旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', '序章：雨夜\n旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', '书名\n楔子：小城\n旧案。'],
@@ -264,6 +285,7 @@ describe('novel import external-file capability', () => {
     ['原稿.md', '## 楔子：雨夜\n旧案。'],
     ['原稿.md', '# 书名\n## 序章\n旧案。\n## 第1章 晨曦\n次日。'],
     ['原稿.txt', '书名\n序章\n旧案。\n第1章 晨曦\n次日。'],
+    ['序章.txt', '旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', '书名\n序章\n旧案。'],
     ['原稿.txt', 'Book title\nPrologue\nBefore dawn.'],
     ['原稿.txt', '第1章 开始\n正文。\n序章\n旧案。\n第2章 继续\n次日。'],
@@ -281,8 +303,16 @@ describe('novel import external-file capability', () => {
     ['序章、雨夜.txt', '旧案。'],
     ['《雨城》-序章.txt', '旧案。'],
     ['雨城-序章.txt', '旧案。'],
+    ['雨城 序章 雨夜.txt', '旧案。'],
     ['雨城-第〇章.txt', '旧案。'],
     ['雨城-第 0 章.txt', '旧案。'],
+    ['雨城第零章.txt', '旧案。'],
+    ['雨城第0章 雨夜.txt', '旧案。'],
+    ['00、序章.txt', '旧案。'],
+    ['00、第0章.txt', '旧案。'],
+    ['《序章》.txt', '旧案。'],
+    ['《零》.txt', '旧案。'],
+    ['《第12章》第0章 雨夜.txt', '旧案。'],
     ['《第〇章》雨夜.txt', '旧案。'],
     ['原稿.txt', '引子\n第1章 晨曦\n次日。'],
     ['原稿.txt', '序言\n旧案。'],
@@ -312,12 +342,15 @@ describe('novel import external-file capability', () => {
 
   it.each([
     ['序章', '<p>旧案。</p>', /序章.*重选/],
+    ['《Prologue》', '<p>旧案。</p>', /序章.*重选/],
+    ['《第0章 序》', '<p>旧案。</p>', /序章.*重选/],
+    ['序章', '<p>第2章 晨曦</p><p>次日。</p>', { number: 2, title: '晨曦' }],
     ['000', '<p>旧案。</p>', /序章.*重选/],
     ['零', '<p>旧案。</p>', /序章.*重选/],
     ['Prologue', '<p>旧案。</p><p>第1章 晨曦</p><p>次日。</p>', /序章.*重选/],
     ['雨城', '<p>序章：雨夜</p><p>旧案。</p><p>第1章 晨曦</p><p>次日。</p>', /序章.*重选/],
     ['Chapter 9007199254740993', '<p>旧案。</p>', /章号过大.*重选/],
-  ] as const)('作者选稿检查 EPUB 页面标题（%s）', async (title, body, error) => {
+  ] as const)('作者选稿检查 EPUB 页面标题与正文首个章号（%s，%s）', async (title, body, expected) => {
     const file = path.join(temporaryRoot, '序文.epub')
     fs.writeFileSync(file, storedZip({
       'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
@@ -325,15 +358,20 @@ describe('novel import external-file capability', () => {
       'p.xhtml': `<html><head><title>${title}</title></head><body>${body}</body></html>`,
     }))
     mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
-    await expect(handler('dialog:select-novel-files')(event(), 'author-manuscript')).resolves.toEqual({
-      success: false, error: expect.stringMatching(error),
-    })
+    const result = await handler('dialog:select-novel-files')(event(), 'author-manuscript')
+    if (expected instanceof RegExp) {
+      expect(result).toEqual({ success: false, error: expect.stringMatching(expected) })
+    } else {
+      expect(result).toMatchObject({ success: true, inspection: { preview: [expected] } })
+    }
   })
 
   it.each([
     ['author-manuscript', 'Chapter 12', '<p>第1章 晨曦</p><p>次日。</p>', [12, 1]],
     ['author-manuscript', '第12章 晨曦', '<p>次日。</p>', [12, 2]],
     ['author-manuscript', 'A note on Chapter 0', '<p>次日。</p>', [1, 2]],
+    ['author-manuscript', 'Prologue-like openings', '<p>次日。</p>', [1, 2]],
+    ['author-manuscript', '《第0章》第12章 晨曦', '<p>次日。</p>', [12, 2]],
     ['author-manuscript', '第12章 晨曦', '<p>Chapter 12</p><p>次日。</p>', '重复的第 12 章'],
     ['reference', 'Chapter 12', '<p>第1章 晨曦</p><p>次日。</p>', [1, 2]],
   ] as const)('EPUB 无正文标题时仅作者原稿采用明确的页面章号（%s，%s，%s）', async (purpose, title, secondBody, expected) => {
@@ -353,9 +391,12 @@ describe('novel import external-file capability', () => {
     }
   })
 
-  it('作者原稿章号过大时提示改号', async () => {
-    const file = path.join(temporaryRoot, '超大章号.txt')
-    fs.writeFileSync(file, '第9007199254740993章 归来\n正文。')
+  it.each([
+    ['超大章号.txt', '第9007199254740993章 归来\n正文。'],
+    ['超大章号.md', '# Chapter 1\nDawn.\n#### Chapter 9007199254740993\nRain.'],
+  ])('作者原稿章号过大时提示改号（%s）', async (name, content) => {
+    const file = path.join(temporaryRoot, name)
+    fs.writeFileSync(file, content)
     mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
     await expect(handler('dialog:select-novel-files')(event(), 'author-manuscript')).resolves.toEqual({
       success: false, error: expect.stringMatching(/章号过大.*重选/),
@@ -368,8 +409,11 @@ describe('novel import external-file capability', () => {
     ['author-manuscript', '原稿.txt', '第0章，他没有回头。\n第1章 晨曦\n次日。', '次日。'],
     ['author-manuscript', '原稿.txt', 'A note on Chapter 0\nChapter 1\nDaybreak.', 'Daybreak.'],
     ['author-manuscript', '《第0章的秘密》.txt', '次日。', '次日。'],
+    ['author-manuscript', '序章.txt', '第1章 晨曦\n次日。', '次日。'],
     ['author-manuscript', '关于第0章的说明.txt', '次日。', '次日。'],
     ['author-manuscript', 'A note on Chapter 0.txt', '次日。', '次日。'],
+    ['author-manuscript', 'Prologue-like openings.txt', 'Prose on how an opening works.', 'Prose on how an opening works.'],
+    ['author-manuscript', '正文片段.txt', '第0章，这个名字写在了门牌上。\n她收好了那本旧书。', '第0章，这个名字写在了门牌上。\n她收好了那本旧书。'],
     ['author-manuscript', '原稿.txt', 'In Chapter 0, she disappeared.\nChapter 1 Dawn\nBody.', 'Body.'],
     ['reference', '原稿.md', '# 第1章 晨曦\n次日。\n## Prologue\n旧案。\n第2章 晚霞\n落日。', '次日。\n## Prologue\n旧案。'],
     ['author-manuscript', '原稿.txt', '序章结束后，他合上书。\n第1章结束。', '序章结束后，他合上书。\n第1章结束。'],
@@ -419,6 +463,25 @@ describe('novel import external-file capability', () => {
     expect(chapters).toMatchObject([{ number: 1, content }])
   })
 
+  it.each([
+    ['另一部作品.txt', '第1章 雷鸣\n雨落。\n第2章 晨曦\n灯亮。'],
+    ['原稿.txt', '第 1 章 雷鸣\n雨落。\n第 2 章 晨曦\n灯亮。'],
+    ['原稿.md', '## 第〇一章 雷鸣\n雨落。\n## 第〇二章 晨曦\n灯亮。'],
+  ])('作者原稿的正文标题保留各章章号、标题和正文（%s，%s）', async (name, content) => {
+    const file = path.join(temporaryRoot, name)
+    fs.writeFileSync(file, content)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const result = await handler('dialog:select-novel-files')(event(), 'author-manuscript') as {
+      inspection: { inspectionId: string }
+    }
+    expect(result).toMatchObject({ success: true })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 29)
+    expect(chapters).toMatchObject([
+      { number: 1, title: '雷鸣', content: '雨落。' },
+      { number: 2, title: '晨曦', content: '灯亮。' },
+    ])
+  })
+
   it('保留原稿中逐位书写的中文章号及普通章号', async () => {
     const file = path.join(temporaryRoot, '章号.txt')
     fs.writeFileSync(file, '第一零章\n甲。\n第十一章\n乙。\n第一零零章\n丙。\n第二零零章\n丁。')
@@ -431,7 +494,8 @@ describe('novel import external-file capability', () => {
 
   it.each([
     '雨城-第12章 晨曦.txt', '《雨城》第12章 晨曦.txt', '《第12章》晨曦.txt', '雨城-第 12 章.txt',
-    '雨城第12章 晨曦.txt', '雨城 第12章 晨曦.txt',
+    '雨城第12章 晨曦.txt', '雨城 第12章 晨曦.txt', '雨城第12章晨曦.txt',
+    '《第12章 晨曦》.txt', '《第0章》第12章 晨曦.txt',
     '01-第12章 晨曦.txt', '第12章-序章.txt', 'Chapter 12 - Chapter 0.txt',
   ])('无标题正文保留文件名中明确的正章号（%s）', async name => {
     const file = path.join(temporaryRoot, name)
