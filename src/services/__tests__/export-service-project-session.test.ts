@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { exportNovel } from '../export-service'
 import { translate } from '../../i18n/core'
 import { ipc } from '../ipc-client'
+import * as ids from '../../utils/id'
 import { setActiveProjectSessionContext } from '../../shared/project-session-context'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { useLocaleStore } from '../../stores/locale-store'
@@ -75,6 +76,39 @@ afterEach(() => {
 })
 
 describe('exportNovel project session ownership', () => {
+  const stars = (count: number) => '星'.repeat(count)
+  it.each([
+    ['merged-md', stars(69), stars(69), '.md'],
+    ['merged-md', stars(70), stars(69), '.md'],
+    ['txt', stars(69), stars(69), '.txt'],
+    ['txt', stars(70), stars(69), '.txt'],
+    ['split-md', stars(70), stars(70), ''],
+    ['split-md', stars(71), stars(70), ''],
+    ['merged-md', stars(68) + '𠮷', stars(68) + '𠮷', '.md'],
+    ['txt', stars(68) + '𠮷', stars(68), '.txt'],
+    ['split-md', stars(70) + '𠮷', stars(70), ''],
+  ] as const)('%s 长设备名 %s 保留完整字符、独立后缀及扩展名', async (format, title, retained, ext) => {
+    const name = `COM¹.${title}`
+    const randomId = vi.spyOn(ids, 'randomUUID')
+    try {
+      for (const id of ['00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002']) {
+        randomId.mockReturnValueOnce(id)
+        const result = await exportNovel(
+          { format, grantId: 'export-grant' }, { ...projectSnapshot, name }, projectSession,
+        )
+        const expected = `_COM¹.${retained}-${id}${ext}`
+        expect(Buffer.byteLength(result.path ?? '', 'utf8')).toBeLessThanOrEqual(255)
+        expect(result).toEqual({ success: true, path: expected })
+        const file = format === 'split-md' ? `${expected}/chapter_1.md` : expected
+        expect(ipc.invoke).toHaveBeenCalledWith(
+          'fs:grant-write-file', 'export-grant', file, expect.stringContaining(format === 'split-md' ? 'Final chapter' : name),
+        )
+      }
+    } finally {
+      randomId.mockRestore()
+    }
+  })
+
   it.each(['txt', 'split-md'] as const)('%s 导出设备名时只使用一个随机后缀', async format => {
     const result = await exportNovel(
       { format, grantId: 'export-grant' }, { ...projectSnapshot, name: 'CON .星夜' }, projectSession,
