@@ -126,13 +126,20 @@ function readRestoredProjectName(projectRoot: string): string {
   }
 }
 
+function trimSuggestedStem(name: string): string {
+  const limit = 80
+  const lastCodePoint = name.codePointAt(limit - 1) ?? 0
+  const end = lastCodePoint > 0xffff ? limit - 1 : limit
+  return name.slice(0, end).replace(/[. ]+$/u, '')
+}
+
 function safeSuggestedName(value: unknown, fallback: string): string {
   if (typeof value !== 'string') return fallback
   const safe = Array.from(value.trim(), character => (
     character.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(character) ? '-' : character
   )).join('')
-    .slice(0, 80)
-  return protectWindowsDeviceName(safe).slice(0, 80).replace(/[. ]+$/u, '') || fallback
+  const stem = trimSuggestedStem(safe) || fallback
+  return trimSuggestedStem(protectWindowsDeviceName(stem))
 }
 
 function availableRestoreTarget(parent: string, suggestedName: string): string {
