@@ -49,16 +49,29 @@ function closedFences(content: string) {
     offset: match.index,
     end: match.index + match[0].length,
   }))
+  const maxCloseAfter = new Array<{ '~': number; '\x60': number }>(tokens.length)
+  let maxTilde = 0
+  let maxTick = 0
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    maxCloseAfter[i] = { '~': maxTilde, '\x60': maxTick }
+    const token = tokens[i]
+    if (!token.suffix.trim()) {
+      if (token.delimiter[0] === '~') maxTilde = Math.max(maxTilde, token.delimiter.length)
+      else maxTick = Math.max(maxTick, token.delimiter.length)
+    }
+  }
   const fences = new Map<number, number>()
   for (let i = 0; i < tokens.length; i++) {
     const open = tokens[i]
-    if (open.delimiter[0] === '\x60' && open.suffix.includes('\x60')) continue
-    if (open.delimiter[0] === '~' && open.suffix.includes('~')) continue
-    const close = tokens.findIndex((item, j) => j > i && item.delimiter[0] === open.delimiter[0]
-      && item.delimiter.length >= open.delimiter.length && !item.suffix.trim())
-    if (close !== -1) {
-      fences.set(open.offset, tokens[close].end)
-      i = close
+    const kind = open.delimiter[0] === '~' ? '~' : '\x60'
+    if (open.suffix.includes(kind) || open.delimiter.length > maxCloseAfter[i][kind]) continue
+    for (let j = i + 1; j < tokens.length; j++) {
+      const candidate = tokens[j]
+      if (candidate.delimiter[0] === kind && candidate.delimiter.length >= open.delimiter.length && !candidate.suffix.trim()) {
+        fences.set(open.offset, candidate.end)
+        i = j
+        break
+      }
     }
   }
   return fences
@@ -140,13 +153,15 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
       title,
     }
     const lead = headings[0]
+    const beforeLead = lead ? content.slice(0, lead.offset).trim() : ''
+    const hasPrecedingProse = Boolean(beforeLead && sentenceEnd.test(beforeLead))
     const uncertainOpening = !legacy && lead && lead.number === 0 && !lead.level && page.number === undefined
-      && headings.length === 1 && (lead.proseZero || (lead.offset > 0 && lead.weak) || /^prologue(?:\s+\p{L}|-\p{L})/iu.test(lead.title)
-        || (/^(?:序章|序言|楔子|引子|前言)(?:\s+|[-－—–])/u.test(lead.title) && (lead.offset > 0 || sentenceEnd.test(lead.title))))
+      && headings.length === 1 && (lead.proseZero || (hasPrecedingProse && lead.weak) || /^prologue(?:\s+\p{L}|-\p{L})/iu.test(lead.title)
+        || (/^(?:序章|序言|楔子|引子|前言)(?:\s+|[-－—–])/u.test(lead.title) && (hasPrecedingProse || sentenceEnd.test(lead.title))))
     if (uncertainOpening) headings.length = 0
     if (lead && !lead.level && lead.number === 0 && page.number !== 0
       && headings.slice(1).every(h => !content.slice(h.body).trim())
-      && ((lead.offset && lead.weak) || (prologue.test(lead.title)
+      && ((hasPrecedingProse && lead.weak) || (prologue.test(lead.title)
         && (page.number || (legacy && (sentenceEnd.test(lead.title) || headings.length > 1)))))) {
       headings.length = 0
     }
@@ -159,7 +174,8 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
       : page.number === 0 || (unmarked && numbered && !chapterCount)
     if (front) {
       const zero = page.number === 0
-      if (!zero) withFront.add(sourceIndex)
+      if (zero) withChapter.delete(sourceIndex)
+      else withFront.add(sourceIndex)
       const attachTo = !zero && chapterCount > 0
         ? (page.page && withChapter.has(sourceIndex) ? 'previous' as const : 'next' as const)
         : undefined
@@ -183,6 +199,7 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
         selected: ambiguous ? undefined : 'split',
       }
       if (invalid) choice.problem = Number.isNaN(number) ? 'invalid' : 'limit'
+      if (!ambiguous) withChapter.add(sourceIndex)
       const heading = page.headings?.[0]?.title
       const body = heading && content.startsWith(heading + '\n\n') ? heading.length + 2 : 0
       result.push({ choice, source: content, title, body, fallback })

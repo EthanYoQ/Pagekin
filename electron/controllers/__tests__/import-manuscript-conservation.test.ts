@@ -926,6 +926,11 @@ describe('原稿续导与可逆核对', () => {
     expect(laterZero.actions).toContain('append')
     const skipped = await revise(later.inspectionId, [{ id: laterHead.id, action: 'skip' }], 'next')
     expect(skipped.preview.choices![1].actions).toContain('append')
+    const toggledMaterial = await revise(later.inspectionId, [
+      { id: laterHead.id, action: 'skip' },
+      { id: laterZero.id, action: 'material' },
+    ], 'next')
+    expect(toggledMaterial.preview.choices![1].actions).toEqual(['append', 'material'])
     const matched = await revise(later.inspectionId, [
       { id: laterHead.id, action: 'skip' },
       { id: laterZero.id, action: 'append' },
@@ -935,17 +940,68 @@ describe('原稿续导与可逆核对', () => {
     expect(drafts()).toEqual([...originals, { n: 2, status: 'finalized', body: Buffer.from('他走了。') }])
   })
 
+  it('续导双前文并入的母稿时点击任一非并入项仍保留核对回切入口', async () => {
+    const source = '书名\n    前记。\n序章\n旧案。\n第1章 初见\n雪停了。'
+    choose('双前文.txt', source)
+    const first = await inspectAuthor()
+    const [head, zero] = first.preview.choices!
+    await commitAuthor(await revise(first.inspectionId, [
+      { id: head.id, action: 'keep' },
+      { id: zero.id, action: 'append' },
+    ]))
+    const originals = drafts()
+    const file = path.join(parent, '双前文.txt')
+    const updated = Buffer.from(source + '\n第2章 离别\n他走了。')
+    fs.writeFileSync(file, updated)
+    sources.set(file, updated)
+    const later = await inspectAuthor('next')
+    const [laterHead, laterZero] = later.preview.choices!
+    const afterSkip = await revise(later.inspectionId, [{ id: laterHead.id, action: 'skip' }], 'next')
+    expect(afterSkip.preview.choices![0].actions).toContain('keep')
+    expect(afterSkip.preview.choices![1].actions).toContain('append')
+    const restored = await revise(later.inspectionId, [
+      { id: laterHead.id, action: 'keep' },
+      { id: laterZero.id, action: 'append' },
+    ], 'next')
+    expect(restored.preview).toMatchObject({ classification: 'ready', duplicateChapterNumbers: [1], newChapterNumbers: [2] })
+    await commitAuthor(restored, 'next')
+    expect(drafts()).toEqual([...originals, { n: 2, status: 'finalized', body: Buffer.from('他走了。') }])
+  })
+
   it.each([
     '第0章 雨停了吗？\n旧案。',
+    '\n\n第0章 雨停了吗？\n旧案。',
+    '断碑录\n第0章 雨停了吗？\n旧案。',
     '第０章 谁关了灯？\n旧案。',
-    'Chapter 0 Why?\nBefore dawn.',
+    '\nChapter 0 Why?\nBefore dawn.',
   ])('单独无号文件中的明确零章问句标题仍仅允许转存，不作为第 1 章（%s）', async content => {
     choose('原稿.txt', content)
     const { preview, prepare } = await inspectAuthor()
-    expect(preview.choices![0]).toMatchObject({ kind: 'zero', actions: ['material'] })
+    const zero = preview.choices!.find(choice => choice.kind === 'zero')!
+    expect(zero).toMatchObject({ kind: 'zero', actions: ['material'] })
+    expect(preview.choices!.every(choice => !choice.actions.includes('keep') && !choice.actions.includes('append'))).toBe(true)
     expect(preview.chapterCount).toBe(0)
     expect((await prepare()).success).toBe(false)
     expect(drafts()).toEqual([])
+  })
+
+  it('EPUB 含特殊大写字符 İ 与大量脚本样式块时不吃字且保持线性提取', async () => {
+    const scripts = '<script>const n = 1;</script><style>.x{color:red}</style>'.repeat(1200)
+    choose('特殊字符.epub', epub(`<body><h1>第1章 归来</h1><p>İ</p>${scripts}尾声<p>乙。</p></body>`))
+    await commitAuthor()
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from('İ\n\n尾声\n\n乙。') }])
+  })
+
+  it('大量未闭合与配对混合围栏保持线性扫描且保护围栏内标题', async () => {
+    const unmatched = '~~~\n段落。\n'.repeat(600)
+    const paired = '\x60\x60\x60md\n# 第2章 示例\n\x60\x60\x60\n'.repeat(400)
+    const first = (unmatched + paired + '结尾。').trimEnd()
+    choose('大量围栏.md', '# 第1章 归来\n' + first + '\n# 第2章 暗潮\n乙。')
+    await commitAuthor()
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from(first) },
+      { n: 2, status: 'finalized', body: Buffer.from('乙。') },
+    ])
   })
 
   it('EPUB 后页章标题前的跨页尾段接回上一章末尾，不倒置到第 1 章开头', async () => {

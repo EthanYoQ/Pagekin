@@ -172,6 +172,8 @@ const BLOCK_TAGS = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'header', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'tr', 'ul',
 ])
+const CLOSE_SCRIPT = /<\/script(?=[\s>])/giu
+const CLOSE_STYLE = /<\/style(?=[\s>])/giu
 
 function tagNameAt(html: string, start: number, end: number): string {
   let cursor = start + 1
@@ -192,20 +194,12 @@ function skipIgnoredMarkup(html: string, index: number): number | undefined {
   const tag = tagNameAt(html, index, end)
   if (tag !== 'script' && tag !== 'style') return undefined
   if (html.slice(index, end).trimEnd().endsWith('/')) return end + 1
-  const lower = html.toLowerCase()
-  let search = end + 1
-  while (search < html.length) {
-    const close = lower.indexOf(`</${tag}`, search)
-    if (close === -1) return html.length
-    const after = close + tag.length + 2
-    const char = lower[after]
-    if (char === '>' || char === ' ' || char === '\t' || char === '\r' || char === '\n') {
-      const closeEnd = html.indexOf('>', after)
-      return closeEnd === -1 ? html.length : closeEnd + 1
-    }
-    search = after
-  }
-  return html.length
+  const pattern = tag === 'script' ? CLOSE_SCRIPT : CLOSE_STYLE
+  pattern.lastIndex = end + 1
+  const match = pattern.exec(html)
+  if (!match) return html.length
+  const closeEnd = html.indexOf('>', match.index + match[0].length)
+  return closeEnd === -1 ? html.length : closeEnd + 1
 }
 
 function visibleMarkup(html: string): string {

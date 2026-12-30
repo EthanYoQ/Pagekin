@@ -15,7 +15,7 @@ import { useDraftStore } from '../../../stores/draft-store'
 import { useThemeStore } from '../../../stores/theme-store'
 import { composite, contrast } from '../../ui/__tests__/color-contrast'
 import type { ImportRunPreparationResult, ImportRunSnapshot } from '../../../shared/import-run'
-import type { AuthorManuscriptImportPreview } from '../../../shared/author-manuscript-import'
+import type { AuthorImportAction, AuthorManuscriptImportPreview } from '../../../shared/author-manuscript-import'
 import { estimateStyleAnalysisTokens } from '../../../shared/style-sample-selection'
 
 const formatKTokens = (tokens: number) => `${(tokens / 1_000).toFixed(1).replace(/\.0$/, '')}K`
@@ -751,6 +751,39 @@ describe('current-project reference import', () => {
     expect(document.body.textContent).toContain('空白章.txt')
     expect(document.body.textContent).toContain('重新选择')
     expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-author-preview')).toBe(false)
+  })
+
+  it('续导母稿时先点转存为创作资料仍可切回与第 1 章已有前文核对', async () => {
+    const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel !== 'db:import-run-author-preview') return answer(channel, ...args)
+      const selected = (args[2] as { action: AuthorImportAction }[] | undefined)?.[0]?.action
+      const matched = selected === 'append'
+      return {
+        ...authorPreview,
+        selectionToken: matched ? 'matched-token' : 'pending-token',
+        classification: matched ? 'ready' : 'conflict',
+        newChapterNumbers: [2],
+        duplicateChapterNumbers: matched ? [1] : [],
+        conflictChapterNumbers: matched ? [] : [1],
+        chapterCount: 2,
+        requiresDecision: !selected,
+        choices: [{
+          id: 1, sourceIndex: 0, line: 1, endLine: 2, excerpt: '序章\n旧案。',
+          kind: 'zero', actions: ['append', 'material'], selected, requiresDecision: !selected,
+        }],
+      }
+    })
+    await enterStep2('import-purpose-author')
+    await act(async () => page.getByTestId('import-source-choose').click())
+    const materialRadio = page.getByRole('radio', { name: '转存为创作资料' })
+    const matchRadio = page.getByRole('radio', { name: '与第 1 章已有前文核对，不重复写入' })
+    await act(async () => materialRadio.click())
+    await expect.element(matchRadio).toBeVisible()
+    await act(async () => matchRadio.click())
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:import-run-author-preview').at(-1)?.[3]).toEqual([
+      { id: 1, action: 'append' },
+    ])
   })
 
   it('改回空章后核对区仍保持展开并可立即恢复分章', async () => {
