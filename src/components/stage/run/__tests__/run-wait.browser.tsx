@@ -149,7 +149,11 @@ describe('长任务百分比不动时说明在等什么（#631）', () => {
     expect(host!.querySelector('button[aria-label="取消「拆书」"]')).not.toBeNull()
   })
 
-  it('思考暂停更新时只显示已收内容，再有进展才恢复思考中', async () => {
+  it.each([
+    ['zh-CN', '思考中', '思考过程', '暂时没有新内容，已等 15 秒，可取消'],
+    ['en-US', 'Thinking', 'Thinking process', 'No new output for 15s. You can cancel.'],
+  ] as const)('%s 思考暂停或结束时只显示已收内容，再有进展才恢复思考中', async (locale, active, history, wait) => {
+    useLocaleStore.setState({ locale, interfaceLocale: locale })
     const callbacks = await start()
     const runId = useWorkflowStore.getState().activeRuns[0].id
     const update = (time: number) => report(() => {
@@ -159,13 +163,17 @@ describe('长任务百分比不动时说明在等什么（#631）', () => {
     const label = () => host!.querySelector('.run-thinking summary')?.textContent
     await update(1)
     await mount()
-    expect(label()).toBe('思考中')
+    expect(label()).toBe(active)
     await advance(15_000)
-    expect(notes()).toEqual(['暂时没有新内容，已等 15 秒，可取消'])
-    expect(label()).toBe('思考过程')
+    expect(notes()).toEqual([wait])
+    expect(label()).toBe(history)
     await update(16_000)
     expect(notes()).toEqual([])
-    expect(label()).toBe('思考中')
+    expect(label()).toBe(active)
+    await report(() => callbacks.setGenerationActivity!({ operation: 'architecture', diagnostics: diagnostics({ phase: 'complete', endReason: 'completed' }) }))
+    expect(label()).toBe(history)
+    await report(() => callbacks.appendText('正文'))
+    expect(label()).toBe(history)
   })
 
   it('请求已经结束、这一步还没完：不说在等模型', async () => {
