@@ -97,6 +97,38 @@ describe('exportNovel project session ownership', () => {
     }
   })
 
+  const collision = { success: false, commitState: 'not_committed', failure: { code: 'SECURE_FS_ALREADY_EXISTS' } }
+
+  it.each(['txt', 'merged-md', 'split-md'] as const)('%s 长书名保留完整码点并给扩展名和后缀留出空间', async format => {
+    const name = '灯𠮷'.repeat(50)
+    if (format !== 'split-md') vi.mocked(ipc.invoke).mockResolvedValueOnce(collision as never)
+    const result = await exportNovel({ format, grantId: 'export-grant' }, { ...projectSnapshot, name }, projectSession)
+    expect(result.success).toBe(true)
+    const paths = vi.mocked(ipc.invoke).mock.calls.map(call => String(call[2]))
+    expect(paths).toHaveLength(2)
+    for (const file of [paths[0], result.path ?? '']) {
+      expect(file).toMatch(/^灯/)
+      expect(Buffer.byteLength(file)).toBeLessThanOrEqual(255)
+      expect(Buffer.from(file).toString()).toBe(file)
+    }
+    expect(result.path).toBe(format === 'split-md' ? paths[0] : paths[1])
+    expect(result.path).toContain('-')
+  })
+
+  it.each(['unknown', 'stale', 'changed', 'again'] as const)('同名冲突时遵守提交状态和定稿归属 %s', async reason => {
+    vi.mocked(ipc.invoke).mockImplementation(async () => {
+      if (reason === 'stale') setActiveProjectSessionContext(null)
+      if (reason === 'changed') vi.mocked(ipc.invokeWithProjectSession).mockResolvedValue(false as never)
+      return { ...collision, commitState: reason === 'unknown' ? 'unknown' : 'not_committed' } as never
+    })
+    const result = await exportNovel({ format: 'txt', grantId: 'export-grant' }, projectSnapshot, projectSession)
+    expect(result.success).toBe(false)
+    expect(ipc.invoke).toHaveBeenCalledTimes(reason === 'again' ? 2 : 1)
+    if (reason === 'unknown') expect(result.error).toContain('Project A.txt')
+    if (reason === 'changed') expect(result.error).toContain('定稿')
+    if (reason === 'stale') expect(result.error).toContain('会话')
+  })
+
   const stars = (count: number) => '星'.repeat(count)
   it.each([
     ['merged-md', stars(69), stars(69), '.md'],

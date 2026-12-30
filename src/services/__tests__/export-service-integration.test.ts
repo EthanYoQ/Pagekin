@@ -49,6 +49,7 @@ afterEach(() => {
 
 describe('authoritative finalized export integration', () => {
   it.runIf(process.platform === 'win32').each([
+    ['merged-md', '灯塔'], ['txt', '灯塔'],
     ['merged-md', 'CON'], ['txt', 'CON'],
     ['merged-md', 'cOn.星夜'], ['split-md', 'cOn.星夜'], ['txt', 'cOn.星夜'],
   ] as const)(
@@ -66,7 +67,7 @@ describe('authoritative finalized export integration', () => {
       setActiveProjectSessionContext(session)
       const event = { sender: { id: 17, once: vi.fn() } }
       const content = '月亮升起来了。'
-      const otherBook = path.join(directory, `_${name}.${format === 'txt' ? 'txt' : 'md'}`)
+      const otherBook = path.join(directory, `${name === '灯塔' ? '' : '_'}${name}.${format === 'txt' ? 'txt' : 'md'}`)
       fs.writeFileSync(otherBook, '另一部作品的定稿', 'utf8')
       vi.stubGlobal('window', { aiNovelAPI: {
         invoke: async (channel: string, ...args: unknown[]) => {
@@ -212,7 +213,7 @@ describe('authoritative finalized export integration', () => {
       .toEqual(['chapter_1.md'])
   })
 
-  it.runIf(process.platform === 'win32')('目标文件被其他程序打开时，说明原因并保持原文件不变', async () => {
+  it.runIf(process.platform === 'win32')('目标文件被其他程序打开时另存，保持原文件不变', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-export-held-'))
     temporaryRoots.push(root)
     const projectPath = path.join(root, 'project')
@@ -283,12 +284,11 @@ describe('authoritative finalized export integration', () => {
       fs.closeSync(holder)
     }
 
-    expect(result).toEqual({
-      success: false,
-      error: '没有导出，文件正被别的程序打开。请关掉它再试。',
-    })
     expect(fs.readFileSync(targetPath, 'utf8')).toBe('earlier export')
-    expect(fs.readdirSync(exportPath)).toEqual(['Held Novel.md'])
+    expect(result).toMatchObject({ success: true, path: expect.stringMatching(/^Held Novel-.+\.md$/) })
+    if (!result.path) throw new Error('缺少导出路径')
+    expect(fs.readFileSync(path.join(exportPath, result.path), 'utf8')).toContain('第一章正文。')
+    expect(fs.readdirSync(exportPath).sort()).toEqual(['Held Novel.md', result.path].sort())
   })
 })
 

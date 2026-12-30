@@ -32,6 +32,7 @@ import {
   externalFileGrantCodes,
   secureFileSystemCodes,
 } from '../../../test/helpers/external-file-read-codes'
+import { listTemporaryDirectory } from '../../../test/helpers/temporary-directory'
 import { repoSourceFiles } from '../../../test/helpers/repo-source-files'
 import { withShownError } from '../../../test/helpers/shown-ipc-failure'
 
@@ -172,6 +173,40 @@ describe('external file grant IPC contract', () => {
     )).resolves.toMatchObject({ success: false, error: expect.stringContaining('路径无效') })
     expect(fs.existsSync(path.join(outsideDirectory, 'result.txt'))).toBe(false)
     expect(fs.existsSync(path.join(outsideDirectory, 'new-folder'))).toBe(false)
+  })
+
+  it.runIf(process.platform !== 'darwin')('目录授权在提交前出现同名章节时保留手稿', async () => {
+    const directory = fs.mkdtempSync(path.join(temporaryRoot, 'late-'))
+    const target = path.join(directory, 'chapter_1.md')
+    const grants = new ExternalFileGrantService()
+    registerExternalFileGrantController(grants)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [directory] })
+    const { grantId } = await handler('dialog:select-export-directory')(event()) as { grantId: string }
+    const check = grants.revalidate.bind(grants)
+    vi.spyOn(grants, 'revalidate').mockImplementation(request => {
+      const result = check(request)
+      if (request.operation === 'write') fs.writeFileSync(target, '手改稿')
+      return result
+    })
+    const result = await mocks.handlers.get('fs:grant-write-file')?.(event(), grantId, 'chapter_1.md', '新稿')
+    expect(fs.readFileSync(target, 'utf8')).toBe('手改稿')
+    expect(result).toMatchObject({
+      success: false, commitState: 'not_committed', failure: { code: 'SECURE_FS_ALREADY_EXISTS' },
+    })
+    expect(listTemporaryDirectory(directory).map(entry => entry.name)).toEqual(['chapter_1.md'])
+  })
+
+  it.runIf(process.platform !== 'darwin')('并发写入同一目录的同名文件只允许一份成功', async () => {
+    const directory = fs.mkdtempSync(path.join(temporaryRoot, 'concurrent-'))
+    registerExternalFileGrantController(new ExternalFileGrantService())
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [directory] })
+    const { grantId } = await handler('dialog:select-export-directory')(event()) as { grantId: string }
+    const drafts = ['第一部', '第二部']
+    const results = await Promise.all(drafts.map(text =>
+      handler('fs:grant-write-file')(event(), grantId, '灯塔.txt', text))) as { success: boolean }[]
+    expect(results.filter(item => item.success)).toHaveLength(1)
+    expect(fs.readFileSync(path.join(directory, '灯塔.txt'), 'utf8')).toBe(drafts[results.findIndex(item => item.success)])
+    expect(listTemporaryDirectory(directory).map(entry => entry.name)).toEqual(['灯塔.txt'])
   })
 
   it('只有 write 没有 create 的授权不能写导出文件，原文件不变', async () => {
