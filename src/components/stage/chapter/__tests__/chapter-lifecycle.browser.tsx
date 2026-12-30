@@ -1356,14 +1356,15 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
   }
 
-  async function startInlinePreview(width = 1280, height = 900, pending?: Promise<void>) {
-    const draft = backend.addDraft({ status: 'draft' })
+  async function startInlinePreview(width = 1280, height = 900, pending?: Promise<void>, atEnd = false) {
+    const draft = backend.addDraft({ status: 'draft', content: atEnd ? LONG : ORIGINAL })
     const answer = backend.invoke.getMockImplementation()!
     const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'inline' }
     const content = '雨打在灰色站台上。'.repeat(150)
     let context: object
     const run = { handle, status: 'completed', artifacts: [{ ...handle, text: content, status: 'completed', compositionEligible: true, artifactId: 'proof', textHash: 'proof-hash' }] }
     backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') return []
       if (channel === 'editor-inline:begin') {
         const input = (args[0] as { input: { documentText: string } }).input
         const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.documentText))
@@ -1385,12 +1386,47 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     await openDraft(draft.id)
     const review = page.getByRole('button', { name: 'AI 审稿', exact: true })
     await expect.element(review).toBeVisible()
-    await act(async () => page.getByText('雨从傍晚开始就没有停过。', { exact: true }).click({ clickCount: 3 }))
-    await expect.element(page.getByRole('button', { name: '润色', exact: true })).toBeEnabled()
-    await click('润色')
+    if (atEnd) {
+      await userEvent.click(page.getByText('第 1 段。', { exact: false }))
+      await userEvent.keyboard(IS_MAC ? '{Meta>}{End}{/Meta}' : '{Control>}{End}{/Control}')
+      await userEvent.keyboard('{Shift>}{Home}{/Shift}')
+    } else {
+      await act(async () => page.getByText('雨从傍晚开始就没有停过。', { exact: true }).click({ clickCount: 3 }))
+    }
+    const action = atEnd ? '扩写' : '润色'
+    await expect.element(page.getByRole('button', { name: action, exact: true })).toBeEnabled()
+    await click(action)
     const replace = page.getByRole('button', { name: '替换', exact: true })
     return { draft, content, review, replace }
   }
+
+  it.each([[1280, 900], [1024, 640], [683, 512]])('%d × %d 长章末尾扩写，取消直接修稿后原地取回预览', async (width, height) => {
+    const { replace } = await startInlinePreview(width, height, undefined, true)
+    await expect.element(replace).toBeEnabled()
+    const scroller = document.querySelector<HTMLElement>('.stage-ch-scroll')!
+    await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(scroller.clientHeight))
+    const end = scroller.scrollTop
+    const bar = document.querySelector<HTMLElement>('.stage-ch-actions-sticky')!
+    const heightBefore = bar.offsetHeight
+    const line = page.getByText('第 160 段。', { exact: false })
+    const y = line.element().getBoundingClientRect().top
+    await click('更多操作')
+    await act(async () => page.getByRole('menuitem', { name: '直接修稿…' }).click())
+    await act(async () => page.getByRole('dialog').getByRole('button', { name: '取消' }).click())
+    const back = page.getByRole('button', { name: '回到预览' })
+    await expect.element(back).toBeVisible()
+    expect(hits(back.element())).toBe(true)
+    expect(bar.offsetHeight).toBe(heightBefore)
+    expect(Math.abs(scroller.scrollTop - end)).toBeLessThanOrEqual(1)
+    expect(Math.abs(line.element().getBoundingClientRect().top - y)).toBeLessThanOrEqual(1)
+    await click('回到预览')
+    await expect.element(replace).toBeEnabled()
+    await vi.waitFor(() => expect(hits(replace.element())).toBe(true))
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame)
+    expect(Math.abs(scroller.scrollTop - end)).toBeLessThanOrEqual(1)
+    expect(Math.abs(line.element().getBoundingClientRect().top - y)).toBeLessThanOrEqual(1)
+    expect(activeTab()?.content).toBe(LONG)
+  })
 
   it('润色未结束就切到审稿时，加载提示和晚到的建议都收起，主动取回才显示', async () => {
     let release!: () => void

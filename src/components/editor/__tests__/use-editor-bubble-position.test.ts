@@ -8,6 +8,7 @@ import {
   resolveAnchorBubblePosition,
   resolveBubbleOffscreenMode,
   resolveRevealAnchor,
+  previewScrollTarget,
   selectionBubbleTop,
   visibleBubbleTop,
 } from '../use-editor-bubble-position'
@@ -29,6 +30,17 @@ afterEach(() => {
 })
 
 describe('use-editor-bubble-position helpers', () => {
+  it.each([
+    [160, 880, null],
+    [140, 180, 'center'],
+    [900, 940, 'center'],
+    [-200, 680, null],
+    [840, 1600, 'start'],
+    [-900, 120, 'start'],
+  ] as const)('可读区 160–880，取回选区 %d–%d 时定位到 %s', (from, to, expected) => {
+    expect(previewScrollTarget(from, to, 160, 880)).toBe(expected)
+  })
+
   it('models idle, draft-note, fitContent-active, and scrollable-active offscreen policies explicitly', () => {
     expect(resolveBubbleOffscreenMode(false, false)).toBe('close')
     expect(resolveBubbleOffscreenMode(false, true)).toBe('close')
