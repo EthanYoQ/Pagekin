@@ -478,6 +478,17 @@ describe('运行侧页', () => {
     expect(resumeWorkflow).toHaveBeenCalledWith('5')
   })
 
+  it('批次停在未定稿的当前章，先说明继续会采用草稿并自动定稿', async () => {
+    batches = [{ batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 3, endChapter: 5 }, completedChapters: [{ chapterNumber: 3, draftId: 101, version: 1 }], nextChapterNumber: 3,
+      stalled: { stage: 'finalization', chapterNumber: 3, modelId: '甲', cause: 'short-draft' },
+      sourceCurrent: true, rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' } }]
+    await render()
+    await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
+    expect(host!.textContent).toContain('第 3 章草稿')
+    expect(host!.textContent).toContain('剩余章节')
+  })
+
   it('批量暂停时这一批只在进行中的运行卡片里出现，运行结束后才列为可恢复', async () => {
     batches = [{ batchId: '批次', range: { startChapter: 3, endChapter: 5 }, completedChapters: [{ chapterNumber: 3 }], nextChapterNumber: 4,
       sourceCurrent: true, rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' } }]
@@ -566,6 +577,42 @@ describe('运行侧页', () => {
       })
     })
     afterEach(() => useLLMStore.setState(before, true))
+
+    it.each(['改稿', '读取失败', '刷新失败', '启动失败'] as const)('旧的偏短草稿恢复卡区分来源变化和实际失败（%s）', async scenario => {
+      batches = stopped('short-draft')
+      const fallback = invoke.getMockImplementation()!
+      let attempted = false
+      invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+        if (channel === 'generation:read-batch') {
+          attempted = true
+          if (scenario === '启动失败') return batches[0]
+          if (scenario === '读取失败') throw new Error('NETWORK_ERROR')
+          batches = []
+          throw new Error('GENERATION_BATCH_DRAFT_REPLACED')
+        }
+        if (channel === 'generation:list-recovery' && attempted && scenario === '刷新失败') throw new Error('NETWORK_ERROR')
+        return fallback(channel, ...args)
+      })
+      let rejectStarted: (error: Error) => void
+      if (scenario === '启动失败') startWorkflow.mockImplementationOnce(() => new Promise<string>((_, reject) => { rejectStarted = reject }))
+      await render()
+      await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
+      await click('采用并继续自动定稿')
+      if (scenario === '启动失败') {
+        await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+        await act(async () => rejectStarted(new Error('NETWORK_ERROR')))
+      }
+      if (scenario === '改稿') {
+        await vi.waitFor(() => expect(host!.textContent).toContain('草稿已变更'))
+        expect(button('采用并继续自动定稿')).toBeFalsy()
+        expect(host!.textContent).toContain('手动定稿')
+      } else {
+        await vi.waitFor(() => expect(host!.textContent).toContain('网络'))
+        expect(host!.textContent).not.toContain('草稿已变更')
+        expect(button('采用并继续自动定稿')).toBeTruthy()
+      }
+      expect(startWorkflow).toHaveBeenCalledTimes(scenario === '启动失败' ? 1 : 0)
+    })
 
     it('被拦后设置没变：继续按钮禁用并静默说明原因且提供「去设置」；换了之后按钮写明新模型', async () => {
       batches = stopped('content-blocked')

@@ -185,7 +185,7 @@ beforeEach(() => {
     context.data.draftPath = `draft-${context.runId}`
     context.data.draftId = 100 + doubles.generateDraftExecute.mock.calls.length
     context.data.draftVersion = 1
-    return 'generated draft'
+    return '稿'.repeat(3000)
   })
   doubles.finalizeChapterExecute.mockResolvedValue(undefined)
   doubles.retryPublication.mockResolvedValue({ success: true })
@@ -193,6 +193,30 @@ beforeEach(() => {
 })
 
 describe('batch chapter workflow limits', () => {
+  it('偏短草稿已保存，作者暂不定稿时中止自动定稿与后续章节', async () => {
+    doubles.generateDraftExecute.mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+      context.data.draftPath = 'ai-novel://draft/101'
+      context.data.draftId = 101
+      context.data.draftVersion = 1
+      return '她关上灯，回家了。'
+    })
+    const workflow = createBatchChapterWorkflow({
+      projectPath, projectSession: projectSession(), startChapterNumber: 1, chapterCount: 2,
+      generationModelId: 'batch-model', completionMode: 'auto_finalize',
+    })
+    await useWorkflowStore.getState().startWorkflow(workflow)
+    expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(1)
+    expect(doubles.finalizeChapterExecute).not.toHaveBeenCalled()
+    expect(doubles.batch?.completedChapters).toHaveLength(1)
+    expect(useWorkflowStore.getState().history[0]?.status).toBe('cancelled')
+
+    await useWorkflowStore.getState().startWorkflow(await createBatchRecoveryWorkflow(projectSession(), doubles.batch!.batchId))
+    expect(doubles.finalizeChapterParams[0]).toMatchObject({ draftContent: '她关上灯，回家了。', draftPath: 'ai-novel://draft/101' })
+    expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(2)
+    expect(doubles.finalizeChapterExecute).toHaveBeenCalledTimes(2)
+    expect(useWorkflowStore.getState().history[0]?.status).toBe('completed')
+  })
+
   it.each([
     [undefined, MIN_BATCH_CHAPTERS],
     [0, MIN_BATCH_CHAPTERS],
@@ -322,7 +346,7 @@ describe('batch chapter workflow generation model selection', () => {
     doubles.generateDraftExecute.mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
       context.data.draftPath = `draft-${context.runId}`
       useLLMStore.setState({ defaultModelId: 'default-changed-mid-run' })
-      return 'generated draft'
+      return '稿'.repeat(3000)
     })
 
     await useWorkflowStore.getState().startWorkflow(workflow)
@@ -376,7 +400,7 @@ describe('batch chapter workflow completion mode', () => {
       context.data.draftVersion = 1
       callerSettings.completionMode = 'auto_finalize'
       callerSettings.locale = 'zh-CN'
-      return 'generated draft'
+      return '稿'.repeat(3000)
     })
 
     expect(workflow).toMatchObject({
@@ -596,14 +620,14 @@ describe('batch chapter workflow completion mode', () => {
         projectKey: projectPath,
         contentRevision: 0,
       } as never] })
-      return 'generated draft'
+      return '稿'.repeat(3000)
     })
     try {
       const workflow = createBatchChapterWorkflow({ projectPath, projectSession: projectSession(),
         startChapterNumber: 1, chapterCount: 1, generationModelId: 'batch-model', completionMode: 'auto_finalize' })
       await useWorkflowStore.getState().startWorkflow(workflow)
       expect(doubles.finalizeChapterParams[0]).toMatchObject({
-        snapshot: { contentRevision: 1, content: 'generated draft', draftId: 101 },
+        snapshot: { contentRevision: 1, content: '稿'.repeat(3000), draftId: 101 },
       })
       expect(useEditorStore.getState().tabs[0].contentRevision).toBe(0)
     } finally {

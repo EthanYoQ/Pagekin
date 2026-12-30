@@ -87,7 +87,7 @@ You are serializing the latest chapter.
 - Author guidance for this chapter: 保持克制的语气。
 
 [Chapter length contract]
-Target: 900 words (counted as words, excluding punctuation); aim for about 765-900 words. 1170 words is a reference maximum; longer complete drafts are kept with a notice. Drafts under 630 words are rejected. When space is tight, compress description and transitions and use fewer scenes rather than dropping required events; realize every author task and required event in the chapter blueprint without deleting, rewriting, or truncating them, and do not add unrelated content to fill space.
+Target: 900 words (counted as words, excluding punctuation); aim for about 765-900 words. 1170 words is a reference maximum; longer complete drafts are kept with a notice. If the draft would fall below 630 words, develop existing scenes without writing past the ending. When space is tight, compress description and transitions and use fewer scenes rather than dropping required events; realize every author task and required event in the chapter blueprint without deleting, rewriting, or truncating them, and do not add unrelated content to fill space.
 
 [Generated short outline — plan, not evidence]
 This organizes the original goals only. Author facts, constraints and actual prior prose take priority; the plan establishes no fact.

@@ -128,6 +128,22 @@ describe('单章视图的主按钮随五种状态变化', () => {
     expect(role?.nextElementSibling?.textContent).toBe('展開')
   })
 
+  it.each(['采用此稿', '扩充场景…'])('新生成的偏短正文由作者选择%s，不自动请求模型', async action => {
+    const draft = backend.addDraft({ status: 'draft' })
+    await mount()
+    await openDraft(draft.id)
+    await act(async () => useDraftStore.setState({ shortDraftTargets: { [draft.id]: 2000 } }))
+    await click(action)
+    if (action === '采用此稿') {
+      await expect.element(page.getByRole('button', { name: '扩充场景…' })).not.toBeInTheDocument()
+    } else {
+      const dialog = page.getByRole('dialog', { name: '直接修稿' })
+      await expect.element(dialog).toBeVisible()
+      expect((dialog.getByRole('textbox').element() as HTMLTextAreaElement).value).toContain('保留原有结尾')
+    }
+    expect(started()).toHaveLength(0)
+  })
+
   it('草稿：主按钮是 AI 审稿，按勾选的检查维度对当前正文启动审稿', async () => {
     const draft = backend.addDraft({ status: 'draft' })
     await mount()
