@@ -89,15 +89,14 @@ export async function checkArchConfirmed(
   return { ...judgeArchCore(core, progress.kind).confirmed, characters: roster.status === 'ready' }
 }
 
-export async function getBlueprintCount(projectSession: ProjectSessionContext): Promise<number> {
-  try {
-    const blueprints = await ipc.invokeWithProjectSession(
-      projectSession,
-      'db:blueprint-get-all',
-      projectSession.projectPath,
-    )
-    return blueprints.length
-  } catch {
-    return 0
-  }
+export async function readArchitecturePresence(session: ProjectSessionContext): Promise<boolean | undefined> {
+  const core = await ignoreFailure('saved architecture unavailable', () =>
+    ipc.invokeWithProjectSession(session, 'db:project-core-get', session.projectPath))
+  if (core === undefined) return undefined
+  return [core?.premise, core?.worldbuilding, core?.charactersArch, core?.synopsis].some(value => value?.trim())
+}
+
+export async function getBlueprintCount(session: ProjectSessionContext): Promise<number | undefined> {
+  return ignoreFailure('saved blueprints unavailable', () =>
+    ipc.invokeWithProjectSession(session, 'db:blueprint-count', session.projectPath))
 }

@@ -207,7 +207,7 @@ export class GenerateFieldCommand extends BaseWorkflowCommand<string> {
       throw authorError(context.interfaceLocale, { note: note('当前项目已切换，字段生成结果未保存', 'The current project changed, so the generated field was not saved.', 'プロジェクトが切り替わったため、生成した項目を保存しませんでした。') })
     }
     this.assertNotCancelled(context)
-    const saved = mainOwned ? generatedSaved : await saveProject(projectSession)
+    const saved = mainOwned ? generatedSaved : await saveProject(projectSession, 'setup')
     this.assertNotCancelled(context)
     projectState = useProjectStore.getState()
     if (!saved) {

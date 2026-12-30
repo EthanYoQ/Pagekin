@@ -11,7 +11,7 @@ import { modelProtocolTraits, type EmbeddingProtocol } from '../../src/shared/mo
 import { embeddingBaseUrlFor } from '../llm/openai-responses-provider'
 import type { EmbeddingModel } from '../../src/shared/embedding-options'
 import { resolveRerankConfig, type RerankConfig } from '../../src/shared/rerank-config'
-import { knowledgeDocumentRole } from '../../src/shared/knowledge-document-role'
+import { canClearPlanningMaterial, knowledgeDocumentRole } from '../../src/shared/knowledge-document-role'
 import type { PlanningReplacement } from '../../src/shared/planning-import'
 import { isRerankFailure } from '../../src/shared/knowledge-ranking'
 import { rankPassages, rerankRecallCount } from '../rerank'
@@ -329,7 +329,8 @@ export function registerKBController() {
       return documents.map(document => {
         const role = knowledgeDocumentRole(document, chapters)
         const finalizedChapter = chapters.get(document.id)
-        return { ...document, role, ...(finalizedChapter === undefined ? {} : { finalizedChapter }) }
+        const protectedMaterial = role === 'author-material' && !canClearPlanningMaterial(document, chapters)
+        return { ...document, role, ...(protectedMaterial ? { protectedMaterial } : {}), ...(finalizedChapter === undefined ? {} : { finalizedChapter }) }
       })
     })
   })
@@ -356,10 +357,26 @@ export function registerKBController() {
     })
   })
 
-  registerKnowledgeBaseHandler('kb:clear-all', async (_event, expectedProjectPath: string) => {
+  registerKnowledgeBaseHandler('kb:missing-final-chapters', async (_event, expectedProjectPath: string, draftId?: number) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    return knowledgeBaseLoader.run(kb => kb.missingFinalChapters(projectPath, () => requireProjectPath(projectPath), draftId))
+  })
+
+  registerKnowledgeBaseHandler('kb:read-protected-final-copy', async (_event, draftId: number, expectedProjectPath: string) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    return knowledgeBaseLoader.run(kb => kb.readProtectedFinalCopy(projectPath, draftId, () => requireProjectPath(projectPath)))
+  })
+
+  registerKnowledgeBaseHandler('kb:restore-final-chapters', async (_event, expectedProjectPath: string, draftIds: number[]) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    const model = getEmbeddingConfig()?.model ?? UNCONFIGURED_EMBEDDING_MODEL
+    return knowledgeBaseLoader.run(kb => kb.restoreFinalChapters(projectPath, draftIds, model, () => requireProjectPath(projectPath)))
+  })
+
+  registerKnowledgeBaseHandler('kb:clear-all', async (_event, expectedProjectPath: string, confirmedIds: string[]) => {
     const projectPath = requireProjectPath(expectedProjectPath)
     return knowledgeBaseLoader.run(async (kb) => {
-      const success = await kb.clearKnowledgeBase(projectPath)
+      const success = await kb.clearPlanningMaterials(projectPath, confirmedIds, () => requireProjectPath(projectPath))
       return success ? { success: true } : { success: false, error: 'KNOWLEDGE_BASE_CLEAR_FAILED' }
     })
   })

@@ -9,9 +9,12 @@ import type { ProjectData } from '../../shared/ipc-channels'
 import { sameProjectPathKey } from '../../shared/project-session-context'
 import { ErrorBoundary } from '../ErrorBoundary'
 import ArchFileViewer from '../editor/ArchFileViewer'
+import { captureProjectSession } from '../project-session-gate'
 import { Button } from '../ui/Button'
 import { EmptyState } from '../ui/EmptyState'
 import { DangerConfirm } from '../ui/DangerConfirm'
+import { Notice } from '../ui/Notice'
+import { useStoryFactsReminder } from './use-stage-work'
 import RunSheet from './run/RunSheet'
 import StageArchitecture from './architecture/StageArchitecture'
 import StageCharacters from './characters/StageCharacters'
@@ -92,10 +95,34 @@ function skipCoveredFocus(event: FocusEvent<HTMLElement>, slot: HTMLElement | nu
   moveFocusOffSheet(event.currentTarget, target, sheetSlot, backward)
 }
 
+function StoryFactsNotice({ architecture, blueprints, dismiss }: NonNullable<ReturnType<typeof useStoryFactsReminder>>) {
+  const { text } = useLocaleStore()
+  const materials = architecture && blueprints
+    ? text('架构和蓝图', 'story architecture and blueprints', '物語の構成とブループリント')
+    : architecture
+      ? text('架构', 'story architecture', '物語の構成')
+      : text('蓝图', 'blueprints', 'ブループリント')
+  const close = () => {
+    dismiss()
+    document.getElementById(STAGE_CONTENT_ID)?.focus({ preventScroll: true })
+  }
+  return (
+    <Notice
+      title={text(
+        `已有${materials}不会自动更新，请核对`,
+        `Existing ${materials} won’t update automatically. Check as needed.`,
+        `既存の${materials}は自動で更新されません。必要に応じて確認してください。`,
+      )}
+      actions={<Button variant="text" size="sm" onClick={close}>{text('知道了', 'Got it', '確認しました')}</Button>}
+    />
+  )
+}
+
 export default function StageWorkspace({ library, focus }: { library: boolean; focus: boolean }) {
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
   const text = useLocaleStore(s => s.text)
   const project = useProjectStore(s => s.currentProject)
+  const reminder = useStoryFactsReminder(captureProjectSession(project))
   const tabs = useEditorStore(s => s.tabs)
   const activeTabId = useEditorStore(s => s.activeTabId)
   const sheet = useStageStore(s => s.sheet)
@@ -160,6 +187,7 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
           <StageTabMenu tabs={tabs} activeTabId={activeTab?.id ?? null} onSelect={tabId => useEditorStore.getState().setActiveTab(tabId)} onCloseMany={closeMany} />
         </div>
       )}
+      {work && !settingsOpen && reminder && <StoryFactsNotice {...reminder} />}
       <div className="stage-body" onKeyDown={closeFloatingSheet} onFocus={event => skipCoveredFocus(event, sheetSlotRef.current)}>
         {settingsOpen && <SettingsPage library={!work} />}
         {work && <div

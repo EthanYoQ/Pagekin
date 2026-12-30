@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { localize } from '../../i18n/core'
 import { ipc } from '../../services/ipc-client'
+import { assertShortDraftBatchFinalizable } from '../../services/workflows/batch-chapter-workflow'
 import { createBatchRecoveryWorkflow, createDraftRecoveryWorkflow } from '../../services/workflows/draft-recovery-workflow'
 import { createReviewRevisionRecoveryWorkflow } from '../../services/workflows/review-revision-recovery-workflow'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
@@ -16,7 +17,7 @@ import {
   abandonHandle, buildRecoveryEntries, EMPTY_RECOVERY_SOURCES, planningTitle,
   type BatchEntry, type CandidateEntry, type DraftEntry, type EditorEntry, type PlanningEntry, type RecoveryEntry, type RecoverySources, type ReviewEntry,
 } from './run-recovery'
-import { displayedErrorMessage, failureText, resultFailure, titledFailure, titledFallback } from '../../i18n/app-errors'
+import { authorError, displayedErrorMessage, errorCodeOf, failureText, resultFailure, titledFailure, titledFallback } from '../../i18n/app-errors'
 import { note, type Failure } from '../../shared/failure'
 import { leaveSettingsThen } from '../settings/unsaved-settings'
 import { actionToast } from '../ui/ActionToast'
@@ -289,7 +290,34 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
       })
     },
     resumeReview: entry => startRecovery(current => createReviewRevisionRecoveryWorkflow(current, entry.view.handle)),
-    resumeBatch: (entry, switchTo) => startRecovery(current => createBatchRecoveryWorkflow(current, entry.batchId, switchTo)),
+    resumeBatch: (entry, switchTo) => startRecovery(async current => {
+      const { shortDraftChapter } = entry.batch
+      if (shortDraftChapter) {
+        const saved = entry.batch.completedChapters.find(chapter => chapter.chapterNumber === shortDraftChapter)
+        if (saved) await assertShortDraftBatchFinalizable(current, saved.draftId)
+      }
+      try {
+        return await createBatchRecoveryWorkflow(current, entry.batchId, switchTo)
+      } catch (reason) {
+        const code = errorCodeOf(reason)
+        const progressChanged = code === 'GENERATION_BATCH_FINALIZATION_CONFLICT' || code === 'GENERATION_BATCH_ALREADY_COMPLETED'
+        if (!shortDraftChapter || (!progressChanged && code !== 'GENERATION_BATCH_DRAFT_REPLACED') || !stillCurrent()) throw reason
+        const list = await ipc.invokeWithProjectSession(current, 'generation:list-recovery')
+        if (!stillCurrent() || list.partial) throw reason
+        setGeneration({ session: current, value: list })
+        if (list.batches.some(batch => batch.batchId === entry.batchId)) throw reason
+        if (progressChanged) throw authorError(currentInterfaceLocale(), { note: note(
+          '定稿进度已变更。请到正文核对本章的定稿状态。',
+          'Finalization progress changed. Check this chapter in the manuscript.',
+          '確定の進捗が変わりました。本文でこの章の確定状況を確認してください。',
+        ) })
+        throw authorError(currentInterfaceLocale(), { note: note(
+          '草稿已变更。请核对后手动定稿，再为剩余章节另开一批。',
+          'This draft changed. Check it and finalize it manually, then start a new batch for the remaining chapters.',
+          '草稿が変更されました。内容を確認して手動で確定し、残りの章は新しく一括執筆してください。',
+        ) })
+      }
+    }),
     resumeDraft: entry => {
       const picked = selection[entry.key] ?? []
       startRecovery(current => createDraftRecoveryWorkflow(current, entry.view.handle, picked.length ? [...picked] : undefined))

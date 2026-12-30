@@ -65,8 +65,11 @@ export type EditorInlineContext = EditorInlineInput & {
   template: PromptTemplate
   materials?: EditorInlineMaterials
 }
+export const editorInlineNeedsText = (action: EditorInlineRequest['action']) =>
+  action === 'refine' || action === 'expand' || action === 'dialogue'
+export const hasEditorInlineText = (text: string) => /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u.test(text)
 export const canStartEditorInline = ({ action, selectedText }: Pick<EditorInlineInput, 'action' | 'selectedText'>) =>
-  action !== 'refine' || /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u.test(selectedText)
+  !editorInlineNeedsText(action) || hasEditorInlineText(selectedText)
 export const editorInlineInsertsAfterSelection = (context: Pick<EditorInlineContext, 'action' | 'materials'>) =>
   context.action === 'continue' && context.materials !== undefined
 export interface EditorInlineRecovery {

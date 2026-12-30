@@ -75,6 +75,14 @@ describe('单章写作中断', () => {
   it('只写完细纲时不用勾选，可重做一次细纲或沿原细纲继续', () => {
     const outline = { composition: null, attemptedPurposes: ['chapter-draft-short-outline'] }
     const retry = draft({ ...outline, draftShortOutline: { retry: { kind: 'available' } } }, [])
+    const direct = draft({ ...outline, draftShortOutline: { structured: true, skipped: true, completedOutput: null, artifactIds: ['规划'] } },
+      [{ ...artifact('规划', false), text: '{"items":["未完成的计划' }])
+    expect(direct.artifacts).toEqual([])
+    const kept = draft({ draftShortOutline: { structured: true, artifactIds: ['规划'] } },
+      [artifact('规划', false), artifact('正文', true)])
+    expect(kept.artifacts.map(item => item.id)).toEqual(['正文'])
+    expect(direct.actionLabel).toBe('按原蓝图继续写稿')
+    expect(canResumeDraft(direct, [])).toBe(true)
     expect(retry.actionLabel).toBe('重做一次细纲并继续写稿')
     expect(canResumeDraft(retry, [])).toBe(true)
     expect(draft({ ...outline, draftShortOutline: { completedOutput: '细纲' } }, []).actionLabel).toBe('沿原细纲继续写稿')

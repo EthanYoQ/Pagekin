@@ -804,8 +804,8 @@ export const STAGE_SCENARIOS = {
       await input.waitFor({ state: 'hidden' })
     }
     for (const [locale, knowledge, open, confirm, expected] of [
-      ['zh-CN', '知识库', '清空知识库…', '清空知识库', '作品切换或重新打开过'],
-      ['en-US', 'Knowledge base', 'Clear knowledge base…', 'Clear knowledge base', 'the book was switched'],
+      ['zh-CN', '知识库', '清空创作资料…', '清空创作资料', '作品切换或重新打开过'],
+      ['en-US', 'Knowledge base', 'Clear planning material…', 'Clear planning material', 'the book was switched'],
     ]) {
       if (locale === 'en-US') {
         assert.equal((await invoke(page, 'config:set', { locale })).success, true)
@@ -815,7 +815,8 @@ export const STAGE_SCENARIOS = {
         await page.getByRole('navigation', { name: 'Writing flow' }).waitFor({ state: 'visible' })
       }
       await openKnowledge(knowledge)
-      await page.getByRole('button', { name: open, exact: true }).click()
+      await page.getByRole('button', { name: locale === 'en-US' ? 'More actions' : '更多操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: open, exact: true }).click()
       await page.getByRole('button', { name: confirm, exact: true }).click()
       const toast = page.locator('.pi-toast').last()
       await toast.waitFor({ state: 'visible' })

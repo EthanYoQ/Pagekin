@@ -149,6 +149,19 @@
   color: var(--ink-3);
 }
 
+.stage-ch-hint:has(> .stage-ch-return-preview) {
+  position: relative;
+  visibility: hidden;
+}
+
+.stage-ch-hint > .stage-ch-return-preview {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  visibility: visible;
+}
+
 .stage-ch-hint[data-tone="ok"] {
   color: var(--ok);
 }

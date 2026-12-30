@@ -12,7 +12,7 @@ import {
   createPlanningMaterialWorkflow,
 } from '../../../services/workflows/planning-material-workflow'
 import { globalEventBus } from '../../../shared/event-bus'
-import type { ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
+import type { MissingFinalChapter, ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
 import type { ReferenceArchiveSummary } from '../../../shared/import-run'
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
@@ -183,6 +183,13 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   }, [resetResults])
   const [topK, setTopK] = useState(10)
   const [clearing, setClearing] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [finalCheck, setFinalCheck] = useState<{ session: ProjectSessionContext; items: MissingFinalChapter[]; failed: boolean }>()
+  const currentCheck = finalCheck?.session.leaseId === sessionLease ? finalCheck : undefined
+  const missingFinals = currentCheck?.items ?? []
+  const recoverable = missingFinals.filter(item => item.status === 'recoverable')
+  const blocked = missingFinals.filter(item => item.status !== 'recoverable')
+  const [protectedCopy, setProtectedCopy] = useState<{ chapterNumber: number; content: string; leaseId: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [localDraft, setLocalDraft] = useState<KnowledgeDraft>(EMPTY_DRAFT)
@@ -232,20 +239,30 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       }
     })()
     try {
-      const [documentsResult, statsResult] = await Promise.all([
-        ipc.invokeWithProjectSession(projectSession, 'kb:list-documents', expectedProjectPath),
-        ipc.invokeWithProjectSession(projectSession, 'kb:stats', expectedProjectPath),
-      ])
-      if (!isProjectSessionCurrent(projectSession)) return
+      const documentsResult = await ipc.invokeWithProjectSession(projectSession, 'kb:list-documents', expectedProjectPath)
+      const latest = () => listReads.current.isLatest(read) && isProjectSessionCurrent(projectSession)
+      if (!latest()) return
       setDocuments(unwrapKnowledgeValue(documentsResult))
-      setStats(unwrapKnowledgeValue(statsResult))
       setLoadError('')
+      void ignoreFailure('未读到检索统计', async () =>
+        unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:stats', expectedProjectPath))
+      ).then(value => { if (latest()) setStats(value ?? EMPTY_STATS) })
+      void ignoreFailure('未读到定稿检索状态', async () =>
+        unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:missing-final-chapters', expectedProjectPath))
+      ).then(value => {
+        if (!latest()) return
+        setFinalCheck(previous => ({
+          session: projectSession,
+          items: value ?? (previous && sameProjectSessionContext(previous.session, projectSession) ? previous.items : []),
+          failed: value === undefined,
+        }))
+      })
       void ignoreFailure('Could not read which materials search has not caught up with; the list shows no marks', async () => {
         const stale = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:list-stale-documents', expectedProjectPath))
         if (listReads.current.isLatest(read) && isProjectSessionCurrent(projectSession)) setStaleDocIds(stale)
       })
     } catch (error) {
-      if (!isProjectSessionCurrent(projectSession)) return
+      if (!listReads.current.isLatest(read) || !isProjectSessionCurrent(projectSession)) return
       setLoadError(appErrorMessage(currentInterfaceLocale(), error))
     }
     await archivesLoad
@@ -291,6 +308,9 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         resetIndex()
         setLoadError('')
         setClearing(false)
+        setRestoring(false)
+        setFinalCheck(undefined)
+        setProtectedCopy(null)
       } else if (restoredDraft.current) {
         const restored = restoredDraft.current
         if (restored.docId && !restored.busy && !knowledgeDraftDirty(restored)) void openDocumentRef.current(restored.docId, true)
@@ -380,7 +400,48 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     if (submittedQuery.current) void search(submittedQuery.current, limit)
   }
 
-  const clearAll = async (projectSession: ProjectSessionContext) => {
+  const viewProtectedCopy = async ({ chapterNumber, draftId }: MissingFinalChapter) => {
+    const session = currentCheck?.session
+    if (!isProjectSessionCurrent(session)) return
+    try {
+      const content = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(session, 'kb:read-protected-final-copy', draftId, session.projectPath))
+      if (!isProjectSessionCurrent(session)) return
+      if (content === null) {
+        void loadData()
+        return
+      }
+      setProtectedCopy({ chapterNumber, content, leaseId: session.leaseId })
+    } catch (error) {
+      if (isProjectSessionCurrent(session)) toast.error(failureText(currentInterfaceLocale(), reasonOf(error)))
+    }
+  }
+
+  const restoreFinalChapters = async () => {
+    const projectSession = currentCheck?.session
+    if (!isProjectSessionCurrent(projectSession) || restoring || !recoverable.length) return
+    const projectPath = projectSession.projectPath
+    setRestoring(true)
+    try {
+      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:restore-final-chapters', projectPath, recoverable.map(item => item.draftId))
+      if (!isProjectSessionCurrent(projectSession)) return
+      if (result.restored > 0) {
+        toast.success(text(`已恢复 ${result.restored} 章定稿的字词检索`, `Restored keyword search for ${result.restored} final ${pluralEn(result.restored, 'chapter')}.`, `定稿済みの${result.restored}章のキーワード検索を復元しました。`))
+      }
+      if (!result.success) {
+        toast.error(knowledgeFailureMessage(result, note('恢复定稿检索失败', 'Could not restore final chapter search.', '定稿の検索を復元できませんでした。')))
+      }
+    } catch (error) {
+      if (isProjectSessionCurrent(projectSession)) toast.error(failureText(currentInterfaceLocale(), reasonOf(error)))
+    } finally {
+      if (isProjectSessionCurrent(projectSession)) {
+        setRestoring(false)
+        clearResults()
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath, projectSession })
+      }
+    }
+  }
+
+  const clearAll = async (projectSession: ProjectSessionContext, confirmedIds: string[]) => {
     if (!isProjectSessionCurrent(projectSession)) {
       toast.error(text('项目已切换，本次清空操作已取消', 'The project changed, so the clear operation was cancelled', 'プロジェクトが切り替わったため、今回の消去をキャンセルしました。'))
       return
@@ -388,24 +449,24 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     const expectedProjectPath = projectSession.projectPath
     setClearing(true)
     try {
-      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:clear-all', expectedProjectPath)
+      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:clear-all', expectedProjectPath, confirmedIds)
       if (!isProjectSessionCurrent(projectSession)) return
       if (result.success) {
-        setDraft(EMPTY_DRAFT)
-        setDocuments([])
-        setStats(EMPTY_STATS)
+        const open = readDraft()
+        if (open.docId && confirmedIds.includes(open.docId) && !knowledgeDraftDirty(open)) setDraft(EMPTY_DRAFT)
         clearResults()
-        resetIndex()
-        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
-        toast.success(text('知识库已清空', 'Knowledge base cleared', 'ナレッジベースを空にしました。'))
+        toast.success(text('已删除所选创作资料', 'Selected planning material removed.', '対象の創作資料を削除しました。'))
       } else {
-        toast.error(knowledgeFailureMessage(result, note('清空知识库失败', 'Could not clear the knowledge base.', 'ナレッジベースを消去できませんでした。')))
+        toast.error(knowledgeFailureMessage(result, note('清空创作资料失败', 'Could not clear planning material.', '創作資料を消去できませんでした。')))
       }
     } catch (error) {
       if (!isProjectSessionCurrent(projectSession)) return
       toast.error(appErrorMessage(currentInterfaceLocale(), error))
     } finally {
-      if (isProjectSessionCurrent(projectSession)) setClearing(false)
+      if (isProjectSessionCurrent(projectSession)) {
+        setClearing(false)
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
+      }
     }
   }
 
@@ -515,7 +576,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     selectedDocId, documentCopy, draftContent, setDraftContent, discardDraft, documentBusy, dirty,
     openDocument, saveDocument,
     searchQuery, setSearchQuery, topK, setTopK, changeLimit, searchResults, setSearchResults, searchedQuery, clearResults, searching, search,
-    clearing, clearAll,
+    clearing, clearAll, restoring, restoreFinalChapters, missingCount: recoverable.length, blocked, finalCheckFailed: currentCheck?.failed,
+    viewProtectedCopy, protectedCopy: protectedCopy?.leaseId === sessionLease ? protectedCopy : null, closeProtectedCopy: () => setProtectedCopy(null),
     importing, importPlanningMaterials,
   }
 }

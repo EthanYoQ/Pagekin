@@ -179,7 +179,7 @@ export class AnthropicProvider implements ILLMProvider {
     const transport = new StreamTransportDiagnostics(opts.onDiagnostics)
     let fullText = ''
     const visible = new VisibleStreamFilter(opts.onFinalStart)
-    const reasoning = (chunk: string) => { transport.output('reasoningEvents'); opts.onReasoning?.(chunk) }
+    const reasoning = (chunk: string) => { transport.output('reasoningEvents', chunk); opts.onReasoning?.(chunk) }
     const inBandReasoning = new InBandReasoningStream(reasoning)
     let usage: TokenUsage | undefined
     let promptTokens: number | null = null
@@ -350,7 +350,7 @@ export class AnthropicProvider implements ILLMProvider {
         inBandReasoning.push(text)
         if (opts.visibleOnly) {
           const chunk = visible.push(text)
-          if (chunk) { transport.output('visibleEvents'); opts.onChunk(chunk) }
+          if (chunk) { transport.output('visibleEvents', chunk); opts.onChunk(chunk) }
           return
         }
 
@@ -360,7 +360,7 @@ export class AnthropicProvider implements ILLMProvider {
           fullText += closeTag
           opts.onChunk(closeTag)
         }
-        transport.output('visibleEvents')
+        transport.output('visibleEvents', text)
         fullText += text
         opts.onChunk(text)
       }

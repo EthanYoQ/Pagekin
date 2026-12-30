@@ -8,7 +8,7 @@ import { buildMainGenerationPlan, newMainGenerationPolicy } from '../main-genera
 import { applyModelProfileSelection, createModelProfileDraft, modelCapabilitySource } from '../../../src/shared/model-profile-draft'
 import { getBuiltinPromptTemplate } from '../../../src/services/builtin-prompt-templates'
 import { ChapterPromptBuilder } from '../../../src/services/prompts/prompt-builder'
-import { draftShortOutlinePrompt, draftShortOutlineTask } from '../../../src/shared/draft-short-outline'
+import { legacyDraftShortOutlinePrompt, draftShortOutlineTask } from '../../../src/shared/draft-short-outline'
 
 const SENTENCES = [
   '雨从傍晚一直下到深夜，码头上的灯一盏接一盏熄灭。',
@@ -54,7 +54,7 @@ function chapterNineOutlinePrompt(): string {
     `【后续计划】\n${chineseProse(600)}`,
     `【相关历史与线索】\n${chineseProse(6_000)}`,
   ].join('\n\n')
-  return draftShortOutlinePrompt('zh-CN', [materials, built].join('\n\n'))
+  return legacyDraftShortOutlinePrompt('zh-CN', [materials, built].join('\n\n'))
 }
 
 const OUTLINE_PROMPT = chapterNineOutlinePrompt()

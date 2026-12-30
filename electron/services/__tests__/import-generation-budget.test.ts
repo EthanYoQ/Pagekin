@@ -70,6 +70,28 @@ it('请求进行中活动时长用完时，导入回执把 ROOT_BUDGET_EXHAUSTED
   expect(receipt.outcome).toMatchObject({ status: 'incomplete', finishReason: 'error', receipt: { failureCode: 'ROOT_BUDGET_EXHAUSTED' } })
 })
 
+it('根时长耗尽时，仍在推理的导入请求能收尾并提交已生成的结果', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = fixture(1, async (request, options) => {
+      options.onReasoning?.('还有进展')
+      await vi.advanceTimersByTimeAsync(2000)
+      return stop(request, options)
+    })
+    const execution = ImportRunRepository.startOrResume('长篇导入', '合成执行器').execution
+    const slot = { runId: '长篇导入', stage: 'global' as const, batchId: 'done' }
+    const { handle } = f.owner.begin({ ...stageSelection.global, uiActionNonce: '首次导入', modelId: model.id, selectedDraftIds: [], selectedFinalizedDraftIds: [], importSlot: slot, importExecution: { owner: execution.owner, epoch: execution.epoch } } as BeginGenerationRequest)
+    const limit = rootBudget(f, handle.rootActionId).maxActiveElapsedMs
+    f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(limit - 1000, handle.rootActionId)
+    const receipt = await f.owner.executeImportGeneration({ execution, handle, ordinal: 0, task: { purpose: 'import-global', output: 'structured-data', messages: [{ role: 'user', content: '推演参考小说' }] } })
+    expect(receipt.outcome.status).toBe('completed')
+    expect(new GenerationRunRepository(() => f.db).budget(handle.rootActionId).activeElapsedMs).toBeGreaterThan(limit)
+    commitSlot(f, slot, execution, globalEffect(f, slot.runId)(handle))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('keeps one import ordinal and commits the result after a budgeted compatibility retry', async () => {
   const gate = {
     ensureReady: vi.fn(async () => ({ kind: 'verified', mapping: {
@@ -118,7 +140,7 @@ it('暂停后重开导入，累计等待超过旧上限仍可完成下一次请�
   expect(budget.attempts.map(attempt => attempt.preAnswerMs)).toEqual([106_000, 106_000, 106_000, 106_000])
 })
 
-it.each([false, true])('导入计时失败：只有落盘的首段才进入回执，首段快照也失败=%s', async snapshotFails => {
+it.each([false, true])('导入计时失败不截断生成，快照失败时保留完整尾部，快照失败=%s', async snapshotFails => {
   const savedPrefix = ' '.repeat(4096)
   const f = fixture(1, async (_request, options) => {
     options.onVisible({ kind: 'delta', text: savedPrefix })
@@ -126,20 +148,29 @@ it.each([false, true])('导入计时失败：只有落盘的首段才进入回�
     if (snapshotFails) vi.spyOn(GenerationRunRepository.prototype, 'snapshot').mockImplementation(() => { throw new Error('快照写入失败') })
     options.onReasoning?.('思'.repeat(7000))
     options.onVisible({ kind: 'delta', text: '原始首段。' })
-    options.onVisible({ kind: 'delta', text: '中止后的迟到片段。' })
+    options.onVisible({ kind: 'delta', text: '后续正文。' })
     return { finishReason: 'stop', usage: null }
   })
-  vi.spyOn(GenerationRunRepository.prototype, 'recordPreAnswer').mockImplementation(() => { throw new Error('计时写入失败') })
+  f.db.exec("CREATE TRIGGER fail_timing BEFORE UPDATE OF attempt_json ON generation_attempts WHEN json_extract(new.attempt_json,'$.preAnswerMs') IS NOT NULL BEGIN SELECT RAISE(ABORT,'计时写入失败'); END")
   const slot = { runId: '长篇导入', stage: 'global', batchId: 'done' } as const
   const execution = ImportRunRepository.startOrResume(slot.runId, '合成执行器').execution
   const { handle, receipt } = generateSlot(f, slot, execution)
-  const content = snapshotFails ? savedPrefix : savedPrefix + '\r\n原始首段。'
-  expect((await receipt).outcome).toMatchObject({ status: 'incomplete', content, receipt: { failureCode: 'GENERATION_STORAGE_FAILED' } })
+  const tail = '\r\n原始首段。后续正文。'
+  const content = snapshotFails ? savedPrefix : savedPrefix + tail
+  const result = await receipt
+  expect(result.outcome).toMatchObject(snapshotFails
+    ? { status: 'incomplete', content, receipt: { failureCode: 'GENERATION_STORAGE_FAILED' } }
+    : { status: 'completed', content })
   const view = f.owner.readImportGeneration(slot, handle.runId)!.view
-  expect(view.ledger?.blockedCode).toBe('GENERATION_STORAGE_FAILED')
+  expect(view.ledger?.blockedCode).toBe(snapshotFails ? 'GENERATION_STORAGE_FAILED' : null)
   expect(view.candidates![0].text).toBe(content)
-  expect(view.unsavedTails).toEqual([])
-  vi.restoreAllMocks()
+  if (snapshotFails) {
+    expect(view.unsavedTails).toMatchObject([{ text: tail }])
+    expect(() => f.owner.suspendForProjectClose()).toThrow('GENERATION_UNSAVED_TAIL_PRESENT')
+    f.owner.discardCandidate(handle, view.candidates![0].artifactId)
+  } else {
+    expect(view.unsavedTails).toEqual([])
+  }
   expect(() => f.owner.suspendForProjectClose()).not.toThrow()
 })
 

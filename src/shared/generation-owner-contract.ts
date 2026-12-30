@@ -168,7 +168,7 @@ export interface GenerationRecoveryContext {
   batchId?: string
   knowledgeSnapshot?: GenerationKnowledgeSnapshot
   draftReconciliation?: { artifactIds: string[]; completedOutput: string | null }
-  draftShortOutline?: { artifactIds: string[]; completedOutput: string | null; promptHash: string; initialDraftTask?: GenerationTask; retry: ShortOutlineRetry }
+  draftShortOutline?: { structured?: boolean; skipped?: boolean; artifactIds: string[]; completedOutput: string | null; legacyCompletedOutput?: string; promptHash: string; initialDraftTask?: GenerationTask; retry: ShortOutlineRetry }
   selectedDrafts?: PreparedDraftContext['selectedDrafts']
   materialAdmission?: MaterialAdmission
 }
@@ -210,6 +210,7 @@ export interface PlanningContinuation {
   nextHandle?: MainGenerationRunHandle
 }
 export interface PrepareDraftContextRequest {
+  outputOverrides?: BeginGenerationRequest['outputOverrides']
   chapterNumber: number
   modelId: string
   promptKeys: string[]
@@ -263,6 +264,7 @@ export interface GenerationBatchProgress extends GenerationBatchIntent {
   currentChapterRunHandle?: MainGenerationRunHandle
   currentChapterRun?: { modelId: string; composed: boolean }
   nextChapterNumber: number | null
+  shortDraftChapter?: number
   authorInputs: GenerationAuthorInput[]
 }
 export interface GenerationBatchHistory extends GenerationBatchProgress {
@@ -338,6 +340,12 @@ export interface GenerationOwnerChannels {
 export interface GenerationOwnerEvents {
   'generation:snapshot': MainGenerationSnapshot
   'generation:reasoning': MainGenerationReasoningEvent
+}
+
+export function generationOutputFor(contract: unknown, purpose?: string): string | undefined {
+  if (typeof contract === 'string') return contract
+  const composite = contract as { primary?: string; overrides?: BeginGenerationRequest['outputOverrides'] } | undefined
+  return (purpose && composite?.overrides?.find(item => item.purpose === purpose)?.output) ?? composite?.primary
 }
 
 export function generationOutputContract(selection: BeginGenerationRequest): string | Readonly<Record<string, unknown>> {
