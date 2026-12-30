@@ -65,6 +65,7 @@ interface ActiveRun {
   local: boolean
   suppressedProvisional: ProviderReasoningDirective[]
   deadlineAt?: number
+  waitUntil?: number
   numericFallbackActive: boolean
   resolved: boolean
   onNumericFallbackEnded: Set<() => void>
@@ -190,7 +191,7 @@ export function createAutoReasoningProbeCoordinator(
     const { model, controller, fingerprint } = run
     const id = model.id
     const runTimeoutMs = timeoutMs ?? probeDeadlineMs(model) + 10_000
-    run.deadlineAt = clock() + runTimeoutMs
+    run.deadlineAt = performance.now() + runTimeoutMs
     run.timer = setTimeout(() => {
       controller.abort()
       transient(run)
@@ -341,10 +342,19 @@ export function createAutoReasoningProbeCoordinator(
     if (fresh) return { kind: 'uncontrolled', reason: record.status }
     const run = start(model)
     if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
+    const startedAt = performance.now()
+    const modelWaitMs = readinessWaitMs(model)
+    run.waitUntil ??= startedAt + modelWaitMs
+    const waitUntil = run.waitUntil
+    const callerDeadline = waitMs < modelWaitMs ? startedAt + waitMs : Infinity
+    const remaining = Math.min(waitUntil, callerDeadline) - startedAt
+    if (!run.resolved && remaining <= 0) {
+      await Promise.resolve()
+      if (signal.aborted) return { kind: 'cancelled' }
+    }
     return new Promise<ReadinessResult>(resolve => {
       let timer: ReturnType<typeof setTimeout> | undefined
       let onFallbackEnded: (() => void) | undefined
-      let graceGranted = false
       let settled = false
       const done = (result: ReadinessResult) => {
         if (settled) return
@@ -360,32 +370,36 @@ export function createAutoReasoningProbeCoordinator(
       const abort = () => done({ kind: 'cancelled' })
       const suppressed = (directive: ProviderReasoningDirective) =>
         run.suppressedProvisional.some(value => isDeepStrictEqual(value, directive))
-      timer = setTimeout(() => {
+      const onTimeout = () => {
         const { directive, mapping: low } = standardLowCandidate(model)
         if (!denied(model.id, directive) && !suppressed(directive)) {
           done({ kind: 'provisional', directive, mapping: low })
           return
         }
-        if (!graceGranted && current(run) && run.numericFallbackActive && !run.resolved) {
-          const maxGrace = readinessGraceMs(model)
-          const remaining = run.deadlineAt === undefined ? maxGrace : Math.max(0, run.deadlineAt - clock())
-          const extension = Math.min(maxGrace, remaining)
+        if (current(run) && run.numericFallbackActive && !run.resolved) {
+          const graceUntil = Math.min(waitUntil + readinessGraceMs(model), run.deadlineAt ?? Infinity, callerDeadline)
+          const extension = graceUntil - performance.now()
           if (extension > 0) {
-            graceGranted = true
             onFallbackEnded = () => done({ kind: 'uncontrolled', reason: 'wait-timeout' })
             run.onNumericFallbackEnded.add(onFallbackEnded)
-            timer = setTimeout(() => done({ kind: 'uncontrolled', reason: 'wait-timeout' }), extension)
+            timer = setTimeout(onFallbackEnded, extension)
             return
           }
         }
         done({ kind: 'uncontrolled', reason: 'wait-timeout' })
-      }, waitMs)
+      }
+      if (!run.resolved) {
+        if (remaining > 0) timer = setTimeout(onTimeout, remaining)
+        else onTimeout()
+      }
+      if (settled) return
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
       void run.firstUsable.then(result => {
         const rejectedResult = result.kind === 'provisional' && denied(model.id, result.directive)
           || result.kind === 'verified' && supportsRejected(model.id, result.mapping)
         if (rejectedResult) return done({ kind: 'uncontrolled', reason: 'quarantined' })
+        if (epoch(model.id) !== run.configEpoch) return done({ kind: 'cancelled' })
         if (result.kind === 'provisional' && suppressed(result.directive)) {
           return done({ kind: 'uncontrolled', reason: 'wait-timeout' })
         }

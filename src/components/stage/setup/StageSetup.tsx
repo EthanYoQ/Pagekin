@@ -401,7 +401,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
             <div className="stage-setup-field" role="group" aria-labelledby={lengthId}
               onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) leave('length') }}>
               <RequiredLabel id={lengthId} name={text('篇幅', 'Length', '分量')} missing={isMissing('length')} alert={alert('length')} />
-              <div className="stage-setup-length">
+              <div className="stage-setup-length stage-setup-length--book">
                 <NumberInput value={config.totalChapters as number | ''} fallback={100} min={1} label={text('总章数', 'Total chapters', '総章数')}
                   onChange={value => form.update('totalChapters', value as number)} />
                 <span>{text('章 · 每章', 'ch. ·', '章 · 各')}</span>

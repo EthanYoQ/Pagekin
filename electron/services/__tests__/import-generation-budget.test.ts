@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { readMainGenerationPolicy } from '../main-generation-plan'
+import { GenerationRunRepository } from '../../repositories/generation-run-repository'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
 import type { BeginGenerationRequest } from '../../../src/shared/generation-owner-contract'
 import { planBlueprintGenerationCost } from '../../../src/services/workflows/blueprint-batch-policy'
@@ -91,4 +92,72 @@ it('keeps one import ordinal and commits the result after a budgeted compatibili
   } })
   expect(next.run.ledger?.physicalRequests).toBe(3)
   commitSlot(f, slot, execution, globalEffect(f, slot.runId)(handle))
+})
+
+it('暂停后重开导入，累计等待超过旧上限仍可完成下一次请求', async () => {
+  let now = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
+  const f = fixture(3, async (request, options) => {
+    now += 106_000
+    return stop(request, options)
+  })
+  const slot = { runId: '长篇导入', stage: 'global', batchId: 'done' } as const
+  const execution = ImportRunRepository.startOrResume(slot.runId, '合成执行器').execution
+  const { handle, receipt } = generateSlot(f, slot, execution)
+  expect((await receipt).outcome.status).toBe('completed')
+  const task = { purpose: 'import-global', output: 'structured-data' as const, messages: [{ role: 'user' as const, content: '下一条' }] }
+  for (const ordinal of [1, 2]) {
+    expect((await f.owner.executeImportGeneration({ handle, ordinal, execution, task })).outcome.status).toBe('completed')
+  }
+  f.owner.pause(handle)
+  const reopened = f.openOwner('epoch-2')
+  const resumed = await reopened.resume(handle)
+  const result = await reopened.executeImportGeneration({ handle: resumed.handle, ordinal: 3, execution, task })
+  expect(result.outcome.status).toBe('completed')
+  const budget = new GenerationRunRepository(() => f.db).budget(handle.rootActionId)
+  expect(budget.attempts.map(attempt => attempt.preAnswerMs)).toEqual([106_000, 106_000, 106_000, 106_000])
+})
+
+it.each([false, true])('导入计时失败：只有落盘的首段才进入回执，首段快照也失败=%s', async snapshotFails => {
+  const savedPrefix = ' '.repeat(4096)
+  const f = fixture(1, async (_request, options) => {
+    options.onVisible({ kind: 'delta', text: savedPrefix })
+    options.onVisible({ kind: 'delta', text: '\r\n' })
+    if (snapshotFails) vi.spyOn(GenerationRunRepository.prototype, 'snapshot').mockImplementation(() => { throw new Error('快照写入失败') })
+    options.onReasoning?.('思'.repeat(7000))
+    options.onVisible({ kind: 'delta', text: '原始首段。' })
+    options.onVisible({ kind: 'delta', text: '中止后的迟到片段。' })
+    return { finishReason: 'stop', usage: null }
+  })
+  vi.spyOn(GenerationRunRepository.prototype, 'recordPreAnswer').mockImplementation(() => { throw new Error('计时写入失败') })
+  const slot = { runId: '长篇导入', stage: 'global', batchId: 'done' } as const
+  const execution = ImportRunRepository.startOrResume(slot.runId, '合成执行器').execution
+  const { handle, receipt } = generateSlot(f, slot, execution)
+  const content = snapshotFails ? savedPrefix : savedPrefix + '\r\n原始首段。'
+  expect((await receipt).outcome).toMatchObject({ status: 'incomplete', content, receipt: { failureCode: 'GENERATION_STORAGE_FAILED' } })
+  const view = f.owner.readImportGeneration(slot, handle.runId)!.view
+  expect(view.ledger?.blockedCode).toBe('GENERATION_STORAGE_FAILED')
+  expect(view.candidates![0].text).toBe(content)
+  expect(view.unsavedTails).toEqual([])
+  vi.restoreAllMocks()
+  expect(() => f.owner.suspendForProjectClose()).not.toThrow()
+})
+
+it('已接受导入正文后快照失败，仍保留可取回的尾部并阻止关闭', async () => {
+  const f = fixture(1, async (_request, options) => {
+    options.onVisible({ kind: 'delta', text: '已接收的导入正文。' })
+    return { finishReason: 'stop', usage: null }
+  })
+  vi.spyOn(GenerationRunRepository.prototype, 'snapshot').mockImplementation(() => { throw new Error('快照写入失败') })
+  const slot = { runId: '长篇导入', stage: 'global', batchId: 'done' } as const
+  const execution = ImportRunRepository.startOrResume(slot.runId, '合成执行器').execution
+  const { handle, receipt } = generateSlot(f, slot, execution)
+  const result = await receipt
+  expect(result.outcome.status).toBe('incomplete')
+  const candidate = result.run.candidates![0]
+  expect(result.run.unsavedTails).toEqual([{ attemptId: candidate.attemptId, artifactId: candidate.artifactId,
+    durableRevision: 0, text: '已接收的导入正文。', failureCode: 'GENERATION_STORAGE_FAILED' }])
+  expect(() => f.owner.suspendForProjectClose()).toThrow('GENERATION_UNSAVED_TAIL_PRESENT')
+  expect(f.owner.discardCandidate(handle, candidate.artifactId).unsavedTails).toEqual([])
+  expect(() => f.owner.suspendForProjectClose()).not.toThrow()
 })

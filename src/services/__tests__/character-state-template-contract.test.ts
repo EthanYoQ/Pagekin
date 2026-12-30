@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { getBuiltinPromptTemplate } from '../prompt-templates'
-import { parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../shared/finalized-continuity'
+import { finalizedCharacterOutputContract, parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../shared/finalized-continuity'
 
 const content = '林舟走进青石关。\n\n白鹭替林舟包扎了伤口。'
 const context: FinalizedCharacterContext = {
@@ -24,6 +24,16 @@ function exampleObject(template: string): Record<string, unknown> {
 }
 
 describe.each(['zh-CN', 'en-US'] as const)('built-in character-state example (%s)', language => {
+  it('内置模板和最终合同都要求逐件列出道具，并明确禁止的分隔符', () => {
+    const template = getBuiltinPromptTemplate('update_character_cards', language)!.content
+    for (const prompt of [template, finalizedCharacterOutputContract(language)]) {
+      expect(prompt).toContain('keyItemsDelta[].item')
+      expect(prompt).toMatch(language === 'en-US' ? /one item per entry/i : /每条只写一件物品/)
+      expect(prompt).toMatch(language === 'en-US' ? /line breaks/i : /换行/)
+      for (const separator of ['、', ';', '；']) expect(prompt).toContain(separator)
+    }
+  })
+
   it('fills into an answer the production parser accepts, with a new person kept as a proposal', () => {
     const example = exampleObject(getBuiltinPromptTemplate('update_character_cards', language)!.content)
     const updates = example.updates as Array<Record<string, unknown>>

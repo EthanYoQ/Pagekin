@@ -16,7 +16,7 @@ import type { ModelProfile, ProjectSessionContext } from '../../../shared/ipc-ch
 import type { ReferenceArchiveSummary } from '../../../shared/import-run'
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
-import type { PlanningImportConflict, PlanningReplacement, SameNameChoice } from '../../../shared/planning-import'
+import type { PlanningImportConflict, PlanningImportOutcome, PlanningReplacement, SameNameChoice } from '../../../shared/planning-import'
 import { sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { knowledgeDraftDirty, type KnowledgeDraft } from '../../../stores/editor-store'
 import { useLLMStore } from '../../../stores/llm-store'
@@ -420,7 +420,9 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         ? conflicts.map(({ materialIndex, documents }) => [materialIndex, documents.map(({ id, contentHash }) => ({ id, contentHash }))])
         : [])
       const notReplaced: string[] = []
-      const onImported = (index: number, { docId, replaced = [] }: { docId?: string; replaced?: readonly string[] }) => {
+      let unchangedCount = 0
+      const onImported = (index: number, { docId, replaced = [], contentUnchanged }: PlanningImportOutcome) => {
+        if (contentUnchanged) unchangedCount += 1
         if (replacements.get(index)?.some(({ id }) => !replaced.includes(id))) notReplaced.push(materials[index].fileName)
         if (!isProjectSessionCurrent(projectSession)) return
         const open = readDraft()
@@ -443,6 +445,10 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         return
       }
 
+      if (unchangedCount === materials.length) {
+        toast.info(text('资料已存在，内容没有变化。', 'This material is already in the knowledge base and has not changed.', '資料はすでに登録されており、内容に変更はありません。'))
+        return
+      }
       const modelId = routeModelId('planning-material-character-extraction')
       const model = useLLMStore.getState().models.find(candidate => candidate.id === modelId)
       if (!model) {

@@ -213,12 +213,32 @@ describe('架构阶段', () => {
     expect(writes()).toHaveLength(0)
   })
 
-  it('大纲分批停在第 16 章：提示条说明缺的章，续写只从第 17 章起追加', async () => {
+  it.each([
+    ['zh-CN', '第 6 章还没有大纲。', '续写第 6 章起', '接在第 5 章之后写第 6 章，已有章节不动。'],
+    ['en-US', 'Chapter 6 has no outline yet.', 'Continue from ch. 6', 'Chapter 6 follows chapter 5. Existing chapters stay as they are.'],
+    ['ja-JP', '第6章のアウトラインがまだありません。', '第6章から続きを生成', '第5章に続けて第6章を書きます。既存の章はそのまま残します。'],
+  ] as const)('正常分批只差末章时，%s 提示单章并能继续', async (interfaceLocale, title, action, note) => {
+    useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
+    const source = { ...OUTLINE_SOURCE, totalChapters: 6 }
+    const project = useProjectStore.getState().currentProject!
+    useProjectStore.setState({ currentProject: { ...project, novelConfig: { ...project.novelConfig, ...source } } })
+    core = { ...core, ...source, synopsis: renderPlotOutlineSynopsis(outlineBody(1, 5), 5, source) }
+    filledSpine(['premise', 'synopsis'])
+    await render()
+    expect(host!.querySelector('[data-section="synopsis"] .pi-notice-title')?.textContent).toBe(title)
+    await click(action)
+    expect(stepChecked('synopsis')).toBe(true)
+    const range = document.querySelectorAll<HTMLInputElement>('[data-step="synopsis"] input[type="number"][max="6"]')
+    expect([...range].map(input => input.value)).toEqual(['6', '6'])
+    expect(document.querySelector('.arch-range-effect')?.textContent).toBe(note)
+  })
+
+  it('正常分批只写完前 16 章时，提示剩余范围，续写只从第 17 章起追加', async () => {
     seedPartialOutline()
     await render()
     const outline = host!.querySelector('[data-section="synopsis"]')!
     expect(outline.querySelector('.arch-badge')?.textContent).toBe('部分完成 · 16 / 24 章')
-    expect(outline.textContent).toContain('第 17–24 章还没有大纲')
+    expect(outline.querySelector('.pi-notice-title')?.textContent).toBe('第 17–24 章还没有大纲。')
     expect(outline.textContent).toContain('续写只追加缺少的章节')
 
     await click('续写第 17 章起')
@@ -244,6 +264,8 @@ describe('架构阶段', () => {
     filledSpine(['premise', 'synopsis'])
     await render()
     const outline = host!.querySelector('[data-section="synopsis"]')!
+    expect(outline.textContent).toContain('上次生成在半途停下')
+    expect(outline.textContent).not.toContain('还没有大纲')
     expect(outline.textContent).not.toContain('续写从停下的地方')
     expect(outline.textContent).toContain('只能查看或复制。请从第 6 章重来')
     const restart = [...outline.querySelectorAll('button')].find(item => item.textContent === '从第 6 章重新生成')
@@ -311,6 +333,26 @@ describe('架构阶段', () => {
     await click('「情节大纲」的更多操作')
     await click('AI 重新生成此节…')
   }
+
+  it('覆盖单章时标记和说明按实际章节数显示，首尾保留的单章不重复章号', async () => {
+    core = { ...core, synopsis: outlineBody(1, 3) }
+    await render()
+    await openOutlineRegenerate()
+    await range(2, 2)
+    expect.soft(mark('synopsis')).toBe('将覆盖第 2 章')
+    expect.soft(effect()).toBe('第 2 章按本次结果替换，第 1、3 章原样保留。')
+    expect(submit().disabled).toBe(false)
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+    expect.soft(mark('synopsis')).toBe('Overwrite ch. 2')
+    expect.soft(effect()).toBe('Chapter 2 is replaced. Chapters 1 and 3 stay as they are.')
+    await typeInto('First chapter of this batch', '1')
+    expect.soft(effect()).toBe('Chapters 1–2 are replaced. Chapter 3 stays as it is.')
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'ja-JP' }))
+    expect.soft(effect()).toBe('第1–2章を今回の結果で置き換え、第3章はそのまま残します。')
+    await typeInto('今回の生成範囲の開始章', '2')
+    expect.soft(mark('synopsis')).toBe('第2章を上書き')
+    expect.soft(effect()).toBe('第2章を今回の結果で置き換え、第1、3章はそのまま残します。')
+  })
 
   it('大纲范围按主进程开跑时的同一判定：起始章不超过已有章节是覆盖该范围、其余保留，紧接已有章节是续写，只有跳章无效', async () => {
     seedPartialOutline()
@@ -694,6 +736,8 @@ ${LONG_PROLOGUE}` }
       expect(inputValue('本次生成范围的起始章')).toBe('1')
       expect(mark('synopsis')).toBe('续写')
       expect(effect()).toBe('接在序章之后写第 1–5 章，序章不动。')
+      await range(1, 1)
+      expect(effect()).toBe('接在序章之后写第 1 章，序章不动。')
       await range(2, 3)
       expect(mark('synopsis')).toBe('范围无效')
       expect(issue()).toBe('大纲只有序章，请从第 1 章生成。序章会保留。')
@@ -715,6 +759,10 @@ ${outlineBody(1, 5)}` }
       expect(effect()).toBe('第 1–2 章按本次结果替换，序章与第 3–5 章原样保留。')
       await range(1, 5)
       expect(effect()).toBe('第 1–5 章按本次结果替换，序章原样保留。')
+      await range(1, 4)
+      expect(effect()).toBe('第 1–4 章按本次结果替换，序章与第 5 章原样保留。')
+      await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+      expect(effect()).toBe('Chapters 1–4 are replaced. The prologue and chapter 5 stay as they are.')
     })
   })
 })
