@@ -63,6 +63,7 @@ interface ActiveRun {
   configEpoch: number
   runId: number
   local: boolean
+  background: boolean
   suppressedProvisional: ProviderReasoningDirective[]
   deadlineAt?: number
   waitUntil?: number
@@ -89,6 +90,7 @@ export function applyLearnedReasoning(model: ModelProfile, readiness: ReadinessR
   if (readiness.kind === 'cancelled') return copy
   if (readiness.kind === 'uncontrolled') {
     if (readiness.reason === 'credentials-changed' || readiness.reason === 'quarantined'
+      || isTerminalAutoProbeStatus(readiness.reason)
       || copy.reasoningAutoProbe?.status !== 'probed' || !isMatchingAutoProbeRecord(model)) {
       delete copy.reasoningAutoProbe
     }
@@ -297,6 +299,7 @@ export function createAutoReasoningProbeCoordinator(
       configEpoch: epoch(modelId),
       controller: new AbortController(),
       local: isLocalModelEndpoint(model),
+      background: Boolean(backoff.get(modelId)?.background),
       suppressedProvisional: [],
       numericFallbackActive: false,
       resolved: false,
@@ -347,7 +350,7 @@ export function createAutoReasoningProbeCoordinator(
     const run = start(model)
     if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
     if (record?.status === 'non-reasoning') return { kind: 'uncontrolled', reason: record.status }
-    if (backoff.get(model.id)?.background || source === 'probed' && mapping) {
+    if (run.background || source === 'probed' && mapping) {
       return { kind: 'uncontrolled', reason: supportsRejected(model.id, mapping) ? 'quarantined' : 'refreshing' }
     }
     const startedAt = performance.now()

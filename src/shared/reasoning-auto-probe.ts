@@ -27,7 +27,7 @@ export function sameReasoningFingerprint(a: ReasoningMappingFingerprint, b: Reas
     && a.modelName === b.modelName
 }
 
-export function isTerminalAutoProbeStatus(status: ReasoningProbeResult['status']): status is ReasoningAutoProbeTerminalStatus {
+export function isTerminalAutoProbeStatus(status: string): status is ReasoningAutoProbeTerminalStatus {
   return status === 'non-reasoning' || status === 'uncontrollable' || status === 'unobservable'
 }
 
