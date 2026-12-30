@@ -19,6 +19,7 @@ vi.mock('electron', async () => {
 })
 
 import { closeProjectDatabase, getProjectDb } from '../../database'
+import { storedZip } from '../../services/__tests__/epub-test-fixture'
 import { openCanonicalProjectFixture as initProjectDatabase } from '../../../test/helpers/canonical-project-fixture'
 import { projectAccess } from '../../services/project-access'
 import { ExternalFileGrantService } from '../../services/external-file-grant-service'
@@ -84,7 +85,49 @@ afterEach(() => {
 })
 
 describe('current-project import parsing persistence', () => {
+  it.each(['原稿.txt', '原稿.epub'])('目录不产生空章，前文只随首个有正文的章节定稿（%s）', async name => {
+    const file = path.join(parent, name)
+    const lines = ['目录', '第1章 雨', '第2章 云', '第1章 雨', '甲', '第2章 云', '乙']
+    const original = name.endsWith('.epub') ? storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': '<package><manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p"/></spine></package>',
+      'p.xhtml': '<html><head><title>雨</title></head><body><p>' + lines.join('</p><p>') + '</p></body></html>',
+    }) : Buffer.from(lines.join('\n'))
+    fs.writeFileSync(file, original)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const inspections = new ImportInspectionStore()
+    registerImportController(nodeTestSecureFileSystem, undefined, {}, new ExternalFileGrantService(), inspections, secret)
+    const result = await mocks.handlers.get('dialog:select-novel-files')!(
+      { sender: { id: 54, once: vi.fn() } }, 'author-manuscript',
+    ) as { inspection: { inspectionId: string } }
+    expect(result).toMatchObject({ success: true, inspection: {
+      preview: [{ number: 1, title: '雨' }, { number: 2, title: '云' }],
+    } })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 54)
+    FinalizedDraftImportRepository.commit(projectRoot, {
+      operationId: 'chapter-directory',
+      chapters: chapters.map(({ number, title, content, wordCount }) => ({ chapterNumber: number, title, content, wordCount })),
+    })
+    const rows = getProjectDb()!.prepare('SELECT CAST(body AS BLOB) AS body FROM contents JOIN drafts ON drafts.content_id = contents.id ORDER BY chapter_number').all()
+    const firstBody = name.endsWith('.epub') ? '目录\n\n\n甲' : '目录\n甲'
+    expect(rows).toEqual([{ body: Buffer.from(firstBody) }, { body: Buffer.from('乙') }])
+    expect(fs.readFileSync(file)).toEqual(original)
+  })
+
   it.each([
+    ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？', 1],
+    ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 0 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '次日。\n第2章 是她唯一没写完的章节。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '次日。\n第2章 是她唯一没写完的章节。\n她关上电脑。', 1],
+    ['原稿.txt', 'Chapter 1 Dawn\n', 'She closed the notebook.\nChapter 2 was the only part she had never finished.', 1],
+    ['原稿.txt', 'Chapter 1 Dawn\n', 'She closed the notebook.\nChapter 2 was the only part she had never finished.\nShe left.', 1],
+    ['原稿.md', '', '# 第0章的秘密\n白。', 1],
+    ['原稿.md', '', '# 第12章的秘密\n白。', 1],
+    ['原稿.md', '', '# Chapter 0th\nBook.', 1],
+    ['原稿.md', '', '# Chapter 1st Anniversary\nBook.', 1],
+    ['Rain City Chapter 12 (draft).txt', '', 'Daybreak.', 12],
+    ['【作者】Book Chapter 12.txt', '', 'Daybreak.', 12],
     ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章到底去哪儿了？', 1],
     ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章到底去哪儿了？\n她又翻了一遍。', 1],
     ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 1 章 是她唯一没写完的章节。\n她关上电脑。', 1],
