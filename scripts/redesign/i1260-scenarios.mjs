@@ -127,7 +127,7 @@ export const I1260_SCENARIOS = {
     await blueprint.planItem(page, 3).click()
     assert.equal(await blueprint.titleInput(page).inputValue(), '还没保存的章名')
     return {}
-  } },
+  }, after: ({ page }) => stage.saveWithCtrlS(page) },
   'i1260-failed': { model: true, setup, run: async context => {
     const { page, fake } = context
     fake.rejectContextLength()

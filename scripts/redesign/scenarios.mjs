@@ -487,6 +487,7 @@ export const STAGE_SCENARIOS = {
     await page.getByRole('dialog', { name: '放弃未保存的修改？' }).waitFor({ state: 'hidden' })
     assert.equal(await stage.tab(page, '设定').getAttribute('aria-selected'), 'true', '取消后标签仍在')
     assert.equal(await stage.setupOutline(page).inputValue(), `${STAGE_SAMPLE.core.coreOutline}还有一盏灯没有熄灭。`, '取消后修改保留')
+    await stage.saveWithCtrlS(page)
   } },
   'stage-save': { model: false, setup: seedStageSample, run: async ({ page }) => {
     await stage.stageButton(page, '设定').click()
@@ -586,8 +587,14 @@ export const STAGE_SCENARIOS = {
     await card.getByRole('button', { name: '立即重启更新' }).click()
     await page.getByRole('dialog', { name: '请先处理未保存的修改' }).getByRole('button', { name: '返回保存' }).waitFor({ state: 'visible' })
   }, after: async ({ app, page }) => {
-    await page.getByRole('dialog', { name: '请先处理未保存的修改' }).getByRole('button', { name: '返回保存' }).click()
+    const blocked = page.getByRole('dialog', { name: '请先处理未保存的修改' })
+    await blocked.getByRole('button', { name: '返回保存' }).click()
+    await blocked.waitFor({ state: 'hidden' })
     assert.equal(await app.evaluate(() => globalThis.__driveUpdate.installs), 0, '有未保存修改时不会重启安装')
+    await continueBook(page)
+    await stage.stageButton(page, '设定').click()
+    await stage.setupFoot(page).getByRole('button', { name: /^保存/ }).click()
+    await stage.saveStatus(page).filter({ hasText: '已保存' }).waitFor({ state: 'visible' })
   } },
   'stage-update-check-failed-en': { model: false, setup: seedStageSample, run: async ({ app, page, shoot }) => {
     await stubUpdates(app, { checkFails: true })
@@ -653,7 +660,7 @@ export const STAGE_SCENARIOS = {
   }, after: async ({ page }) => {
     await stage.setupDetail(page, '世界观').fill('旧港以潮汐计时。')
     assert.equal(await stage.setupDetailRow(page, '世界观').locator('[data-mark]').count(), 0, '作者改过的世界观不再标 AI')
-    await stage.saveStatus(page).filter({ hasText: '未保存' }).waitFor({ state: 'visible' })
+    await stage.saveWithCtrlS(page)
   } },
   'stage-settings-groups': { model: false, setup: seedStageSample, run: async ({ page }) => {
     await stage.openSettings(page)
@@ -975,6 +982,7 @@ export const STAGE_SCENARIOS = {
     await exit.waitFor({ state: 'hidden' })
     await page.keyboard.press('Escape')
     await page.getByRole('dialog', { name: '导出项目' }).waitFor({ state: 'hidden' })
+    await stage.saveWithCtrlS(page)
   } },
   'stage-close-key': { model: false, run: async ({ app, page }) => {
     await shell.firstInteractiveControl(page).waitFor({ state: 'visible' })

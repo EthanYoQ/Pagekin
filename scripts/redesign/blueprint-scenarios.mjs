@@ -204,6 +204,18 @@ async function saveOnExitWithoutClosing(app, page) {
   await stage.saveStatus(page).getByText('已保存').waitFor({ state: 'visible' })
 }
 
+async function discardBlueprintRecoveryTab({ page }) {
+  const close = page.getByRole('tablist').getByRole('button', { name: /^(关闭「蓝图恢复稿|Close “蓝图恢复稿|Close “Blueprint recovery)/u })
+  if (!(await close.count())) return
+  const dirty = /未保存|unsaved/u.test((await close.getAttribute('aria-label')) ?? '')
+  await close.click()
+  if (dirty) {
+    const confirm = page.getByRole('dialog', { name: /^(放弃未保存的修改？|Discard unsaved changes\?)$/u })
+    await confirm.getByRole('button', { name: /^(放弃并关闭|Discard and close)$/u }).click()
+    await confirm.waitFor({ state: 'hidden' })
+  }
+}
+
 export const BLUEPRINT_SCENARIOS = {
   'blueprint-null-field': { model: false, setup: withFilledChapter, run: async context => {
     const { app, page, samplePath, shoot } = context
@@ -470,7 +482,8 @@ export const BLUEPRINT_SCENARIOS = {
     assert.equal(await proceed.isEnabled(), true, '恢复稿里可以接着生成缺少的章节')
     const remainingText = await recovery.getByText(/待完成第 \d+ 至 \d+ 章/).innerText()
     return { remaining: remainingText.match(/待完成第 \d+ 至 \d+ 章[^。]*。/)?.[0] ?? remainingText }
-  }, after: async ({ page, fake }) => {
+  }, after: async context => {
+    const { page, fake } = context
     const before = fake.chats.length
     await page.getByLabel('蓝图恢复').getByRole('button', { name: '继续生成缺少的章节' }).click()
     const deadline = Date.now() + 30_000
@@ -478,6 +491,9 @@ export const BLUEPRINT_SCENARIOS = {
       assert.ok(Date.now() < deadline, '继续生成没有发出模型请求')
       await page.waitForTimeout(200)
     }
+    await runSheet.waitUntilOpen(page)
+    await runSheet.lastRun(page).waitFor({ state: 'visible', timeout: 60_000 })
+    await discardBlueprintRecoveryTab(context)
   } },
 
   'blueprint-recover-kept': { model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke, path, session }) => {
@@ -583,7 +599,7 @@ export const BLUEPRINT_SCENARIOS = {
     assert.doesNotMatch(observed.alert, /\p{Script=Han}/u, '英文界面的恢复稿报错不带中文')
     assert.match(observed.alert, /^The content does not match the expected format: /u)
     return observed
-  } },
+  }, after: discardBlueprintRecoveryTab },
 
   'blueprint-tour': { model: true, setup: withKeeperInChapter3, run: async ({ app, page }) => {
     const pause = ms => page.waitForTimeout(ms)
