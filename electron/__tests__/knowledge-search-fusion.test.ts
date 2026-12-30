@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { prepareCanonicalStorageFixture } from '../../test/helpers/canonical-project-fixture'
+import { searchWords } from '../services/knowledge-word-search'
 import { addChunks, closeConnection, getConnection, getEmbeddingSpaces, search } from '../vector-store'
 import { removeDirectoryWithWindowsRetry } from '../utils/remove-directory'
 
@@ -51,6 +52,28 @@ describe('知识库页查找同时按字词和按意思召回', () => {
     const results = await search(project, '……', { queryVector: near, embeddingSpace: space }, 2)
 
     expect(results.map(result => result.fileName)).toEqual(['near.md', 'close.md'])
+  })
+
+  it('没有检索词时，字词检索即使指定了资料范围也不返回段落', async () => {
+    const project = newProject()
+    await write(project, 'near', '码头的早市', near)
+    const chunks = await (await getConnection(project)).openTable('chunks')
+    try {
+      const rank = await searchWords(chunks, [], "`docId` = 'near'")
+      expect(await rank({ totalRows: 1 })(1, new Set())).toEqual([])
+    } finally { chunks.close() }
+  })
+
+  it('字词查找保留假名、长音、连字符和英文数字，忽略单独的标点', async () => {
+    const project = newProject()
+    await write(project, 'words', 'さくら エルフ コーヒー 人々 UTF-8 ---', near)
+    await write(project, 'other', '码头的早市', far)
+    for (const query of ['さくら', 'エルフ', 'コーヒー', '人々', 'UTF-8', '---']) {
+      expect((await search(project, query)).map(hit => hit.fileName)).toEqual(['words.md'])
+    }
+    for (const query of ['？？？', '……', '@#$', '___']) {
+      expect.soft(await search(project, query)).toEqual([])
+    }
   })
 
   it('一份文档有向量、一份没有时，两份都能查到', async () => {
