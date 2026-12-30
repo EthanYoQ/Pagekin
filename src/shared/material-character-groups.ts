@@ -15,7 +15,7 @@ function profile(item: CharacterProposalItem) {
 }
 
 export function materialCharacterGroups(batch: CharacterProposalBatch): MaterialCharacterGroup[] {
-  if (batch.source.kind !== 'generation' || batch.source.inputKind !== 'planning-material') return []
+  if (batch.status !== 'pending-approval' || batch.source.kind !== 'generation' || batch.source.inputKind !== 'planning-material') return []
   const byMaterial = new Map<string, CharacterProposalItem[]>()
   for (const item of batch.items) {
     const [material] = item.sourceId.split(':')
@@ -25,7 +25,7 @@ export function materialCharacterGroups(batch: CharacterProposalBatch): Material
     byMaterial.set(key, items)
   }
   return [...byMaterial.values()].flatMap(items => {
-    if (!items.some(item => item.sourceId !== items[0].sourceId)) return []
+    if (items.length < 2 || new Set(items.map(item => item.sourceId)).size !== items.length) return []
     const first = profile(items[0])
     return [{
       selectionKey: items[0].selectionKey, items,
@@ -39,6 +39,14 @@ export function materialGroupsComplete(groups: MaterialCharacterGroup[], decisio
   if (!Array.isArray(decisions) || groups.length !== decisions.length) return false
   const expected = new Set(groups.map(group => group.selectionKey))
   return decisions.every(choice => choice && (choice.mode === 'merge' || choice.mode === 'separate') && expected.delete(choice.selectionKey))
+}
+
+function mergedResolution(items: CharacterProposalItem[]): CharacterProposalItem['resolution'] {
+  const ids = new Set(items.flatMap(({ resolution }) =>
+    resolution.status === 'resolved' ? [resolution.characterId] : resolution.candidateIds))
+  const candidateIds = [...ids].sort()
+  if (candidateIds.length > 1) return { status: 'ambiguous', candidateIds }
+  return items.find(item => item.resolution.status === 'resolved')?.resolution ?? { status: 'unresolved', candidateIds }
 }
 
 function mergedCandidate({ items }: MaterialCharacterGroup): CharacterProposalItem {
@@ -55,7 +63,7 @@ function mergedCandidate({ items }: MaterialCharacterGroup): CharacterProposalIt
     for (const edge of item.relationships) relationships.set(JSON.stringify([edge.targetName, edge.relation]), edge)
   }
   for (const [key, variants] of values) Object.assign(fields, { [key]: [...variants].join('；') })
-  return { ...items[0], fields, relationships: [...relationships.values()] }
+  return { ...items[0], fields, resolution: mergedResolution(items), relationships: [...relationships.values()] }
 }
 
 export function materialApprovalView(batch: CharacterProposalBatch, decisions?: MaterialGroupDecision[], groups = materialCharacterGroups(batch)): CharacterProposalBatch {

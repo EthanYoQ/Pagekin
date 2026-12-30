@@ -137,7 +137,10 @@ function RunConfirmation({ confirmation, primary, text }: { confirmation: Workfl
           </div>
         </>
       )}
-      {blocked && <p className="run-note" role="status">{blocked}</p>}
+      {(blocked || !groupsReady) && <p className="run-note" role="status">{blocked || text(
+        '请先核对上方的同名角色，选择合并或分别保留。', 'Review the matching names above and choose whether to merge or keep them separate.',
+        '上の同名の人物を確認し、まとめるか別々に残すかを選択してください。',
+      )}</p>}
       <p className="run-confirm-next">{text('下一步：', 'Next: ', '次のステップ：')}{runStepName(interfaceLocale, nextStepName)}</p>
       <Button variant={primary ? 'primary' : 'secondary'} className="run-confirm-button" disabled={!ready || !groupsReady} onClick={confirmation.confirm}>
         {confirmation.confirmLabel}

@@ -118,8 +118,10 @@ export class ExtractPlanningMaterialCharactersCommand extends BaseWorkflowComman
     if (!extraction.ok) {
       if (extraction.failure.terminal) throw extraction.failure.terminal
       const reason = extraction.failure.failure
-      if (extraction.failure.code === 'generation_failed'
-        && (!reason.code || reason.code === 'NETWORK_ERROR' || reason.code === 'GENERATION_PROVIDER_FAILED')) this.assertNotCancelled(context)
+      const limitReached = extraction.failure.code === 'limit_exceeded' && extraction.failure.reason !== 'output_limit'
+      if (!limitReached && (!reason.code || reason.code === 'NETWORK_ERROR' || reason.code === 'GENERATION_PROVIDER_FAILED')) {
+        this.assertNotCancelled(context)
+      }
       console.warn('[planning-material] 角色卡提取失败：', extraction.failure.code, extraction.failure.reason)
       throw authorError(context.interfaceLocale, titledFailure(
         note('角色卡提取失败。', 'Character-card extraction failed.', 'キャラクターカードを抽出できませんでした。'),
@@ -131,11 +133,11 @@ export class ExtractPlanningMaterialCharactersCommand extends BaseWorkflowComman
       ))
     }
 
+    this.assertNotCancelled(context)
     const records = planningMaterialCharacterRecords(extraction.items)
     const cards = normalizeCharacterCardsForPersistence(records.map(record => record.rawCard))
     context.data.planningMaterialCharacterRecords = records
     const entries = characterRosterEntriesFromCards(cards)
-    this.assertNotCancelled(context)
     const handle = context.data.planningMaterialGenerationHandle as MainGenerationRunHandle | undefined
     const artifacts = extraction.receipt.acceptedArtifacts.map(({ artifact }) => ({ artifactId: artifact.artifactId, revision: artifact.revision, textHash: artifact.textHash }))
     if (!handle || artifacts.length === 0) throw new Error('CHARACTER_PROPOSAL_GENERATION_ARTIFACT_REQUIRED')

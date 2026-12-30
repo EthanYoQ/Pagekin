@@ -125,7 +125,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
       const aliases = extractProposalAliases(item.rawValue, item.fields.name)
       const statePreview = extractProposalStatePreview(batch.source.kind, item.rawValue)
       const candidateIds = item.resolution.status === 'resolved' ? [] : item.resolution.candidateIds
-      const matchedNames = (batch.source.kind === 'finalized-generation' || batch.source.kind === 'import') && candidateIds.length > 0
+      const matchedNames = (editable || batch.source.kind === 'finalized-generation' || batch.source.kind === 'import') && candidateIds.length > 0
         ? identities.filter(identity => candidateIds.includes(identity.characterId)).map(identity => identity.name)
         : []
       return <div className="block space-y-2" key={item.selectionKey}>

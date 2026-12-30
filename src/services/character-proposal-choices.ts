@@ -38,7 +38,8 @@ export function chooseMaterialGroup(batch: CharacterProposalBatch, choices: Char
   const selections = defaultCharacterProposalSelections(view).map(item => members.has(item.selectionKey)
     ? item : choices.selections.find(selection => selection.selectionKey === item.selectionKey) ?? item)
   const relationships = proposalRelations(view, choices.identities, selections).flatMap(({ edge, adoptable }) =>
-    edge && adoptable && (members.has(edge.sourceSelectionKey) || choices.relationships.some(value => sameRelationship(edge, value))) ? [edge] : [])
+    edge && adoptable && (members.has(edge.sourceSelectionKey) || edge.targetSelectionKey && members.has(edge.targetSelectionKey)
+      || choices.relationships.some(value => sameRelationship(edge, value))) ? [edge] : [])
   return { ...choices, selections, materialGroups, relationships: adoptableRelationships(selections, relationships),
     edits: choices.edits?.filter(edit => !members.has(edit.selectionKey)) }
 }
