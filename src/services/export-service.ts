@@ -409,7 +409,7 @@ export async function exportNovel(
     return { success: true, path: outputPath }
   } catch (error) {
     const commitState = activeWritePath
-      ? exportWriteFailureCommitState(error)
+      ? exportWriteFailureCommitState(error) ?? 'unknown'
       : undefined
     const possiblyWritten = activeWritePath && commitState === 'unknown'
       ? [activeWritePath]
@@ -436,7 +436,10 @@ export async function exportNovel(
       : activeWritePath && commitState === 'unknown'
         ? unknownSingleWriteDetail(uiLocale, activeWritePath)
         : ''
-    const errorMessage = `${failureText(errorLocale, caughtFailure(error))}${partialWriteDetail}`
+    const fallback = commitState === 'unknown'
+      ? note('无法确认写入结果', 'Could not confirm the write', '書き込み結果を確認できません')
+      : undefined
+    const errorMessage = `${failureText(errorLocale, caughtFailure(error), { fallback })}${partialWriteDetail}`
     addLog('error', text(`导出失败: ${errorMessage}`, `Export failed: ${errorMessage}`), uiLocale)
     return { success: false, error: errorMessage }
   }

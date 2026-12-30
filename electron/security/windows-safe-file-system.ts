@@ -600,7 +600,10 @@ async function writeLinuxFileAtomically(
       throw error
     }
     if (mode === 'create') {
-      await fsp.link(temporary, target)
+      await fsp.link(temporary, target).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'EOPNOTSUPP' || error.code === 'ENOTSUP') throw secureError('SECURE_FS_CREATE_UNSUPPORTED')
+        throw error
+      })
     } else {
       await fsp.chmod(temporary, permissions)
       await fsp.rename(temporary, target)

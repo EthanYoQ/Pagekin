@@ -128,6 +128,7 @@ export const zhCN = {
   'error.externalGrantPathInvalid': '外部文件授权路径无效，已拒绝操作。',
   'error.externalFileServiceUnavailable': '安全外部文件服务不可用，已拒绝操作。',
   'error.exportTargetExists': '同名文件已存在，原文件未改动。请选择其他目录再试。',
+  'error.exportCreateUnsupported': '这里无法安全新建文件。请改选本地文件夹。',
   'error.exportTargetInUse': '没有导出，文件正被别的程序打开。请关掉它再试。',
   'error.fileTargetInUse': '文件没有改动。目标文件正被其他程序打开，关掉它后再试一次。',
   'error.externalGrantFailed': '外部文件授权操作失败。',

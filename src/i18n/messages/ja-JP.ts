@@ -128,6 +128,7 @@ export const jaJP = {
   'error.externalGrantPathInvalid': '外部ファイルのパスが無効なため、操作を拒否しました。',
   'error.externalFileServiceUnavailable': '安全な外部ファイルサービスを利用できないため、操作を拒否しました。',
   'error.exportTargetExists': '同名のファイルがあるため、上書きしませんでした。別のフォルダーを選んでください。',
+  'error.exportCreateUnsupported': 'ここでは安全にファイルを作成できません。ローカルフォルダーを選んでください。',
   'error.exportTargetInUse': '書き出されていません。ファイルが他のプログラムで開かれています。閉じてからお試しください。',
   'error.fileTargetInUse': 'ファイルは変更されていません。別のプログラムが対象のファイルを開いています。そのプログラムを閉じてから、もう一度お試しください。',
   'error.externalGrantFailed': '外部ファイルの操作に失敗しました。',
