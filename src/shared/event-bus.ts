@@ -7,6 +7,7 @@ export type GlobalEventType =
   | 'ARCH_POSTPROCESS_UPDATED'
   | 'CHARACTER_EXTRACT_FAILED'
   | 'ARCH_FILE_UPDATED'
+  | 'STORY_FACTS_SAVED'
   | 'FINALIZE_COMPLETE'
   | 'POST_PROCESS_UPDATED'
   | 'CHAPTER_DELETION_UPDATED'
@@ -51,6 +52,7 @@ export interface EventPayloadMap {
     projectSession: ProjectSessionContext
     runId: string
   }
+  'STORY_FACTS_SAVED': { projectSession: ProjectSessionContext }
   'FINALIZE_COMPLETE': {
     tabId: string
     chapterNumber: number

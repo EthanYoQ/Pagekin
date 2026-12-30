@@ -1178,6 +1178,7 @@ export interface DatabaseChannels {
   }
   'db:import-run-complete': { args: [runId: string, execution: ImportRunExecutionLease, expectedProjectPath: string]; return: { success: boolean; run?: ImportRunSnapshot; failure?: Failure } }
 
+  'db:blueprint-count': { args: [expectedProjectPath: string]; return: number }
   'db:blueprint-get-all': { args: [expectedProjectPath: string]; return: BlueprintData[] }
   'db:blueprint-get': { args: [chapterNumber: number, expectedProjectPath: string]; return: BlueprintData | null }
   'db:blueprint-upsert': { args: [data: BlueprintData, expectedProjectPath: string]; return: { success: boolean; failure?: Failure } }

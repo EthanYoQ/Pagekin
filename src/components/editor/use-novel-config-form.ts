@@ -83,7 +83,7 @@ export function useNovelConfigForm(projectKey: string) {
     useSavesInFlight.setState({ [sessionKey]: true })
     setSaveOutcome('idle')
     try {
-      const saved = await saveProject(projectSession)
+      const saved = await saveProject(projectSession, 'setup')
       if (!isProjectSessionCurrent(projectSession)) return false
       if (!saved) throw authorError(currentInterfaceLocale(), { note: note('项目配置未能写入磁盘', 'The project configuration could not be written to disk.', 'プロジェクトの設定をディスクに書き込めませんでした。') })
       addLog('info', text('小说配置已保存', 'Novel configuration saved', '小説の設定を保存しました。'))

@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { ProviderReasoningDirective } from '../../src/shared/reasoning-types';
 import type { VisibleCompositionReceipt, VisibleCompositionAlgorithm, DirectoryGenerationProgress, DirectoryGenerationCatalog, BlueprintRecoveryDiagnostic, PlanningContinuationReceipt, BlueprintAuthorEditReceipt, GenerationAuthorInput } from '../../src/shared/generation-owner-contract';
-import type { GenerationBatchModelOverrides } from '../../src/shared/generation-owner-contract';
+import { generationOutputFor, type GenerationBatchModelOverrides } from '../../src/shared/generation-owner-contract';
 import { composeVisibleContinuation, VISIBLE_CONTINUATION_VERSION } from '../../src/shared/visible-continuation';
 import { composeDraftVisibleContinuation, DRAFT_CONDENSE_PURPOSE, isDraftVisibleTextVersion, sanitizeDraftText, splitDraftReply } from '../../src/shared/draft-visible-text';
 import { DRAFT_RECONCILE_PURPOSE } from '../../src/shared/draft-reconciliation';
@@ -701,7 +701,8 @@ export class GenerationRunRepository {
             if (!row || row.artifact_run_id !== run.runId || row.artifact_status === 'discarded' || row.ordinal <= previousOrdinal)
                 fail('GENERATION_COMPOSITION_SOURCE_INVALID');
             const { receipt, usage } = read.receipt(row.attempt_id), artifact = receipt.artifact!;
-            if (usage.purpose === DRAFT_RECONCILE_PURPOSE || usage.purpose === DRAFT_SHORT_OUTLINE_PURPOSE) fail('GENERATION_COMPOSITION_SOURCE_INVALID');
+            if (usage.purpose === DRAFT_RECONCILE_PURPOSE || usage.purpose === DRAFT_SHORT_OUTLINE_PURPOSE
+                || generationOutputFor(run.binding.sourceManifest.outputContract, usage.purpose) !== 'visible-text') fail('GENERATION_COMPOSITION_SOURCE_INVALID');
             if (!['settled', 'unknown'].includes(receipt.attempt.status) || !artifact.text.trim())
                 fail('GENERATION_COMPOSITION_SOURCE_NOT_TERMINAL');
             if (!['stop', 'length'].includes(receipt.result?.finishReason ?? ''))
@@ -1039,7 +1040,7 @@ export class GenerationRunRepository {
         return this.transaction(() => {
             this.assertPlotOutlineWritable(runId);
             const run = this.get(runId);
-            if (run.binding.sourceManifest.outputContract !== 'visible-text') fail('GENERATION_COMPOSITION_OUTPUT_INVALID');
+            if (generationOutputFor(run.binding.sourceManifest.outputContract) !== 'visible-text') fail('GENERATION_COMPOSITION_OUTPUT_INVALID');
             const read = this.readState(run);
             const next = this.visibleComposition(read, artifactIds, algorithm), previous = this.compositionFrom(read);
             if (previous && previous.algorithm !== algorithm) fail('GENERATION_COMPOSITION_ALGORITHM_CHANGED');

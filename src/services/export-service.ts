@@ -224,14 +224,13 @@ function renderMarkdownChapter(
   return body ? `${heading}\n\n${body}` : heading
 }
 
-function exportOutputName(name: string, format: ExportFormat): string {
+function exportOutputName(name: string, format: ExportFormat, disambiguate = false): string {
   const { stem, renamedDevice } = exportFileStem(name)
   const extension = { 'merged-md': '.md', 'split-md': '', txt: '.txt' }[format]
-  if (!renamedDevice && format !== 'split-md') return stem + extension
-  const suffix = `-${randomUUID()}${extension}`
-  if (!renamedDevice) return stem + suffix
-  const byteBudget = 255 - suffix.length
-  const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(byteBudget))
+  const suffix = disambiguate || renamedDevice || format === 'split-md' ? `-${randomUUID()}${extension}` : extension
+  const encoder = new TextEncoder()
+  const byteBudget = 255 - encoder.encode(suffix).length
+  const { read } = encoder.encodeInto(stem, new Uint8Array(byteBudget))
   return stem.slice(0, read) + suffix
 }
 
@@ -289,7 +288,8 @@ export async function exportNovel(
       `Found ${chapterContents.length} finalized ${pluralEn(chapterContents.length, 'chapter')}.`,
     ), uiLocale)
 
-    const outputPath = exportOutputName(project.name, options.format)
+    let outputPath = exportOutputName(project.name, options.format)
+    let singleContent: string | undefined
 
     switch (options.format) {
       case 'merged-md': {
@@ -312,21 +312,7 @@ export async function exportNovel(
           content += ch.markdownContent + '\n\n---\n\n'
         }
 
-        const authorityCurrent = await ipc.invokeWithProjectSession(
-          projectSession,
-          'db:draft-export-authority-current',
-          authorityReceipt,
-          projectSession.projectPath,
-        )
-        if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
-        if (!authorityCurrent) return changedFinalizationResult(uiLocale)
-        activeWritePath = outputPath
-        const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, outputPath, content)
-        requireExportWriteSuccess(writeResult, ['写入导出文件', 'write the exported file', 'エクスポート先のファイルへの書き込み'])
-        activeWritePath = undefined
-        if (!isProjectSessionCurrent(projectSession)) {
-          return staleCommittedSingleExportResult(uiLocale, outputPath)
-        }
+        singleContent = content
         break
       }
 
@@ -387,6 +373,13 @@ export async function exportNovel(
           content += `${plainText}\n\n`
         }
 
+        singleContent = content
+        break
+      }
+    }
+
+    if (singleContent !== undefined) {
+      for (const retry of [false, true]) {
         const authorityCurrent = await ipc.invokeWithProjectSession(
           projectSession,
           'db:draft-export-authority-current',
@@ -396,7 +389,14 @@ export async function exportNovel(
         if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
         if (!authorityCurrent) return changedFinalizationResult(uiLocale)
         activeWritePath = outputPath
-        const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, outputPath, content)
+        const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, outputPath, singleContent)
+        if (!retry && !writeResult.success && writeResult.commitState === 'not_committed'
+          && writeResult.failure?.code === 'SECURE_FS_ALREADY_EXISTS') {
+          activeWritePath = undefined
+          if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
+          outputPath = exportOutputName(project.name, options.format, true)
+          continue
+        }
         requireExportWriteSuccess(writeResult, ['写入导出文件', 'write the exported file', 'エクスポート先のファイルへの書き込み'])
         activeWritePath = undefined
         if (!isProjectSessionCurrent(projectSession)) {
@@ -411,7 +411,7 @@ export async function exportNovel(
     return { success: true, path: outputPath }
   } catch (error) {
     const commitState = activeWritePath
-      ? exportWriteFailureCommitState(error)
+      ? exportWriteFailureCommitState(error) ?? 'unknown'
       : undefined
     const possiblyWritten = activeWritePath && commitState === 'unknown'
       ? [activeWritePath]
@@ -438,7 +438,10 @@ export async function exportNovel(
       : activeWritePath && commitState === 'unknown'
         ? unknownSingleWriteDetail(uiLocale, activeWritePath)
         : ''
-    const errorMessage = `${failureText(errorLocale, caughtFailure(error))}${partialWriteDetail}`
+    const fallback = commitState === 'unknown'
+      ? note('无法确认写入结果', 'Could not confirm the write', '書き込み結果を確認できません')
+      : undefined
+    const errorMessage = `${failureText(errorLocale, caughtFailure(error), { fallback })}${partialWriteDetail}`
     addLog('error', text(`导出失败: ${errorMessage}`, `Export failed: ${errorMessage}`), uiLocale)
     return { success: false, error: errorMessage }
   }

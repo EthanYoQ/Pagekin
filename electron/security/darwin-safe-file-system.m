@@ -601,10 +601,18 @@ static void WriteAtomically(
     return;
   }
 
-  if (renameat(parent, temporaryName.fileSystemRepresentation, parent, leaf.fileSystemRepresentation) < 0) {
+  BOOL exclusive = [request[@"operation"] isEqualToString:@"create"];
+  int result = exclusive
+    ? renameatx_np(parent, temporaryName.fileSystemRepresentation, parent, leaf.fileSystemRepresentation, RENAME_EXCL)
+    : renameat(parent, temporaryName.fileSystemRepresentation, parent, leaf.fileSystemRepresentation);
+  if (result < 0) {
+    int savedErrno = errno;
+    errorCode = kWriteFailed;
+    if (exclusive && savedErrno == EEXIST) errorCode = @"SECURE_FS_ALREADY_EXISTS";
+    if (exclusive && (savedErrno == ENOTSUP || savedErrno == EOPNOTSUPP)) errorCode = @"SECURE_FS_CREATE_UNSUPPORTED";
     unlinkat(parent, temporaryName.fileSystemRepresentation, 0);
     close(parent);
-    WriteResponse(Failure(kWriteFailed));
+    WriteResponse(Failure(errorCode));
     return;
   }
   close(parent);
@@ -643,7 +651,7 @@ int main(void) {
         return 0;
       }
       WriteResponse(ReadText(rootPath, expectedRootDevice, expectedRootFileIndex, segments, maxBytes));
-    } else if ([operation isEqualToString:@"write"]) {
+    } else if ([operation isEqualToString:@"write"] || [operation isEqualToString:@"create"]) {
       WriteAtomically(request, rootPath, expectedRootDevice, expectedRootFileIndex, segments);
     } else if ([operation isEqualToString:@"rename"]) {
       NSString *targetRelativePath = nil;

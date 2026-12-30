@@ -5,7 +5,7 @@ import type { CharacterProposalBatch } from '../../../shared/character-proposal'
 import { defaultCharacterProposalSelections, formatCharacterProposalPreview } from '../../../shared/character-proposal-preview'
 import type { MainGenerationRunHandle } from '../../generation/generation-runtime'
 import type { ArchitecturePlanningIntent, GenerationRecoveryContext, VisibleCompositionReceipt } from '../../../shared/generation-owner-contract'
-import { PLOT_OUTLINE_PROTOCOL, plotOutlinePurpose, plotOutlineRequestContract, plotOutlineSourceInvalidText, joinPlotOutlineEntries, renderPlotOutlineRange, type PlotOutlineProgress } from '../../../shared/plot-outline-contract'
+import { PLOT_OUTLINE_PROTOCOL, plotOutlineFailureDetails, plotOutlinePurpose, plotOutlineRequestContract, plotOutlineSourceInvalidText, joinPlotOutlineEntries, renderPlotOutlineRange, type PlotOutlineProgress } from '../../../shared/plot-outline-contract'
 import { CANONICAL_PROJECT_DIRECTORY } from '../../../shared/project-format'
 import { assertCheckpointDbMirrorCurrent, MIN_SYNOPSIS_PARTIAL_PERSIST_CHARS, renderSynopsisDbText, synopsisFactsFingerprint, type SynopsisCheckpoint } from '../../../shared/plot-outline-checkpoint'
 import {
@@ -49,7 +49,7 @@ import {
   isGeneratedGlobalGuidanceValid,
   mergeExpandedNovelConfig,
 } from '../novel-config-expansion'
-import { authorError, catalogNote, errorCodeOf, failureOr, failureText, reasonOf, writtenNote, titledFallback } from '../../../i18n/app-errors'
+import { authorError, catalogNote, plotOutlineFailureKey, errorCodeOf, failureOr, failureText, reasonOf, writtenNote, titledFallback } from '../../../i18n/app-errors'
 import { AuthorError, authorOwned, failureCode, note, type AuthorNote, type Failure, type FailureCode } from '../../../shared/failure'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { pluralEn } from '../../../shared/plural-en'
@@ -823,7 +823,7 @@ export class GenerateConfigCommand extends BaseWorkflowCommand<string> {
       throw authorError(context.interfaceLocale, { note: note('当前项目已切换，智能配置结果未保存', 'The current project changed, so the generated configuration was not saved.', 'プロジェクトが切り替わったため、AI が生成した設定を保存しませんでした。') })
     }
     if (!mainOwned) useProjectStore.getState().setAiSources(aiSources, projectSession)
-    const saved = mainOwned || await useProjectStore.getState().saveProject(projectSession)
+    const saved = mainOwned || await useProjectStore.getState().saveProject(projectSession, 'setup')
     this.assertNotCancelled(context)
 
     if (saved) {
@@ -2083,6 +2083,15 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
           '第{n}章の結果がまだありません。保存済みのアウトラインは元のままです。復元稿から続けてください。', n),
       }[cursor.reason] })
     }
+    const providerStop = (chapterNumber: number, code: string | undefined, httpStatus?: number) => {
+      const key = plotOutlineFailureKey(plotOutlineFailureDetails(code, httpStatus), chapterNumber > initial.range.from)
+      if (!key) return
+      return authorError(context.interfaceLocale, {
+        note: note('第 {n} 章没写完，原大纲没变。', 'Chapter {n} is unfinished. Your saved outline is unchanged.',
+          '第{n}章は途中で止まりました。保存済みのアウトラインは元のままです。', { n: chapterNumber }),
+        because: { note: catalogNote(key) },
+      })
+    }
     const requestCallbacks = { ...callbacks, setProgress: () => {} }
     const publishProgress = (outline: PlotOutlineProgress) => {
       const total = outline.range.to - outline.range.from + 1
@@ -2100,6 +2109,7 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
       assertArchitectureProjectSessionCurrent(session, context)
       const cursor = outline.cursor
       if (cursor.kind === 'stopped') throw stopped(cursor)
+      let stopReason: AuthorError | undefined
       if (cursor.kind === 'accept') {
         const next = joinPlotOutlineEntries(outline.composition?.text ?? '', cursor.text)
         const receipt = await ipc.invokeWithProjectSession(session, 'generation:compose-visible', handle,
@@ -2111,10 +2121,12 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
         callbacks.log(text(`正在生成第 ${cursor.chapterNumber} 章大纲${cursor.attempt === 'compact' ? '，进行唯一一次原事实重建' : ''}。`,
           `Generating the outline for chapter ${cursor.chapterNumber}${cursor.attempt === 'compact' ? ' with its single rebuild from original facts' : ''}.`))
         try {
-          await this.callLLMResult(`${originalPrompt}\n\n${plotOutlineRequestContract(outline, cursor.chapterNumber, cursor.attempt)}`,
+          const { receipt } = await this.callLLMResult(`${originalPrompt}\n\n${plotOutlineRequestContract(outline, cursor.chapterNumber, cursor.attempt)}`,
             `${promptBuilder.getSystemRole()}\n\n${planningTargetInstruction('outline', outline.targetUnits, language)}`, requestCallbacks, { purpose: plotOutlinePurpose(cursor.chapterNumber, cursor.attempt), reasoningStage: 'planning', writingSkillStage: 'planning' }, context)
+          stopReason = providerStop(cursor.chapterNumber, receipt.failureCode, receipt.diagnostics?.httpStatus)
         } catch (error) {
           const code = failureCode(errorCodeOf(error))
+          if (code === 'GENERATION_CONTEXT_LENGTH_EXCEEDED') throw providerStop(cursor.chapterNumber, code) ?? error
           if (!code || !PLOT_OUTLINE_SOURCE_CHANGED_CODES.has(code)) throw error
           throw new PlotOutlineSourceChangedError(context.interfaceLocale, code,
             sourceChangedMidBatch(code === 'GENERATION_SOURCE_CHANGED_MODEL', cursor.chapterNumber > outline.range.from, outline.range.from), { cause: error })
@@ -2123,6 +2135,8 @@ export class GeneratePlotArchitectureCommand extends BaseWorkflowCommand<string>
       const current = await ipc.invokeWithProjectSession(session, 'generation:read', handle)
       if (!current.plotOutline) throw new Error('GENERATION_PLOT_OUTLINE_SOURCE_INVALID')
       outline = current.plotOutline
+      if (stopReason && outline.cursor.kind === 'stopped' && outline.cursor.reason === 'unknown-completion'
+        && outline.cursor.chapterNumber === cursor.chapterNumber) throw stopReason
       if (cursor.kind === 'accept') await saveNavigation(outline)
       publishProgress(outline)
     }

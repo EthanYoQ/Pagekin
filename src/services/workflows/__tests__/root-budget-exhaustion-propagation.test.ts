@@ -251,7 +251,7 @@ function draftSetup(options: {
       dependencies: { createRuntime },
     },
   )
-  return { invoke, context, callbacks, command }
+  return { invoke, context, callbacks, command, createRuntime }
 }
 
 const initialEditorState = useEditorStore.getState()
@@ -321,11 +321,17 @@ describe('GenerateDraftCommand 全四点 ROOT_BUDGET_EXHAUSTED 无损透传', ()
   })
 
   it('重试短细纲收到 ROOT_BUDGET_EXHAUSTED 时直接透传错误码且不落盘', async () => {
+    const complete = vi.fn(async () => { throw new Error('不应发起正文请求') })
+    const initial = draftSetup({ complete })
+    const captured = new Error('已取得规划身份')
+    initial.createRuntime.mockRejectedValueOnce(captured)
+    await expect(initial.command.execute({ step: {}, context: initial.context, callbacks: initial.callbacks })).rejects.toBe(captured)
+    const { authorInputs, materialDecision } = initial.createRuntime.mock.calls[0]![1]!.selection
     const handle: MainGenerationRunHandle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: '根1', runId: '运行1' }
     const f = draftSetup({
       mainOwned: true,
       resumeHandle: handle,
-      complete: vi.fn(async () => { throw new Error('should not call session.complete') }),
+      complete,
       ipcOverride: async channel => {
         if (channel === 'generation:read-context') {
           return {
@@ -333,11 +339,7 @@ describe('GenerateDraftCommand 全四点 ROOT_BUDGET_EXHAUSTED 无损透传', ()
             handle,
             operation: 'chapter-draft',
             chapterNumber: 1,
-            authorInputs: [
-              { id: 'draft:chapter-info', text: JSON.stringify({ chapterNumber: 1, title: '第一章', role: '开端', purpose: '建立冲突', characters: [], keyEvents: '开端', suspenseHook: '', userGuidance: '' }) },
-              { id: 'draft:author-config', text: JSON.stringify(useProjectStore.getState().currentProject!.novelConfig) },
-              { id: 'draft:target-units', text: '1000' },
-            ],
+            authorInputs,
             selectedDraftIds: [],
             selectedFinalizedDraftIds: [],
             selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
@@ -348,7 +350,7 @@ describe('GenerateDraftCommand 全四点 ROOT_BUDGET_EXHAUSTED 无损透传', ()
             draftShortOutline: {
               artifactIds: ['outline-fail'],
               completedOutput: null,
-              promptHash: 'a'.repeat(64),
+              promptHash: materialDecision!.shortOutlinePromptHash,
               retry: { kind: 'available', failedAttemptId: 'attempt-outline-1' },
             },
           }
@@ -364,7 +366,11 @@ describe('GenerateDraftCommand 全四点 ROOT_BUDGET_EXHAUSTED 无损透传', ()
     })
     const thrown = await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks }).catch((error: unknown) => error)
     expect(errorCodeOf(thrown)).toBe('ROOT_BUDGET_EXHAUSTED')
-    expect(f.invoke.mock.calls.some(([channel]) => channel === 'generation:commit-draft' || channel === 'db:draft-create')).toBe(false)
+    const retries = f.invoke.mock.calls.filter(([channel]) => channel === 'generation:retry-draft-short-outline')
+    expect(retries.map(([, request]) => request)).toEqual([{ handle, failedAttemptId: 'attempt-outline-1' }])
+    expect(complete).not.toHaveBeenCalled()
+    expect(f.invoke.mock.calls.some(([channel]) => channel === 'generation:commit-draft' || channel === 'db:draft-create'
+      || channel === 'db:recovery-candidate-record' || channel.startsWith('kb:import-'))).toBe(false)
   })
 
   it('正文与自动续写收到 ROOT_BUDGET_EXHAUSTED 时通过 createBoundedCompletionError 透传错误码而非通用兜底', async () => {
