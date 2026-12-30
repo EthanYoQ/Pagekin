@@ -40,6 +40,26 @@ const cells: [string, Cell, { guide: string; primary: 'save' | 'continue' | null
 ]
 
 describe('大纲恢复稿：恢复稿页与运行侧页恢复卡按同一张表给指引', () => {
+  it.each(cells)('%s 时优先说明恢复状态，隐藏上一次的余额错误', (_, cell) => {
+    const source = recovery(cell)
+    source.plotOutline!.cursor = { kind: 'stopped', chapterNumber: 3, reason: 'unknown-completion' }
+    Object.assign(source.plotOutlineRecovery!, { failureCode: 'GENERATION_PROVIDER_NO_BALANCE' })
+    const view = outlineRecoveryView(source, undefined, 'zh-CN', text, String)
+    const [entry] = buildRecoveryEntries({ ...EMPTY_RECOVERY_SOURCES, planning: [source] }, 'zh-CN')
+    expect(view.notice.lines[0]).toBe(page(cell).notice.lines[0])
+    expect(entry).toMatchObject({ note: card(cell).note })
+  })
+
+  it('英文界面只在当前章停止时解释余额不足，游标前进后不再提示', () => {
+    const source = recovery({ saved: false, write: 'ready', continuation: 'save-prefix' })
+    Object.assign(source.plotOutlineRecovery!, { failureCode: 'GENERATION_PROVIDER_NO_BALANCE' })
+    const view = () => outlineRecoveryView(source, undefined, 'en-US', (_, en) => en, String)
+    source.plotOutline!.cursor = { kind: 'stopped', chapterNumber: 3, reason: 'unknown-completion' }
+    expect(view().notice.lines).toContain('Not enough balance or quota. Top up or use another API key.')
+    source.plotOutline!.cursor = { kind: 'request', chapterNumber: 4, attempt: 'normal' }
+    expect(view().notice.lines.join(' ')).not.toContain('Top up')
+  })
+
   it.each(cells)('%s', (_, cell, expected) => {
     const view = page(cell), entry = card(cell)
     const guide = view.notice.lines[0]

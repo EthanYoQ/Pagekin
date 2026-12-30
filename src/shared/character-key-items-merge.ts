@@ -274,16 +274,24 @@ function extractQualitativeNote(detail: string | undefined): string | undefined 
   return sanitizeDetail(trimmed)
 }
 
-export function parseKeyItemsDelta(raw: unknown): CharacterKeyItemDelta[] | undefined {
+export class FinalizedKeyItemSeparatorError extends Error {
+  constructor(readonly updateIndex: number, readonly itemIndex: number, readonly separator: string) {
+    super('FINALIZED_CHARACTER_FIELD_INVALID')
+  }
+}
+
+export function parseKeyItemsDelta(raw: unknown, updateIndex?: number): CharacterKeyItemDelta[] | undefined {
   if (raw === undefined || raw === null) return undefined
   if (!Array.isArray(raw) || raw.length > 200) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
   const deltas: CharacterKeyItemDelta[] = []
-  for (const entry of raw) {
+  for (const [itemIndex, entry] of raw.entries()) {
     if (!isRecord(entry) || typeof entry.op !== 'string' || !VALID_OPS.has(entry.op) || typeof entry.item !== 'string') {
       throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
     }
     const item = entry.item.trim()
-    if (!item || FORBIDDEN_ITEM_CHARS.test(item)) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
+    const separator = item.match(FORBIDDEN_ITEM_CHARS)?.[0]
+    if (separator && updateIndex !== undefined) throw new FinalizedKeyItemSeparatorError(updateIndex, itemIndex, separator)
+    if (!item || separator) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
     let detail: string | undefined
     if (entry.detail !== undefined && entry.detail !== null) {
       if (typeof entry.detail !== 'string') throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')

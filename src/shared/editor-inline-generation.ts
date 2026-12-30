@@ -65,6 +65,8 @@ export type EditorInlineContext = EditorInlineInput & {
   template: PromptTemplate
   materials?: EditorInlineMaterials
 }
+export const canStartEditorInline = ({ action, selectedText }: Pick<EditorInlineInput, 'action' | 'selectedText'>) =>
+  action !== 'refine' || /(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{N}]/u.test(selectedText)
 export const editorInlineInsertsAfterSelection = (context: Pick<EditorInlineContext, 'action' | 'materials'>) =>
   context.action === 'continue' && context.materials !== undefined
 export interface EditorInlineRecovery {

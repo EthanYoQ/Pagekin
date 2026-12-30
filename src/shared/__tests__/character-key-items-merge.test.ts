@@ -4,6 +4,7 @@ import {
   applyKeyItemsDeltaDetailed,
   CHARACTER_KEY_ITEMS_MAX_CHARS,
   extractRecentlyChangedItemNames,
+  FinalizedKeyItemSeparatorError,
   parseKeyItemsDelta,
   parseQuantityDetail,
   selectKeyItemsForPrompt,
@@ -33,6 +34,16 @@ describe('character-key-items-merge', () => {
       .toEqual([{ op: 'acquire', item: '铜钥匙', detail: '刻字' }])
     expect(() => parseKeyItemsDelta([{ op: 'drop', item: '铜钥匙' }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
     expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '   ' }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
+
+  it('首条定稿更新的分隔符错误带道具位置，省略更新下标时仍抛普通错误', () => {
+    const items = [{ op: 'acquire', item: '玉佩' }, { op: 'acquire', item: '钥匙、地图' }]
+    expect(() => parseKeyItemsDelta(items, 0)).toThrow(expect.objectContaining({
+      constructor: FinalizedKeyItemSeparatorError, updateIndex: 0, itemIndex: 1, separator: '、',
+    }))
+    expect(() => parseKeyItemsDelta(items)).toThrow(expect.objectContaining({
+      constructor: Error, message: 'FINALIZED_CHARACTER_FIELD_INVALID',
+    }))
   })
 
   it('持久化合并不截断物品标识，超 400 字后新增并再次移除仍可精确命中', () => {

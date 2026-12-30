@@ -246,9 +246,13 @@ function ReferenceIsolatedSection({ archive, appliedStyleState, onStyleCommitted
       <p className="run-confirm-summary">
         {text('参考书拆解档案', 'Reference book archive', '参考書の分析アーカイブ')}
       </p>
-      <p className="run-note">
-        {text('未写入本书。需要哪项，点「复制到本书设定」。', 'Not written to this book. Click “Copy to this book” on any item you want.', 'この作品には未反映です。必要な項目で「この作品の設定にコピー」を押してください。')}
-      </p>
+      {hasContent && (
+        <p className="run-note">
+          {archive.fields.length > 0
+            ? text('拆解结果不会自动写入本书。', 'Analysis results are not added to this book automatically.', '分析結果はこの作品に自動では反映されません。')
+            : text('以下样本仅供查阅。', 'These samples are for reference only.', '以下のサンプルは閲覧専用です。')}
+        </p>
+      )}
       {(styleItem || otherFields.length > 0) && (
         <ul className="run-suggestion-list">
           {styleItem && (
@@ -280,7 +284,9 @@ function ReferenceIsolatedSection({ archive, appliedStyleState, onStyleCommitted
                 actionLabel={matched
                   ? text('已复制到本书', 'Copied to book', 'コピー済み')
                   : text('复制到本书设定', 'Copy to this book', 'この作品の設定にコピー')}
-                actionAria={text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
+                actionAria={matched
+                  ? text(`已将「${label}」复制到本书`, `Copied ${label} to this book`, `「${label}」をこの作品にコピー済み`)
+                  : text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
                 busy={busy || matched}
                 onAdopt={() => onCopy({ ...item, inferred: cleanedInferred })}
               />
@@ -370,7 +376,6 @@ function WritingStyleIsolatedCard({ item, appliedState, onStyleCommitted, leakSo
           variant="secondary"
           size="sm"
           disabled={busy || !draft.trim() || matched}
-          aria-label={text(`把「${label}」复制到本书设定`, `Copy ${label} to this book`, `「${label}」をこの作品の設定にコピー`)}
           onClick={() => onApply(
             { field: 'writingStyle', current: currentStyle, inferred: composed },
             () => onStyleCommitted({

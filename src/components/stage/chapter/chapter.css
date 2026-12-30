@@ -1205,6 +1205,7 @@
 }
 
 .paper-ink.cm-selbar[data-preview] {
+  align-items: stretch;
   padding: var(--s-3);
 }
 

@@ -36,7 +36,7 @@ export default function ModelConnectedNotice({ model }: { model: ModelProfile })
       )}
       {(status === 'uncontrollable' || status === 'unobservable') && (
         <p data-auto-probe-notice={status}>
-          {text('未能验证思考控制，生成时仍会使用安全上限。', 'Reasoning control could not be verified. Safety limits still apply.', '思考制御を確認できませんでした。生成時の安全上限は引き続き適用されます。')}
+          {text('未能验证此模型的思考档位。', 'Could not verify this model’s reasoning levels.', 'このモデルの思考レベルを確認できませんでした。')}
         </p>
       )}
       {showProbed && (

@@ -992,6 +992,65 @@ describe('大纲恢复稿页面（#702）', () => {
     await act(async () => button('继续生成缺少的章节').click())
     await vi.waitFor(() => expect(invoke.mock.calls.some(([channel]) => channel === 'generation:restart')).toBe(true))
   })
+  it.each([
+    [1, 'GENERATION_PROVIDER_AUTH_FAILED', 'API Key 无效或没余额，请查「设置 → AI 模型」。'],
+    [3, 'GENERATION_PROVIDER_NO_BALANCE', '余额或额度不足，请充值或换一个 API Key。'],
+  ] as const)('大纲第 %i 章因 %s 停止，恢复卡和编辑器先交代原因，仍可自行补写', async (chapterNumber, failureCode, note) => {
+    context = chapterNumber === 1 ? fixture('outline') : stoppedAtChapter3()
+    context.plotOutline!.cursor = { kind: 'stopped', chapterNumber, reason: 'unknown-completion' }
+    Object.assign(context.plotOutlineRecovery!, { failureCode, ...(chapterNumber === 3 ? { httpStatus: 402 } : {}) })
+    showCandidate = true
+    await act(async () => root.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(button('编辑恢复稿')).toBeDefined())
+    expect.soft(container.textContent).toContain(note)
+    expect.soft(container.textContent?.includes('HTTP 402')).toBe(chapterNumber === 3)
+    expect.soft(container.textContent).not.toContain('明确继续')
+    await render('outline')
+    const notice = page().querySelector('[role="status"]')!.textContent
+    expect(notice).toContain(note)
+    expect.soft(notice?.includes('HTTP 402')).toBe(chapterNumber === 3)
+    if (chapterNumber === 1) expect(notice).toContain('以「## 第1章：」开头')
+    expect(notice).toContain(`第 ${chapterNumber} 章没写成`)
+    expect(notice).not.toMatch(/点「继续生成|保存后可继续生成/u)
+    expect(primaryButtons()).not.toContain('继续生成缺少的章节')
+    expect(button('继续生成缺少的章节').disabled).toBe(chapterNumber !== 1)
+    expect(button('保存恢复大纲').disabled).toBe(false)
+    await act(async () => useProjectStore.setState({ currentProject: { ...project, id: 'other', path: 'C:\\other', sessionLease: 'other' } }))
+    expect(container.textContent).not.toContain(note)
+    noModel()
+  })
+  it('切换作品后不拿旧大纲去新会话刷新或误报读取失败', async () => {
+    await render('outline')
+    const plain = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockClear()
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'generation:read-context') throw new Error('GENERATION_PROJECT_SESSION_STALE')
+      return plain(channel, ...args)
+    })
+    await act(async () => {
+      setActiveProjectSessionContext({ projectId: 'other', projectPath: 'C:\\other', leaseId: 'other' })
+      useProjectStore.setState({ currentProject: { ...project, id: 'other', path: 'C:\\other', sessionLease: 'other' } })
+    })
+    expect.soft(container.querySelector('[role="alert"]')?.textContent).toBeUndefined()
+    expect(invoke.mock.calls.some(([channel]) => channel === 'generation:read-context')).toBe(false)
+    noModel()
+  })
+
+  it('界面切换到日文后，恢复卡和大纲页都用日文提示充值', async () => {
+    const original = useLocaleStore.getState()
+    onTestFinished(() => useLocaleStore.setState(original))
+    showCandidate = true
+    context.plotOutline!.cursor = { kind: 'stopped', chapterNumber: 1, reason: 'unknown-completion' }
+    Object.assign(context.plotOutlineRecovery!, { failureCode: 'GENERATION_PROVIDER_NO_BALANCE' })
+    await act(async () => root.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(button('编辑恢复稿')).toBeDefined())
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' }))
+    expect.soft(container.textContent).toContain('チャージするか、別の API Key')
+    expect(container.textContent).not.toContain('HTTP 402')
+    await render('outline')
+    expect(container.querySelector('[role="status"]')?.textContent).toContain('チャージするか、別の API Key')
+    noModel()
+  })
   it('一章都没写成：主按钮是继续生成，保存仍可用', async () => {
     await render('outline')
     expect(page().querySelector('[role="status"]')?.textContent).toContain('第 1 章没写成')
