@@ -909,7 +909,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     const legacyOutlineHash = (prompt: string) => hashAuthorText(withSkill(legacyDraftShortOutlinePrompt(writingLanguage, prompt)))
     const utf8Units = (text: string) => new TextEncoder().encode(text).length
     const draftUnits = utf8Units(withSkill(composeInitialPrompt('', ''))) + utf8Units(systemRole)
-      + draftShortOutlineReservedBytes(writingLanguage) - characterMaterial.timelineUnits
+      + draftShortOutlineReservedBytes(writingLanguage)
     const fixedUnits = Math.max(draftUnits, utf8Units(composeOutlinePrompt('')))
     let chapterMaterials: ChapterMaterialAssembly
     try {
@@ -917,7 +917,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
         identity: { projectId: projectSession.projectId, epoch: projectSession.leaseId },
         writingLanguage,
         admission: prepared ? { kind: 'fresh', budget: prepared.materialBudget } : earlyRecovery?.materialAdmission ?? DEFAULT_MATERIAL_ADMISSION,
-        nonMaterialUnits,
+        nonMaterialUnits: nonMaterialUnits - characterMaterial.timelineUnits,
         authorProjectFacts: authoredConfigFacts,
         characterProfiles: characterMaterial.text,
         futurePlans: futureBlueprintsStr,

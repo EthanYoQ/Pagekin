@@ -23,8 +23,8 @@ export function draftShortOutlinePrompt(language: WritingLanguage, brief: {
     ? 'Prepare a short chapter execution outline. Separate the original goal, what the previous chapter accomplished, timing and constraints, proposed actions and results, and the ending state. A recap cannot replace new progress. If the author wants a state maintained, do not invent an event. Keep plans distinct from established facts. Respect all author constraints.'
     : '只写短细纲。区分本章原目标、前章已完成的事、时点与约束、本章拟安排的行动和结果、结尾状态。不能用回顾代替本章推进。作者只要求维持状态时，不强造事件。不得增改作者事实、目标和禁令，不把计划当成既成事实。'
   const format = language === 'en-US'
-    ? 'Use the material above for planning only. Return up to six bullets, one short sentence per line starting with "- ". Omit prose, dialogue and commentary.'
-    : '以上材料只用于规划。只输出最多六条短要点，每行以「- 」开头，每条一句。不写正文、对白或说明。'
+    ? 'Use the material above for planning only. Return up to six short bullets, one per line starting with "- ". Omit prose, dialogue and commentary.'
+    : '以上材料只用于规划。只输出最多六条短要点，每行一条，以「- 」开头。不写正文、对白或说明。'
   return [instructions, brief.materials, brief.architecture, brief.guidance, brief.facts,
     language === 'en-US' ? '[Current chapter blueprint]' : '【本章蓝图】',
     brief.chapter, brief.authorItems, brief.secrets, format].filter(Boolean).join('\n\n')
@@ -46,33 +46,40 @@ export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: 
 const chineseLabel = /^(?:第\d+章[:：])?(?:本章原目标|原?目标|前驱|前章已完成(?:的事)?|时点与约束|行动(?:与结果)?|结果|约束|结尾(?:状态)?)[:：]/u
 const englishLabel = /^(?:(?:original )?goals?|predecessor|previous chapter|timing and constraints|actions?(?: and results)?|results?|constraints?|ending(?: state)?)[:：]/iu
 const quotedText = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\p{L})'[^']*'/gu
-const quotedReference = /^\p{Lu}\p{L}*\.(?:\s+(?:\p{Lu}[\p{L}’'-]*|\d+))+$/u
-const abbreviation = /\b(?:[A-Za-z]\.){2,}|\b(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof|St|Ft|Col|vs)\.(?=\s+\p{Lu})/gu
+const sentenceBreak = /[。！？!?]\s*(?=\S)|\.\s+(?=\S)/u
+const initials = /\b[A-Za-z]\.(?:\s*[A-Za-z]\.)+|\b[A-Z]\.(?=\s+\p{Lu})/gu
+const possibleTitle = /\b\p{Lu}\p{Ll}*\.(?=\s+\p{Lu})/gu
 
-function hasSentenceBreak(item: string): boolean {
-  const text = item.replace(abbreviation, (token, index: number) =>
-    /\d\s*$/u.test(item.slice(0, index)) ? token : token.replaceAll('.', ''))
-  const boundaries = text.replace(quotedText, (quote, index: number) => {
-    const before = text.slice(0, index).trimEnd()
-    const after = text.slice(index + quote.length).trimStart()
-    const dialogue = !before || /[：:]$/u.test(before) || /^[“‘"'「『我你他她它\p{Lu}]/u.test(after)
-    if (dialogue) return quote.slice(0, -1) + ' '
-    if (after && quotedReference.test(quote.slice(1, -1))) return quote.replace('.', '')
-    return quote.replace(/[。！？!?.]+(?=.$)/u, '')
-  })
-  return /[。！？!?]\s*\S|\.\s+\p{Lu}|\.\s*[“‘"'「『]/u.test(boundaries)
+function hasProseStructure(item: string, marked: boolean): boolean {
+  const text = marked ? item.replace(initials, 'X') : item
+  for (const match of text.matchAll(quotedText)) {
+    const before = text.slice(0, match.index).trimEnd()
+    const after = text.slice(match.index + match[0].length).trimStart()
+    const quote = match[0].slice(1, -1)
+    const complete = /[。！？!?.]$/u.test(quote)
+    if (quote.split(sentenceBreak).length > (complete ? 1 : 2)) return true
+    if (!complete) continue
+    if (!before || /[。！？!?.]$/u.test(before)) return true
+    if (!after || /^[。！？!?.]/u.test(after)) continue
+    if (!marked || /[：:]$/u.test(before) || /^[“‘"'「『\p{Lu}]/u.test(after)) return true
+  }
+  const outside = text.replace(quotedText, 'X')
+  const parts = outside.split(sentenceBreak)
+  if (!marked) return parts.length > 1
+  if (parts.length === 3) return !/\s/u.test(parts[1]!) || outside.match(possibleTitle)?.length !== 2
+  return parts.length > 3
 }
 
 export function isDraftShortOutlinePlan(text: string): boolean {
   const trimmed = text.trim()
   if (!trimmed || utf8.encode(trimmed).byteLength > reservedBytes) return false
-  const lines = trimmed.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+  const lines = trimmed.split(/[\r\n\v\f\u0085\u2028\u2029]/u).map(line => line.trim()).filter(Boolean)
   if (/^(?:短细纲|本章短细纲|(?:short )?(?:chapter )?outline)[:：]$/iu.test(lines[0]!)) lines.shift()
   return lines.length > 0 && lines.length <= 6 && lines.every(line => {
-    const item = line.replace(/^(?:[-*•]|\d+[.)、])\s*/u, '')
-    const labelled = chineseLabel.test(item) || englishLabel.test(item)
-    if (item === line && !labelled && !(lines.length === 1 && /[。.]$/u.test(item))) return false
-    return !!item && !hasSentenceBreak(item)
+    const item = line.replace(/^(?:[-*•]|\d+(?:\.(?!\d)|[)、]))\s*/u, '')
+    const marked = item !== line || chineseLabel.test(item) || englishLabel.test(item)
+    if (!marked && !(lines.length === 1 && /[。.]$/u.test(item))) return false
+    return !!item && !hasProseStructure(item, marked)
   })
 }
 
