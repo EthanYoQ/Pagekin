@@ -101,8 +101,14 @@ export function stripDraftReconciliationBlock(prompt: string, output: string): s
 
 export function withoutDraftReconciliationArtifacts<T extends { artifactId: string }>(
   artifacts: readonly T[],
-  recovery: { draftReconciliation?: { artifactIds: readonly string[] } },
+  recovery: {
+    draftReconciliation?: { artifactIds: readonly string[] }
+    draftShortOutline?: { structured?: boolean; artifactIds: readonly string[] }
+  },
 ): T[] {
   const excluded = new Set(recovery.draftReconciliation?.artifactIds ?? [])
+  if (recovery.draftShortOutline?.structured) {
+    for (const id of recovery.draftShortOutline.artifactIds) excluded.add(id)
+  }
   return artifacts.filter(artifact => !excluded.has(artifact.artifactId))
 }

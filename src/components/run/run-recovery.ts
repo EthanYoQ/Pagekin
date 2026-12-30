@@ -490,7 +490,7 @@ function draftEntry({ view, recovery }: RecoverySources['drafts'][number], local
   const unique = [...new Map([...view.artifacts, ...(view.candidates ?? [])].map(item => [item.artifactId, item])).values()]
   const changed = recovery.draftSave.kind === 'changed'
   const outlineOnly = !recovery.composition && recovery.attemptedPurposes.every(purpose => purpose === 'chapter-draft-short-outline')
-    && Boolean(recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available')
+    && Boolean(recovery.draftShortOutline?.skipped || recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available')
   const stored = recovery.composition?.algorithm, algorithm = isDraftVisibleTextVersion(stored) ? stored : DRAFT_VISIBLE_TEXT_VERSION
   const artifacts = withoutDraftReconciliationArtifacts(unique, recovery).filter(hasText).map(artifact => {
     const selectable = !changed && artifact.compositionEligible === true
@@ -510,6 +510,7 @@ function draftEntry({ view, recovery }: RecoverySources['drafts'][number], local
       `The draft was saved and later edited. Open Chapter ${recovery.chapterNumber} in Manuscript to see the current text. The original generated text can still be copied.`)
       : t('勾选顺序决定续接顺序；未完成或来源冲突的片段仍可复制。', 'Selection order determines continuation order. Incomplete or conflicted text can still be copied.'),
     actionLabel: changed ? t('已保存，正文已修改', 'Saved, then edited')
+      : outlineOnly && recovery.draftShortOutline?.skipped ? t('按原蓝图继续写稿', 'Continue drafting from the blueprint')
       : outlineOnly ? recovery.draftShortOutline?.retry?.kind === 'available'
         ? t('重做一次细纲并继续写稿', 'Retry outline once and continue drafting')
         : t('沿原细纲继续写稿', 'Continue drafting with the saved outline')

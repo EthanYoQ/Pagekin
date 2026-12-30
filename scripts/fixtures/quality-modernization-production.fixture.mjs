@@ -1688,6 +1688,7 @@ test('isolated production commands persist the selected phase operations', async
         if ((actual ?? observedIpc).purpose === 'chapter-draft-short-outline') {
           text = `- 依据本章既定目标展开具体行动和结果，先前已经完成的事件只作背景。\n- ${chapter.requiredEvents.join('；')}。\n- 保留作者时点、身份和约束，结尾停在本章结果。`
           syntheticOutline = text
+          text = JSON.stringify({ items: syntheticOutline.split('\n') })
           syntheticFinish = 'stop'
         }
         const promptTokens = Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(body.messages), 'utf8') / 4))

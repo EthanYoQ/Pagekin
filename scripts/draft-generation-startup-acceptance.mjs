@@ -15,7 +15,8 @@ let roots
 const hash = text => createHash('sha256').update(text).digest('hex')
 const syntheticKey = 'synthetic-draft-acceptance-no-network'
 const visibleText = Array.from({ length: 80 }, (_, index) => `林岚数到第${index + 1}块青石，仍能看见灯塔上的微光。`).join('\n')
-const outlineText = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'
+const outlineItems = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'.split('\n')
+const outlineText = JSON.stringify({ items: outlineItems })
 const model = { id: 'synthetic-draft', name: '合成正文模型', provider: 'openai', protocol: 'openai', modelName: 'gpt-4.1',
   baseUrl: 'https://api.openai.com/v1', apiKey: syntheticKey, maxTokens: 4096, temperature: 0.7, purposes: ['generation'] }
 const results = []
@@ -36,7 +37,7 @@ export function assertShortOutlineRecovery(recovery, expected, proseStarted) {
     assert.ok(retry.failedAttemptId.trim())
     assert.deepEqual(retry, { kind: 'available', failedAttemptId: retry.failedAttemptId })
   } else assert.deepEqual(retry, { kind: 'unavailable' })
-  assert.deepEqual(outline, { artifactIds: [expected.artifactId], completedOutput: expected.text,
+  assert.deepEqual(outline, { structured: true, skipped: false, artifactIds: [expected.artifactId], completedOutput: expected.text,
     promptHash: expected.promptHash, ...(proseStarted ? { initialDraftTask: expected.initialDraftTask } : {}) })
   assert.deepEqual(recovery.attemptedPurposes, ['chapter-draft-short-outline', ...(proseStarted ? ['chapter-draft'] : [])])
 }
@@ -88,12 +89,13 @@ async function close(session) {
 }
 const knowledgeQuery = { version: 2, fields: [{ kind: 'author-hint', text: '作者追加关键词' }, { kind: 'title', text: '灯塔' }] }
 export async function prepare(page, context, chapterNumber, selectedDraftIds = []) {
-  const { assembleChapterMaterials, draftShortOutlinePrompt, draftShortOutlineTask, countDraftUnits } = await helpers()
+  const { assembleChapterMaterials, draftShortOutlinePrompt, draftShortOutlineTask, draftShortOutlineOverrides, countDraftUnits } = await helpers()
+  const outputOverrides = draftShortOutlineOverrides()
   const authorInputs = [{ id: 'draft:target-units', text: String(countDraftUnits(visibleText)) },
     { id: 'draft:chapter-info', text: JSON.stringify({ chapterNumber, title: '灯塔', characters: [], keyEvents: '沿岸调查' }) }]
   const promptKeys = [chapterNumber === 1 ? 'first_chapter_draft' : 'next_chapter_draft']
   const prepared = await invoke(page, 'generation:prepare-draft-context', { chapterNumber, modelId: model.id,
-    promptKeys, skillStages: ['drafting'], authorInputs, query: knowledgeQuery, selectedDraftIds }, context)
+    promptKeys, skillStages: ['drafting'], authorInputs, outputOverrides, query: knowledgeQuery, selectedDraftIds }, context)
   assert.ok(prepared.knowledgeSnapshot.passages.length > 0)
   assert.equal(prepared.selectedDrafts.length, selectedDraftIds.length)
   const materials = await assembleChapterMaterials({ identity: { projectId: context.projectId, epoch: context.leaseId },
@@ -110,7 +112,7 @@ export async function prepare(page, context, chapterNumber, selectedDraftIds = [
   return { prepared, sourcePrompt, outlineTask, selection: { operation: 'chapter-draft', uiActionNonce: randomUUID(), modelId: model.id,
     chapterNumber, promptKeys, skillStages: ['drafting'], authorInputs, selectedDraftIds, selectedFinalizedDraftIds: [],
     selectedBlueprintChapterNumbers: Array.from({ length: 6 }, (_, index) => chapterNumber + index),
-    output: 'visible-text', preparationId: prepared.preparationId,
+    output: 'visible-text', outputOverrides, preparationId: prepared.preparationId,
     materialDecision: { ...materials.decision, promptHash: hash(sourcePrompt), shortOutlinePromptHash: hash(outlineTask.messages[0].content) } } }
 }
 export async function plan(page, context, prepared) {
@@ -127,7 +129,7 @@ export async function plan(page, context, prepared) {
       { role: 'system', content: '只输出本章合成正文。' },
       { role: 'user', content: `${prepared.sourcePrompt}\n\n${draftShortOutlineBlock('zh-CN', outlineText)}` },
     ] } }
-  assert.ok(expected.initialDraftTask.messages[1].content.includes(outlineText))
+  assert.ok(expected.initialDraftTask.messages[1].content.includes(outlineItems.join('\n')))
   assertShortOutlineRecovery(await invoke(page, 'generation:read-context', { handle: run.handle }, context), expected, false)
   return { handle: run.handle, expected, chapterNumber: prepared.selection.chapterNumber, outlineTask: prepared.outlineTask }
 }
