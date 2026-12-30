@@ -21,7 +21,12 @@ import { sameProjectPathKey, sameProjectSessionContext } from '../../../shared/p
 import { knowledgeDraftDirty, type KnowledgeDraft } from '../../../stores/editor-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { routeModelId } from '../../../services/model-routing'
-import { showKnowledgeRebuild, useKnowledgeRebuild } from '../../../stores/knowledge-rebuild-store'
+import {
+  getKnowledgeRebuild,
+  knowledgeRebuildRevision,
+  showKnowledgeRebuild,
+  useKnowledgeRebuild,
+} from '../../../stores/knowledge-rebuild-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { useProjectStore } from '../../../stores/project-store'
@@ -66,21 +71,33 @@ export function useKnowledgeIndex() {
   const [statusError, setStatusError] = useState('')
   const [backfilling, setBackfilling] = useState(false)
   const statusReads = useRef(new LatestRequestGate())
+  const racedWithRebuild = useRef(false)
+  const refreshStatus = useRef<() => void>(() => {})
 
   const loadStatus = useCallback(async () => {
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
     if (!projectSession) return
     const request = statusReads.current.begin()
+    const progressRevision = knowledgeRebuildRevision(projectSession.projectPath)
+    racedWithRebuild.current = false
     const latest = () => statusReads.current.isLatest(request) && isProjectSessionCurrent(projectSession)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:get-vector-rebuild-status', projectSession.projectPath)
       if (!latest()) return
       const next = unwrapKnowledgeValue(result)
       setStatus(next)
-      showKnowledgeRebuild(next.rebuilding ?? { projectPath: projectSession.projectPath, ended: true })
       setStatusError('')
+      if (knowledgeRebuildRevision(projectSession.projectPath) === progressRevision) {
+        showKnowledgeRebuild(next.rebuilding ?? { projectPath: projectSession.projectPath, ended: true })
+      } else if (getKnowledgeRebuild(projectSession.projectPath) !== undefined) {
+        racedWithRebuild.current = true
+      } else {
+        refreshStatus.current()
+      }
     } catch (error) {
-      if (latest()) setStatusError(appErrorMessage(currentInterfaceLocale(), error))
+      if (!latest()) return
+      setStatus(null)
+      setStatusError(appErrorMessage(currentInterfaceLocale(), error))
     }
   }, [])
 
@@ -106,14 +123,24 @@ export function useKnowledgeIndex() {
       } while (pending)
       reading = false
     }
+    refreshStatus.current = () => { void refresh() }
     const unsubscribe = onKnowledgeChange(refresh)
     void refresh()
     return () => {
       unsubscribe()
       pending = false
+      racedWithRebuild.current = false
+      refreshStatus.current = () => {}
       reads.begin()
     }
   }, [loadStatus, projectPath, sessionLease, models, embeddingModelId, rebuildingFromStatus])
+
+  useEffect(() => {
+    if (rebuilding === undefined && !backfilling && racedWithRebuild.current) {
+      racedWithRebuild.current = false
+      refreshStatus.current()
+    }
+  }, [rebuilding, backfilling])
 
   const backfill = useCallback(async () => {
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
@@ -144,6 +171,7 @@ export function useKnowledgeIndex() {
   }, [text])
 
   const reset = useCallback(() => {
+    racedWithRebuild.current = false
     setStatus(null)
     setStatusError('')
     setBackfilling(false)

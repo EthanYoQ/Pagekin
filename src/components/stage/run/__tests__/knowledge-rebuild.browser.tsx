@@ -5,6 +5,7 @@ import type { StoreApi } from 'zustand'
 
 import { copyLocale } from '../../../../i18n/core'
 import type { InterfaceLocale } from '../../../../i18n/types'
+import { globalEventBus } from '../../../../shared/event-bus'
 import type { KnowledgeRebuildProgress, KnowledgeRebuildUpdate, ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { followKnowledgeRebuild, useKnowledgeRebuildStore } from '../../../../stores/knowledge-rebuild-store'
@@ -163,6 +164,49 @@ it.each([
   expect(section().textContent).toContain(expected)
   expect(button('停止')).toBeUndefined()
   expect(reads() - initial).toBe(1)
+})
+
+it('重建开始前发出的空闲状态读取迟到返回时，不抹掉进行中的进度与停止按钮', async () => {
+  await act(async () => root.render(<><RunCapsule /><RunSheet sheet={{ kind: 'run', tab: 'active' }} /><KnowledgeIndexSection /></>))
+  await vi.waitFor(() => expect(button('检查并重建向量索引')).toBeTruthy())
+
+  let releaseStaleIdle!: () => void
+  const base = vi.mocked(window.aiNovelAPI!.invoke).getMockImplementation()!
+  let holdNextRead = true
+  vi.mocked(window.aiNovelAPI!.invoke).mockImplementation(async (channel, ...args) => {
+    if (channel === 'kb:get-vector-rebuild-status' && holdNextRead) {
+      holdNextRead = false
+      const snapshot = status
+      await new Promise<void>(resolve => { releaseStaleIdle = resolve })
+      return snapshot
+    }
+    return base(channel, ...args)
+  })
+
+  await act(async () => {
+    globalEventBus.emit('REFRESH_RESOURCE', { resources: ['fileTree'], projectPath: session.projectPath, projectSession: session })
+  })
+  await act(async () => button('检查并重建向量索引')!.click())
+  await reported(running)
+  expect(host.querySelector('.stage-capsule')?.textContent).toContain('1,200 / 18,000')
+  expect(host.querySelector('.run-card')?.textContent).toContain('1,200 / 18,000')
+  expect(button('停止')).toBeTruthy()
+
+  await act(async () => releaseStaleIdle())
+  expect(host.querySelector('.stage-capsule')?.textContent).toContain('1,200 / 18,000')
+  expect(host.querySelector('.run-card')?.textContent).toContain('1,200 / 18,000')
+  expect(host.querySelector('.run-card button')?.textContent).toBe('停止')
+  expect(button('停止')).toBeTruthy()
+
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  const beforeEnd = reads()
+  status = { ...idle, vectorlessCount: 0 }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await act(async () => finish({ success: true, processed: 18_000, failed: 0 }))
+  expect(section().textContent).toContain('检查当前模型的向量索引')
+  expect(button('停止')).toBeUndefined()
+  expect(host.querySelector('.run-card')).toBeNull()
+  expect(reads() - beforeEnd).toBe(1)
 })
 
 it('重建途中才打开设置，也看得到进度和停止', async () => {

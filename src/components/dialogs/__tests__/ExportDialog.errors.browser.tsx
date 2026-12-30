@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 
 import '../../../index.css'
+import { copyLocale } from '../../../i18n/core'
+import type { InterfaceLocale } from '../../../i18n/types'
 import { exportNovel } from '../../../services/export-service'
 import type { ProjectData } from '../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
@@ -106,6 +108,9 @@ describe('导出格式', () => {
     const merged = formats.getByRole('radio', { name: '合并 Markdown' })
     const split = formats.getByRole('radio', { name: '分章 Markdown' })
     const txt = formats.getByRole('radio', { name: '纯文本 TXT' })
+    expect(document.getElementById(merged.element().getAttribute('aria-describedby')!)?.textContent).toBe('全书合并为单个 .md 文件')
+    expect(document.getElementById(split.element().getAttribute('aria-describedby')!)?.textContent).toBe('每章一个独立 .md 文件')
+    expect(document.getElementById(txt.element().getAttribute('aria-describedby')!)?.textContent).toBe('去除格式标记的纯文本')
     const outline = page.getByRole('checkbox')
     await expect.element(merged).toBeChecked()
     await act(async () => outline.click())
@@ -150,6 +155,22 @@ describe('导出格式', () => {
     for (const option of options) await expect.element(option).toBeEnabled()
     await expect.element(page.getByRole('checkbox')).toBeEnabled()
     for (const label of labels) expect(getComputedStyle(label).cursor).toBe('pointer')
+  })
+
+  it.each([
+    ['en-US', 'Export format', 'Merged Markdown', 'Chapter Markdown'],
+    ['ja-JP', '書き出し形式', 'Markdown（全章をまとめる）', 'Markdown（章ごと）'],
+  ] as const)('%s 界面下导出格式单选组与方向键切换使用对应语言', async (interfaceLocale: InterfaceLocale, groupLabel, firstLabel, secondLabel) => {
+    useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) })
+    await renderDialog()
+    const formats = page.getByRole('radiogroup', { name: groupLabel })
+    const first = formats.getByRole('radio', { name: firstLabel })
+    const second = formats.getByRole('radio', { name: secondLabel })
+    await expect.element(first).toBeChecked()
+    first.element().focus()
+    await act(async () => userEvent.keyboard('{ArrowDown}'))
+    await expect.element(second).toBeChecked()
+    await expect.element(second).toHaveFocus()
   })
 })
 

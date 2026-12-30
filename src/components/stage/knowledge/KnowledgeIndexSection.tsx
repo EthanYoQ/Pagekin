@@ -20,7 +20,7 @@ function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(activeInterfaceLocale)
   const { status, statusError, backfilling, rebuilding, backfill } = useKnowledgeIndex()
-  const presentation = getVectorRebuildPresentation(status)
+  const presentation = statusError ? null : getVectorRebuildPresentation(status)
   const sectionTitle = text('当前作品的检索索引', 'Search index of the current book', 'この作品の検索インデックス')
   const { title, description } = rebuilding
     ? {
@@ -29,7 +29,7 @@ function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null
       }
     : {
         title: presentation ? text(presentation.title.zhCN, presentation.title.enUS, presentation.title.jaJP) : sectionTitle,
-        description: statusError && !status ? null : indexDescription(project !== null, presentation?.kind, status, text, locale),
+        description: statusError ? null : indexDescription(project !== null, presentation?.kind, status, text, locale),
       }
 
   return (

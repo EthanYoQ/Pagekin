@@ -39,7 +39,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [useProjectStore, useLocaleStore, useLayoutStore, useEditorStore, useStageStore, useLLMStore, useWorkflowStore].map(store => snapshot(store as StoreApi<unknown>))
+const restores = [useProjectStore, useLocaleStore, useLayoutStore, useEditorStore, useStageStore, useLLMStore, useWorkflowStore, useKnowledgeRebuildStore].map(store => snapshot(store as StoreApi<unknown>))
 
 const copies: Record<string, string> = {
   station: '本报讯 三月十二日深夜，北郊车站三号站台发生一起列车事故。',
@@ -207,23 +207,42 @@ describe('当前作品的检索索引', () => {
     expect(button('检查并重建向量索引')).toBeTruthy()
   })
 
-  it.each([true, false])('空书按检索模型启用状态给出说明，已启用 %s', async embeddingConfigured => {
+  it.each([
+    ['zh-CN', true, '当前作品还没有可建立索引的内容'],
+    ['zh-CN', false, '配置并启用检索模型'],
+    ['en-US', true, 'This book has no content to index yet.'],
+    ['ja-JP', true, 'この作品にはまだインデックスを作成できる内容がありません。'],
+  ] as const)('空书在 %s 下按检索模型启用状态（%s）给出说明', async (interfaceLocale, embeddingConfigured, expected) => {
+    useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) })
     invoke.mockResolvedValue({ ...emptyIndex, embeddingConfigured })
     await act(async () => root!.render(<KnowledgeIndexSection />))
     const section = document.querySelector('section')!
-    expect(section.textContent).toContain(embeddingConfigured ? '当前作品还没有可建立索引的内容' : '配置并启用检索模型')
+    expect(section.textContent).toContain(expected)
     expect(section.querySelector('button')).toBeNull()
   })
 
-  it('读取期间及读取失败时不提示配置模型', async () => {
+  it('读取期间、首次读取失败及启用模型后刷新失败时均不保留配置模型提示或旧操作按钮', async () => {
     let fail!: () => void
-    invoke.mockImplementation(() => new Promise((_, reject) => {
+    invoke.mockImplementationOnce(() => new Promise((_, reject) => {
       fail = () => reject(new Error('读取失败'))
     }))
     await act(async () => root!.render(<KnowledgeIndexSection />))
-    expect.soft(document.body.textContent).not.toContain('配置并启用检索模型')
+    expect(document.querySelector('.stage-set-row-desc')?.textContent).toBe('正在读取检索索引状态…')
+    expect(document.body.textContent).not.toContain('配置并启用检索模型')
     await act(async () => fail())
     expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(document.querySelector('.stage-set-row-desc')).toBeNull()
+    expect(document.body.textContent).not.toContain('配置并启用检索模型')
+    expect(document.querySelector('section button')).toBeNull()
+
+    invoke.mockResolvedValueOnce({ ...emptyIndex, embeddingConfigured: false })
+    await act(async () => useLLMStore.setState({ models: [], defaultEmbeddingModelId: null }))
+    expect(document.body.textContent).toContain('配置并启用检索模型')
+
+    invoke.mockRejectedValueOnce(new Error('EMBEDDING_SPACE_REGISTRY_INVALID'))
+    await act(async () => useLLMStore.setState({ models: [], defaultEmbeddingModelId: 'bge' }))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(document.querySelector('.stage-set-row-desc')).toBeNull()
     expect(document.body.textContent).not.toContain('配置并启用检索模型')
     expect(document.querySelector('section button')).toBeNull()
   })
