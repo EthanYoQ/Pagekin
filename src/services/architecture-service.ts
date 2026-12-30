@@ -1,6 +1,6 @@
 import { ignoreFailure } from '../shared/ignore-failure'
 import type { ProjectCoreData } from '../../electron/repositories/project-core-repository'
-import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
+import type { BlueprintCountFilter, NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
 import type { GenerationRecoveryContext } from '../shared/generation-owner-contract'
 import { CANONICAL_PROJECT_DIRECTORY } from '../shared/project-format'
 import { outlineProgress } from '../shared/plot-outline-checkpoint'
@@ -100,7 +100,12 @@ export async function readArchitecturePresence(session: ProjectSessionContext): 
   return core === undefined ? undefined : hasArchitectureText(core)
 }
 
-export async function getBlueprintCount(projectSession: ProjectSessionContext, excludeImportRunId?: string): Promise<number | undefined> {
+export function latestBlueprintOperation(projectSession: ProjectSessionContext) {
+  return ignoreFailure('blueprint operation unavailable', () =>
+    ipc.invokeWithProjectSession(projectSession, 'db:blueprint-latest-operation', projectSession.projectPath))
+}
+
+export async function getBlueprintCount(projectSession: ProjectSessionContext, filter?: BlueprintCountFilter): Promise<number | undefined> {
   return ignoreFailure('saved blueprints unavailable', () =>
-    ipc.invokeWithProjectSession(projectSession, 'db:blueprint-count', excludeImportRunId ?? null, projectSession.projectPath))
+    ipc.invokeWithProjectSession(projectSession, 'db:blueprint-count', filter ?? null, projectSession.projectPath))
 }
