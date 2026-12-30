@@ -12,6 +12,7 @@ import type {
 } from '../../../src/shared/ipc-channels'
 import { archiveFailureMessage, receivedIpcResult, resultFailure } from '../../../src/i18n/app-errors'
 import { codeOf, type Failure } from '../../../src/shared/failure'
+import { sameProjectPathKey } from '../../../src/shared/project-session-context'
 import type { DamagedReviewCycle } from '../../../src/shared/damaged-review-cycle'
 import { shown } from '../../../src/i18n/__tests__/shown-locale'
 import { SchemaMigrationError } from '../../migrations/registry'
@@ -212,6 +213,9 @@ afterEach(() => {
 
 describe('project archive choosers issue sender-bound grants instead of raw paths', () => {
   it.each([
+    ['dialog:select-project-archive-export', `CON.${'a'.repeat(74)}\u3000b`, `_CON.${'a'.repeat(74)}\u3000.ainovel`],
+    ['dialog:select-project-restore-target', `CON${'\u3000'.repeat(77)}副本`, '_CON'],
+    ['dialog:select-project-restore-target', '..\u3000.', 'restored-project'],
     ['dialog:select-project-archive-export', 'cOn.星夜...', '_cOn.星夜.ainovel'],
     ['dialog:select-project-restore-target', 'cOn.星夜...-恢复副本', '_cOn.星夜...-恢复副本'],
     ['dialog:select-project-restore-target', 'CON-恢复副本', 'CON-恢复副本'],
@@ -231,6 +235,31 @@ describe('project archive choosers issue sender-bound grants instead of raw path
     const grant = await handler(channel)(event(), suggestion) as ExternalFileGrant
     expect(grants.resolveExactPath({ grantId: grant.grantId, webContentsId: SENDER_ID, operation: 'create' }))
       .toBe(path.join(fs.realpathSync.native(root), expected))
+  })
+
+  it.each([
+    [`CON.${'a'.repeat(74)}\u3000b-恢复副本`, `_CON.${'a'.repeat(74)}`],
+    [`CON.${'a'.repeat(74)}\u00a0b-Restored copy`, `_CON.${'a'.repeat(74)}`],
+    [`CON.${'a'.repeat(72)}\u3000.\u3000b-復元したコピー`, `_CON.${'a'.repeat(72)}`],
+    [`${'b'.repeat(79)}\u3000c-恢复副本`, 'b'.repeat(79)],
+  ])('恢复目录 %s 在末尾稳定后查重并逐个保留已有副本', async (name, stem) => {
+    const parent = fs.realpathSync.native(tempRoot('pk-r-'))
+    const original = path.join(parent, stem)
+    fs.mkdirSync(original)
+    fs.writeFileSync(path.join(original, 'content'), 'original')
+    for (const suffix of [2, 3]) {
+      mocks.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [parent] })
+      const target = await handler('dialog:select-project-restore-target')(event(), name) as ExternalFileGrant
+      const directory = grants.resolveExactPath({ grantId: target.grantId, webContentsId: SENDER_ID, operation: 'create' })
+      expect(sameProjectPathKey(original, directory)).toBe(false)
+      expect(directory).toBe(`${original}-${suffix}`)
+      fs.mkdirSync(directory)
+      fs.writeFileSync(path.join(directory, 'content'), String(suffix))
+    }
+    expect(fs.readFileSync(path.join(original, 'content'), 'utf8')).toBe('original')
+    for (const suffix of [2, 3]) {
+      expect(fs.readFileSync(path.join(`${original}-${suffix}`, 'content'), 'utf8')).toBe(String(suffix))
+    }
   })
 
   it('selects constrained archive paths and a fresh restore-copy target as opaque grants', async () => {
