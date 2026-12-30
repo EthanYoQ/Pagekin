@@ -811,9 +811,11 @@ describe('current-project reference import', () => {
       await act(async () => root.render(<div />))
       await act(async () => root.render(<div className="paper-ink" data-theme={theme}><ImportNovelDialog open onClose={vi.fn()} /></div>))
       const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+      const pending = deferred<void>()
       invoke.mockImplementation(async (channel, ...args) => {
         if (channel !== 'db:import-run-author-preview') return answer(channel, ...args)
         const selected = (args[2] as { action: string }[] | undefined)?.[0]?.action
+        if (selected === 'append') await pending.promise
         return {
           ...authorPreview, selectionToken: 'preview', requiresDecision: !selected,
           choices: [{ id: 9, sourceIndex: 0, line: 1, endLine: 3, excerpt: '序章 车站', kind: 'zero', actions: ['append', 'material'], selected }],
@@ -823,9 +825,16 @@ describe('current-project reference import', () => {
       await act(async () => page.getByTestId('import-source-choose').click())
       expect(document.body.textContent).toContain(hint)
       const radio = page.getByRole('radio', { name: material })
-      await act(async () => page.getByRole('radio', { name: append }).click())
-      await act(async () => userEvent.keyboard('{ArrowRight}'))
-      await page.screenshot({ path: `../../../../.runtime/rdx3-shots/author-check-${interfaceLocale}.png` })
+      const first = page.getByRole('radio', { name: append })
+      try {
+        await act(async () => first.click())
+        expect(document.activeElement).toBe(first.element())
+        await expect.element(first).toBeChecked()
+        await act(async () => userEvent.keyboard('{ArrowRight}'))
+        await expect.element(radio).toBeChecked()
+      } finally {
+        await act(async () => pending.resolve())
+      }
       expect(document.activeElement).toBe(radio.element())
       await expect.element(radio).toBeChecked()
       expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-save-material')).toBe(false)

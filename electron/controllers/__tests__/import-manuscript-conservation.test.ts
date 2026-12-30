@@ -4,6 +4,8 @@ import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AuthorImportDecision } from '../../../src/shared/author-manuscript-import'
 import type { DatabaseChannels, ImportChannels } from '../../../src/shared/ipc-channels'
+import { MAX_IMPORT_CHAPTERS } from '../../../src/shared/import-limits'
+import { manuscriptSections } from '../../services/manuscript-sections'
 import { receivedIpcResult } from '../../../src/i18n/app-errors'
 import { openCanonicalProjectFixture } from '../../../test/helpers/canonical-project-fixture'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
@@ -632,4 +634,179 @@ it.each([
   expect(item.actions).toEqual(['keep', 'material'])
   await commitAuthor(await revise(inspectionId, [{ id: item.id, action: 'keep' }]))
   expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from('旧案。') }])
+})
+
+describe('核对与提交采用同一组标题和原文', () => {
+  it.each([
+    ['平排', '<h1>第一章 归来</h1><p>　　旧案复苏。</p><h1>第二章 大雨</h1><p>雨水入窗。</p>'],
+    ['缩进', '\n    <h1>第一章 归来</h1>\n    <p>　　旧案复苏。</p>\n    <h1>第二章 大雨</h1>\n    <p>雨水入窗。</p>\n  '],
+  ])('EPUB 同页两处同级标题分成两章，忽略源码空行和纯图片页（%s）', async (_, html) => {
+    choose('雾夜.epub', epub('<body>\n  <p><img src="cover.jpg"/></p>\n  </body>', '<body>' + html + '</body>'))
+    const selected = await inspectAuthor()
+    expect(selected.preview.chapters.map(ch => ch.title)).toEqual(['归来', '大雨'])
+    expect(selected.preview.requiresDecision).toBeFalsy()
+    await commitAuthor(selected)
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('　　旧案复苏。') },
+      { n: 2, status: 'finalized', body: Buffer.from('雨水入窗。') },
+    ])
+  })
+
+  it.each([
+    ['序章：谁关了灯？\n旧案。'],
+    ['楔子：起火了！\n旧案。'],
+    ['序章 雾夜\n旧案。\n第一章 归来'],
+    ['第０章 归来\n旧案。\n第一章 归来\n第二章 大雨'],
+  ])('卷首标点和后续空章不能取消待选状态（%s）', async source => {
+    choose('仅卷首.txt', source)
+    const { preview, prepare } = await inspectAuthor()
+    expect(preview.choices?.[0]).toMatchObject({ kind: 'zero', line: 1, actions: ['material'], requiresDecision: true })
+    expect(preview.chapters).toEqual([])
+    expect((await prepare()).success).toBe(false)
+    expect(drafts()).toEqual([])
+  })
+
+  it.each([
+    ['第十百章', 'invalid'], ['第9007199254740993章', 'limit'], ['第12章', undefined],
+  ])('首行 %s 改回正文后原位保留，沿用实际首章号', async (label, problem) => {
+    const prefix = '# ' + label + ' 备忘\r\n　旧事。  \r\n'
+    choose('旧事.md', prefix + '# 第1章 归来\r\n正文。')
+    const { preview, inspectionId } = await inspectAuthor()
+    const first = preview.choices![0]
+    expect(first.problem).toBe(problem)
+    const selected = await revise(inspectionId, [{ id: first.id, action: 'keep' }])
+    expect(selected.preview.requiresDecision).toBeFalsy()
+    expect(selected.preview.chapters.map(ch => ch.title)).toEqual(['归来'])
+    await commitAuthor(selected)
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(prefix + '正文。') }])
+  })
+
+  it.each([
+    ['# 书名\n# 第1章 归来\n正文。\n# 第十百章 错号\n仍在正文。', 'keep', '正文。\n# 第十百章 错号\n仍在正文。'],
+    ['# 书名\n## 第十百章 大纲\n旧事。\n# 第1章 归来\n正文。', 'start', '正文。'],
+  ] as const)('书头修正选择不受已撤回的无效章号阻挡（%s）', async (source, action, content) => {
+    choose('书名.md', source)
+    const { preview, inspectionId } = await inspectAuthor()
+    const front = preview.choices!.find(c => c.kind === 'front')!
+    const chosen = preview.choices!.find(c => action === 'start' ? c.kind === 'start' && c.number === 1 : c.kind === 'heading' && c.line === 4)!
+    const revised = await revise(inspectionId, [{ id: front.id, action: 'skip' }, { id: chosen.id, action }])
+    expect(revised.preview.requiresDecision).toBeFalsy()
+    await commitAuthor(revised)
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(content) }])
+  })
+
+  it('书头并入后重选正文起点，撤回失效的并入仍可继续核对', async () => {
+    choose('旧书.md', '# 书名\n# 第1章 归来\n甲。\n# 第2章 大雨\n乙。')
+    const { preview, inspectionId } = await inspectAuthor()
+    const front = preview.choices!.find(c => c.kind === 'front')!
+    const start = preview.choices!.find(c => c.kind === 'start' && c.number === 2)!
+    const append = { id: front.id, action: 'keep' } as const
+    const before = await revise(inspectionId, [append])
+    const after = await revise(inspectionId, [append, { id: start.id, action: 'start' }])
+    expect(after.preview.choices!.find(c => c.id === front.id)?.selected).toBeUndefined()
+    expect(after.preview.requiresDecision).toBe(true)
+    expect(after.preview.newChapterNumbers).toEqual([2])
+    expect((await before.prepare()).success).toBe(false)
+    await commitAuthor(await revise(inspectionId, [{ id: front.id, action: 'skip' }]))
+  })
+
+  it('分隔线跳过且下级标题作为正文，保留段间换行', async () => {
+    choose('回读.md', '# 第1章 初见\r\n\r\n原文1。\r\n\r\n---\r\n\r\n## 第2章 子节\r\n  原文2。')
+    const { preview, inspectionId } = await inspectAuthor()
+    const separator = preview.choices!.find(c => c.kind === 'separator')!
+    const selected = await revise(inspectionId, [{ id: separator.id, action: 'skip' }])
+    await commitAuthor(selected)
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from('原文1。\r\n\r\n## 第2章 子节\r\n  原文2。') }])
+  })
+
+  it('无会话的旧版选稿只预览第二章时保留前文', async () => {
+    choose('旧稿.txt', '卷二前记：重要背景。\n第2章 暗潮\n原文2。')
+    const selected = await invoke('dialog:select-novel-files', 'author-manuscript')
+    const inspection = importInspectionStore.peek(selected!.inspection!.inspectionId, sender.id)
+    expect(inspection.chapters).toMatchObject([{ number: 2, content: '卷二前记：重要背景。\n原文2。' }])
+  })
+
+  it.each(['txt', 'epub'])('卷首独立段不占后续无号正文的编号（%s）', async format => {
+    if (format === 'txt') {
+      choose('00-序章.txt', '序章\n旧案。')
+      choose('01-晨曦.txt', '　　正章开始。')
+      mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [...sources.keys()] })
+    } else {
+      choose('原稿.epub', epub('<body><h1>序章</h1><p>旧案。</p></body>', '<body><h1>晨曦</h1><p>　　正章开始。</p></body>'))
+    }
+    const { preview, inspectionId } = await inspectAuthor()
+    expect(preview.newChapterNumbers).toEqual([1])
+    const zero = preview.choices!.find(c => c.kind === 'zero')!
+    await commitAuthor(await revise(inspectionId, [{ id: zero.id, action: 'append' }]))
+    expect(drafts()).toMatchObject([{ n: 1, status: 'finalized' }])
+    expect(drafts()[0]).toMatchObject({ body: Buffer.from('序章' + (format === 'txt' ? '\n' : '\n\n') + '旧案。\n　　正章开始。') })
+  })
+
+  it('有编号的文件中显式 Markdown 标题优先，书头可另选', async () => {
+    choose('第7章 旧称.md', '# 总题\n\n# 第1章 新题\n稿件。')
+    const { preview, inspectionId } = await inspectAuthor()
+    expect(preview.chapters).toMatchObject([{ number: 1, title: '新题' }])
+    const front = preview.choices!.find(c => c.kind === 'front')!
+    await commitAuthor(await revise(inspectionId, [{ id: front.id, action: 'skip' }]))
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from('稿件。') }])
+  })
+})
+
+describe('边界选择和资料回执', () => {
+  it('正章满额时不把序章计入限额', () => {
+    const content = '序章\n旧案。\n' + Array.from({ length: MAX_IMPORT_CHAPTERS }, (_, i) => '第' + (i + 1) + '章\n原文。\n').join('')
+    const sections = manuscriptSections([{ sourceIndex: 0, title: '全书', content }])
+    expect(sections.filter(section => section.choice.kind === 'heading')).toHaveLength(MAX_IMPORT_CHAPTERS)
+    expect(sections[0].choice.kind).toBe('zero')
+  })
+
+  it('书名前文后的序章提及章号，保留两段各自的待定去向', async () => {
+    choose('探案.txt', '《探案》\n序章：关于第1章的往事。\n旧案。')
+    const { preview } = await inspectAuthor()
+    expect(preview.choices?.map(c => c.kind)).toEqual(['front', 'zero'])
+    expect(preview.chapters).toEqual([])
+  })
+
+  it.each([['第十百章.txt', 'invalid'], ['第9007199254740993章.txt', 'limit']])('文件名有不可用章号时不向界面传非有限数（%s）', async (name, problem) => {
+    choose(name, '　　旧案。')
+    const { preview, inspectionId } = await inspectAuthor()
+    const first = preview.choices![0]
+    expect(first.problem).toBe(problem)
+    expect(first.number).toBeUndefined()
+    await commitAuthor(await revise(inspectionId, [{ id: first.id, action: 'keep' }]))
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from('　　旧案。') }])
+  })
+
+  it('EPUB 转存保留文本，核对更改后旧回执失效，已明确保存的资料不回删', async () => {
+    choose('夜灯.epub', epub('<body><h1>序章</h1><p>旧案。</p></body>'))
+    const { preview, inspectionId } = await inspectAuthor()
+    const id = preview.choices![0].id
+    const select = () => revise(inspectionId, [{ id, action: 'material' }])
+    const save = (selectionToken: string) => invoke('db:import-run-save-material', { inspectionId, id, selectionToken }, projectRoot)
+    const kb = await import('../../knowledge-base')
+    const { closeConnection } = await import('../../vector-store')
+    const { stopKnowledgeTidy } = await import('../../services/knowledge-tidy')
+    const original = kb.readDocumentCopy
+    const read = vi.spyOn(kb, 'readDocumentCopy').mockImplementationOnce(async (...args) => {
+      const result = await original(...args)
+      await select()
+      return result
+    })
+    try {
+      expect((await save((await select()).preview.selectionToken!)).success).toBe(false)
+      expect(read).toHaveBeenCalled()
+      const revised = await select()
+      expect(revised.preview.choices![0].savedName).toBeUndefined()
+      const result = await save(revised.preview.selectionToken!)
+      if (!result.success) throw new Error('资料未保存')
+      expect(result.fileName).toMatch(/\.txt$/u)
+      expect(await kb.readDocumentCopy(result.docId, projectRoot)).toMatchObject({ content: '序章\n\n旧案。' })
+      expect(await kb.listDocuments(projectRoot)).toHaveLength(1)
+      expect(drafts()).toEqual([])
+    } finally {
+      read.mockRestore()
+      await stopKnowledgeTidy(projectRoot)
+      closeConnection(projectRoot)
+    }
+  })
 })
