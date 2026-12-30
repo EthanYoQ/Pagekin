@@ -85,13 +85,36 @@ afterEach(() => {
 
 describe('current-project import parsing persistence', () => {
   it.each([
-    '她翻遍了整本书。\n第 2 章到底去哪儿了？',
-    '她翻遍了整本书。\n第 2 章到底去哪儿了？\n她又翻了一遍。',
-    '她翻遍了整本书。\n第 1 章 是她唯一没写完的章节。\n她关上电脑。',
-    '她翻遍了整本书。\n第2章到底去哪儿了？',
-  ])('作者原稿定稿保留提到章号的整段正文（%s）', async body => {
-    const file = path.join(parent, '原稿.txt')
-    const original = Buffer.from(`第1章 失踪\n${body}`)
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 1 章 是她唯一没写完的章节。\n她关上电脑。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第2章到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第2章到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 0 章到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n\n第 2 章 到底去哪儿了？\n\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 0 章 到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n\n第 0 章到底去哪儿了？\n\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她看着目录。\n\n第 1 章 是她唯一没写完的章节！\n\n她关上电脑。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她看着目录。\n第 1 章 是她唯一没写完的章节！', 1],
+    ['原稿.txt', '第1章 排练\n', '两人轮流念起自己的台词。\n序章——不对，这是终章！\n他们相视而笑。', 1],
+    ['第1章.txt', '', '她看着目录。\n第 1 章 是她唯一没写完的章节！\n她关上电脑。', 1],
+    ['第12章.txt', '', '她看着目录。\n第 2 章 是她唯一没写完的章节！\n她关上电脑。', 12],
+    ['第1章.txt', '', '她翻遍了整本书。\n第 2 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['A Note On Chapter 0.txt', '', 'The paper discusses narrative technique.', 1],
+    ['A note on Chapter 12.txt', '', 'Before dawn.', 12],
+    ['MyBook Chapter 3.txt', '', '正文', 3],
+    ['mybook chapter 3.txt', '', '正文', 3],
+    ['Rain City Chapter 3.txt', '', '正文', 3],
+    ['MyBook Chapter 3.txt', '第1章 失踪\n', '她看着目录。\n第2章到底去哪儿了？\n她关上电脑。', 1],
+    ['故事.md', '# 第1章 失踪\n', '第 2 章 到底去哪儿了？\n她看向窗外。', 1],
+    ['故事.md', '# 第1章 失踪\n\n', '第 0 章 到底去哪儿了？\n她看向窗外。', 1],
+    ['原稿.txt', '', '她翻遍了整本书。\n第0章到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '', '她翻遍了整本书。\n第2章到底去哪儿了？\n她又翻了一遍。', 1],
+  ] as const)('作者原稿定稿保留提到章号的整段正文（%s，%s，%s）', async (name, heading, body, number) => {
+    const file = path.join(parent, name)
+    const original = Buffer.from(heading + body)
     fs.writeFileSync(file, original)
     mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
     const inspections = new ImportInspectionStore()
@@ -99,7 +122,9 @@ describe('current-project import parsing persistence', () => {
     const result = await mocks.handlers.get('dialog:select-novel-files')!(
       { sender: { id: 54, once: vi.fn() } }, 'author-manuscript',
     ) as { inspection: { inspectionId: string } }
-    expect(result).toMatchObject({ success: true })
+    expect(result).toMatchObject({ success: true, inspection: {
+      preview: [{ number }], totalWords: countDraftUnits(body),
+    } })
     const { chapters } = inspections.consume(result.inspection.inspectionId, 54)
     FinalizedDraftImportRepository.commit(projectRoot, {
       operationId: 'chapter-reference',
@@ -109,7 +134,7 @@ describe('current-project import parsing persistence', () => {
       SELECT d.chapter_number, d.status, CAST(c.body AS BLOB) AS body
       FROM drafts d JOIN contents c ON c.id = d.content_id
     `).all()
-    expect(rows).toEqual([{ chapter_number: 1, status: 'finalized', body: Buffer.from(body) }])
+    expect(rows).toEqual([{ chapter_number: number, status: 'finalized', body: Buffer.from(body) }])
     expect(fs.readFileSync(file)).toEqual(original)
   })
 
