@@ -1,7 +1,57 @@
 import { expect, it } from 'vitest'
-import { DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../draft-short-outline'
+import { DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlineBlock, isDraftShortOutlinePlan, stripDraftShortOutlineBlock } from '../draft-short-outline'
 
 it.each([
+  ['核对“东门”“西门”两处入口。'],
+  ['依次把“开门。”贴在入口，把“关门。”贴在出口，把“请等候。”贴在窗口。'],
+  ['找到档案“旧港账簿”。', '核对印章“北塔密钥”。'],
+  ['他说“走”。', '她说“留”。'],
+  ['“走！”', 'Go. Run. Hide.', 'Ask Lt. Rivera. Report to Sgt. Diaz.', 'Wait?!. Then leave.', '…', '6'],
+  ...[500, 501, 600, 1200, 1500].map(length => ['𠮷'.repeat(length)]),
+  ['灯'.repeat(250), '🌧'.repeat(250)],
+].map(items => ({ items })))('结构化短细纲只按清单结构接纳完整要点 %#', ({ items }) => {
+  const reply = JSON.stringify({ items })
+  expect(isDraftShortOutlinePlan(reply)).toBe(true)
+  for (const language of ['zh-CN', 'en-US'] as const) {
+    const block = draftShortOutlineBlock(language, reply)
+    for (const item of items) expect(block).toContain(item)
+    expect(stripDraftShortOutlineBlock('source\n\n' + block, reply)).toBe('source')
+  }
+})
+
+it('结构化短细纲只计解码后的要点字符，保留引号和反斜线', () => {
+  const reply = ' \n {"items":[ "' + '\\u706f'.repeat(1497) + '", "\\"\\\\\\u706f" ]} \n'
+  expect(JSON.parse(reply).items).toEqual(['灯'.repeat(1497), '"\\灯'])
+  const block = draftShortOutlineBlock('zh-CN', reply)
+  expect(block).toContain('灯'.repeat(1497))
+  expect(block).toContain('"\\灯')
+})
+
+it.each([
+  '- 核对“东门”“西门”两处入口。', '本章原目标：进城。', 'Verify the ledger.',
+  '["回港"]', '{}', '{"items":["回港"],"other":true}', '{"items":["回港",]}', '{"items":["回港"',
+  '{"items":["回港"]}\n说明', '{"items":["回港"]} {"items":["离港"]}',
+  ...[[], [null], [0], [['回港']], ['回港', ' \n '], ['回港', true], '回港',
+    ['回港', '离港', '取信', '回信', '放行', '回家', '锁门'], ['a'.repeat(1501)],
+    ['灯'.repeat(250), '🌧'.repeat(1251)], ['灯'.repeat(3107)]].map(items => JSON.stringify({ items })),
+])('结构化短细纲不接收普通文本、错误结构或超长清单 %#', reply => {
+  expect(isDraftShortOutlinePlan(reply)).toBe(false)
+})
+
+it.each([
+  '- 对照“离开。”与“留下。”两块牌子和“稍候。”字条。',
+  '- 核对“东门”“西门”两处入口。',
+  '- 核对“东门”和“西门”两处入口。',
+  '- 核对“东门”、“西门”两处入口。',
+  '- 找到档案“旧港账簿”。\n- 核对印章“北塔密钥”。',
+  '- “旧港”。',
+  '- “谁在敲门？”一章保留悬念。',
+  '- 行动与结果：在入口贴上“开门。”\n- 结尾状态：在出口贴上“关门。”',
+  '- Ask Lt. Rivera. Report to Sgt. Diaz.',
+  '- Wait?!. Then leave.',
+  '## 短细纲\n- 搜查码头\n- 核对船名',
+  '本章原目标：寻人。\n前章已完成的事：进城。\n时点与约束：黎明。\n本章拟安排的行动和结果：找到了线索。\n结尾状态：失踪。',
+  'Original goal: Search\nWhat the previous chapter accomplished: Arrival\nTiming and constraints: Dawn\nProposed actions and results: Find the witness\nEnding state: Safe',
   '- 对比“甲”和“乙”。\n- 将“甲”改为“丙”。',
   '- “旧港”',
   '- 行动：“找回账簿。”',
@@ -87,9 +137,10 @@ it.each([
   '灯'.repeat(DRAFT_SHORT_OUTLINE_UNITS - 1) + '。',
   '- ' + 'a'.repeat(DRAFT_SHORT_OUTLINE_UNITS * 3 - 2),
 ])('短细纲保留完整计划并可复核原任务 %#', text => {
-  const block = draftShortOutlineBlock('en-US', text)
+  const reply = JSON.stringify({ items: [text] })
+  const block = draftShortOutlineBlock('en-US', reply)
   expect(block).toContain(text)
-  expect(stripDraftShortOutlineBlock('source\n\n' + block, text)).toBe('source')
+  expect(stripDraftShortOutlineBlock('source\n\n' + block, reply)).toBe('source')
 })
 
 it.each([
@@ -99,10 +150,10 @@ it.each([
   '- Inspect Dr. Li and Mr. Smith, then return.',
   '- Mr. Chu confirmed Dr. Al’s order.',
   '- Meet Dr. Xu and Mr. Ma。',
-])('短细纲回灌保留两个称谓，不把豁免扩展到整段 %#', text => {
-  expect(draftShortOutlineBlock('en-US', text)).toContain(text)
+])('结构化要点保留称谓，普通段落不采用 %#', text => {
+  expect(draftShortOutlineBlock('en-US', JSON.stringify({ items: [text] }))).toContain(text)
   const paragraph = '- ' + (text.slice(2) + ' ').repeat(5)
-  expect(draftShortOutlineBlock('en-US', paragraph)).toBe('[Use the original chapter goals, author constraints and prior material directly.]')
+  expect(draftShortOutlineBlock('en-US', paragraph)).toBe('')
 })
 
 it.each([
@@ -119,12 +170,21 @@ it.each([
   '- 来人了。门开了。',
   '- 打开信封。找到证据。',
   '- 他说“走。”她点头。',
-])('有标记的短要点可以写行动和结果，无标记的多句叙述不作简纲 %#', text => {
-  expect(draftShortOutlineBlock('en-US', text)).toContain(text)
-  expect(draftShortOutlineBlock('en-US', text.slice(2))).toBe('[Use the original chapter goals, author constraints and prior material directly.]')
+])('短要点采用与否只看 JSON 结构和长度 %#', text => {
+  expect(draftShortOutlineBlock('en-US', JSON.stringify({ items: [text] }))).toContain(text)
+  expect(draftShortOutlineBlock('en-US', text.slice(2))).toBe('')
 })
 
 it.each([
+  '- 他说：“走”。\n- 她说：“留”。',
+  '- 他说“走。”\n- 她说“留。”',
+  '- 她说“走！”他说“好！”',
+  '- 林岚退后低声说“别过来。”，陈默举高灯笼冷笑道“太晚了。”',
+  '- Stepping back, she whispered "Leave," and he answered "Never."',
+  '- 她推门问“谁在外面？”他低声答“是我。”随即把灯吹灭。\n'.repeat(6),
+  '- 林岚说：“别走”然后关灯。\n- 小陈说：“我得走”然后关灯。',
+  '- Go to Plan A. Then run. Hide now.',
+  'I waited until 3 p.m. She waited until 6 p.m. We left.',
   '- She said ‘Don’t go. Please stay’.',
   '- 他说“走”。\n- 她说“留”。',
   '- “走。”',
@@ -212,5 +272,19 @@ it.each([
   '- 进门。\n'.repeat(7),
   ...['\r', '\r\n', '\v', '\f', '\u0085', '\u2028', '\u2029'].map(separator => ('- 进门' + separator).repeat(7)),
 ])('短细纲不带入超出预留或不合格式的文本 %#', text => {
-  expect(draftShortOutlineBlock('en-US', text)).toBe('[Use the original chapter goals, author constraints and prior material directly.]')
+  expect(draftShortOutlineBlock('en-US', text)).toBe('')
+})
+
+it.each(['。', '！', '？', '……', ''])('短细纲保留嵌入动作中的多处告示，不受顺序和标点影响 %s', end => {
+  const signs = ['开门', '关门', '请等候', '绕行', '检票']
+  const places = ['入口', '出口', '窗口', '码头', '门岗']
+  for (const names of [signs, [...signs].reverse()]) {
+    for (let count = 1; count <= names.length; count++) {
+      const steps = names.slice(0, count).map((name, i) => '把“' + name + end + '”贴在' + places[i])
+      for (const prefix of ['- 依次', '- 行动与结果：依次']) {
+        const plan = prefix + steps.join('，') + '。'
+        expect(draftShortOutlineBlock('zh-CN', JSON.stringify({ items: [plan] }))).toContain(plan)
+      }
+    }
+  }
 })

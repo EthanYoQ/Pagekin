@@ -10,7 +10,7 @@ const expected = { artifactId: 'outline-artifact', text: '先走到灯塔，再�
   initialDraftTask: { purpose: 'chapter-draft', output: 'visible-text', messages: [
     { role: 'system', content: '原系统提示' }, { role: 'user', content: '原正文和细纲组合提示' },
   ] } }
-const recovery = () => ({ attemptedPurposes: ['chapter-draft-short-outline', 'chapter-draft'], draftShortOutline: {
+const recovery = () => ({ attemptedPurposes: ['chapter-draft-short-outline', 'chapter-draft'], draftShortOutline: { structured: true, skipped: false,
   artifactIds: [expected.artifactId], completedOutput: expected.text, promptHash: expected.promptHash,
   initialDraftTask: structuredClone(expected.initialDraftTask),
   retry: { kind: 'unavailable' },
@@ -113,13 +113,14 @@ it('startup preparation consumes captured sources through production material an
 
 it('启动验收将合成计划实际注入首稿', async () => {
   const handle = { runId: 'run' }
-  const text = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'
+  const points = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'
+  const text = JSON.stringify({ items: points.split('\n') })
   const page = { evaluate: async (_, { channel }) => {
     if (channel === 'generation:begin') return { handle }
     if (channel === 'generation:execute') return { outcome: { finishReason: 'stop' },
       run: { artifacts: [{ artifactId: 'outline', status: 'completed', compositionEligible: false, text }] } }
     assert.equal(channel, 'generation:read-context')
-    return { attemptedPurposes: ['chapter-draft-short-outline'], draftShortOutline: {
+    return { attemptedPurposes: ['chapter-draft-short-outline'], draftShortOutline: { structured: true, skipped: false,
       artifactIds: ['outline'], completedOutput: text, promptHash: hash('outline'), retry: { kind: 'unavailable' },
     } }
   } }
@@ -127,5 +128,5 @@ it('启动验收将合成计划实际注入首稿', async () => {
     sourcePrompt: '合成正文任务', outlineTask: {} })
   const prompt = planned.expected.initialDraftTask.messages[1].content
   assert.ok(prompt.includes('合成正文任务'))
-  assert.ok(prompt.includes(text))
+  assert.ok(prompt.includes(points))
 })

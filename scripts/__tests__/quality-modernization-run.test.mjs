@@ -3992,7 +3992,8 @@ test('合成规划原样进入正文，保留本章必需事件和作者约束',
     assert.equal(ctx.syntheticFinish, 'stop')
     assert.ok(ctx.text.includes(chapter.requiredEvents.join('；')))
     assert.ok(ctx.text.includes('保留作者时点、身份和约束'))
-    assert.ok(draftShortOutlineBlock('zh-CN', ctx.text).includes(ctx.text))
+    assert.deepEqual(JSON.parse(ctx.text).items, ctx.syntheticOutline.split('\n'))
+    assert.ok(draftShortOutlineBlock('zh-CN', ctx.text).includes(ctx.syntheticOutline))
   }
 })
 
