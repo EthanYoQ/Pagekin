@@ -92,6 +92,15 @@ describe('main-safe source-local character proposal parsing', () => {
     expect(result[0].relationships[0]).toMatchObject({ targetName: '同名', relation: '原关系' })
     expect(result[0].relationships[0]).not.toHaveProperty('targetSelectionKey')
   })
+  it.each([
+    ['无定位', {}], ['空白定位', { role: ' ' }], ['带额外别名', { role: 'supporting', aliases: ['小岚'] }],
+  ] as const)('第一段%s，第二段有合法定位时不能构成创作资料提案', (_case, fields) => {
+    const text = JSON.stringify({ results: [
+      { sourceId: '1:1', characterCards: [{ name: '周岚', background: '旧港', ...fields }] },
+      { sourceId: '1:2', characterCards: [{ name: '周岚', role: 'antagonist' }] },
+    ] })
+    expect(() => parsePlanningMaterialCharacterProposal({ expectedSourceIds: ['1:1', '1:2'], artifacts: [{ artifactId: 'a', text }] })).toThrow()
+  })
   it.each(['missing', 'duplicate', 'unknown'] as const)('rejects %s material source coverage', mutation => {
     const ids = mutation === 'missing' ? ['1:1'] : mutation === 'duplicate' ? ['1:1', '1:1'] : ['1:1', '3:1']
     expect(() => parsePlanningMaterialCharacterProposal({ expectedSourceIds: ['1:1', '2:1'], artifacts: [{ artifactId: 'a', text: JSON.stringify({ results: ids.map(sourceId => ({ sourceId, characterCards: [] })) }) }] })).toThrow()

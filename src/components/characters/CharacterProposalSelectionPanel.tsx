@@ -8,7 +8,7 @@ import {
 import { extractProposalAliases, extractProposalStatePreview, type ProposalStatePreview } from '../../shared/character-proposal-state'
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../shared/character-roster'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../shared/character-role'
-import { adoptedRelationships, chooseMaterialGroup, type CharacterProposalChoices } from '../../services/character-proposal-choices'
+import { adoptedRelationships, chooseMaterialGroup, chooseRelationship, type CharacterProposalChoices } from '../../services/character-proposal-choices'
 import { materialApprovalView, materialCharacterGroups } from '../../shared/material-character-groups'
 import { pluralEn } from '../../shared/plural-en'
 import { proposalRelations, sameRelationship } from '../../shared/character-proposal-preview'
@@ -96,6 +96,14 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
   }
   if (choices.proposalBatchId !== batch.proposalBatchId || choices.revision !== batch.revision) return <p role="alert">{text('提议已改变，请重新载入选择。', 'The proposals changed. Reload the choices.', '提案内容が変わりました。選択肢を再度読み込んでください。')}</p>
   const { identities } = choices
+  const passageMatch = ({ resolution }: CharacterProposalItem) => {
+    if (resolution.status === 'resolved') {
+      const name = identities.find(item => item.characterId === resolution.characterId)?.name
+      return name && <p>{text(`已对应角色：${name}`, `Matched character: ${name}`, `対応する人物：${name}`)}</p>
+    }
+    const names = identities.filter(item => resolution.candidateIds.includes(item.characterId)).map(item => item.name)
+    return names.length ? <p>{text(`可能对应：${names.join('、')}`, `Possible match: ${names.join(', ')}`, `候補：${names.join('、')}`)}</p> : null
+  }
   const groups = materialCharacterGroups(batch)
   const pending = new Set(groups.filter(group => !choices.materialGroups?.some(choice => choice.selectionKey === group.selectionKey))
     .flatMap(group => group.items.map(item => item.selectionKey)))
@@ -135,6 +143,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
             <summary className="cursor-pointer">{text('核对各段资料', 'Compare passages', '各箇所の内容を確認')}</summary>
             {group.items.map(original => <div className="pt-2" key={original.selectionKey}>
               <p>{text(`第 ${original.sourceId.split(':')[1]} 段`, `Passage ${original.sourceId.split(':')[1]}`, `第${original.sourceId.split(':')[1]}部分`)} · {roleLabel(original.fields.role)}</p>
+              {passageMatch(original)}
               {editableFields.map(([field, zh, en, ja]) => field !== 'name' && original.fields[field] &&
                 <p key={field}>{text(zh, en, ja)} · {original.fields[field]}</p>)}
               {original.relationships.map((edge, index) => <p key={index}>{edge.targetName} · {edge.relation}</p>)}
@@ -233,7 +242,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
     {relations.filter(relation => !pending.has(relation.sourceSelectionKey)).map(({ edge, ...relation }, index) => <label className="flex gap-2 text-xs" key={`${relation.sourceSelectionKey}:${edge?.targetSelectionKey ?? edge?.targetCharacterId}:${index}`}>
       <input type="checkbox" disabled={disabled || batch.status !== 'pending-approval' || !relation.adoptable}
         checked={!!edge && choices.relationships.some(value => sameRelationship(value, edge))}
-        onChange={event => { if (edge) onChange({ ...choices, relationships: event.target.checked ? adoptedRelationships(batch, { ...choices, relationships: [...choices.relationships, edge] }) : choices.relationships.filter(value => !sameRelationship(value, edge)) }) }} />
+        onChange={event => onChange(chooseRelationship(batch, choices, { ...relation, edge }, event.target.checked))} />
       {batch.items.find(item => item.selectionKey === relation.sourceSelectionKey)?.fields.name} → {batch.items.find(item => item.selectionKey === edge?.targetSelectionKey)?.fields.name ?? relation.targetName}：{relation.relation}
       {!edge && text('（关系对象未确定，暂不采用）', ' (The other character is unresolved; relationship not adopted)', '（相手が未確定のため、関係は保留）')}
     </label>)}

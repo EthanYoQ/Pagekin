@@ -557,6 +557,8 @@ describe('planning material character extraction', () => {
   it.each([
     ['missing characterCards', { sourceId: '1:1' }],
     ['non-array characterCards', { sourceId: '1:1', characterCards: {} }],
+    ['missing role', { sourceId: '1:1', characterCards: [{ name: '林晓', background: '守夜人' }] }],
+    ['alias outside the material schema', { sourceId: '1:1', characterCards: [{ name: '林晓', role: 'protagonist', aliases: ['小晓'] }] }],
     ['invalid card member', { sourceId: '1:1', characterCards: [null] }],
     ['invalid optional field', { sourceId: '1:1', characterCards: [{ name: '林晓', role: 'protagonist', age: 18 }] }],
     ['invalid relationship member', { sourceId: '1:1', characterCards: [{ name: '林晓', role: 'protagonist', relationships: [{ target: '周岚' }] }] }],

@@ -4,7 +4,7 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import type { CharacterProposalBatch } from '../../../shared/character-proposal'
-import { createCharacterProposalChoices, type CharacterProposalChoices } from '../../../services/character-proposal-choices'
+import { adoptedRelationships, createCharacterProposalChoices, type CharacterProposalChoices } from '../../../services/character-proposal-choices'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { CharacterProposalSelectionPanel } from '../CharacterProposalSelectionPanel'
 
@@ -136,6 +136,79 @@ it('合并后新可用的入向关系默认勾选，不改变作者取消的无�
   expect(latest.relationships.filter(edge => edge.sourceSelectionKey === 'shen')).toEqual([
     { sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '友人' },
   ])
+})
+
+async function changeMaterialMode(mode: 'merge' | 'separate') {
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label^="同名角色"]')!
+  await act(async () => {
+    group.value = mode
+    group.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+it('入向关系被明确取消后，反复分开合并不会重新采用，作者可以再次勾选', async () => {
+  const batch = materialBatch('新港')
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:2', relationships: [{ targetName: '周岚', relation: '旧识' }] })
+  await mergeMaterial(batch)
+  const box = () => [...host.querySelectorAll('label')].find(label => label.textContent?.includes('沈砚 → 周岚：旧识'))!.querySelector('input')!
+  const incoming = () => adoptedRelationships(batch, latest).filter(edge => edge.sourceSelectionKey === 'shen')
+  expect(box().checked).toBe(true)
+  await act(async () => box().click())
+  for (let i = 0; i < 2; i++) {
+    await changeMaterialMode('separate')
+    expect(incoming()).toEqual([])
+    await changeMaterialMode('merge')
+    expect(box().checked).toBe(false)
+    expect(incoming()).toEqual([])
+  }
+  await act(async () => box().click())
+  await changeMaterialMode('separate')
+  await changeMaterialMode('merge')
+  expect(box().checked).toBe(true)
+  expect(incoming()).toEqual([{ sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '旧识' }])
+})
+
+it('合并后取消只来自第二段的关系，分开时仍保持取消', async () => {
+  const batch = materialBatch('新港')
+  batch.items[0].relationships = []
+  await mergeMaterial(batch)
+  const box = () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  await act(async () => box().click())
+  await changeMaterialMode('separate')
+  expect(box().checked).toBe(false)
+  expect(adoptedRelationships(batch, latest)).toEqual([])
+  await act(async () => box().click())
+  await changeMaterialMode('merge')
+  expect(box().checked).toBe(true)
+})
+
+it('取消的合并关系覆盖各段原始记录，再次分开后只采用作者勾回的那一条', async () => {
+  const batch = materialBatch('旧港')
+  await renderMaterial(batch)
+  const boxes = () => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+  await act(async () => boxes()[0].click())
+  await changeMaterialMode('separate')
+  expect(boxes().map(box => box.checked)).toEqual([false, false])
+  await act(async () => boxes()[1].click())
+  await changeMaterialMode('merge')
+  expect(boxes()[0].checked).toBe(false)
+  await changeMaterialMode('separate')
+  expect(boxes().map(box => box.checked)).toEqual([false, true])
+  expect(adoptedRelationships(batch, latest)).toEqual([{ sourceSelectionKey: 'slot-1', targetCharacterId: 'heroine', relation: '朋友' }])
+})
+
+it('同名决定之前按段显示原有角色和候选匹配', async () => {
+  const batch = materialBatch('旧港')
+  batch.items[0].resolution = { status: 'resolved', characterId: 'heroine' }
+  batch.items[1].resolution = { status: 'ambiguous', candidateIds: ['heroine', 'other'] }
+  latest = createCharacterProposalChoices(batch, [...identities, { characterId: 'other', name: '小岚' }])
+  await act(async () => root.render(<MaterialHost batch={batch} />))
+  const passages = host.querySelectorAll('details[open] > div')
+  expect(passages).toHaveLength(2)
+  expect(passages[0].textContent).toContain('已对应角色：林岚')
+  expect(passages[0].textContent).not.toContain('小岚')
+  expect(passages[1].textContent).toContain('可能对应：林岚、小岚')
+  expect(host.querySelector('select[aria-label^="采用方式"]')).toBeNull()
 })
 
 function Host() {
