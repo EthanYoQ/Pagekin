@@ -89,7 +89,7 @@ export function useKnowledgeIndex() {
   const models = useLLMStore(s => s.models)
   const embeddingModelId = useLLMStore(s => s.defaultEmbeddingModelId)
   const rebuilding = useKnowledgeRebuild()
-  const rebuildRunning = rebuilding !== undefined
+  const rebuildingFromStatus = status?.rebuilding !== undefined && rebuilding !== undefined
   useEffect(() => {
     const reads = statusReads.current
     let reading = false
@@ -113,7 +113,7 @@ export function useKnowledgeIndex() {
       pending = false
       reads.begin()
     }
-  }, [loadStatus, projectPath, sessionLease, models, embeddingModelId, rebuildRunning])
+  }, [loadStatus, projectPath, sessionLease, models, embeddingModelId, rebuildingFromStatus])
 
   const backfill = useCallback(async () => {
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
