@@ -1,3 +1,5 @@
+import path from 'node:path'
+import { projectDirectoryName } from '../../../src/shared/project-file-name'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -5,11 +7,23 @@ import {
   projectStoragePreflightFailure,
   ProjectStoragePreflightError,
   assertProjectMigrationPathsSupported,
+  assertProjectStoragePathSupported,
 } from '../project-storage-preflight'
 import { failureText, publicWireFailure, wireFailure } from '../../../src/i18n/app-errors'
 import type { ErrorDisplayLocale } from '../../../src/i18n/types'
 
 describe('project storage preflight failure seam', () => {
+  it('设备名新建目录在 Windows 默认的 85 码元边界通过，超出一个码元时拒绝', () => {
+    const parent = 'C:\\books'
+    const title = 'CON.'.padEnd(85 - parent.length - 1, 'a')
+    const root = path.win32.join(parent, projectDirectoryName(title))
+    expect(root.length).toBe(85)
+    expect(() => assertProjectStoragePathSupported(root, { platform: 'win32' })).not.toThrow()
+    expect(() => assertProjectStoragePathSupported(root + 'a', { platform: 'win32' })).toThrow(
+      expect.objectContaining({ projectRootLength: 86, maxProjectRootLength: 85 }),
+    )
+  })
+
   it('includes the longer vector staging path before any project migration write', () => {
     expect(() => assertProjectMigrationPathsSupported('C:\\short', { platform: 'win32' })).not.toThrow()
     expect(() => assertProjectMigrationPathsSupported(`C:\\${'a'.repeat(140)}`, { platform: 'win32' })).toThrow(ProjectStoragePreflightError)

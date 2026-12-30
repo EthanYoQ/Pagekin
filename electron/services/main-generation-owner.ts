@@ -1,7 +1,5 @@
-import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
+import type { ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
-import { resolveReasoningPolicy } from '../../src/shared/reasoning-policy'
-import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
 import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
 import type Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
@@ -53,7 +51,7 @@ import { ImportGeneration, importSlotNonce } from './import-generation'
 import { IMPORT_SLOT_MAX_REQUESTS, type ImportGenerationSlot } from '../../src/shared/import-generation'
 import { importGenerationSlotKey } from './import-generation-source'
 import type { ApproveCharacterProposalRequest, ResolveFinalizedCharacterGroupRequest } from '../../src/shared/character-proposal'
-import type { EditorInlineInput, EditorInlineRecovery, EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
+import { canStartEditorInline, type EditorInlineInput, type EditorInlineRecovery, type EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import { validateEditorInlineInput, readEditorInlineContext, readEditorInlineTask } from './editor-inline-generation'
 import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../../src/shared/finalization-generation'
 import { FinalizationGeneration, characterContractFailure } from './finalization-generation'
@@ -74,7 +72,7 @@ import { readPortableRuntimeFreeze } from './portable-runtime-freeze'
 import { readLegacyRosterSource, adoptLegacyCards } from './legacy-roster-source'
 import { buildLegacyRosterJsonRepairTask, buildLegacyRosterReplacementTask, parseLegacyRosterJson } from '../../src/shared/legacy-roster-generation-pure'
 import { finalizedChapters, graphGenerationOperations, validateGraphGenerationInput, readGraphGenerationContext } from './graph-generation-source'
-import { planningTargetInstruction, parsePlanningTargetUnits, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
+import { PLOT_OUTLINE_RECOVERY_FAILURE_CODES, planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
 import { ProjectCoreRepository, type ProjectCoreSynopsisExpected, type ProjectCoreSynopsisCommitRequest } from '../repositories/project-core-repository'
 const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const graphOperations = graphGenerationOperations
@@ -480,13 +478,17 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const rebuildForFinishedResult = (run: DurableGenerationRun): RunBinding =>
     deps.rebuildBinding(run.binding, replaceableModelRemoved(run) ? modelReceipt(run.binding) : currentModelReceipt(run.binding))
   const finishedResultCurrent = (run: DurableGenerationRun): boolean => compareGenerationSourceBindings(run.binding, rebuildForFinishedResult(run))
-  const viewOf = (run: DurableGenerationRun): MainGenerationRunView => {
+  const readRunOutputs = (run: DurableGenerationRun) => {
     const { budget, plotOutline, attempts } = repository.readRunView(run.runId)
     const visibleIds = new Map(attempts.filter(item => item.candidate).map(item => [item.receipt.artifact!.artifactId, { purpose: item.usage.purpose ?? 'unknown' }]))
     const receipts = attempts.map(item => volatileReceipts.get(item.receipt.attempt.attemptId) ?? item.receipt)
     const candidates = receipts
       .filter(receipt => receipt.run.runId === run.runId && receipt.artifact && visibleIds.has(receipt.artifact.artifactId))
       .map(receipt => ({ ...snapshotOf(receipt, visibleIds.get(receipt.artifact!.artifactId))!, fingerprint: receipt.artifact!.fingerprint, nonReplayable: true as const }))
+    return { budget, plotOutline, receipts, candidates }
+  }
+  const viewOf = (run: DurableGenerationRun): MainGenerationRunView => {
+    const { budget, plotOutline, receipts, candidates } = readRunOutputs(run)
     const artifacts = candidates.filter(artifact => artifact.epoch === run.binding.epoch)
     const budgetDiagnostics: NonNullable<MainGenerationRunView['budgetDiagnostics']> = receipts.map(receipt => {
       const attempt = receipt.attempt
@@ -884,11 +886,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const creativeStrategy = deps.database.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
         const plan = buildMainGenerationPlan(model, modelReceipt(run.binding), task, repository.budget(run.rootActionId), creativeStrategy)
         assertCurrent()
-        const stage = task.reasoningStage ?? (task.output === 'visible-text' ? 'drafting' : 'planning')
-        const effective = resolveReasoningPolicy({ model, stage, creativeStrategy }).effective
-        const importBatches = importExecution ? Math.ceil(imports.context(run).totalChapters / IMPORT_RUN_BLUEPRINT_BATCH_SIZE) : undefined
         const receipt = await service.execute({ runId: run.runId, invocationNonce: request.invocationNonce, requestHash, compatibilityRetryOf,
-          preAnswer: { stage: stage !== 'extraction' && effective === 'low' ? 'general' : stage, local: isLocalModelEndpoint(model), importBatches },
+          trackPreAnswerTime: Boolean(importExecution),
           providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
           requestedOutputTokens: plan.requestedOutputTokens, inputUpperBoundTokens: plan.inputUpperBoundTokens,
           reasoningUpperBoundTokens: plan.reasoningUpperBoundTokens, usagePolicy: plan.usagePolicy, purpose: task.purpose,
@@ -1109,9 +1108,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const plotOutlineRecovery = (run: DurableGenerationRun, outline: PlotOutlineProgress): PlotOutlineRecovery => {
     const saved = repository.readPlotOutlineAuthorEdit(run.runId)
     const cursor = outline.cursor
-    const currentAttempts = new Set(cursor.kind === 'request' || cursor.kind === 'stopped'
-      ? runAttempts(run.runId).filter(attempt => attempt.purpose?.startsWith(`plot-outline:chapter:${cursor.chapterNumber}:`)).map(attempt => attempt.attemptId) : [])
-    const latest = [...(viewOf(run).candidates ?? [])].reverse().find(candidate => currentAttempts.has(candidate.attemptId))
+    const currentAttempts = cursor.kind === 'request' || cursor.kind === 'stopped'
+      ? runAttempts(run.runId).filter(attempt => attempt.status !== 'cancelled-before-dispatch'
+        && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
+    const { receipts, candidates } = readRunOutputs(run)
+    const latest = candidates.reverse().find(candidate => currentAttempts.includes(candidate.attemptId))
+    const failure: Pick<PlotOutlineRecovery, 'failureCode' | 'httpStatus'> = {}
     let draft = plotOutlineRecoveryDraft(outline)
     let writeState: PlotOutlineRecovery['writeState'] = { kind: 'blocked', reason: 'source-changed' }
     ignoreFailureSync(`Failed to check outline write access for run ${run.runId}, keeping frozen proposal read-only`, () => {
@@ -1123,10 +1125,18 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           writeState = { kind: 'blocked', reason: 'author-saved' }
         }
       } else if (!repository.readPlanningContinuation(run.runId) && compareGenerationSourceBindings(run.binding, deps.rebuildBinding(run.binding, currentModelReceipt(run.binding)))) {
-        writeState = projectGenerationInFlight() ? { kind: 'blocked', reason: 'in-flight' } : { kind: 'ready' }
+        const busy = projectGenerationInFlight()
+        writeState = busy ? { kind: 'blocked', reason: 'in-flight' } : { kind: 'ready' }
+        const attemptId = currentAttempts.at(-1)
+        if (busy || !attemptId || run.status === 'cancelled' || cursor.kind !== 'stopped' || cursor.reason !== 'unknown-completion') return
+        const receipt = receipts.find(item => item.attempt.attemptId === attemptId)
+        const code = PLOT_OUTLINE_RECOVERY_FAILURE_CODES.find(value => value === receipt?.failureCode)
+        if (code) failure.failureCode = code
+        if (code === 'GENERATION_PROVIDER_NO_BALANCE' && receipt?.diagnostics?.httpStatus === 402) failure.httpStatus = 402
       }
     })
     return { sourceHandle: handleOf(run), leaseEpoch: deps.epoch, draft, rejectedReply: latest?.text.trim() || null, inFormalOutline: plotOutlineBatchInFormalOutline(outline),
+      ...failure,
       completeChapters: [...(outline.composition?.chapters?.map(chapter => chapter.chapterNumber) ?? []),
         ...(outline.cursor.kind === 'accept' ? [outline.cursor.chapterNumber] : [])],
       writeState, saved }
@@ -1297,14 +1307,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (!handle || Object.keys(handle).some(key => !['projectId', 'epoch', 'rootActionId', 'runId'].includes(key))
       || handle.projectId !== deps.projectId || typeof handle.epoch !== 'string' || !handle.epoch) throw new Error('GENERATION_RUN_IDENTITY_MISMATCH')
     const run = repository.get(handle.runId)
-    readEditorInlineContext(run)
+    const context = readEditorInlineContext(run)
     if (run.binding.projectId !== handle.projectId || run.rootActionId !== handle.rootActionId
       || handle.epoch !== run.binding.epoch && handle.epoch !== run.binding.sourceManifest.editorInlineOriginEpoch) throw new Error('GENERATION_RUN_IDENTITY_MISMATCH')
-    return run
+    return { run, context }
   }
   const readEditorInlineRecovery = (handle: MainGenerationRunHandle): EditorInlineRecovery => {
-    const run = requireEditorInlineRun(handle)
-    const context = readEditorInlineContext(run)
+    const { run, context } = requireEditorInlineRun(handle)
     const view = viewOf(run)
     const outputs = view.candidates ?? view.artifacts
     const hasFinishedCandidate = outputs.some(item => item.status === 'completed' && item.compositionEligible === true && item.text.trim().length > 0)
@@ -1877,7 +1886,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     readEditorInlineRecovery,
     cancelEditorInline: (handle: MainGenerationRunHandle) => {
-      const run = requireEditorInlineRun(handle)
+      const { run } = requireEditorInlineRun(handle)
       service.cancel(run.rootActionId)
       return viewOf(repository.get(run.runId))
     },
@@ -1893,12 +1902,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (!isDeepStrictEqual(input, prior.binding.sourceManifest.editorInlineInput) || request.modelId !== modelReceipt(prior.binding).modelId) throw new Error('GENERATION_NONCE_CONFLICT')
         return readEditorInlineRecovery(handleOf(prior))
       }
+      if (!canStartEditorInline(input)) throw new Error('GENERATION_EDITOR_INPUT_INVALID')
       const view = begin({ operation: 'editor-inline', uiActionNonce: request.uiActionNonce, modelId: request.modelId,
         selectedDraftIds: [], selectedFinalizedDraftIds: [], promptKeys: ['edit_selected_text'], skillStages: [], output: 'visible-text', editorInlineInput: input }, false, true)
       return readEditorInlineRecovery(view.handle)
     },
     executeEditorInline: async (handle: MainGenerationRunHandle) => {
-      const run = requireEditorInlineRun(handle), task = readEditorInlineTask(run)
+      const { run, context } = requireEditorInlineRun(handle)
+      const task = readEditorInlineTask(run)
       const invocationNonce = 'editor-inline:0'
       const requestHash = textHash(JSON.stringify([task, run.binding.fingerprint.modelLeaseRevision, run.binding.fingerprint.policyHash]))
       const prior = repository.findInvocation(run.runId, invocationNonce, requestHash)
@@ -1907,12 +1918,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         return running ? running.promise : outcomeOf(volatileReceipts.get(prior.attempt.attemptId) ?? prior, task)
       }
       if (runAttempts(run.runId).length !== 0) throw new Error('GENERATION_EDITOR_ATTEMPT_CONFLICT')
+      if (!canStartEditorInline(context)) throw new Error('GENERATION_EDITOR_INPUT_INVALID')
       const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
       repository.markEditorInlineAwaitingDelivery(run.runId)
       return execute({ handle: current.handle, invocationNonce, task }, false, true)
     },
     acknowledgeEditorInline: (handle: MainGenerationRunHandle) => {
-      repository.recordEditorInlineDelivery(requireEditorInlineRun(handle).runId)
+      const { run } = requireEditorInlineRun(handle)
+      repository.recordEditorInlineDelivery(run.runId)
     },
     readImportGeneration: (slot: ImportGenerationSlot, runId?: string) => {
       assertCurrent()

@@ -234,6 +234,23 @@ afterEach(async () => {
 })
 
 describe('作品封面与三模式弹窗', () => {
+  it('分别显示相邻目录的封面，只标记已打开的作品', async () => {
+    openCurrentBook()
+    const other = { ...BOOK_TWO, path: BOOK_ONE.path + '\u3000' }
+    useProjectStore.setState({ recentProjects: [other, BOOK_ONE] })
+    await mountLibrary()
+
+    await vi.waitFor(() => {
+      const [closed, current] = host!.querySelectorAll('.stage-book')
+      expect(closed.querySelector('.stage-book-name')?.textContent).toBe(other.name)
+      expect(closed.querySelector('.stage-book-cover--image img')).toBeTruthy()
+      expect(closed.querySelector('.stage-book-meta')?.textContent).not.toContain('当前作品')
+      expect(current.querySelector('.stage-book-name')?.textContent).toBe(BOOK_ONE.name)
+      expect(current.querySelector('.stage-book-cover--route-b')).toBeTruthy()
+      expect(current.querySelector('.stage-book-meta')?.textContent).toContain('当前作品')
+    })
+  })
+
   it('书架同时渲染当前作品纸墨简封与已关闭作品的图片/插画封面，并支持从概览打开编辑弹窗保存', async () => {
     openCurrentBook()
     await mountLibrary()

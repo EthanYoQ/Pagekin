@@ -3,6 +3,7 @@ import type { StoreApi } from 'zustand'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
+import type { DraftMeta } from '../../../../../electron/repositories/draft-repository'
 import type { ProjectData } from '../../../../shared/ipc-channels'
 import type { ProjectOverview } from '../../../../shared/project-overview'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
@@ -15,6 +16,7 @@ import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import NewWorkDialog from '../NewWorkDialog'
 import StageLibrary from '../StageLibrary'
+import { clearBookCoverCache } from '../use-book-covers'
 import { resizeViewport } from '../../../ui/__tests__/viewport'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -53,9 +55,9 @@ async function mount(width = 1440, height = 900) {
   await act(async () => root!.render(<div className="stage-library"><StageLibrary /></div>))
 }
 
-function openCurrent() {
+function openCurrent(totalChapters = 12) {
   const project = { id: 'lighthouse', sessionLease: 'lease-1', name: '灯塔', path: LIGHTHOUSE.path,
-    novelConfig: { genre: '悬疑', totalChapters: 12, wordsPerChapter: 3000, coreOutline: '雾钟提前一刻响起。', targetAudience: '成年读者' } } as unknown as ProjectData
+    novelConfig: { genre: '悬疑', totalChapters, wordsPerChapter: 3000, coreOutline: '雾钟提前一刻响起。', targetAudience: '成年读者' } } as unknown as ProjectData
   setActiveProjectSessionContext({ projectId: 'lighthouse', leaseId: 'lease-1', projectPath: LIGHTHOUSE.path })
   useProjectStore.setState({ currentProject: project })
 }
@@ -110,6 +112,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root?.unmount())
+  clearBookCoverCache()
   host?.remove()
   root = undefined
   host = undefined
@@ -310,6 +313,65 @@ describe('书房', () => {
 
     await click(button('继续写作 · 架构'))
     expect(useLayoutStore.getState().sidebarView).not.toBe('home')
+  })
+
+  it.each([
+    { count: 5, edits: [1, 4] },
+    { count: 6, edits: [4] },
+  ])('重开后书封、概览和关闭后的预览都保留 $count 章定稿，继续写作打开第 4 章修改稿', async ({ count, edits }) => {
+    const base = invoke.getMockImplementation()!
+    const overview = {
+      ...READY, name: LIGHTHOUSE.name, projectId: 'lighthouse', plannedChapters: 6, finalizedChapters: count,
+      stages: READY.stages.map(stage => stage.id === 'finalization' ? { ...stage, count } : stage),
+    }
+    const config = { version: 1, kind: 'route-b', layout: 'modern-obi', tone: 'navy', sealText: '', tagline: '' }
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'project:overview-current' || channel === 'project:peek-overview') return overview
+      if (channel === 'book-cover:read-current') return { success: true, cover: { config } }
+      if (channel === 'db:draft-get-full') return { content: '修改稿正文' }
+      return base(channel, ...args)
+    })
+    openCurrent(6)
+    useProjectStore.setState({ recentProjects: [LIGHTHOUSE] })
+    const session = { projectId: 'lighthouse', leaseId: 'lease-1', projectPath: LIGHTHOUSE.path }
+    const blueprints = [1, 2, 3, 4, 5, 6].map(chapterNumber => ({ chapterNumber, title: `第${chapterNumber}章` }))
+    useStageStore.setState({ work: { session, architecture: {}, blueprints }, spineFacts: session })
+    const draftsByChapter: Record<number, DraftMeta[]> = {}
+    for (const { chapterNumber } of blueprints.slice(0, count)) {
+      const finalizationId = `f${chapterNumber}`
+      const final: DraftMeta = {
+        id: chapterNumber, chapterNumber, version: 1, source: 'write', status: 'finalized', wordCount: 10,
+        contentId: chapterNumber, createdAt: '2026-10-13 20:00:00', updatedAt: '2026-10-13 20:00:00',
+        sourceDependencies: [], dependenciesStale: false, finalizationId,
+      }
+      draftsByChapter[chapterNumber] = [final]
+      if (edits.includes(chapterNumber)) draftsByChapter[chapterNumber].push({
+        ...final, id: 10 + chapterNumber, contentId: 10 + chapterNumber, version: 2, source: 'rewrite', status: 'draft', finalizationId: null,
+        sourceDependencies: [{ kind: 'finalized', chapterNumber, draftId: final.id, finalizationId, contentHash: 'a'.repeat(64) }],
+      })
+    }
+    useDraftStore.setState({ dataProjectSession: session, draftsByChapter, loading: false })
+    await mount()
+    const progress = () => {
+      const card = overviewOf('灯塔')!
+      return [card.querySelector('[data-stage="manuscript"]')?.textContent,
+        [...card.querySelectorAll('dt')].find(item => item.textContent === '定稿章节')?.nextElementSibling?.textContent]
+    }
+    const expected = [`正文 ${count} / 6`, String(count)]
+    expect.soft(progress()).toEqual(expected)
+    expect.soft(button('预览《灯塔》')?.textContent).toContain(`${count} / 6`)
+    expect(overviewOf('灯塔')?.querySelector<HTMLElement>('[data-stage="manuscript"]')?.dataset.state).toBe('active')
+    await click(button('继续写作 · 第 4 章 · 待审稿'))
+    const editor = useEditorStore.getState()
+    expect(editor.tabs.find(tab => tab.id === editor.activeTabId)).toMatchObject({ chapterNumber: 4, draftId: 14, draftStatus: 'draft' })
+
+    await act(async () => {
+      setActiveProjectSessionContext(null)
+      useProjectStore.setState({ currentProject: null })
+    })
+    await click(button('预览《灯塔》'))
+    expect(progress()).toEqual(expected)
+    expect(button('打开《灯塔》')).toBeTruthy()
   })
 
   it('概览读不到时：预览指向「打开」按钮，当前作品没有这个按钮就不提它', async () => {

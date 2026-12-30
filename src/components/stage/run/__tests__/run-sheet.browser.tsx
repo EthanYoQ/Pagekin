@@ -709,6 +709,20 @@ describe('运行侧页', () => {
       expect.arrayContaining(['db:recovery-candidate-resolve', '候选甲', 'discarded']))
   })
 
+  it('部分任务读取失败的提示跟随中英日界面语言', async () => {
+    const fallback = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => channel === 'generation:list-recovery'
+      ? { planning: [], editors: [], reviews: [], batches: [], drafts: [], partial: true }
+      : fallback(channel, ...args))
+    await render()
+    await vi.waitFor(() => expect(host!.textContent).toContain('部分任务暂时无法读取'))
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+    expect(host!.textContent).toContain('Some tasks could not be loaded')
+    await act(async () => useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: copyLocale('ja-JP') }))
+    expect(host!.textContent).toContain('一部のタスクを読み込めませんでした')
+    expect(host!.textContent).not.toContain('部分任务暂时无法读取')
+  })
+
   it('恢复运行进行中：复制尾段仍可用且不清掉部分任务读取失败的提醒，恢复按钮不被锁住', async () => {
     const draft = { projectId: session.projectId, epoch: '旧会话', rootActionId: '单章根', runId: '单章' }
     batches = [{ batchId: '批次', range: { startChapter: 3, endChapter: 5 }, completedChapters: [{ chapterNumber: 3 }], nextChapterNumber: 4,

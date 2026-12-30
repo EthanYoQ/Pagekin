@@ -48,6 +48,53 @@ afterEach(() => {
 })
 
 describe('authoritative finalized export integration', () => {
+  it.runIf(process.platform === 'win32').each([
+    ['merged-md', 'CON'], ['txt', 'CON'],
+    ['merged-md', 'cOn.星夜'], ['split-md', 'cOn.星夜'], ['txt', 'cOn.星夜'],
+  ] as const)(
+    '%s 经真实文件助手导出 %s，保留原有文件和正文书名',
+    async (format, name) => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-export-'))
+      temporaryRoots.push(directory)
+      const grants = new ExternalFileGrantService()
+      const grant = grants.issueDirectory({
+        webContentsId: 17, directoryPath: directory, operations: ['write', 'create'],
+        ttlMs: 60_000, maxUses: 4,
+      })
+      registerExternalFileGrantController(grants, createWindowsSafeFileSystem())
+      const session = { projectId: 'book', leaseId: 'lease', projectPath: directory }
+      setActiveProjectSessionContext(session)
+      const event = { sender: { id: 17, once: vi.fn() } }
+      const content = '月亮升起来了。'
+      const otherBook = path.join(directory, `_${name}.${format === 'txt' ? 'txt' : 'md'}`)
+      fs.writeFileSync(otherBook, '另一部作品的定稿', 'utf8')
+      vi.stubGlobal('window', { aiNovelAPI: {
+        invoke: async (channel: string, ...args: unknown[]) => {
+          if (channel === 'db:draft-export-snapshot') return [{
+            finalizationId: 'final', draftId: 1, chapterNumber: 1, version: 1,
+            title: '第一夜', content, contentHash: sha256(content),
+          }]
+          if (channel === 'db:draft-export-authority-current') return true
+          const handler = electronMocks.handlers.get(channel)
+          if (!handler) throw new Error(`Missing IPC handler: ${channel}`)
+          return handler(event, ...args)
+        },
+      } })
+      const result = await exportNovel({ format, grantId: grant.grantId }, {
+        id: session.projectId, sessionLease: session.leaseId, path: directory, name,
+        novelConfig: { genre: 'fantasy', targetAudience: 'general', writingLanguage: 'zh-CN' },
+      }, session)
+      expect(result, result.error).toMatchObject({ success: true, path: expect.any(String) })
+      if (!result.path) throw new Error('缺少导出路径')
+      const output = path.join(directory, result.path)
+      const file = format === 'split-md' ? path.join(output, 'chapter_1.md') : output
+      const saved = fs.readFileSync(file, 'utf8')
+      expect(saved).toContain(content)
+      expect(fs.readFileSync(otherBook, 'utf8')).toBe('另一部作品的定稿')
+      if (format !== 'split-md') expect(saved).toContain(name)
+    },
+  )
+
   it('reads sparse finalized facts from SQLite and writes exact files through the production grant controller', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-export-integration-'))
     temporaryRoots.push(root)

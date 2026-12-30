@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { localize } from '../../i18n/core'
 import { ipc } from '../../services/ipc-client'
 import { createBatchRecoveryWorkflow, createDraftRecoveryWorkflow } from '../../services/workflows/draft-recovery-workflow'
 import { createReviewRevisionRecoveryWorkflow } from '../../services/workflows/review-revision-recovery-workflow'
@@ -8,7 +9,7 @@ import { projectSessionContextFromProject, sameProjectSessionContext } from '../
 import { openPlanningRecoveryDraft, useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useStageStore, type StageSheet } from '../../stores/navigation/stage-store'
 import { isChapterViewTab } from '../stage/chapter/chapter-tab-routing'
-import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
 import { useWorkflowStore, type WorkflowDefinition } from '../../stores/workflow-store'
 import {
@@ -68,7 +69,7 @@ export interface RunRecovery {
 }
 
 export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): RunRecovery {
-  const locale = useLocaleStore(s => s.locale)
+  const locale = useLocaleStore(activeInterfaceLocale)
   const project = useProjectStore(s => s.currentProject)
   const session = useMemo(() => projectSessionContextFromProject(project), [project])
   const lastEnded = useWorkflowStore(s => s.history[0] ? `${s.history[0].id}:${s.history[0].completedAt ?? ''}` : '')
@@ -197,7 +198,8 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
     entries,
     candidateError,
     generationError: (sameProjectSessionContext(actionError.session, session) && actionError.message) || loadError
-      || (sameProjectSessionContext(generationList.session, session) && generationList.value.partial ? (locale === 'en-US' ? 'Some tasks could not be loaded; the other candidates remain available.' : '部分任务暂时无法读取，其他候选仍可恢复。') : ''),
+      || (sameProjectSessionContext(generationList.session, session) && generationList.value.partial
+        ? localize(locale, '部分任务暂时无法读取，其他候选仍可恢复。', 'Some tasks could not be loaded; the other candidates remain available.', '一部のタスクを読み込めませんでした。他の候補は復元できます。') : ''),
     busy,
     picked: entry => selection[entry.key] ?? [],
     togglePick: (entry, artifactId, checked) => setSelection(previous => {

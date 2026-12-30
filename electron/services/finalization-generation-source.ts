@@ -1,5 +1,7 @@
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
+import { FinalizedKeyItemSeparatorError } from '../../src/shared/character-key-items-merge'
+import { KEY_ITEM_NAME_RULE } from '../../src/shared/key-item-name-rule'
 import type { FinalizationGenerationContext, FinalizationGenerationSlot } from '../../src/shared/finalization-generation'
 import { FinalizedCharacterEvidenceError, finalizedCharacterOutputContract, finalizedCharacterPromptCards, replacedFinalFields, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
 import { composePromptSystemRole, type PromptTemplate } from '../../src/services/builtin-prompt-templates'
@@ -128,6 +130,16 @@ export function buildFinalizationRepairTask(
     : english
       ? ' The evidence.text was not one contiguous, verbatim span of the frozen chapter that occurs exactly once, or its start/end did not match. Copy a single contiguous span verbatim; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. Quote only one sentence; do not rewrite recentEvents to fit a quote: it must still state the latest state of this character at the end of the chapter (when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction), and the evidence must be the one sentence that directly supports that latest state; if that sentence appears more than once, extend it with adjacent text into a longer contiguous span that is unique, and omit start/end so the program calculates them.'
       : '上一份回答的 evidence.text 不是冻结正文中单一连续、只出现一次的逐字片段，或 start/end 与正文不符。只能逐字复制一段连续原文；不得跨段落或空行拼接多句，不得删改标点或空白。请只引用一句；不要为了迁就引用而改写 recentEvents：它仍须写本章结束时该角色的最新状态（正文后文更正、撤回或推迟前文安排时，以最后的更正为准），evidence 选直接支持这一最新状态的那一句；若该句在正文中不唯一，扩展为包含相邻文字的更长连续片段。省略 start/end，由程序计算。'
+  let problem = english
+    ? `The preceding response does not satisfy the required ${repairKind === 'generic' ? 'JSON structure or exact source evidence' : 'exact source evidence'}.${guidance}${detail}`
+    : `${repairKind === 'generic' ? '上一份回答未满足要求的 JSON 结构或原文证据校验。' : guidance}${detail}`
+  if (error instanceof FinalizedKeyItemSeparatorError) {
+    const field = `updates[${error.updateIndex}].keyItemsDelta[${error.itemIndex}].item`
+    const separator = JSON.stringify(error.separator)
+    problem = english
+      ? `${field} contains the forbidden separator ${separator}. ${KEY_ITEM_NAME_RULE['en-US']}`
+      : `${field} 含有禁止使用的分隔符 ${separator}。${KEY_ITEM_NAME_RULE['zh-CN']}`
+  }
   return invalidText === undefined ? initialTask : {
     ...initialTask,
     purpose: `${initialTask.purpose}:repair:${ordinal}`,
@@ -137,8 +149,8 @@ export function buildFinalizationRepairTask(
       {
         role: 'user',
         content: english
-          ? `The preceding response does not satisfy the required ${repairKind === 'generic' ? 'JSON structure or exact source evidence' : 'exact source evidence'}.${guidance}${detail} Return a corrected JSON object using only the original frozen source and character IDs. Do not change or invent evidence. Return {"updates":[]} when there is no supported update.`
-          : `${repairKind === 'generic' ? '上一份回答未满足要求的 JSON 结构或原文证据校验。' : guidance}${detail}请仅依据原始冻结正文和角色 ID 返回修正后的 JSON 对象，不得改写或虚构证据。没有可靠更新时返回 {"updates":[]}。`,
+          ? `${problem} Return a corrected JSON object using only the original frozen source and character IDs. Do not change or invent evidence. Return {"updates":[]} when there is no supported update.`
+          : `${problem}请仅依据原始冻结正文和角色 ID 返回修正后的 JSON 对象，不得改写或虚构证据。没有可靠更新时返回 {"updates":[]}。`,
       },
     ],
   }

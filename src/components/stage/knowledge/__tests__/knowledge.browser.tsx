@@ -315,7 +315,7 @@ describe('知识库', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('找到 2 条'))
     expect([...document.querySelectorAll('mark')].map(node => node.textContent)).toEqual(expect.arrayContaining(['三号站台', '失踪']))
     expect(invoke.mock.calls.find(([channel]) => channel === 'kb:search')?.slice(1, 3)).toEqual(['三号站台 失踪', 10])
-    expect([...document.querySelectorAll('.stage-kb-result-source')].map(node => [...node.querySelectorAll('span')].map(span => span.textContent))).toEqual([['车站档案', '创作资料'], ['失踪者名单', '定稿章节']])
+    expect([...document.querySelectorAll('.stage-kb-result-source')].map(node => [...node.querySelectorAll('span')].map(span => span.textContent))).toEqual([['失踪者名单', '定稿章节'], ['车站档案', '创作资料']])
 
   })
 
@@ -342,12 +342,13 @@ describe('知识库', () => {
       expect(note!.compareDocumentPosition(document.querySelector('.stage-kb-results')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(note!.closest('.pi-notice')).toBeNull()
       expect(note!.querySelector('button')).toBeNull()
-      expect(shownResults()).toEqual(['第二段。', '第一段。'])
+      expect(shownResults()).toEqual(['第一段。', '第二段。'])
     })
 
-    it('重排正常或没配重排时什么都不显示', async () => {
-      await search(hits)
+    it('没有回退时不显示提示，按返回的名次显示，即使分数有高有低', async () => {
+      await search([...hits, { text: '第三段。', score: 0.95, fileName: '丙.md' }])
       expect(document.body.textContent).not.toContain(NOTE.zh)
+      expect(shownResults()).toEqual(['第一段。', '第二段。', '第三段。'])
     })
 
     it('英文界面显示英文，文案不含端点和 Key', async () => {
@@ -498,7 +499,7 @@ describe('知识库', () => {
       for (const [key, resolve] of held) await act(async () => resolve(key.endsWith('|20') ? 3 : 1))
       await vi.waitFor(() => expect(document.body.textContent).toContain('找到 3 条'))
       expect([...held.keys()]).toEqual(['母亲的照片|10', '母亲的照片|20'])
-      expect(results()).toEqual(['……母亲的照片第 3 段……', '……母亲的照片第 2 段……', '……母亲的照片第 1 段……'])
+      expect(results()).toEqual(['……母亲的照片第 1 段……', '……母亲的照片第 2 段……', '……母亲的照片第 3 段……'])
     })
 
     it('查找还没返回时点清除：结果不再冒出来，也不说没有找到', async () => {
@@ -1352,6 +1353,59 @@ describe('知识库', () => {
 describe('导入同名资料', () => {
   const imports = () => invoke.mock.calls.filter(([channel]) => channel === 'kb:import-planning-text').map(([, text, name, , replaces]) => [text, name, replaces])
   const opened = () => document.querySelector('[role="dialog"]')
+
+  function configureGenerationModel() {
+    useLLMStore.setState({
+      loaded: true, defaultModelId: 'm1',
+      models: [{
+        id: 'm1', name: '夹具模型', provider: 'custom', protocol: 'openai', modelName: 'fixture',
+        baseUrl: 'http://127.0.0.1:9', apiKey: '', temperature: 0.7, maxTokens: 4096, purposes: ['generation'],
+      }],
+    })
+  }
+
+  async function importWithoutConflict(files: Array<{ id: string; name: string; contentUnchanged?: true }>) {
+    const plain = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'dialog:select-knowledge-files') return files.map(file => ({ grantId: file.id, displayName: file.name }))
+      if (channel === 'fs:grant-read-file') return { success: true, content: copies[String(args[0])] ?? '新内容' }
+      if (channel === 'kb:import-planning-text') {
+        const file = files.find(file => file.name === args[1])!
+        return { success: true, docId: file.id, contentUnchanged: file.contentUnchanged }
+      }
+      if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
+      if (channel === 'fs:check-exists') return false
+      return plain(channel, ...args)
+    })
+    await renderPage()
+    await click('导入创作资料')
+    await vi.waitFor(() => expect(imports()).toHaveLength(files.length))
+  }
+
+  const station = { id: 'station', name: '车站档案.md', contentUnchanged: true } as const
+  const people = { id: 'people', name: '林舟人物小传.txt', contentUnchanged: true } as const
+  const added = { id: 'new', name: '新资料.txt' }
+
+  for (const configured of [true, false]) {
+    it(`全部资料内容未变，${configured ? '有' : '没有'}生成模型时只提示一次，不询问提取角色卡`, async () => {
+      if (configured) configureGenerationModel()
+      const words = wordCollector()
+      await importWithoutConflict([station, people])
+      await vi.waitFor(() => expect(opened() || words.toasts.length).toBeTruthy())
+      expect(opened()?.textContent).toBeUndefined()
+      expect(words.toasts).toEqual(['资料已存在，内容没有变化。'])
+      await vi.waitFor(() => expect(button('导入创作资料')?.disabled).toBe(false))
+    })
+  }
+
+  for (const files of [[added], [added, station], [station, added], [{ id: station.id, name: station.name }]]) {
+    it(`有新资料或旧版导入结果时仍询问提取角色卡（${files.map(file => file.name).join('、')}）`, async () => {
+      configureGenerationModel()
+      await importWithoutConflict(files)
+      await vi.waitFor(() => expect(opened()?.textContent).toContain('把资料发给模型提取角色卡？'))
+      await click('取消')
+    })
+  }
 
   async function importSameName(edited = false, importText: (fileName: string, replaces: Array<{ id: string }>) => unknown = (_fileName, replaces) =>
     ({ success: true, docId: 'imported', chunkCount: 1, replaced: replaces.map(({ id }) => id) })) {

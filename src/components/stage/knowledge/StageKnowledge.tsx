@@ -483,7 +483,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
             <p className="stage-kb-help" role="status">{text('这次没能重排，结果按原顺序显示。', 'Reranking was unavailable this time, so results are in their original order.', '今回は検索結果を並べ替えられなかったため、元の順序で表示します。')}</p>
           )}
           <ol className="stage-kb-results" aria-label={text('查找结果', 'Search results', '検索結果')}>
-            {[...searchResults].reverse().map((result, position) => {
+            {searchResults.map((result, position) => {
               const from = shelves.find(({ role }) => role === result.role)
               const ShelfIcon = from?.Icon ?? FileText
               return (

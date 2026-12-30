@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { page } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { StoreApi } from 'zustand'
@@ -23,6 +24,9 @@ const restores = [useProjectStore, useLocaleStore, useWorkflowStore, useLayoutSt
 
 let root: Root
 let host: HTMLDivElement
+
+const styleAction = () => page.getByTestId('run-isolated-style-card')
+  .getByRole('button', { name: /^(应用到本书文风|已应用到本书)$/ }).element() as HTMLButtonElement
 
 beforeEach(() => {
   useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN', initialized: true })
@@ -158,6 +162,43 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     expect(resumeButton).toBeUndefined()
   })
 
+  it.each([
+    ['zh-CN', '拆解结果不会自动写入本书。', '应用到本书文风', '以下样本仅供查阅。'],
+    ['en-US', 'Analysis results are not added to this book automatically.', 'Apply to writing style', 'These samples are for reference only.'],
+    ['ja-JP', '分析結果はこの作品に自動では反映されません。', 'この作品の文体に適用', '以下のサンプルは閲覧専用です。'],
+  ] as const)('只含文风或只读样本时，档案说明与操作一致（%s）', async (interfaceLocale, note, apply, readOnly) => {
+    useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
+    const style = {
+      state: 'committed', stage: 'style', kind: 'project-writing-style',
+      effectReceipt: { mode: 'reference-isolated', writingStyle: '短句白描' },
+    }
+    const outline = {
+      state: 'committed', stage: 'blueprints', kind: 'chapter-blueprint-range',
+      effectReceipt: { mode: 'reference-isolated', startChapter: 1, endChapter: 1, blueprints: [{ chapterNumber: 1, title: '雾港初遇' }] },
+    }
+    const invoke = vi.fn(async (channel: string, id: string) => {
+      if (channel === 'db:import-run-list-effect-receipts') return [id === 'style' ? style : outline]
+      if (channel === 'db:project-core-get') return { writingStyle: '' }
+      return null
+    })
+    Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { invoke, on: () => () => {} } })
+    const run: WorkflowRun = {
+      id: 'style', projectPath: session.projectPath, projectSession: session, writingLanguage: 'zh-CN', uiLocale: 'zh-CN',
+      type: 'novel_import', title: '拆解参考书', status: 'completed', currentStepIndex: 1, createdAt: '2026-12-27T00:00:00Z',
+      steps: [{ id: 's1', name: { key: 'import.style' }, status: 'completed', logs: [] }],
+    }
+    await act(async () => root.render(<RunCard key={run.id} run={run} primary />))
+    const archive = page.getByTestId('run-reference-isolated-archive')
+    await expect.element(archive.getByTestId('run-isolated-style-card')).toBeVisible()
+    expect.soft(archive.element().querySelector('.run-note')?.textContent).toBe(note)
+    expect.soft(archive.getByRole('button', { name: apply, exact: true }).query()).not.toBeNull()
+    await act(async () => root.render(<RunCard key="outline" run={{ ...run, id: 'outline' }} primary />))
+    await expect.element(archive.getByTestId('run-isolated-blueprints')).toBeVisible()
+    expect(archive.element().querySelector('.run-note')?.textContent).toBe(readOnly)
+    expect(archive.element().querySelector('button')).toBeNull()
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update')).toBe(false)
+  })
+
   it('renders isolated reference archive with explicit 复制到本书设定 and read-only cast/outline previews', async () => {
     const core: Record<string, unknown> = { genre: '都市', writingStyle: '原有作者文风', worldSetting: '' }
     const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
@@ -252,20 +293,23 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await act(async () => root.render(<RunCard run={completedRun} primary />))
     await expect.poll(() => host.querySelector('[data-testid="run-reference-isolated-archive"]')).not.toBeNull()
     expect(host.textContent).toContain('参考书拆解档案')
-    expect(host.textContent).toContain('未写入本书。需要哪项，点「复制到本书设定」。')
+    expect(host.textContent).toContain('拆解结果不会自动写入本书。')
     expect(host.textContent).toContain('本书')
     expect(host.textContent).toContain('参考书')
     expect(host.textContent).toContain('仅供查阅借鉴，未写入本书角色与蓝图')
     expect(invoke.mock.calls.some(([channel]) => channel === 'db:project-core-update')).toBe(false)
 
-    const copyStyleBtn = [...host.querySelectorAll('button')].find(
-      btn => btn.getAttribute('aria-label')?.includes('文风'),
-    )
-    expect(copyStyleBtn).toBeDefined()
-    await act(async () => copyStyleBtn!.click())
+    const copyGenre = page.getByRole('button', { name: '把「类型」复制到本书设定' })
+    await expect.element(copyGenre).toBeEnabled()
+    await act(async () => styleAction().click())
 
     await expect.poll(() => core.writingStyle).toBe('短句凌厉，镜头切换快')
     expect(core.genre).toBe('都市')
+    await expect.element(page.getByRole('button', { name: '已应用到本书' })).toBeDisabled()
+    await act(async () => copyGenre.click())
+    await expect.poll(() => core.genre).toBe('奇幻')
+    await expect.element(page.getByRole('button', { name: '已将「类型」复制到本书' })).toBeDisabled()
+    expect(host.textContent).not.toContain('未写入本书。')
   })
 
   it('rejects stale 复制到本书设定 copy and refreshes preview when author edited the field', async () => {
@@ -325,10 +369,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await expect.poll(() => host.querySelector('[data-testid="run-reference-isolated-archive"]')).not.toBeNull()
 
     core.writingStyle = '作者刚刚手改的新文风'
-    const copyStyleBtn = [...host.querySelectorAll('button')].find(
-      btn => btn.getAttribute('aria-label')?.includes('文风'),
-    )!
-    await act(async () => copyStyleBtn.click())
+    await act(async () => styleAction().click())
 
     await expect.poll(() => host.querySelector('[role="alert"]')?.textContent).toContain('已被修改')
     expect(core.writingStyle).toBe('作者刚刚手改的新文风')
@@ -637,18 +678,17 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     const appendBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
     await act(async () => appendBtn.click())
 
-    const applyBtn = () => [...host.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('文风'))!
-    await act(async () => applyBtn().click())
+    await act(async () => styleAction().click())
 
     await expect.poll(() => core.writingStyle).toBe('原有作者文风\n\n多用冷峻短句与动作收束')
-    await expect.poll(() => applyBtn().disabled).toBe(true)
+    await expect.poll(() => styleAction().disabled).toBe(true)
 
     await act(async () => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
       setter.call(editor, '补充节奏控制要求')
       editor.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await expect.poll(() => applyBtn().disabled).toBe(false)
+    await expect.poll(() => styleAction().disabled).toBe(false)
   })
 
   it('keeps duplicate-append blocked when post-write reload fails, and clears obsolete applied state once a later reload brings a different writingStyle', async () => {
@@ -741,14 +781,11 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     const appendBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
     await act(async () => appendBtn.click())
 
-    const applyStyleBtn = () => [...host.querySelectorAll('button')].find(
-      btn => btn.getAttribute('aria-label')?.includes('文风'),
-    )!
-    await act(async () => applyStyleBtn().click())
+    await act(async () => styleAction().click())
     await expect.poll(() => styleWrites).toBe(1)
     expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制')
     await expect.poll(() => host.querySelector('[role="alert"]')).not.toBeNull()
-    expect(applyStyleBtn().disabled).toBe(true)
+    expect(styleAction().disabled).toBe(true)
     expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制')
 
     failCoreReadsAfterWrite = false
@@ -758,8 +795,8 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       setter.call(styleTextarea, '补充细节：善用留白')
       styleTextarea.dispatchEvent(new Event('input', { bubbles: true }))
     })
-    await expect.poll(() => applyStyleBtn().disabled).toBe(false)
-    await act(async () => applyStyleBtn().click())
+    await expect.poll(() => styleAction().disabled).toBe(false)
+    await act(async () => styleAction().click())
     await expect.poll(() => styleWrites).toBe(2)
     expect(core.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制\n\n补充细节：善用留白')
     expect(useProjectStore.getState().currentProject?.novelConfig.writingStyle).toBe('原有作者文风\n\n短句白描，留白克制\n\n补充细节：善用留白')
@@ -771,7 +808,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await act(async () => copyGenreBtn.click())
 
     await expect.poll(() => core.genre).toBe('悬疑')
-    await expect.poll(() => applyStyleBtn().disabled).toBe(false)
+    await expect.poll(() => styleAction().disabled).toBe(false)
   })
 
   it('反推蓝图失败卡：人话摘要替代原始 JSON、原始 JSON 收进「原始输出」折叠块，且不重复写「小说拆解与仿写」', async () => {
@@ -1014,8 +1051,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
 
     const appendBtn = [...styleCard.querySelectorAll('button')].find(btn => btn.textContent?.includes('追加到当前文风'))!
     await act(async () => appendBtn.click())
-    const applyStyleBtn = [...styleCard.querySelectorAll('button')].find(btn => btn.getAttribute('aria-label')?.includes('文风'))!
-    await act(async () => applyStyleBtn.click())
+    await act(async () => styleAction().click())
     await expect.poll(() => styleWrites).toBe(1)
     expect(core.writingStyle).toBe(`${authorStyle}\n\n紧凑推进\n短句白描\n\n谨慎采用：每段都用感叹号`)
 

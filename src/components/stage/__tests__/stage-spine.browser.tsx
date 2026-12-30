@@ -133,7 +133,7 @@ describe('四个阶段的状态由项目数据派生', () => {
 })
 
 describe('流程脊', () => {
-  async function mount(location: Parameters<typeof StageSpine>[0]['location'], spy = vi.fn()) {
+  async function mount(location: Parameters<typeof StageSpine>[0]['location'], spy = vi.fn(), work = WRITING) {
     host = document.createElement('div')
     host.className = 'paper-ink stage-shell'
     host.style.cssText = 'height: 860px; width: 1280px; display: flex;'
@@ -141,8 +141,8 @@ describe('流程脊', () => {
     root = createRoot(host)
     await act(async () => root!.render(
       <StageSpine
-        stages={deriveStages(WRITING)}
-        chapters={deriveChapters(WRITING)}
+        stages={deriveStages(work)}
+        chapters={deriveChapters(work)}
         location={location}
         onStage={stage => spy('stage', stage)}
         onChapter={chapter => spy('chapter', chapter)}
@@ -154,6 +154,17 @@ describe('流程脊', () => {
   }
 
   const stageRows = (container: HTMLElement) => [...container.querySelectorAll<HTMLButtonElement>('[data-stage]')]
+
+  it('重开后流程脊仍显示 1 章定稿，章列表显示修改稿的下一步', async () => {
+    const work = facts({ drafts: { 1: [
+      { ...draft(1, 1, 'finalized'), finalizationId: 'f1' },
+      { ...draft(1, 2, 'draft'), source: 'rewrite',
+        sourceDependencies: [{ kind: 'finalized', chapterNumber: 1, draftId: 11, finalizationId: 'f1', contentHash: 'a'.repeat(64) }] },
+    ] } })
+    const container = await mount({ kind: 'stage', stage: 'manuscript', chapter: 1 }, vi.fn(), work)
+    expect(container.querySelector('[data-phase="draft"]')?.textContent).toContain('待审稿')
+    expect(container.querySelector('[data-stage="manuscript"] .stage-row-meta')?.textContent).toBe('1 / 12 定稿')
+  })
 
   it('四个阶段按 设定、架构、蓝图、正文 排列，各自显示状态，当前阶段标为当前页', async () => {
     const container = await mount({ kind: 'stage', stage: 'manuscript', chapter: 3 })
