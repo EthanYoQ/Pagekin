@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { BookOpen, FileText, FileUp, Library, MoreHorizontal, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
 import type { KBDocument } from '../../../services/knowledge-service'
-import type { ModelProfile } from '../../../shared/ipc-channels'
+import type { ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
 import type { PlanningImportConflict, SameNameChoice } from '../../../shared/planning-import'
 import { countDraftUnits } from '../../../shared/draft-units'
 import type { KnowledgeDocumentRole } from '../../../shared/knowledge-document-role'
@@ -77,7 +77,9 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   const [archiveDirty, setArchiveDirty] = useState(false)
   const [pendingDocId, setPendingDocId] = useState<string | null>(null)
   const [pendingArchiveRunId, setPendingArchiveRunId] = useState<string | null>(null)
-  const [clearOpen, setClearOpen] = useState(false)
+  const [clearRequest, setClearRequest] = useState<{ session: ProjectSessionContext; ids: string[] } | null>(null)
+  const clearable = documents.filter(doc => doc.role === 'author-material' && !doc.protectedMaterial)
+  const clearCount = clearRequest?.ids.length ?? 0
   const shelfButtons = useRef<(HTMLButtonElement | null)[]>([])
   const sameName = useQuestion<PlanningImportConflict[], SameNameChoice>('cancel')
   const extraction = useQuestion<ModelProfile, boolean>(false)
@@ -239,9 +241,12 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                     tone: 'danger',
                     items: [{
                       id: 'clear-kb',
-                      label: text('清空知识库…', 'Clear knowledge base…', 'ナレッジベースを空にする…'),
-                      disabled: kb.clearing || (stats.documentCount === 0 && stats.totalChunks === 0),
-                      onSelect: () => setClearOpen(true),
+                      label: text('清空创作资料…', 'Clear planning material…', '創作資料を消去…'),
+                      disabled: !documentsKnown || kb.clearing || kb.restoring || kb.importing || dirty || documentBusy || clearable.length === 0,
+                      onSelect: () => {
+                        const session = captureProjectSession(project)
+                        if (session) setClearRequest({ session, ids: clearable.map(doc => doc.id) })
+                      },
                     }],
                   },
                 ]}
@@ -340,6 +345,17 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
         <section className="stage-kb-col stage-kb-reader" aria-label={text('资料原文', 'Material text', '資料の原文')}>
           {loadError && <Notice tone="danger" title={text('读取知识库失败', 'Could not read the knowledge base', 'ナレッジベースを読み込めませんでした。')}>{loadError}</Notice>}
+          {kb.missingCount > 0 && !loadError && (
+            <Notice
+              tone="warn"
+              title={text(`有 ${kb.missingCount} 章定稿还查不到`, `${kb.missingCount} final ${pluralEn(kb.missingCount, 'chapter')} missing from search`, `定稿済みの${kb.missingCount}章が検索できません`)}
+              actions={<Button variant="secondary" size="sm" disabled={kb.restoring || kb.clearing} onClick={() => void kb.restoreFinalChapters()}>
+                {kb.restoring ? text('恢复中…', 'Restoring…', '復元中…') : text('恢复定稿检索', 'Restore search', '検索を復元')}
+              </Button>}
+            >
+              {text('从当前定稿恢复字词检索。正文和版本不变。', 'Restore keyword search from the current final text. Manuscript and versions stay unchanged.', '現在の定稿からキーワード検索を復元します。本文や版は変わりません。')}
+            </Notice>
+          )}
           {kb.archiveError && (
             <Notice
               tone="danger"
@@ -544,24 +560,23 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           }}
         />
         <DangerConfirm
-          open={clearOpen}
-          onOpenChange={setClearOpen}
-          title={text('清空知识库？', 'Clear the knowledge base?', 'ナレッジベースを空にしますか？')}
+          open={clearRequest !== null && clearRequest.session.leaseId === project?.sessionLease}
+          onOpenChange={open => { if (!open) setClearRequest(null) }}
+          title={text('清空创作资料？', 'Clear planning material?', '創作資料を消去しますか？')}
           consequence={text(
-            '将删除库内创作资料、定稿章节副本、拆书参考原文和检索记录。保留原文件、正文（含定稿）、蓝图、故事架构和参考书档案。',
-            'This clears planning material, copies of final chapters, reference texts and search records from this book’s knowledge base. You keep the original files, manuscript (including final chapters), blueprint, story architecture and reference archives.',
-            'この作品のナレッジベースから創作資料、定稿済みの章のコピー、参考書の原文、検索記録を削除します。元のファイル、定稿を含む本文、ブループリント、物語の構成、参考書のアーカイブは残ります。',
+            `删除 ${clearCount} 份创作资料的副本和检索记录，包括转存的序章。保留原文件、正文、定稿检索、拆书原文和档案，以及来源不明的旧版资料。`,
+            `Delete ${clearCount} planning material ${pluralEn(clearCount, 'copy', 'copies')} and their search records, including any saved prologues. Original files, manuscript, final chapters and their search records, reference texts and archives, and unidentified legacy material stay intact.`,
+            `創作資料${clearCount}件のコピーと検索記録を削除します。移した序章も対象です。元ファイル、本文、定稿の検索記録、参考書の原文とアーカイブ、出所不明の旧版資料は残ります。`,
           )}
           recoverability={text(
-            '清空无法撤销。重新导入原文件找不回仅存于副本的修改。写作时库中查不到这些定稿，重建索引也无法恢复前文检索。',
-            'This cannot be undone. Reimporting the originals cannot recover edits made only here. Even after rebuilding the index, AI cannot look up these earlier chapters in the knowledge base while drafting.',
-            '削除は取り消せません。元のファイルを再度インポートしても、コピーだけに加えた変更は戻りません。インデックスを再構築しても、執筆時に前の章をこのナレッジベースから検索できません。',
+            '无法撤销。资料不会随正文导出。要保留序章或仅在副本里做的修改，请先取消，打开资料复制全文。',
+            'This cannot be undone. Materials are excluded from manuscript exports. To keep a prologue or edits made only here, cancel and copy the full text first.',
+            '取り消せません。資料は本文と一緒に書き出されません。序章やコピーだけの変更を残すには、キャンセルして資料の全文をコピーしてください。',
           )}
-          confirmLabel={text('清空知识库', 'Clear knowledge base', 'ナレッジベースを空にする')}
+          confirmLabel={text('清空创作资料', 'Clear planning material', '創作資料を消去')}
           cancelLabel={text('取消', 'Cancel', 'キャンセル')}
           onConfirm={() => {
-            const session = captureProjectSession(project)
-            if (session) void kb.clearAll(session)
+            if (clearRequest) void kb.clearAll(clearRequest.session, clearRequest.ids)
           }}
         />
         <SameNameDialog conflicts={sameName.subject} onChoose={sameName.answer} />

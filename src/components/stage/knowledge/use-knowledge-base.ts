@@ -150,6 +150,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   }, [resetResults])
   const [topK, setTopK] = useState(10)
   const [clearing, setClearing] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [missingCount, setMissingCount] = useState(0)
   const [importing, setImporting] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [localDraft, setLocalDraft] = useState<KnowledgeDraft>(EMPTY_DRAFT)
@@ -199,11 +201,13 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       }
     })()
     try {
-      const [documentsResult, statsResult] = await Promise.all([
+      const [documentsResult, statsResult, missingResult] = await Promise.all([
         ipc.invokeWithProjectSession(projectSession, 'kb:list-documents', expectedProjectPath),
         ipc.invokeWithProjectSession(projectSession, 'kb:stats', expectedProjectPath),
+        ipc.invokeWithProjectSession(projectSession, 'kb:missing-final-chapters', expectedProjectPath),
       ])
-      if (!isProjectSessionCurrent(projectSession)) return
+      if (!listReads.current.isLatest(read) || !isProjectSessionCurrent(projectSession)) return
+      setMissingCount(unwrapKnowledgeValue(missingResult).length)
       setDocuments(unwrapKnowledgeValue(documentsResult))
       setStats(unwrapKnowledgeValue(statsResult))
       setLoadError('')
@@ -212,7 +216,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         if (listReads.current.isLatest(read) && isProjectSessionCurrent(projectSession)) setStaleDocIds(stale)
       })
     } catch (error) {
-      if (!isProjectSessionCurrent(projectSession)) return
+      if (!listReads.current.isLatest(read) || !isProjectSessionCurrent(projectSession)) return
       setLoadError(appErrorMessage(currentInterfaceLocale(), error))
     }
     await archivesLoad
@@ -258,6 +262,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         resetIndex()
         setLoadError('')
         setClearing(false)
+        setRestoring(false)
+        setMissingCount(0)
       } else if (restoredDraft.current) {
         const restored = restoredDraft.current
         if (restored.docId && !restored.busy && !knowledgeDraftDirty(restored)) void openDocumentRef.current(restored.docId, true)
@@ -367,7 +373,31 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     if (submittedQuery.current) void search(submittedQuery.current, limit)
   }
 
-  const clearAll = async (projectSession: ProjectSessionContext) => {
+  const restoreFinalChapters = async () => {
+    const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
+    if (!projectSession || restoring) return
+    const projectPath = projectSession.projectPath
+    setRestoring(true)
+    try {
+      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:restore-final-chapters', projectPath)
+      if (!isProjectSessionCurrent(projectSession)) return
+      if (result.success) {
+        toast.success(text('定稿已能按字词查找', 'Final chapters are searchable by keyword again.', '定稿済みの章をキーワードで検索できるようになりました。'))
+      } else {
+        toast.error(knowledgeFailureMessage(result, note('部分定稿还查不到，请重试', 'Some final chapters are still missing. Try again.', '一部の章をまだ検索できません。再試行してください。')))
+      }
+    } catch (error) {
+      if (isProjectSessionCurrent(projectSession)) toast.error(appErrorMessage(currentInterfaceLocale(), error))
+    } finally {
+      if (isProjectSessionCurrent(projectSession)) {
+        setRestoring(false)
+        clearResults()
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath, projectSession })
+      }
+    }
+  }
+
+  const clearAll = async (projectSession: ProjectSessionContext, confirmedIds: string[]) => {
     if (!isProjectSessionCurrent(projectSession)) {
       toast.error(text('项目已切换，本次清空操作已取消', 'The project changed, so the clear operation was cancelled', 'プロジェクトが切り替わったため、今回の消去をキャンセルしました。'))
       return
@@ -375,24 +405,24 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     const expectedProjectPath = projectSession.projectPath
     setClearing(true)
     try {
-      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:clear-all', expectedProjectPath)
+      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:clear-all', expectedProjectPath, confirmedIds)
       if (!isProjectSessionCurrent(projectSession)) return
       if (result.success) {
-        setDraft(EMPTY_DRAFT)
-        setDocuments([])
-        setStats(EMPTY_STATS)
+        const open = readDraft()
+        if (open.docId && confirmedIds.includes(open.docId) && !knowledgeDraftDirty(open)) setDraft(EMPTY_DRAFT)
         clearResults()
-        resetIndex()
-        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
-        toast.success(text('知识库已清空', 'Knowledge base cleared', 'ナレッジベースを空にしました。'))
+        toast.success(text('已删除所选创作资料', 'Selected planning material removed.', '対象の創作資料を削除しました。'))
       } else {
-        toast.error(knowledgeFailureMessage(result, note('清空知识库失败', 'Could not clear the knowledge base.', 'ナレッジベースを消去できませんでした。')))
+        toast.error(knowledgeFailureMessage(result, note('清空创作资料失败', 'Could not clear planning material.', '創作資料を消去できませんでした。')))
       }
     } catch (error) {
       if (!isProjectSessionCurrent(projectSession)) return
       toast.error(appErrorMessage(currentInterfaceLocale(), error))
     } finally {
-      if (isProjectSessionCurrent(projectSession)) setClearing(false)
+      if (isProjectSessionCurrent(projectSession)) {
+        setClearing(false)
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
+      }
     }
   }
 
@@ -502,7 +532,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     selectedDocId, documentCopy, draftContent, setDraftContent, discardDraft, documentBusy, dirty,
     openDocument, saveDocument,
     searchQuery, setSearchQuery, topK, setTopK, changeLimit, searchResults, setSearchResults, searchedQuery, clearResults, searching, search,
-    clearing, clearAll,
+    clearing, clearAll, restoring, restoreFinalChapters, missingCount,
     importing, importPlanningMaterials,
   }
 }

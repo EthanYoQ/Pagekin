@@ -44,6 +44,7 @@ export interface KBDocument {
   chunkCount: number
   filePath: string
   role: KnowledgeDocumentRole
+  protectedMaterial?: boolean
   finalizedChapter?: number
 }
 

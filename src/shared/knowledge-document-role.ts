@@ -19,3 +19,8 @@ export function knowledgeDocumentRole(
   if (document.corpusKind === 'reference') return 'reference'
   return document.materialRole ?? (linkedChapters.has(document.id) ? 'finalized-chapter' : 'author-material')
 }
+
+export function canClearPlanningMaterial(document: KnowledgeRoleEvidence, linkedChapters: ReadonlyMap<string, number>): boolean {
+  return document.materialRole === 'author-material' && !linkedChapters.has(document.id)
+    && knowledgeDocumentRole(document, linkedChapters) === 'author-material'
+}

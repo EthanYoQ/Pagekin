@@ -509,6 +509,32 @@ export class FinalizationRepository {
     return row ? rowToRecord(row) : null
   }
 
+  static currentKnowledgeLinks(): Array<{ documentId: string; chapterNumber: number; draftId: number }> {
+    return requireDatabase().prepare(`
+      WITH current_finals AS (
+        SELECT id, chapter_number, ROW_NUMBER() OVER (
+          PARTITION BY chapter_number ORDER BY version DESC, id DESC
+        ) AS priority
+        FROM drafts WHERE status = 'finalized'
+      )
+      SELECT knowledge_document_id AS documentId, current_finals.chapter_number AS chapterNumber, draft_id AS draftId
+      FROM current_finals JOIN finalization_outbox ON draft_id = current_finals.id
+      WHERE priority = 1 AND knowledge_document_id != ''
+      ORDER BY current_finals.chapter_number
+    `).all() as Array<{ documentId: string; chapterNumber: number; draftId: number }>
+  }
+
+  static knowledgeSource(draftId: number, documentId: string): FinalizationRecord | null {
+    if (!this.isAuthoritative(draftId)) return null
+    const row = requireDatabase().prepare(`
+      SELECT finalization_outbox.* FROM finalization_outbox
+      JOIN drafts ON drafts.id = draft_id AND drafts.chapter_number = finalization_outbox.chapter_number
+      JOIN contents ON contents.id = drafts.content_id AND contents.body = content_snapshot
+      WHERE draft_id = ? AND knowledge_document_id = ?
+    `).get(draftId, documentId) as FinalizationRow | undefined
+    return row && sha256(row.content_snapshot) === row.content_hash ? rowToRecord(row) : null
+  }
+
   static knowledgeDocumentChapters(): Map<string, number> {
     const rows = requireDatabase().prepare(`
       SELECT knowledge_document_id, chapter_number FROM finalization_outbox WHERE knowledge_document_id != ''
