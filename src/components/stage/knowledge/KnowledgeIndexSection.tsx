@@ -19,7 +19,7 @@ export default function KnowledgeIndexSection() {
 function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(activeInterfaceLocale)
-  const { status, statusError, backfilling, rebuilding, loadStatus, backfill } = useKnowledgeIndex()
+  const { status, statusError, backfilling, rebuilding, backfill } = useKnowledgeIndex()
   const presentation = getVectorRebuildPresentation(status)
   const sectionTitle = text('当前作品的检索索引', 'Search index of the current book', 'この作品の検索インデックス')
   const { title, description } = rebuilding
@@ -44,7 +44,7 @@ function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null
           <div className="stage-set-row-ctl"><StopRebuildButton variant="secondary" projectPath={rebuilding.projectPath} /></div>
         ) : presentation && (
           <div className="stage-set-row-ctl">
-            <Button variant="secondary" size="sm" disabled={backfilling} aria-busy={backfilling || undefined} onClick={() => void backfill().then(loadStatus)}>
+            <Button variant="secondary" size="sm" disabled={backfilling} aria-busy={backfilling || undefined} onClick={() => void backfill()}>
               {backfilling ? text('检查与重建中…', 'Checking and rebuilding…', '確認・再構築中…') : text(presentation.action.zhCN, presentation.action.enUS, presentation.action.jaJP)}
             </Button>
           </div>

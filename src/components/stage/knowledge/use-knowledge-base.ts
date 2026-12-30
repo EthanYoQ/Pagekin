@@ -48,6 +48,18 @@ function isUnconfiguredArchiveChannelError(error: unknown): boolean {
 
 export type KnowledgeDraftSlot = readonly [KnowledgeDraft, (next: KnowledgeDraft) => void, () => KnowledgeDraft]
 
+function onKnowledgeChange(refresh: () => void) {
+  const refreshCurrent = ({ projectSession }: { projectSession: ProjectSessionContext }) => {
+    const current = captureProjectSession(useProjectStore.getState().currentProject)
+    if (current && sameProjectSessionContext(current, projectSession)) refresh()
+  }
+  const offRefresh = globalEventBus.on('REFRESH_RESOURCE', payload => {
+    if (payload.resources.includes('all') || payload.resources.includes('fileTree')) refreshCurrent(payload)
+  })
+  const offFinalize = globalEventBus.on('FINALIZE_COMPLETE', refreshCurrent)
+  return () => { offRefresh(); offFinalize() }
+}
+
 export function useKnowledgeIndex() {
   const text = useLocaleStore(s => s.text)
   const [status, setStatus] = useState<VectorRebuildStatus | null>(null)
@@ -79,7 +91,28 @@ export function useKnowledgeIndex() {
   const rebuilding = useKnowledgeRebuild()
   const rebuildRunning = rebuilding !== undefined
   useEffect(() => {
-    Promise.resolve().then(() => loadStatus())
+    const reads = statusReads.current
+    let reading = false
+    let pending = false
+    async function refresh() {
+      if (reading) {
+        pending = true
+        return
+      }
+      reading = true
+      do {
+        pending = false
+        await loadStatus()
+      } while (pending)
+      reading = false
+    }
+    const unsubscribe = onKnowledgeChange(refresh)
+    void refresh()
+    return () => {
+      unsubscribe()
+      pending = false
+      reads.begin()
+    }
   }, [loadStatus, projectPath, sessionLease, models, embeddingModelId, rebuildRunning])
 
   const backfill = useCallback(async () => {
@@ -268,27 +301,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     return () => { mounted = false }
   }, [projectPath, sessionLease, loadData, resetIndex, setDraft, clearResults])
 
-  useEffect(() => {
-    const current = () => captureProjectSession(useProjectStore.getState().currentProject)
-    const offRefresh = globalEventBus.on('REFRESH_RESOURCE', (payload) => {
-      const projectSession = current()
-      if (
-        projectSession
-        && sameProjectSessionContext(projectSession, payload.projectSession)
-        && (payload.resources.includes('all') || payload.resources.includes('fileTree'))
-      ) {
-        void loadData()
-        void loadStatus()
-      }
-    })
-    const offFinalize = globalEventBus.on('FINALIZE_COMPLETE', ({ projectSession: eventSession }) => {
-      const projectSession = current()
-      if (!projectSession || !sameProjectSessionContext(projectSession, eventSession)) return
-      void loadData()
-      void loadStatus()
-    })
-    return () => { offRefresh(); offFinalize() }
-  }, [loadData, loadStatus])
+  useEffect(() => onKnowledgeChange(loadData), [loadData])
 
   const dirty = knowledgeDraftDirty(draft)
   const setDraftContent = (content: string) => setDraft({ ...draft, content })

@@ -42,6 +42,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
   const text = useLocaleStore(s => s.text)
   const activeTask = taskState && isProjectSessionCurrent(taskState.session) ? taskState : null
   const exporting = activeTask?.exporting ?? false
+  const optionCursor = exporting ? 'cursor-default' : 'cursor-pointer'
   const result = activeTask?.result ?? null
 
   const handleExport = async () => {
@@ -125,10 +126,11 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
                 key={opt.value}
                 className={cn(
                   'flex items-center gap-3 p-3 rounded-lg transition-colors border',
-                  exporting ? 'cursor-default' : 'cursor-pointer',
+                  optionCursor,
                   format === opt.value
                     ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
-                    : 'bg-[var(--surface-2)] border-[var(--rule-strong)] hover:bg-[var(--sunken)]'
+                    : 'bg-[var(--surface-2)] border-[var(--rule-strong)]',
+                  !exporting && format !== opt.value && 'hover:bg-[var(--sunken)]'
                 )}
               >
                 <input
@@ -153,7 +155,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
           </div>
 
           {supportsOutline && (
-            <label className="flex items-center gap-2 text-xs cursor-pointer text-[var(--ink-2)]">
+            <label className={cn('flex items-center gap-2 text-xs text-[var(--ink-2)]', optionCursor)}>
               <input type="checkbox" checked={includeOutline} disabled={exporting} onChange={(e) => setIncludeOutline(e.target.checked)} />
               {text('包含故事大纲', 'Include story outline', '物語のアウトラインを含める')}
             </label>
