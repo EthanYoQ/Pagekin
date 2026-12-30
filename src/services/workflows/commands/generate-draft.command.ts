@@ -1204,7 +1204,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           if (frozenOutline && !frozenOutline.skipped && !shortOutline) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
           const originalDraftTask = frozenOutline?.initialDraftTask
           const originalPrompt = originalDraftTask?.messages.find(message => message.role === 'user')?.content
-          const savedBlock = originalPrompt && !legacyOutline && !structuredOutline ? savedDraftShortOutlineBlock(writingLanguage, originalPrompt, shortOutline) : null
+          const savedBlock = originalPrompt && !legacyOutline && !structuredOutline
+            ? savedDraftShortOutlineBlock(writingLanguage, originalPrompt, shortOutline, frozenOutline?.legacyCompletedOutput) : null
           const outlineBlock = structuredOutline ? draftShortOutlineBlock(writingLanguage, shortOutline)
             : savedBlock ?? (shortOutline ? legacyDraftShortOutlineBlock(writingLanguage, shortOutline) : '')
           const reconciliationBlock = [recordedReconciliation ? draftReconciliationBlock(writingLanguage, recordedReconciliation) : '',
@@ -1219,8 +1220,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
                 && originalPrompt === withSkill(`${prompt}\n\n${renderDraftShortOutlineBlock(writingLanguage, frozenOutline.legacyCompletedOutput ?? shortOutline)}`)))
               throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
           }
-          planning = false
           this.assertNotCancelled(context)
+          planning = false
           callbacks.setProgress(10)
           const preview = createDraftStreamPreview(
             callbacks.replaceText,

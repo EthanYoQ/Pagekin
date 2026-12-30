@@ -1,3 +1,4 @@
+import { unwrapCodeFence } from './structured-json'
 import type { WritingLanguage } from './writing-language'
 
 export const DRAFT_SHORT_OUTLINE_PURPOSE = 'chapter-draft-short-outline' as const
@@ -56,7 +57,7 @@ export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: 
 
 function outlineItems(text: string): string[] | null {
   let parsed
-  try { parsed = JSON.parse(text) } catch { return null }
+  try { parsed = JSON.parse(unwrapCodeFence(text)) } catch { return null }
   const items: unknown = parsed?.items
   if (!Array.isArray(items) || Object.keys(parsed).length !== 1 || !items.length || items.length > 6
     || !items.every(item => typeof item === 'string' && item.trim())
@@ -74,7 +75,7 @@ export function draftShortOutlineBlock(language: WritingLanguage, text: string):
 }
 
 export function legacyDraftShortOutlineBlock(language: WritingLanguage, text: string): string {
-  return utf8.encode(text).byteLength <= reservedBytes && /^(?:[-*•] |[^\n]+[:：])/u.test(text.trim())
+  return utf8.encode(text.trim()).byteLength <= reservedBytes && /^(?:[-*•] |[^\n]+[:：])/u.test(text.trim())
     ? renderDraftShortOutlineBlock(language, text) : fallbackBlock(language)
 }
 
@@ -84,11 +85,15 @@ function fallbackBlock(language: WritingLanguage): string {
     : '【直接按本章原目标、作者约束和已有材料执行。】'
 }
 
-export function savedDraftShortOutlineBlock(language: WritingLanguage, prompt: string, output: string): string | null {
+export function savedDraftShortOutlineBlock(language: WritingLanguage, prompt: string, output: string, legacyOutput?: string): string | null {
   const fallback = fallbackBlock(language)
   if (prompt.endsWith('\n\n' + fallback)) return fallback
-  const block = renderDraftShortOutlineBlock(language, output)
-  return utf8.encode(output.trim()).byteLength <= reservedBytes && prompt.endsWith('\n\n' + block) ? block : null
+  for (const candidate of [output, legacyOutput]) {
+    if (!candidate || utf8.encode(candidate.trim()).byteLength > reservedBytes) continue
+    const block = renderDraftShortOutlineBlock(language, candidate)
+    if (prompt.endsWith('\n\n' + block)) return block
+  }
+  return null
 }
 
 export function renderDraftShortOutlineBlock(language: WritingLanguage, text: string): string {

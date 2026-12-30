@@ -143,7 +143,7 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
   let rejected = false
   let windowTokens: number | null = null
   const limit = task.purpose === DRAFT_SHORT_OUTLINE_PURPOSE && task.output === 'structured-data'
-    ? { controller: new AbortController(), exceeded: createOutlineStreamLimit() } : undefined
+    ? { controller: new AbortController(), ...createOutlineStreamLimit() } : undefined
   await LLMFactory.getProvider(model).generateStream(model, task.messages.map(message => ({ ...message })), {
     ...plan.options, conversationId, signal: limit ? AbortSignal.any([options.signal, limit.controller.signal]) : options.signal, visibleOnly: true,
     onChunk: text => {
@@ -154,7 +154,10 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
       }
     },
     onReasoning: options.onReasoning,
-    ...(splitsReply(task.purpose) ? { onFinalStart: options.onFinalStart } : {}),
+    ...(splitsReply(task.purpose) ? { onFinalStart: (offset: number) => {
+      limit?.onFinalStart(offset)
+      options.onFinalStart?.(offset)
+    } } : {}),
     onDiagnostics: options.onDiagnostics,
     onUsageEvidence: value => {
       evidence = value
@@ -319,7 +322,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const outlines = attempts.filter(attempt => attempt.purpose === DRAFT_SHORT_OUTLINE_PURPOSE)
     const receipts = outlines.map(attempt => repository.receipt(attempt.attemptId))
     const structured = generationOutputFor(run.binding.sourceManifest.outputContract, DRAFT_SHORT_OUTLINE_PURPOSE) === 'structured-data'
-    const completed = receipts.find(receipt => !receipt.failureCode && receipt.result?.finishReason === 'stop' && receipt.artifact?.text.trim())
+    const finished = receipts.filter(receipt => ['settled', 'unknown'].includes(receipt.attempt.status)
+      && !receipt.failureCode && !receipt.unsavedTail && receipt.artifact)
+    const completed = finished.find(receipt => receipt.result?.finishReason === 'stop' && receipt.artifact?.text.trim())
     const firstDraft = attempts.find(attempt => attempt.purpose === 'chapter-draft')
     const usage = firstDraft ? deps.database.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(firstDraft.attemptId) as string : null
     const saved = usage ? JSON.parse(usage) as { replayTask?: GenerationTask; requestHash?: string } : null
@@ -328,8 +333,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (initialDraftTask && textHash(JSON.stringify([initialDraftTask, modelLeaseRevision, policyHash])) !== saved.requestHash)
       throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
     const output = completed?.artifact && splitDraftReply(completed.artifact, DRAFT_SHORT_OUTLINE_PURPOSE)
-    const skipped = structured && receipts.some(receipt => !receipt.failureCode && !receipt.unsavedTail && receipt.artifact
-      && (receipt.result?.finishReason === 'length' || receipt.result?.finishReason === 'stop' && !isDraftShortOutlinePlan(output?.kept ?? '')))
+    const skipped = structured && finished.some(receipt => receipt.result?.finishReason === 'length'
+      || receipt.result?.finishReason === 'stop' && !isDraftShortOutlinePlan(output?.kept ?? ''))
     return { artifactIds: receipts.flatMap(receipt => receipt.artifact ? [receipt.artifact.artifactId] : []),
       completedOutput: skipped ? null : output?.kept ?? null, promptHash: decision.shortOutlinePromptHash,
       ...(structured ? { structured: true, skipped } : {}), retry: structured ? { kind: 'unavailable' } : shortOutlineRetry(run),
@@ -347,7 +352,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (!prompt.startsWith(prefix)) return null
     for (const language of ['zh-CN', 'en-US'] as const) {
       const block = outline.structured ? draftShortOutlineBlock(language, outline.completedOutput)
-        : savedDraftShortOutlineBlock(language, prompt, outline.completedOutput)
+        : savedDraftShortOutlineBlock(language, prompt, outline.completedOutput, outline.legacyCompletedOutput)
       const suffix = '\n\n' + (block ?? renderDraftShortOutlineBlock(language, outline.legacyCompletedOutput ?? outline.completedOutput))
       if (!prompt.endsWith(suffix)) continue
       const base = prompt.slice(0, -suffix.length)
@@ -1387,7 +1392,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const recovery = readContext(handle)
         if (!recovery.composition && repository.budget(handle.rootActionId).root.status === 'cancelled'
           && view.budgetDiagnostics?.at(-1)?.failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED') return
-        if (recovery.composition || recovery.draftShortOutline?.skipped || recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available'
+        const outlineOnly = recovery.attemptedPurposes.every(purpose => purpose === DRAFT_SHORT_OUTLINE_PURPOSE)
+          && (recovery.draftShortOutline?.skipped || recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available')
+        if (recovery.composition || outlineOnly
           || withoutDraftReconciliationArtifacts([...view.artifacts, ...(view.candidates ?? [])], recovery).some(hasText)
           || view.unsavedTails?.some(hasText)) list.drafts.push({ view, recovery })
       },
