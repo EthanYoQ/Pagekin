@@ -137,7 +137,7 @@ function BatchCard({ entry, recovery, text, abandon }: { entry: BatchEntry; reco
   const finalization = useLLMStore(s => routeStageModel('finalization', s).modelId)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const plan = planBatchResume(entry.batch, { drafting, finalization })
-  const shortDraftChapter = entry.batch.stalled?.cause === 'short-draft' ? entry.batch.stalled.chapterNumber : undefined
+  const { shortDraftChapter } = entry.batch
   const blocked = plan.kind === 'change-model-first'
   const alsoOffer = plan.kind === 'continue' ? plan.alsoOffer : undefined
   const switchTo = plan.kind === 'switch' ? plan.to : alsoOffer
@@ -181,7 +181,11 @@ function BatchCard({ entry, recovery, text, abandon }: { entry: BatchEntry; reco
         )}
         {switchTo && (
           <Button variant="secondary" size="sm" className="run-batch-switch" disabled={recovery.busy} onClick={() => recovery.resumeBatch(entry, switchTo)}>
-            {text(`改用「${name}」继续`, `Continue with ${name}`, `「${name}」で続行`)}
+            {shortDraftChapter ? text(
+              `采用短稿并用「${name}」自动定稿`,
+              `Keep the short draft and auto-finalize with ${name}`,
+              `短い草稿を採用し「${name}」で自動確定`,
+            ) : text(`改用「${name}」继续`, `Continue with ${name}`, `「${name}」で続行`)}
           </Button>
         )}
       </>}

@@ -8,6 +8,7 @@ import { globalEventBus } from '../../shared/event-bus'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import { openPlanningRecoveryDraft, useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useStageStore, type StageSheet } from '../../stores/navigation/stage-store'
+import { isRevisionSourceCurrent } from '../../stores/navigation/chapter-facts'
 import { isChapterViewTab } from '../stage/chapter/chapter-tab-routing'
 import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
@@ -290,14 +291,26 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
     },
     resumeReview: entry => startRecovery(current => createReviewRevisionRecoveryWorkflow(current, entry.view.handle)),
     resumeBatch: (entry, switchTo) => startRecovery(async current => {
+      const { shortDraftChapter } = entry.batch
+      if (shortDraftChapter) {
+        const saved = entry.batch.completedChapters.find(chapter => chapter.chapterNumber === shortDraftChapter)
+        if (saved) await checkPendingRevision(current, saved.draftId)
+      }
       try {
         return await createBatchRecoveryWorkflow(current, entry.batchId, switchTo)
       } catch (reason) {
-        if (entry.batch.stalled?.cause !== 'short-draft' || errorCodeOf(reason) !== 'GENERATION_BATCH_DRAFT_REPLACED' || !stillCurrent()) throw reason
+        const code = errorCodeOf(reason)
+        const progressChanged = code === 'GENERATION_BATCH_FINALIZATION_CONFLICT' || code === 'GENERATION_BATCH_ALREADY_COMPLETED'
+        if (!shortDraftChapter || (!progressChanged && code !== 'GENERATION_BATCH_DRAFT_REPLACED') || !stillCurrent()) throw reason
         const list = await ipc.invokeWithProjectSession(current, 'generation:list-recovery')
         if (!stillCurrent() || list.partial) throw reason
         setGeneration({ session: current, value: list })
         if (list.batches.some(batch => batch.batchId === entry.batchId)) throw reason
+        if (progressChanged) throw authorError(currentInterfaceLocale(), { note: note(
+          '定稿进度已变更。请到正文核对本章的定稿状态。',
+          'Finalization progress changed. Check this chapter in the manuscript.',
+          '確定の進捗が変わりました。本文でこの章の確定状況を確認してください。',
+        ) })
         throw authorError(currentInterfaceLocale(), { note: note(
           '草稿已变更。请核对后手动定稿，再为剩余章节另开一批。',
           'This draft changed. Check it and finalize it manually, then start a new batch for the remaining chapters.',
@@ -315,6 +328,21 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
       await setRecoveryAbandoned(current, handle, true)
       showUndo(current, handle, entry.title)
     }),
+  }
+}
+
+async function checkPendingRevision(session: ProjectSessionContext, draftId: number) {
+  const pending = await ipc.invokeWithProjectSession(session, 'db:revision-get-pending', draftId, session.projectPath)
+  if (!pending.length) return
+  const draft = await ipc.invokeWithProjectSession(session, 'db:draft-get-full', draftId, session.projectPath)
+  if (!draft) return
+  for (const { id } of pending) {
+    const revision = await ipc.invokeWithProjectSession(session, 'db:revision-get-full', id, session.projectPath)
+    if (isRevisionSourceCurrent(revision?.sourceDraft, draft)) throw authorError(currentInterfaceLocale(), { note: note(
+      '本章有待核对的修稿。请先完成合并，再定稿。',
+      'This chapter has pending edits. Finish merging them before finalizing.',
+      'この章には確認待ちの修正があります。先に結合を完了してから確定してください。',
+    ) })
   }
 }
 

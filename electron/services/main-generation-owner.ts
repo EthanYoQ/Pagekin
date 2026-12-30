@@ -1261,8 +1261,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const stage = saved ? 'finalization' : 'drafting', modelId = batch.models[stage]
     if (!deps.loadModel(modelId)) return { stage, chapterNumber, modelId, cause: 'model-missing' }
     const finalizationId = saved?.finalizationId ?? saved?.pendingFinalizationId
-    if (saved && !finalizationId && draftEffects.readCommit(saved.sourceRunHandle.runId)?.shortDraft)
-      return { stage, chapterNumber, modelId, cause: 'short-draft' }
     const slotInspection = saved && finalizationId
       ? finalizations.inspect({ source: { finalizationId, draftId: saved.draftId, chapterNumber, contentHash: saved.contentHash }, stepKey: pendingCharacters ? 'character_cards' : 'chapter_notes' })
       : undefined
