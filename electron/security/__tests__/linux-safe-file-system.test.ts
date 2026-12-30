@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import * as fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,7 +17,7 @@ vi.mock('node:fs/promises', async importOriginal => {
     disk.beforeChange()
     return call(...args)
   }
-  return { ...actual, open: watched(actual.open), link: watched(actual.link), rename: watched(actual.rename), unlink: watched(actual.unlink), rm: watched(actual.rm) }
+  return { ...actual, open: watched(actual.open), link: vi.fn(watched(actual.link)), rename: watched(actual.rename), unlink: watched(actual.unlink), rm: watched(actual.rm) }
 })
 
 describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
@@ -113,6 +114,19 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     await system().writeTextAtomically(output, '新稿', undefined, 'create')
     expect(fs.readFileSync(target, 'utf8')).toBe('新稿')
     expect(fs.statSync(target).nlink).toBe(1)
+  })
+
+  it.each([
+    ['EOPNOTSUPP', 'SECURE_FS_CREATE_UNSUPPORTED'],
+    ['ENOTSUP', 'SECURE_FS_CREATE_UNSUPPORTED'],
+    ['EPERM', 'SECURE_FS_WRITE_FAILED'],
+    ['EACCES', 'SECURE_FS_WRITE_FAILED'],
+  ])('导出新建遇到 %s 时区分不支持和权限不足，清理临时文件', async (code, expected) => {
+    vi.mocked(fsp.link).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, 'create'))
+      .rejects.toThrow(expected)
+    expect(fs.existsSync(path.join(root, '灯塔.txt'))).toBe(false)
+    expect(listTemporaryDirectory(root).some(entry => entry.name.startsWith('.pagekin-'))).toBe(false)
   })
 
   it('导出链接已提交后清理失败，保留新文件并报结果未知', async () => {

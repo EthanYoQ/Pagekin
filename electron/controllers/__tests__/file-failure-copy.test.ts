@@ -181,16 +181,23 @@ describe('文件助手用不了时说清原因和办法', () => {
   })
 })
 
-describe('目标文件被占用时显示目录说明', () => {
+describe('无法在所选目录新建导出文件', () => {
+  it('不支持排他新建时建议改选本地文件夹', async () => {
+    registerExternalFileGrantController(exportGrant(), failing(new Error('SECURE_FS_CREATE_UNSUPPORTED')))
+    const result = await mocks.handlers.get('fs:grant-write-file')!({ sender: { id: 17 } }, 'grant', 'book.md', 'new')
+    await expect(shown(Promise.resolve(result))).resolves.toBe('这里无法安全新建文件。请改选本地文件夹。')
+    expect(result).toMatchObject({ success: false, commitState: 'not_committed' })
+  })
+
   it('SECURE_FS_TARGET_IN_USE：文件没改，关掉占用的程序后重新导出', async () => {
-    registerExternalFileGrantController(grantsForTargetInUse(), failing(new Error('SECURE_FS_TARGET_IN_USE')))
+    registerExternalFileGrantController(exportGrant(), failing(new Error('SECURE_FS_TARGET_IN_USE')))
     const result = await mocks.handlers.get('fs:grant-write-file')!({ sender: { id: 17, once: () => undefined } }, 'grant', 'book.md', 'new')
     await expect(shown(Promise.resolve(result))).resolves
       .toBe('没有导出，文件正被别的程序打开。请关掉它再试。')
     expect(result).toMatchObject({ success: false, commitState: 'not_committed' })
   })
 
-  function grantsForTargetInUse() {
+  function exportGrant() {
     const grants = new ExternalFileGrantService({ now: () => 1_000, newGrantId: () => 'grant' })
     grants.issueDirectory({ webContentsId: 17, directoryPath: exportDirectory, operations: ['write', 'create'], ttlMs: 60_000, maxUses: 10 })
     return grants
