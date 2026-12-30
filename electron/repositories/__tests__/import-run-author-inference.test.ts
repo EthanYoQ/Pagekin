@@ -254,8 +254,7 @@ describe('作者原稿运行的反推阶段', () => {
     expect(BlueprintRepository.count(RUN_ID)).toBe(1)
   })
 
-  it.each([false, true])('核对时只排除本次实际写入的蓝图，提交前已有同章为 %s', retained => {
-    const execution = authorRunAt('blueprints')
+  function prepareBlueprintRange(execution: ImportRunExecutionLease) {
     const batchId = createImportRunChapterBatchCheckpointId(CHAPTERS)
     ImportRunRepository.prepareEffectReceipt({
       runId: RUN_ID, stage: 'blueprints', batchId, effectKey: `blueprints:${batchId}`, kind: 'chapter-blueprint-range',
@@ -264,6 +263,12 @@ describe('作者原稿运行的反推阶段', () => {
         startChapter: 1, endChapter: 3, blueprints: [1, 2, 3].map(blueprint),
       },
     }, execution)
+    return batchId
+  }
+
+  it.each([false, true])('核对时只排除本次实际写入的蓝图，提交前已有同章为 %s', retained => {
+    const execution = authorRunAt('blueprints')
+    const batchId = prepareBlueprintRange(execution)
     if (retained) BlueprintRepository.upsert({ ...blueprint(2), title: '作者保留的蓝图' })
     const old = retained ? 1 : 0
     expect(BlueprintRepository.count(RUN_ID)).toBe(old)
@@ -272,13 +277,82 @@ describe('作者原稿运行的反推阶段', () => {
     expect(BlueprintRepository.count(RUN_ID)).toBe(old)
     BlueprintRepository.upsert(blueprint(7))
     expect(BlueprintRepository.count(RUN_ID)).toBe(old + 1)
-    expect(BlueprintRepository.count('missing-run')).toBe(0)
     if (retained) expect(BlueprintRepository.getByChapter(2)?.title).toBe('作者保留的蓝图')
     getProjectDb()!.prepare("UPDATE import_run_receipts SET payload_json = '{}' WHERE run_id = ? AND stage = 'author-commit'").run(RUN_ID)
     expect(() => ImportRunRepository.listEffectReceipts(RUN_ID)).toThrow()
     expect(BlueprintRepository.count(RUN_ID)).toBe(old + 1)
     getProjectDb()!.prepare("UPDATE import_run_receipts SET effect_receipt_json = ? WHERE run_id = ? AND stage = 'blueprints'")
       .run(JSON.stringify({ characterSyncInput: [{}] }), RUN_ID)
+    expect(() => BlueprintRepository.count(RUN_ID)).toThrow('BLUEPRINT_COMMIT_RECEIPT_INVALID')
+  })
+
+  it.each([
+    { replay: false, edited: false },
+    { replay: true, edited: false },
+    { replay: false, edited: true },
+    { replay: true, edited: true },
+  ])('续导原稿补全设定时识别中断期间改写的同章蓝图 %o', ({ replay, edited }) => {
+    const execution = authorRunAt('blueprints')
+    const batchId = prepareBlueprintRange(execution)
+    ImportRunRepository.commitEffectReceipt(RUN_ID, 'blueprints', batchId, execution)
+    if (!replay) ImportRunRepository.advanceStage(RUN_ID, 'blueprints', 'global', execution)
+    ImportRunRepository.requestCancel(RUN_ID, execution)
+    ImportRunRepository.cancelAtBoundary(RUN_ID, execution)
+    const current = blueprint(2)
+    if (edited) {
+      current.keyEvents = '作者改写了结局'
+      BlueprintRepository.upsert(current)
+    }
+
+    const resumed = ImportRunRepository.startOrResume(RUN_ID, 'second-runner')
+    expect(resumed.run.stage).toBe(replay ? 'blueprints' : 'global')
+    if (replay) {
+      ImportRunRepository.commitEffectReceipt(RUN_ID, 'blueprints', batchId, resumed.execution)
+      ImportRunRepository.advanceStage(RUN_ID, 'blueprints', 'global', resumed.execution)
+    }
+    commitGlobal(resumed.execution)
+
+    expect(BlueprintRepository.getByChapter(2)?.keyEvents).toBe(current.keyEvents)
+    expect(BlueprintRepository.count(RUN_ID)).toBe(edited ? 1 : 0)
+  })
+
+  it('同章改动作者字段均要核对，恢复原始内容后重新排除', () => {
+    const execution = authorRunAt('blueprints')
+    const batchId = prepareBlueprintRange(execution)
+    ImportRunRepository.commitEffectReceipt(RUN_ID, 'blueprints', batchId, execution)
+    for (const change of [
+      { title: '作者标题' }, { characters: ['甲', '乙'] }, { userGuidance: '先写渡口' },
+      { notes: '回看线索' }, { startState: '起点' }, { endState: '终点' }, { mustAvoid: '禁写' }, { povCharacter: '甲' },
+    ]) {
+      BlueprintRepository.upsert({ ...blueprint(2), ...change })
+      expect(BlueprintRepository.count(RUN_ID), JSON.stringify(change)).toBe(1)
+    }
+    BlueprintRepository.upsert(blueprint(2))
+    expect(BlueprintRepository.count(RUN_ID)).toBe(0)
+  })
+
+  it('未知运行不可当作已确认没有旧蓝图', () => {
+    expect(() => BlueprintRepository.count('missing-run')).toThrow('IMPORT_RUN_NOT_FOUND')
+    BlueprintRepository.upsert(blueprint(1))
+    expect(() => BlueprintRepository.count('missing-run')).toThrow('IMPORT_RUN_NOT_FOUND')
+  })
+
+  it('蓝图收据投影须与提交账本绑定，清空蓝图后仍拒绝损坏的收据', () => {
+    const execution = authorRunAt('blueprints')
+    const batchId = prepareBlueprintRange(execution)
+    ImportRunRepository.commitEffectReceipt(RUN_ID, 'blueprints', batchId, execution)
+    const db = getProjectDb()!
+    const original = db.prepare("SELECT effect_receipt_json FROM import_run_receipts WHERE run_id=? AND stage='blueprints'").pluck().get(RUN_ID) as string
+    const update = db.prepare("UPDATE import_run_receipts SET effect_receipt_json=? WHERE run_id=? AND stage='blueprints'")
+    for (const patch of [
+      { operationId: 'other' }, { payloadHash: '0'.repeat(64) },
+      { characterSyncInput: [blueprint(1), { ...blueprint(2), retainedByFillEmpty: true }, blueprint(3)] },
+    ]) {
+      update.run(JSON.stringify({ ...JSON.parse(original), ...patch }), RUN_ID)
+      expect(() => BlueprintRepository.count(RUN_ID)).toThrow('BLUEPRINT_COMMIT_RECEIPT_INVALID')
+    }
+    db.prepare('DELETE FROM blueprints').run()
+    update.run('{', RUN_ID)
     expect(() => BlueprintRepository.count(RUN_ID)).toThrow('BLUEPRINT_COMMIT_RECEIPT_INVALID')
   })
 })
