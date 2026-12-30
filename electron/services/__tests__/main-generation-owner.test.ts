@@ -64,6 +64,7 @@ import { proveCharacterProposal } from '../generation-character-proposal-proof'
 import { CHARACTER_DETAIL_DESCRIPTION_FIELDS, CHARACTER_STATE_TEXT_FIELDS } from '../../../src/shared/character-proposal-parser'
 import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, joinPlotOutlineEntries, plotOutlinePurpose, plotOutlineRequestContract, planningTargetInstruction, renderPlotOutlineSynopsis, renderPlotOutlineRange, type PlotOutlineProgress } from '../../../src/shared/plot-outline-contract'
 import { synopsisForDraftChapter } from '../../../src/services/workflows/commands/generate-draft.command'
+import { injectWritingSkillIntoTask } from '../../../src/services/workflows/commands/base-command'
 import { parseTextBlueprintsStrict } from '../../../src/services/workflows/directory-workflow'
 import { ProjectCoreRepository, type ProjectCoreSynopsisCommitRequest } from '../../repositories/project-core-repository'
 import { shown } from '../../../src/i18n/__tests__/shown-locale'
@@ -1418,18 +1419,19 @@ describe('automatic short outline binding', () => {
   })
   it.each(['旧版', '旧版带技能', '旧版重写', '新身份', '有正文', '无批次'])('重试旧批次失败的空首稿只替换细纲：%s', async state => {
     const novel = '旧港的雨下了一晚。傍晚灯塔熄灭。'.repeat(60)
-    const skill = state === '旧版带技能' ? '【补充写作 Skill：动作】\n简洁。' : ''
-    const prefix = skill ? skill + '\n\n' : ''
-    const planning = prefix + (state === '新身份' ? outlinePrompt : legacyDraftShortOutlinePrompt('zh-CN', base))
-    const prose = (block: string) => {
-      const messages = [{ role: 'system' as const, content: '只写正文。' }, { role: 'user' as const, content: prefix + base + '\n\n' + block }]
-      const budget = { limitUtf8Bytes: new TextEncoder().encode(messages.map(message => message.content).join('')).length,
-        sections: [{ sectionName: 'writing-skill', displayName: '动作', messageIndex: 1, finalText: skill }] }
-      return { ...task, messages, ...(skill ? { promptBudget: budget } : {}) }
-    }
+    const inject = (input: GenerationTask) => injectWritingSkillIntoTask(input, {
+      runId: 'batch', projectPath: 'project', projectSession: { projectId: 'project', projectPath: 'project', leaseId: 'lease' },
+      writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), data: {}, cancelled: false,
+      writingSkills: state === '旧版带技能' ? { drafting: {
+        skillId: 'user:action', name: '动作', stage: 'drafting', source: 'user', writingLanguage: 'zh-CN', content: '简洁。', utf8Bytes: 9,
+      } } : {},
+    }, 'drafting').task
+    const planning = inject({ ...outlineTask, messages: [{ role: 'user', content: state === '新身份' ? outlinePrompt : legacyDraftShortOutlinePrompt('zh-CN', base) }] })
+    const prose = (block: string) => inject({ ...task, messages: [{ role: 'system', content: '只写正文。' }, { role: 'user', content: base + '\n\n' + block }] })
     const final = state === '旧版重写' ? '- 核对证词。' : novel
     const safe = prose(draftShortOutlineBlock('zh-CN', final))
     const old = prose(renderDraftShortOutlineBlock('zh-CN', state === '旧版重写' ? novel + final : novel))
+    if (state === '旧版带技能') expect(safe.promptBudget?.sections[0]?.sectionName).toBe('writing-skill')
     let calls = 0
     const f = fixture(async (_request, options) => {
       if (++calls === 2) {
@@ -1447,8 +1449,8 @@ describe('automatic short outline binding', () => {
     const batch = state !== '无批次' && f.owner.beginBatch({ mode: 'draft_review', range: { startChapter: 1, endChapter: 1 }, targetUnits: 20,
       uiActionNonce: 'batch', modelId: f.model.id, authorInputs, promptKeys: f.begin.promptKeys, skillStages: [] })
     const { handle } = f.owner.begin({ ...f.begin, authorInputs, ...(batch ? { batchId: batch.batchId, parentRootActionId: batch.rootHandle.rootActionId } : {}),
-      materialDecision: { ...decision, promptHash: textHash(prefix + base), shortOutlinePromptHash: textHash(planning) } })
-    await f.owner.execute({ handle, invocationNonce: 'outline', task: { ...outlineTask, messages: [{ role: 'user', content: planning }] } })
+      materialDecision: { ...decision, promptHash: textHash(inject(draftTask(base)).messages[0]!.content), shortOutlinePromptHash: textHash(planning.messages[0]!.content) } })
+    await f.owner.execute({ handle, invocationNonce: 'outline', task: planning })
     const failed = await f.owner.execute({ handle, invocationNonce: 'first', task: safe })
     expect(failed.outcome.receipt.failureCode).toBe('GENERATION_PROVIDER_FAILED')
     const id = failed.outcome.receipt.visibleArtifact.attemptId

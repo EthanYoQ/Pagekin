@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { isDeepStrictEqual } from 'node:util'
+import { resolveOpenAIChatCompletionsUrl } from '../../electron/llm/openai-compatible-endpoint'
 import process from 'node:process'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
@@ -31,7 +34,7 @@ import { projectRecoveryCandidateSupplement, readVerifiedRecoveryCandidateSupple
 import Database from 'better-sqlite3'
 import { POST_UI_REVIEW_POLICY, reviewedDraftSelection, validateReviewedDraft, productionScenario, scenarioAuthorSetting } from '../quality-modernization-driver.mjs'
 import { countDraftUnits, draftTargetUnitRange } from '../../src/shared/draft-units'
-import { draftShortOutlinePrompt, legacyDraftShortOutlinePrompt } from '../../src/shared/draft-short-outline'
+import { draftShortOutlineBlock, draftShortOutlinePrompt, legacyDraftShortOutlinePrompt } from '../../src/shared/draft-short-outline'
 import { freezeChapterGoals } from '../../src/shared/chapter-goal-review'
 import { draftReconciliationBlock, parseDraftReconciliation } from '../../src/shared/draft-reconciliation'
 import { parseReviewGenerationResult, buildReviewGenerationReport } from '../../src/shared/review-generation-report'
@@ -3882,6 +3885,117 @@ function constructReviewSourceFixture() {
   return { text: sandbox.reviewSourceText(countDraftUnits, scene, chapter), reviewFix: sandbox.reviewFix,
     reviewRevisionFixtureVerdict: sandbox.reviewRevisionFixtureVerdict, chapter }
 }
+const earlyProbeRequest = {
+  development: true, mode: 'synthetic', action: 'execute', target: { arm: 'candidate' },
+  protocolRevision: CANDIDATE_ONLY_PROTOCOL_REVISION, phase: 'early-budget', milestone: 'early', chapterNumber: 1,
+  operations: [{ kind: 'directory' }, { kind: 'draft' }],
+}
+
+async function earlyProbeFixture(request = earlyProbeRequest, parameters = source.modelParameters) {
+  const fixture = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/quality-modernization-production.fixture.mjs'), 'utf8')
+  const start = fixture.indexOf('async function registerEarlyBudgetProbe(')
+  const end = fixture.indexOf('const restoreGrantIssuer =', start)
+  assert.ok(start > 0 && end > start, 'EARLY_PROBE_REGISTRATION_MISSING')
+  const register = new Function('CANDIDATE_ONLY_PROTOCOL_REVISION', 'vi', 'AsyncLocalStorage', 'isDeepStrictEqual',
+    'resolveOpenAIChatCompletionsUrl', fixture.slice(start, end) + '\nreturn registerEarlyBudgetProbe')(
+    CANDIDATE_ONLY_PROTOCOL_REVISION, vi, AsyncLocalStorage, isDeepStrictEqual, resolveOpenAIChatCompletionsUrl)
+  const model = { ...parameters, id: 'quality-preregistered-model', name: '合成验证', apiKey: 'synthetic-quality-never-network',
+    baseUrl: `https://${parameters.endpointHost}/v1`, purposes: ['generation'] }
+  const probes = { ...await import('../../electron/llm/reasoning-probe') }
+  const receipt = {}
+  const registered = await register(request, () => source.modelParameters, async () => probes, receipt)
+  if (!registered) return null
+  const from = fixture.indexOf('preflight(new URL(String(url)).host === effectiveModelParameters.endpointHost')
+  const until = fixture.indexOf('let forwardReasoningEvidence', from)
+  assert.ok(from > 0 && until > from)
+  const check = new Function('url', 'options', 'preflight', 'actualModel', 'effectiveModelParameters', 'operationKind',
+    'resolveOpenAIChatCompletionsUrl', 'earlyProbe', fixture.slice(from, until))
+  const failures = []
+  const dispatch = (url, options) => check(url, options, createOutboundPreflightAssert(failures), model, parameters,
+    'directory', resolveOpenAIChatCompletionsUrl, registered)
+  return { probes, model, receipt, dispatch, failures, dispose: registered.dispose }
+}
+
+test('预注册合成探测实际执行，只有探测能使用无温度信封', async () => {
+  const { probes, model, receipt, dispatch, failures, dispose } = await earlyProbeFixture()
+  const requests = []
+  vi.stubGlobal('fetch', (url, options) => {
+    requests.push([url, options])
+    return dispatch(url, options)
+  })
+  try {
+    const result = await probes.probeModelReasoning(model)
+    assert.equal(result.status, 'non-reasoning')
+    assert.equal(result.attempts[0].outcome, 'rejected')
+    assert.deepEqual(receipt.syntheticValidationProbes, ['low', 'baseline'])
+    assert.deepEqual(failures, [])
+    const [url, options] = requests[0]
+    assert.throws(() => dispatch(url, options), /UNREGISTERED_PROVIDER_TEMPERATURE/)
+    const business = { model: model.modelName, messages: [{ role: 'user', content: '生成蓝图' }] }
+    const send = temperature => dispatch(url, { ...options, body: JSON.stringify({ ...business, temperature }) })
+    assert.throws(() => send(undefined), /UNREGISTERED_PROVIDER_TEMPERATURE/)
+    assert.throws(() => send(0), /UNREGISTERED_PROVIDER_TEMPERATURE/)
+    assert.equal(send(model.temperature), undefined)
+  } finally { dispose() }
+})
+
+test.each(['wrong-prompt', 'baseline-first', 'duplicate-low', 'temperature', 'extra-field', 'other-model', 'url', 'other-host'])(
+  '预注册合成探测拒绝漂移 %s 并记入预检回执', async drift => {
+    const parameters = drift === 'other-host' ? { ...source.modelParameters, endpointHost: 'other.invalid' } : source.modelParameters
+    const { probes, model, dispatch, failures, dispose } = await earlyProbeFixture(earlyProbeRequest, parameters)
+    vi.stubGlobal('fetch', (url, options) => {
+      const body = JSON.parse(options.body)
+      if (drift === 'wrong-prompt') body.messages[0].content += '生成蓝图'
+      if (drift === 'baseline-first') delete body.reasoning_effort
+      if (drift === 'duplicate-low') body.reasoning_effort = 'low'
+      if (drift === 'temperature') body.temperature = model.temperature
+      if (drift === 'extra-field') body.response_format = { type: 'json_object' }
+      return dispatch(drift === 'url' ? url + '?unregistered' : url, { ...options, body: JSON.stringify(body) })
+    })
+    try {
+      await probes.probeModelReasoning(drift === 'other-model' ? { ...model, id: 'unregistered' } : model)
+      assert.ok(failures.includes('UNREGISTERED_SYNTHETIC_PROBE'))
+    } finally { dispose() }
+  })
+
+test('合成探测只登记开发候选的早期首章蓝图和初稿', async () => {
+  for (const change of [{ mode: 'real' }, { development: false }, { action: 'prepare' }, { target: { arm: 'baseline' } },
+    { protocolRevision: 'legacy' }, { phase: 'early-context' }, { milestone: 'post-ui' }, { chapterNumber: 2 },
+    { operations: [{ kind: 'draft' }] }, { forwardReasoning: { reasoningOverride: 'high' } }])
+    assert.equal(await earlyProbeFixture({ ...earlyProbeRequest, ...change }), null)
+})
+
+test('候选合成验收按全局模板的语言保存文件，历史对比保留旧文件名', () => {
+  const fixture = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/quality-modernization-production.fixture.mjs'), 'utf8')
+  const start = fixture.indexOf("fs.mkdirSync(path.join(target.roots.config, 'prompts')")
+  const end = fixture.indexOf('if (planningRun)', start)
+  assert.ok(start > 0 && end > start)
+  const templates = [{ key: 'chapter_blueprint_chunk', writingLanguage: 'zh-CN' }]
+  for (const protocolRevision of [CANDIDATE_ONLY_PROTOCOL_REVISION, 'legacy']) {
+    const names = []
+    vm.runInNewContext(fixture.slice(start, end), {
+      target: { roots: { config: 'config' } }, request: { mode: 'synthetic', protocolRevision, development: true },
+      templates, CANDIDATE_ONLY_PROTOCOL_REVISION, path, fs: { mkdirSync() {} }, save: file => names.push(path.basename(file)),
+    })
+    assert.deepEqual(names, [protocolRevision === 'legacy' ? 'chapter_blueprint_chunk.json' : 'chapter_blueprint_chunk.zh-CN.json'])
+  }
+})
+
+test('合成规划原样进入正文，保留本章必需事件和作者约束', () => {
+  const fixture = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/quality-modernization-production.fixture.mjs'), 'utf8')
+  const start = fixture.indexOf("if ((actual ?? observedIpc).purpose === 'chapter-draft-short-outline')")
+  const end = fixture.indexOf('const promptTokens =', start)
+  assert.ok(start > 0 && end > start)
+  for (const scene of source.scenes) for (const chapter of scene.chapters) {
+    const ctx = { chapter, actual: { purpose: 'chapter-draft-short-outline' } }
+    vm.runInNewContext(fixture.slice(start, end), ctx)
+    assert.equal(ctx.syntheticFinish, 'stop')
+    assert.ok(ctx.text.includes(chapter.requiredEvents.join('；')))
+    assert.ok(ctx.text.includes('保留作者时点、身份和约束'))
+    assert.ok(draftShortOutlineBlock('zh-CN', ctx.text).includes(ctx.text))
+  }
+})
+
 test.each([1, 2])('第 %i 章规划与正文只认本章蓝图和对应的作者任务', chapterNumber => {
   const fixture = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/quality-modernization-production.fixture.mjs'), 'utf8')
   const check = vm.runInNewContext(`(${fixture.slice(fixture.indexOf('function draftPromptIncludesCommittedBlueprint('),
