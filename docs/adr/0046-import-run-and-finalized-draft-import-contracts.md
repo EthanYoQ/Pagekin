@@ -74,7 +74,10 @@
 
 - `defaultFileIdentity`：原文件身份仅留在主进程内存，项目持久化只接收加盐 HMAC。（原文：Raw identities never leave main-process memory; project storage only receives a salted HMAC.）
 - `selectedFileIdentity`：解析所选文件的路径在安全文件层之前，系统拒绝时 Node 只给错误号。
-- 在第一个章节标题之前的内容 → 创建前言/序章
+- 作者原稿只存正整数章号。选稿时先确定正文是否分章，再校验确认的标号。明确的序章和第 0 章提示作者改号后重选。缺号才允许使用原有的单篇或页序兜底。重复的有效章号仍按重号提示。参考资料沿用原分章和编号规则。
+- 作者原稿中，首行明确的章标题优先于文件名和 EPUB 页标题。正文没有可靠标题时保留整篇。分章时，第一条标题前的非空文字随第一章正文保留，不把首句当作无正文的前言丢弃。
+- 独立的《书名》或 Markdown 一级书名标题后可以直接接章标题。已作章标题的一级标题不能同时作书名。普通前文之后，第一条紧贴章名或章号内部带空格的候选，也可由下一条同格式的连续号或重号确认。紧贴章名还可由相邻连续的常规标题确认。已进入正文章节后，章号内部带空格且带副标题时，只接受已经建立的同样格式或明确的 Markdown 标题，避免吞掉引用章号的叙述。章内带副标题的序章字样也需要明确的标题结构。
+- 文件名与 EPUB 页标题只提供来源标号，不参与正文切分。框外标号优先于书名号等框内标号。英文章号与前缀仅以空格相隔时，同一批文件或同一本 EPUB 的多个页面共用该前缀才按系列标号解释，不以大小写猜测。没有系列证据时，文本文件名仍沿用原有的独立 Chapter 正整数标号，EPUB 沿用页序。孤立的英文说明短语中提到序章或零号不构成拒绝整份原稿的依据。
 - `hasChapterHeadings`：如果内容中没有匹配到任何章节标题，则整文件视为一章
 - 选择、限量读取和检查合为一次主进程操作，对外只给检查令牌及安全展示信息。（原文：Selection, bounded reading, and inspection are one main-process operation. The renderer receives only the final inspection token and safe display facts.）
 - 重选按来源身份续接未完成运行，解析文案及失败均沿用持久化运行的语言。（原文：An ordinary selection may discover an unfinished run by source identity even when the renderer supplied a fresh run id and a changed UI locale. From this point onward, the durable run owns user-facing parsing copy as well as persisted failures.）
