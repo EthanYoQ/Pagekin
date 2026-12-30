@@ -144,6 +144,13 @@ export function resolveRevealAnchor(
   return firstAnnotationRange(annotations, docLength) ?? clampAnchorRange(fallback, docLength)
 }
 
+export function previewScrollTarget(start: number, end: number, top: number, bottom: number): 'start' | 'center' | null {
+  const height = bottom - top
+  if (end - start <= height) return start >= top && end <= bottom ? null : 'center'
+  const overlap = Math.min(end, bottom) - Math.max(start, top)
+  return overlap >= height / 2 ? null : 'start'
+}
+
 export function scrollAnchorIntoViewIfNeeded(
   view: EditorView,
   pos: number,
@@ -317,10 +324,20 @@ export function useEditorBubblePosition({
     const docLength = view.state.doc.length
     const anchor = resolveRevealAnchor(selectionRangeRef.current, fallback, annotations, docLength)
     setSelectionRange(anchor)
-    view.dispatch({ effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }) })
-    schedulePostLayoutScroll(view, anchor.from)
     setBubbleOpen(true)
-  }, [editorRef, schedulePostLayoutScroll, setSelectionRange])
+    if (stickyTopInset && !annotations?.length) {
+      const rect = resolveScrollContainer(view, fitContent).getBoundingClientRect()
+      const inset = stickyTopInset(view.dom)
+      const start = view.coordsAtPos(anchor.from)?.top ?? view.documentTop + view.lineBlockAt(anchor.from).top
+      const end = view.coordsAtPos(anchor.to, -1)?.bottom ?? view.documentTop + view.lineBlockAt(anchor.to).bottom
+      const y = previewScrollTarget(start, end, rect.top + inset, rect.bottom)
+      if (!y) return
+      view.dispatch({ effects: EditorView.scrollIntoView(anchor.from, { y, yMargin: inset }) })
+    } else {
+      view.dispatch({ effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }) })
+    }
+    schedulePostLayoutScroll(view, anchor.from)
+  }, [editorRef, fitContent, schedulePostLayoutScroll, setSelectionRange, stickyTopInset])
 
   const openAtAnchor = useCallback((range: BubbleAnchorRange, inView: boolean) => {
     const view = editorRef.current?.view

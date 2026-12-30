@@ -154,6 +154,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
   const [annotationRevision, setAnnotationRevision] = useState<AnnotationRevision | null>(null)
   const covered = draft.mergeData !== null || annotationRevision?.phase === 'review'
   const proseRef = useRef<ProseLocator>(null)
+  const [previewActionSlot, setPreviewActionSlot] = useState<HTMLElement | null>(null)
   const collapsePreview = useCallback(() => proseRef.current?.collapsePreview(), [])
   const [switching, setSwitching] = useState(false)
   const whileSwitching = useCallback(async (run: () => Promise<void>) => {
@@ -250,6 +251,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
               annotation={annotationRevision}
               onLocateQuote={covered ? undefined : (passage, line) => proseRef.current?.locate(passage, line) ?? false}
               onCollapsePreview={collapsePreview}
+              previewActionRef={setPreviewActionSlot}
               switching={switching}
               whileSwitching={whileSwitching}
             />
@@ -268,6 +270,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
             <div className="stage-ch-prose" hidden={Boolean(draft.mergeData)} data-readonly={!editable || undefined}>
               <CodeMirrorEditor
                 ref={proseRef}
+                previewActionSlot={previewActionSlot}
                 mode="prose"
                 fitContent
                 stickyTopInset={stickyActionsHeight}

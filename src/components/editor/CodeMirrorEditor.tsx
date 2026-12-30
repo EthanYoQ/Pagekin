@@ -91,6 +91,7 @@ export type CodeMirrorEditorProps = {
   fitContent?: boolean
   stickyTopInset?: (editor: HTMLElement) => number
   paragraphIndent?: boolean
+  previewActionSlot?: HTMLElement | null
   annotationSlot?: HTMLElement | null
   onAnnotationAdded?: (first: boolean) => void
   onAnnotationsCleared?: () => void
@@ -130,6 +131,7 @@ export default function CodeMirrorEditor({
   fitContent = false,
   stickyTopInset,
   paragraphIndent: indentParagraphs = false,
+  previewActionSlot,
   annotationSlot,
   onAnnotationAdded,
   onAnnotationsCleared,
@@ -931,6 +933,9 @@ export default function CodeMirrorEditor({
     )
   }
 
+  const backToPreview = hasActiveAI && !bubbleOpen && activeAIAction !== 'batch-instruct' && !inlineReview && (
+    <Button variant="text" size="sm" className="stage-ch-return-preview" onClick={revealPreview}>{uiText('回到预览', 'Back to preview', 'プレビューに戻る')}</Button>
+  )
   return (
     <div className={rootClassName}
       onCompositionStartCapture={handleCompositionStart}
@@ -955,9 +960,7 @@ export default function CodeMirrorEditor({
           void ignoreFailure('editor shortcut save failed', () => save)
         }
       }}>
-      {hasActiveAI && !bubbleOpen && activeAIAction !== 'batch-instruct' && (
-        <Button variant="text" size="sm" onClick={revealPreview}>{uiText('回到预览', 'Back to preview', 'プレビューに戻る')}</Button>
-      )}
+      {backToPreview && previewActionSlot !== null && (previewActionSlot ? createPortal(backToPreview, previewActionSlot) : backToPreview)}
       <div hidden={Boolean(inlineReview) || showBatchMerge} className={fitContent ? 'relative' : 'flex-1 relative min-h-0 min-w-0 overflow-hidden'}>
         <div className={fitContent ? undefined : 'absolute inset-0'}>
           <CodeMirror
