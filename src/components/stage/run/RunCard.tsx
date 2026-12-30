@@ -355,7 +355,7 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
             <details className="run-thinking" open={!visibleContent}>
               <summary>{live && !visibleContent
                 ? <ThinkingLabel step={step} runStatus={runStatus} text={text} />
-                : text('思考过程', 'Thinking', '思考過程')}</summary>
+                : text('思考过程', 'Thinking process', '思考過程')}</summary>
               <p className="run-thinking-text">{thinking}</p>
             </details>
           )}
@@ -371,7 +371,7 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
 function ThinkingLabel({ step, runStatus, text }: { step: WorkflowStep; runStatus: WorkflowRun['status']; text: LocalizedText }) {
   const wait = stepWait(step, runStatus, useNow())
   return wait || runStatus !== 'running' || step.generationActivity?.diagnostics?.endReason
-    ? text('思考过程', 'Thinking', '思考過程')
+    ? text('思考过程', 'Thinking process', '思考過程')
     : text('思考中', 'Thinking', '思考中')
 }
 
