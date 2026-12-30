@@ -69,15 +69,15 @@ const RE_CN_PROSE_BODY_START = /^[\p{L}\p{N}\p{Pe}\p{Pf}]/u
 
 const RE_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
 
-const RE_PROLOGUE_NAME = /(?:^|\s)(?:序章|序言|楔子|引子|前言)|^prologue/iu
+const RE_PROLOGUE_NAME = /(?<!\S)(?:序章|序言|楔子|引子|前言|prologue)/iu
 const RE_TITLE_SEPARATOR = /^[\s:：·、.－–—_｜《【「“"（(-]/u
 const RE_SOURCE_SEPARATOR = /[_.－–—、·：:]|-(?=prologue\b|chapter\s+\d)|(?<![a-z])-|-(?![a-z])/iu
 const RE_SOURCE_FRAME = /《[^《》]+》|【[^【】]+】|（[^（）]+）|\[[^[\]]+\]|\([^()]+\)/gu
-const RE_EN_SOURCE_MARKER = /\s(?=prologue\b|chapter\s+\d)/iu
 const RE_CN_MODIFIER = /^\s*的/u
 const RE_TEXT_SUBTITLE = /^\s*(?:[:：·]|[.-]\s)/u
 const RE_TEXT_DASH = /^\s*[－–—]+/u
-const RE_AUTHOR_CHAPTER = /第\s*([一二三四五六七八九十百千零〇\d]+)\s*章(?!的)|^Chapter\s+(\d+)(?![a-z\d])/iu
+const RE_AUTHOR_CHAPTER = /第\s*([一二三四五六七八九十百千零〇\d]+)\s*章(?!的)|(?<!\S)Chapter\s+(\d+)(?![a-z\d])/iu
+const RE_SOURCE_MARKER = new RegExp(RE_AUTHOR_CHAPTER.source + '|' + RE_PROLOGUE_NAME.source, 'giu')
 const RE_ZERO = /^[零〇0]+$/u
 const RE_MARKDOWN_PREFIX = /^#{1,6}\s+/u
 const RE_SENTENCE_END = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u
@@ -201,59 +201,67 @@ function markerNumber(marker: RegExpExecArray): number {
   return marker[1] ? chineseNumToArabic(marker[1].replaceAll('〇', '零'), 'author-manuscript') : Number(marker[2])
 }
 
-function authorSourceLabels(titles: string[]): string[] {
-  const seen = new Set<string>()
-  const repeated = new Set<string>()
-  const labels = titles.map(title => {
-    const raw = title.trim()
-    const label = raw.replace(/^\d+[\s_.－–—、·：:-]+/u, '')
-    if (RE_ZERO.test(label)) return { label: raw }
-    const index = label.search(RE_EN_SOURCE_MARKER)
-    if (index <= 0 || RE_AUTHOR_CHAPTER.test(label) || RE_PROLOGUE_NAME.test(label)) return { label }
-    const prefix = label.slice(0, index).trimEnd().toLowerCase()
-    if (seen.has(prefix)) repeated.add(prefix)
-    seen.add(prefix)
-    return { label, prefix, index }
-  })
-  return labels.map(({ label, prefix, index }) => prefix && repeated.has(prefix) ? label.slice(index).trimStart() : label)
-}
-
-function sourcePartNumber(label: string): number | undefined {
-  const marker = RE_AUTHOR_CHAPTER.exec(label)
-  const named = RE_PROLOGUE_NAME.exec(label)
-  if (named && (!marker || named.index < marker.index)) {
-    const suffix = label.slice(named.index + named[0].length)
-    if (!suffix || (!suffix.startsWith('-') && RE_TITLE_SEPARATOR.test(suffix) && !RE_CN_MODIFIER.test(suffix))) return 0
-  }
-  if (!marker || (marker.index > 0 && RE_CN_MODIFIER.test(label.slice(marker.index + marker[0].length)))) return undefined
-  return markerNumber(marker)
-}
-
-function sourceSegmentNumber(segment: string, filename: boolean): number | undefined {
-  if (RE_ZERO.test(segment.trim())) return 0
-  for (const part of segment.split(RE_SOURCE_SEPARATOR)) {
-    const number = sourcePartNumber(part.trim())
-    if (number !== undefined) return number
-  }
-  if (filename) {
-    const number = Number(/\sChapter\s+(\d+)(?![a-z\d])/iu.exec(segment)?.[1])
-    if (Number.isSafeInteger(number) && number > 0) return number
-  }
-  return undefined
-}
-
-function authorSourceNumber(label: string, source: 'filename' | 'page'): number | undefined {
+function* sourceSegments(label: string) {
   let offset = 0
-  let framed: number | undefined
   for (const frame of label.matchAll(RE_SOURCE_FRAME)) {
-    const outer = sourceSegmentNumber(label.slice(offset, frame.index), source === 'filename')
-    if (outer !== undefined) return outer
+    yield label.slice(offset, frame.index)
     offset = frame.index + frame[0].length
-    if (!RE_CN_MODIFIER.test(label.slice(offset))) {
-      framed ??= sourceSegmentNumber(frame[0].slice(1, -1), source === 'filename')
+  }
+  yield label.slice(offset)
+  for (const frame of label.matchAll(RE_SOURCE_FRAME)) {
+    if (!RE_CN_MODIFIER.test(label.slice(frame.index + frame[0].length))) yield frame[0].slice(1, -1)
+  }
+}
+
+interface SourceMarker {
+  number: number
+  prefix: string
+  requiresSeries: boolean
+}
+
+function* sourceMarkers(title: string, source: 'filename' | 'page'): Generator<SourceMarker, void> {
+  const raw = title.trim()
+  const label = raw.replace(/^\d+[\s_.－–—、·：:-]+/u, '')
+  for (const segment of sourceSegments(RE_ZERO.test(label) ? raw : label)) {
+    if (RE_ZERO.test(segment.trim())) yield { number: 0, prefix: '', requiresSeries: false }
+    for (const part of segment.split(RE_SOURCE_SEPARATOR)) {
+      const text = part.trim()
+      for (const marker of text.matchAll(RE_SOURCE_MARKER)) {
+        const suffix = text.slice(marker.index + marker[0].length)
+        const named = !marker[1] && !marker[2]
+        if (named && suffix && (suffix.startsWith('-') || !RE_TITLE_SEPARATOR.test(suffix))) continue
+        const number = named ? 0 : markerNumber(marker)
+        const english = marker[2] !== undefined || /^prologue/iu.test(marker[0])
+        const requiresSeries = marker.index > 0 && (english
+          ? source === 'page' || number === 0 || !Number.isSafeInteger(number)
+          : number === 0 && RE_CN_MODIFIER.test(suffix))
+        yield { number, prefix: text.slice(0, marker.index), requiresSeries }
+      }
     }
   }
-  return sourceSegmentNumber(label.slice(offset), source === 'filename') ?? framed
+}
+
+function authorSourceNumbers(titles: string[], source: 'filename' | 'page'): Array<number | undefined> {
+  const seen = new Set<string>()
+  const repeated = new Set<string>()
+  const choices = titles.map(title => {
+    const markers = sourceMarkers(title, source)
+    const entry = markers.next()
+    const first = entry.done ? undefined : entry.value
+    const prefix = first?.prefix.trimEnd().toLowerCase()
+    if (prefix) {
+      if (seen.has(prefix)) repeated.add(prefix)
+      seen.add(prefix)
+    }
+    return { first, prefix, markers }
+  })
+  return choices.map(({ first, prefix, markers }) => {
+    if (!first?.requiresSeries || (prefix && repeated.has(prefix))) return first?.number
+    for (const marker of markers) {
+      if (!marker.requiresSeries) return marker.number
+    }
+    return undefined
+  })
 }
 
 interface AuthorTextLabel {
@@ -303,13 +311,49 @@ interface AuthorCandidate extends AuthorTextLabel {
   index: number
 }
 
-function* authorAnchors(lines: string[], bookHeading: number) {
+function nextExplicitHeading(lines: string[], start: number): AuthorCandidate | undefined {
+  for (let index = start; index < lines.length; index++) {
+    const label = authorTextLabel(lines[index])
+    if (label?.kind === 'heading') return { ...label, index }
+  }
+  return undefined
+}
+
+function* authorAnchors(lines: string[], bookHeading: number, afterFirst: number) {
+  const pending = new Map<number, AuthorCandidate>()
+  let last: AuthorCandidate | undefined
+  let left: number | undefined
+  let right: AuthorCandidate | undefined
   for (const [index, line] of lines.entries()) {
     const label = authorTextLabel(line)
     if (!label) continue
-    if (label.kind === 'sentence' && index !== 0 && index !== bookHeading) continue
-    if (label.kind === 'compactSentence' && (label.number > 1 || (index !== 0 && index !== bookHeading))) continue
-    yield { ...label, index }
+    const { kind, number } = label
+    const start = index === 0 || index === bookHeading
+    if (kind === 'heading' || (start && kind === 'series')) {
+      left = number
+      right = nextExplicitHeading(lines, index + 1)
+    } else if (kind === 'series' && left !== undefined && right && right.number > left) {
+      if (number < left || number > right.number) continue
+    }
+    const intro = kind === 'intro' || kind === 'introSeries'
+    if (intro && !start && (last || index !== afterFirst || RE_SENTENCE_END.test(lines[0].trim()))) continue
+    if ((kind === 'compactSentence' && (!start || number > 1)) || (kind === 'sentence' && !start)) {
+      const from = pending.get(number - 1)
+      if (from && !pending.has(number)) pending.set(number, from)
+      continue
+    }
+    const current = { ...label, index }
+    const same = pending.get(number)
+    const prior = same?.number === number ? same : pending.get(number - 1)
+    if (kind === 'series' && !start && !prior) {
+      pending.set(number, current)
+      continue
+    }
+    if (prior && prior !== last) yield prior
+    yield current
+    last = current
+    pending.clear()
+    pending.set(number, current)
   }
 }
 
@@ -323,7 +367,8 @@ function hasBody(lines: string[], start: number, end: number): boolean {
 function* intermediateTitles(lines: string[], left: AuthorCandidate, right: AuthorCandidate) {
   for (let index = left.index + 1; index < right.index; index++) {
     const label = authorTextLabel(lines[index])
-    if (label && label.number > left.number && label.number < right.number) {
+    if ((label?.kind === 'sentence' || label?.kind === 'compactSentence')
+      && label.number > left.number && label.number < right.number) {
       yield { ...label, index }
     }
   }
@@ -353,7 +398,7 @@ function* authorTextHeadings(lines: string[]) {
   const first = lines[0].trim()
   const afterFirst = lines.findIndex((line, index) => index > 0 && line.trim())
   const bookHeading = /^(?:#\s+\S|《[^《》]+》$)/u.test(first) && !authorTextLabel(first) ? afterFirst : -1
-  const anchors = authorAnchors(lines, bookHeading)
+  const anchors = authorAnchors(lines, bookHeading, afterFirst)
   let previous: AuthorCandidate | undefined
   let current = anchors.next()
   let following = anchors.next()
@@ -363,20 +408,14 @@ function* authorTextHeadings(lines: string[]) {
     current = following
     following = anchors.next()
     const after = following.done ? undefined : following.value
-    const atStart = left.index === 0 || left.index === bookHeading
     const surrounded = previous?.number === left.number - 1
       && (previous.kind === 'heading' || previous.kind === 'series')
       && right !== undefined && after?.number === right.number + 1
     const continuous = right && completesSequence(lines, left, right, surrounded)
 
-    if (left.kind === 'intro' || left.kind === 'introSeries') {
-      if (previous) continue
-      const followsName = left.index === afterFirst && !RE_SENTENCE_END.test(first)
-      const opening = left.kind === 'intro' && (atStart || followsName)
-      if (!opening && left.index !== bookHeading && !((atStart || followsName) && right?.number === 1)) continue
-    } else if (left.kind === 'compactSentence') {
-      if (!continuous) continue
-    } else if (left.kind === 'series' && !atStart) {
+    if (left.kind === 'introSeries' && left.index !== bookHeading && right?.number !== 1) continue
+    if (left.kind === 'compactSentence' && !continuous) continue
+    if (left.kind === 'series' && left.index !== 0 && left.index !== bookHeading) {
       const follows = previous?.number === left.number - 1 || previous?.number === left.number
       if (!follows && !continuous && right?.number !== left.number) continue
     }
@@ -493,16 +532,13 @@ function parseSourceChapters(
   purpose: ImportPurpose,
   maxChapters: number,
   pageNumber?: number,
-  sourceLabel = title,
+  sourceNumber?: number,
 ): ParsedChapter[] {
   const lines = content.split('\n')
   const author = purpose === 'author-manuscript'
   const headings = author ? authorTextHeadings(lines) : referenceTextHeadings(lines)
   const first = headings.next()
-  const sourceNumber = author && (first.done || first.value.index !== 0)
-    ? authorSourceNumber(sourceLabel, pageNumber === undefined ? 'filename' : 'page')
-    : undefined
-  assertAuthorNumber(sourceNumber)
+  if (first.done || first.value.index !== 0) assertAuthorNumber(sourceNumber)
   if (!first.done) return splitSingleFileContent(lines, maxChapters, first.value, headings, author)
   if (maxChapters <= 0) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
   const number = sourceNumber ?? pageNumber ?? (author ? undefined : referenceChapterNumber(title)) ?? 1
@@ -676,8 +712,8 @@ export function registerImportController(
       }
 
       const inspectedChapters: Array<ParsedChapter & { sourceIndex: number; sourceChapterNumber: number }> = []
-      const sourceLabels = purpose === 'author-manuscript'
-        ? authorSourceLabels(selected.map(({ displayName }) => path.parse(displayName).name))
+      const sourceNumbers = purpose === 'author-manuscript'
+        ? authorSourceNumbers(selected.map(({ displayName }) => path.parse(displayName).name), 'filename')
         : []
       let emptySourceFound = false
       let titleOnlySourceFound = false
@@ -720,11 +756,13 @@ export function registerImportController(
               maxExtractedBytes: Math.min(EPUB_MAX_EXTRACTED_BYTES, remainingBytes),
             })
             contentBytes = reserveSourceBytes(extracted.map(chapter => chapter.content).join(''))
-            const pageLabels = purpose === 'author-manuscript' ? authorSourceLabels(extracted.map(page => page.title)) : []
+            const pageNumbers = purpose === 'author-manuscript'
+              ? authorSourceNumbers(extracted.map(page => page.titleFromPath ? '' : page.title), 'page')
+              : []
             parsed = []
             for (const [index, chapter] of extracted.entries()) {
               parsed.push(...parseSourceChapters(
-                chapter.content, chapter.title, purpose, limits.maxChapters - chapterCount - parsed.length, index + 1, pageLabels[index],
+                chapter.content, chapter.title, purpose, limits.maxChapters - chapterCount - parsed.length, index + 1, pageNumbers[index],
               ))
             }
           } else {
@@ -743,7 +781,7 @@ export function registerImportController(
               continue
             }
             const title = path.basename(sourceFileName, path.extname(sourceFileName))
-            parsed = parseSourceChapters(content, title, purpose, limits.maxChapters - chapterCount, undefined, sourceLabels[sourceIndex])
+            parsed = parseSourceChapters(content, title, purpose, limits.maxChapters - chapterCount, undefined, sourceNumbers[sourceIndex])
           }
           sources.push({
             ...encoded,

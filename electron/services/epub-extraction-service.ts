@@ -20,6 +20,7 @@ export class EpubExtractionError extends Error {
 
 export interface EpubChapter {
   title: string
+  titleFromPath?: true
   content: string
 }
 
@@ -185,10 +186,10 @@ function extractBody(document: string): string {
     ?? document
 }
 
-function extractDocumentTitle(document: string, fallback: string): string {
+function extractDocumentTitle(document: string): string {
   const heading = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/iu.exec(document)?.[1]
   const title = /<(?:[\w-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?title>/iu.exec(document)?.[1]
-  return htmlToText(heading ?? title ?? '') || fallback
+  return htmlToText(heading ?? title ?? '')
 }
 
 function openArchive(buffer: Buffer): Promise<yauzl.ZipFile> {
@@ -337,10 +338,10 @@ export async function extractEpubChapters(
       const document = await readEntry(zip, documentEntry, limits, consumed)
       const body = htmlToText(extractBody(document))
       if (!body) continue
-      chapters.push({
-        title: extractDocumentTitle(document, path.posix.basename(documentPath, path.posix.extname(documentPath))),
-        content: body,
-      })
+      const title = extractDocumentTitle(document)
+      chapters.push(title
+        ? { title, content: body }
+        : { title: path.posix.parse(documentPath).name, titleFromPath: true, content: body })
     }
     if (chapters.length === 0) invalidArchive()
     return chapters
