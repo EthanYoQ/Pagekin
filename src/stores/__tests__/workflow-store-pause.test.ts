@@ -13,6 +13,8 @@ import { note } from '../../shared/failure'
 import { PromptBudgetExceededError } from '../../services/generation/generation-harness'
 import { SourceDraftChangedError } from '../../services/workflows/source-draft-changed'
 import { WorkflowCancelledError } from '../../services/workflows/workflow-cancellation'
+import { createCharacterProposalChoices } from '../../services/character-proposal-choices'
+import type { CharacterProposalBatch } from '../../shared/character-proposal'
 
 const projectPath = 'C:\\test-project'
 
@@ -99,6 +101,33 @@ describe('workflow pause at a safe step boundary', () => {
     await pending
     expect(executor).toHaveBeenCalledOnce()
     expect(useWorkflowStore.getState().history[0].status).toBe('completed')
+  })
+
+  it('确认同份资料的同名合并时，按合并后的候选检查选择是否完整', async () => {
+    const runId = 'merge-candidates'
+    const batch: CharacterProposalBatch = {
+      proposalBatchId: 'same', revision: 0, status: 'pending-approval',
+      source: { kind: 'generation', inputKind: 'planning-material', artifacts: [],
+        handle: { epoch: 'e', projectId: 'test-project', runId, rootActionId: runId } },
+      items: ['1:1', '1:2'].map(sourceId => ({ selectionKey: sourceId, sourceId, fields: { name: '林岚' },
+        resolution: { status: 'unresolved', candidateIds: [] }, relationships: [] })),
+    }
+    const workflow = useWorkflowStore.getState()
+    const executor = vi.fn(async () => '已采用')
+    const pending = workflow.startWorkflow({
+      runId, type: 'architecture_generation', title: '采用角色候选', projectPath, projectSession: frozenSession(),
+      steps: [{ name: { key: 'chapter.draft' }, executor: async (_step, context) => {
+        context.data.characterProposalBatch = batch
+      } }, { name: { key: 'chapter.draft' }, executor, requiresConfirmation: true }],
+    })
+    await vi.waitFor(() => expect(useWorkflowStore.getState().waitingRuns[runId]?.waitingForConfirm).toBe(true))
+    const choices = createCharacterProposalChoices(batch, [])
+    expect(workflow.setCharacterProposalChoices(runId, { ...choices, selections: [] })).toBe(false)
+    const accepted = workflow.setCharacterProposalChoices(runId, choices)
+    workflow.confirmContinue(runId)
+    await pending
+    expect(accepted).toBe(true)
+    expect(executor).toHaveBeenCalledOnce()
   })
 
   it('等待采用期间取消不会执行采用步骤', async () => {

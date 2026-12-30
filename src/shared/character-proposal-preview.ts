@@ -1,6 +1,7 @@
 import { characterProposalItemDecisionStatus, type ApproveCharacterProposalRequest, type CharacterProposalBatch } from './character-proposal'
 import { extractProposalAliases } from './character-proposal-state'
 import { getCharacterRoleLabels } from './character-role'
+import { materialCharacterGroups } from './material-character-groups'
 
 type Text = (zhCNText: string, enUSText: string, jaJPText: string) => string
 
@@ -27,9 +28,10 @@ type Relationship = NonNullable<ApproveCharacterProposalRequest['relationships']
 function relationTarget(batch: CharacterProposalBatch, relation: CharacterProposalBatch['items'][number]['relationships'][number],
   identities: readonly Identity[], selections: ApproveCharacterProposalRequest['selections']): { targetSelectionKey: string } | { targetCharacterId: string } | undefined {
   if (relation.targetSelectionKey) return { targetSelectionKey: relation.targetSelectionKey }
-  const candidates = batch.items.filter(candidate => candidate.fields.name === relation.targetName)
+  const targetName = relation.targetName?.trim()
+  const candidates = batch.items.filter(candidate => candidate.fields.name.trim() === targetName)
   const mapped = new Set(selections.flatMap(selection => selection.action === 'map' && candidates.some(candidate => candidate.selectionKey === selection.selectionKey) ? [selection.characterId] : []))
-  const matches = identities.filter(identity => identity.name === relation.targetName && !mapped.has(identity.characterId))
+  const matches = identities.filter(identity => identity.name.trim() === targetName && !mapped.has(identity.characterId))
   if (candidates.length + matches.length !== 1) return undefined
   return candidates.length ? { targetSelectionKey: candidates[0].selectionKey } : { targetCharacterId: matches[0].characterId }
 }
@@ -65,6 +67,7 @@ export function formatCharacterProposalPreview(batch: CharacterProposalBatch, te
     motivation: text('动机', 'Motivation', '動機'), arc: text('弧光', 'Arc', '成長の軌跡'), notes: text('其他事实', 'Notes', 'その他の事実'),
   }
   const decisions = defaultCharacterProposalSelections(batch)
+  const grouped = new Set(materialCharacterGroups(batch).flatMap(group => group.items.map(item => item.selectionKey)))
   return [batch.status === 'pending-approval' ? text('## 待确认角色提议', '## Character proposals awaiting confirmation', '## 確認待ちの人物案')
     : text('## 已保存角色提议', '## Saved character proposals', '## 保存済みの人物案'),
     batch.status === 'pending-approval'
@@ -77,7 +80,9 @@ export function formatCharacterProposalPreview(batch: CharacterProposalBatch, te
       return [
         `### ${index + 1}. ${item.fields.name}`,
         `${text('来源', 'Source', '出典')}：${item.sourceId}`,
-        batch.status !== 'pending-approval' ? '' : decisions[index].action === 'create' ? text('确认后：新建角色', 'On confirmation: create a character', '確定後：登場人物を新規作成')
+        batch.status !== 'pending-approval' ? '' : grouped.has(item.selectionKey)
+          ? text('同名候选，请在确认时核对', 'Check same-name candidates before confirming', '確定前に同名の候補を確認してください')
+          : decisions[index].action === 'create' ? text('确认后：新建角色', 'On confirmation: create a character', '確定後：登場人物を新規作成')
           : decisions[index].action === 'map' ? text('确认后：采用到已确定的角色', 'On confirmation: adopt into the identified character', '確定後：特定した登場人物に反映')
             : text('暂不采用：身份尚未明确，候选保持可读', 'Not adopted: identity is unresolved; the candidate remains readable', '保留：人物を特定できないため、候補として閲覧できます'),
         ...Object.entries(item.fields).flatMap(([key, value]) => key !== 'name' && typeof value === 'string' && value
