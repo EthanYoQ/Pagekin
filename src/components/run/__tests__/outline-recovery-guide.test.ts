@@ -50,6 +50,41 @@ describe('大纲恢复稿：恢复稿页与运行侧页恢复卡按同一张表�
     expect(entry).toMatchObject({ note: card(cell).note })
   })
 
+  it.each([
+    ['zh-CN', { httpStatus: 429 }, '稍后再试'],
+    ['en-US', { httpStatus: 429 }, 'Try again later'],
+    ['ja-JP', { httpStatus: 429 }, 'しばらく'],
+    ['zh-CN', { failureCode: 'GENERATION_CONTEXT_LENGTH_EXCEEDED' }, '上下文更长'],
+  ] as const)('%s 恢复卡和编辑器都说明停止原因和下一步 %s', (locale, details, advice) => {
+    const source = recovery({ saved: false, write: 'ready', continuation: 'save-prefix' })
+    Object.assign(source.plotOutlineRecovery!, details)
+    source.plotOutline!.cursor = { kind: 'stopped', chapterNumber: 3, reason: 'unknown-completion' }
+    const view = outlineRecoveryView(source, undefined, locale, (zh, en, ja) => localize(locale, zh, en, ja), String)
+    const [entry] = buildRecoveryEntries({ ...EMPTY_RECOVERY_SOURCES, planning: [source] }, locale)
+    expect(view.notice.lines[0]).toContain(advice)
+    expect(view.notice.lines[0]).not.toMatch(/余额|额度|balance|quota|残高|利用枠/iu)
+    expect(entry).toMatchObject({ note: view.notice.lines[0] })
+    expect(view.primary).toBe('save')
+  })
+
+  it.each([
+    [6, { failureCode: 'GENERATION_CONTEXT_LENGTH_EXCEEDED' }, '设置 → AI 模型'],
+    [7, { failureCode: 'GENERATION_CONTEXT_LENGTH_EXCEEDED' }, '先保存已写好的章节'],
+    [7, { httpStatus: 429 }, '稍后再试'],
+  ] as const)('恢复卡只凭本批范围和第 %i 章的停止信息说明下一步 %s', (chapterNumber, details, advice) => {
+    const source = { handle, plotOutline: { range: { from: 6, to: 10 }, cursor: { kind: 'stopped', chapterNumber, reason: 'unknown-completion' } },
+      plotOutlineRecovery: { writeState: { kind: 'ready' }, ...details } } as never
+    const [entry] = buildRecoveryEntries({ ...EMPTY_RECOVERY_SOURCES, planning: [source] }, 'zh-CN')
+    expect(entry).toMatchObject({ note: expect.stringContaining(advice) })
+  })
+
+  it('日文界面保存中文大纲后以日文提示下一步，按钮名与页面一致', () => {
+    const source = recovery({ saved: true, write: 'author-saved', continuation: 'ready' })
+    const view = outlineRecoveryView(source, 'saved', 'ja-JP', (_zh, _en, ja) => ja, String)
+    expect(view.notice.title).toContain('保存')
+    expect(view.notice.lines[0]).toContain('「不足している章を生成」')
+  })
+
   it('英文界面只在当前章停止时解释余额不足，游标前进后不再提示', () => {
     const source = recovery({ saved: false, write: 'ready', continuation: 'save-prefix' })
     Object.assign(source.plotOutlineRecovery!, { failureCode: 'GENERATION_PROVIDER_NO_BALANCE' })
