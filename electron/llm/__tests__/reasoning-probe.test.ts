@@ -982,18 +982,20 @@ describe('universal reasoning discovery', () => {
     expect(result.mapping).toBeUndefined()
   })
 
-  it('stops with PROBE_TIMEOUT without extra requests when a 502 error body stalls until timeout', async () => {
+  it.each([400, 422, 502] as const)('stops with PROBE_TIMEOUT without extra requests or false rejection when a %i error body stalls until timeout', async status => {
     vi.useFakeTimers()
     let calls = 0
+    const onRejected = vi.fn()
     vi.stubGlobal('fetch', async () => {
       calls += 1
-      return new Response(new ReadableStream(), { status: 502 })
+      return new Response(new ReadableStream(), { status })
     })
     try {
-      const pending = probeModelReasoning(makeModel('https://relay.example.test/v1'))
+      const pending = probeModelReasoning(makeModel('https://relay.example.test/v1'), undefined, { onRejected })
       await vi.advanceTimersByTimeAsync(75_000)
       const result = await pending
       expect(calls).toBe(1)
+      expect(onRejected).not.toHaveBeenCalled()
       expect(result).toMatchObject({ status: 'error', error: 'PROBE_TIMEOUT' })
     } finally {
       vi.useRealTimers()

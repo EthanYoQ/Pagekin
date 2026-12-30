@@ -759,6 +759,57 @@ describe('first use readiness', () => {
     }
   })
 
+  it('重探仅产出已被隔离的低档且关闭候选均返回 504 时，保留超时证据使退避后重试转入后台', async () => {
+    vi.useFakeTimers()
+    const valid = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+    const sse = (reasoningTokens: number) => new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: valid }, finish_reason: 'stop' }], usage: { completion_tokens_details: { reasoning_tokens: reasoningTokens } } })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        reasoning_effort?: string
+        enable_thinking?: boolean
+        thinking?: { type?: string }
+      }
+      if (body.reasoning_effort === 'low') return Promise.resolve(sse(200))
+      if (body.reasoning_effort === undefined && body.enable_thinking === undefined && !body.thinking) {
+        return Promise.resolve(sse(900))
+      }
+      if (fetchMock.mock.calls.length <= 5) {
+        return Promise.resolve(new Response('gateway timeout', { status: 504 }))
+      }
+      return new Promise<Response>(() => {})
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const model = modelProfile({ baseUrl: 'https://relay.example', reasoningOverride: 'low' })
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = {
+      version: 2, status: 'probed', probedFor, probedAt: new Date().toISOString(), mapping: LOW_MAPPING,
+    }
+    const { gate, ready, stored } = setup(probeModelReasoning, model)
+    try {
+      gate.quarantineDirective(model.id, probedFor, LOW_DIRECTIVE, model.apiKey)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(readiness => received({
+        readiness,
+        directive: resolveReasoningPolicy({ model: applyLearnedReasoning(stored(), readiness) }).providerDirective,
+      }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith({
+        readiness: { kind: 'uncontrolled', reason: 'refreshing' },
+        directive: undefined,
+      })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['non-reasoning', 'unobservable', 'uncontrollable'] as const)('同指纹的低档记录到期后先用旧值，后台刷新为 %s 后原有租约改用新结论', async status => {
     vi.useFakeTimers()
     const model = modelProfile()

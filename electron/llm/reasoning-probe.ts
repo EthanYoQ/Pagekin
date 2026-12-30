@@ -561,7 +561,9 @@ async function runProbeCall(
 }
 
 function candidateFailure(call: ProbeStreamOutcome): ReasoningProbeOutcome | null {
-  if (call.error === 'PROBE_NO_BALANCE') return 'error'
+  if (call.timedOut || call.error === 'PROBE_NO_BALANCE' || call.error === 'PROBE_TIMEOUT' || call.error === 'PROBE_CANCELLED') {
+    return 'error'
+  }
   if (call.httpStatus === 400 || call.httpStatus === 422) return 'rejected'
   return call.httpStatus !== 200 || call.error ? 'error' : null
 }
@@ -679,6 +681,7 @@ interface ProbeOptions {
   onProvisionalSuppressed?: (directive: ProviderReasoningDirective) => void
   onProvisionalReady?: (directive: ProviderReasoningDirective, mapping: VerifiedReasoningMapping) => void
   onNumericFallbackStateChange?: (active: boolean) => void
+  onTimeoutObserved?: () => void
 }
 
 export async function probeModelReasoning(
@@ -710,6 +713,7 @@ export async function probeModelReasoning(
     ), candidate.directive)) return null
     remaining--
     const call = await runProbeCall(model, candidate, task, limit, callTimeoutMs, deadlineAt, signal)
+    if (call.error === 'PROBE_TIMEOUT') options?.onTimeoutObserved?.()
     if (call.error === 'PROBE_NO_BALANCE') {
       failure = call.error
       return call

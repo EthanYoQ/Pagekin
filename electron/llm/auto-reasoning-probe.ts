@@ -254,8 +254,10 @@ export function createAutoReasoningProbeCoordinator(
       transient(run, true)
     }, runTimeoutMs)
     run.timer.unref?.()
+    let sawProbeTimeout = false
     try {
       const result = await probe(model, controller.signal, {
+        onTimeoutObserved: () => { if (current(run)) sawProbeTimeout = true },
         onRejected: directive => { if (current(run)) reject(id, directive) },
         onProvisionalSuppressed: directive => {
           if (current(run) && !run.suppressedProvisional.some(value => sameProviderDirective(value, directive))) {
@@ -279,12 +281,15 @@ export function createAutoReasoningProbeCoordinator(
         },
       })
       if (!current(run)) return
+      const timedOutEvidence = result.error !== 'PROBE_NO_BALANCE'
+        && result.error !== 'PROBE_CANCELLED'
+        && (sawProbeTimeout || result.error === 'PROBE_TIMEOUT')
       const cleanMapping = result.status === 'probed'
         ? withoutRejectedEfforts(result.mapping, rejected.get(id) ?? [])
         : undefined
-      if (result.status === 'probed' && !cleanMapping) return transient(run)
+      if (result.status === 'probed' && !cleanMapping) return transient(run, timedOutEvidence)
       if (result.status !== 'probed' && !isTerminalAutoProbeStatus(result.status)) {
-        return transient(run, result.error === 'PROBE_TIMEOUT')
+        return transient(run, timedOutEvidence)
       }
       const models = loadModelsForUpdate()
       const index = models.findIndex(item => item.id === id && sameConfig(item, model))
@@ -315,7 +320,7 @@ export function createAutoReasoningProbeCoordinator(
       finish(run, 'probed', { kind: 'verified', mapping: cleanMapping })
     } catch (error) {
       if (current(run)) logError(error, model)
-      transient(run)
+      transient(run, sawProbeTimeout)
     }
   }
 
