@@ -24,6 +24,7 @@ import { projectAccess } from '../../services/project-access'
 import { ExternalFileGrantService } from '../../services/external-file-grant-service'
 import { ImportInspectionStore } from '../../services/import-inspection-store'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
+import { FinalizedDraftImportRepository } from '../../repositories/finalized-draft-import-repository'
 import type { WindowsSafeFileSystem } from '../../security/windows-safe-file-system'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
 import { registerImportController } from '../import-controller'
@@ -83,6 +84,35 @@ afterEach(() => {
 })
 
 describe('current-project import parsing persistence', () => {
+  it.each([
+    '她翻遍了整本书。\n第 2 章到底去哪儿了？',
+    '她翻遍了整本书。\n第 2 章到底去哪儿了？\n她又翻了一遍。',
+    '她翻遍了整本书。\n第 1 章 是她唯一没写完的章节。\n她关上电脑。',
+    '她翻遍了整本书。\n第2章到底去哪儿了？',
+  ])('作者原稿定稿保留提到章号的整段正文（%s）', async body => {
+    const file = path.join(parent, '原稿.txt')
+    const original = Buffer.from(`第1章 失踪\n${body}`)
+    fs.writeFileSync(file, original)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const inspections = new ImportInspectionStore()
+    registerImportController(nodeTestSecureFileSystem, undefined, {}, new ExternalFileGrantService(), inspections, secret)
+    const result = await mocks.handlers.get('dialog:select-novel-files')!(
+      { sender: { id: 54, once: vi.fn() } }, 'author-manuscript',
+    ) as { inspection: { inspectionId: string } }
+    expect(result).toMatchObject({ success: true })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 54)
+    FinalizedDraftImportRepository.commit(projectRoot, {
+      operationId: 'chapter-reference',
+      chapters: chapters.map(({ number, title, content, wordCount }) => ({ chapterNumber: number, title, content, wordCount })),
+    })
+    const rows = getProjectDb()!.prepare(`
+      SELECT d.chapter_number, d.status, CAST(c.body AS BLOB) AS body
+      FROM drafts d JOIN contents c ON c.id = d.content_id
+    `).all()
+    expect(rows).toEqual([{ chapter_number: 1, status: 'finalized', body: Buffer.from(body) }])
+    expect(fs.readFileSync(file)).toEqual(original)
+  })
+
   it.each([
     ['en-US', /prologue.*chapter 0.*1.*again/i],
     ['ja-JP', /序章.*第0章.*1.*選び直し/],
