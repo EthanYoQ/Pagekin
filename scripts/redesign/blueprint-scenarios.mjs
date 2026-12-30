@@ -9,7 +9,7 @@ import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import * as shell from './pages/shell.mjs'
 import * as stage from './pages/stage.mjs'
-import { afterIpc, contrastFailures, firstLine, seedStageSample, untilGateHolds } from './scenarios.mjs'
+import { afterIpc, contrastFailures, firstLine, runsSettled, seedStageSample, untilGateHolds } from './scenarios.mjs'
 import { STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
 
 const NEXT = 3
@@ -291,7 +291,7 @@ export const BLUEPRINT_SCENARIOS = {
     assert.deepEqual([await toggle.getAttribute('aria-controls'), Math.abs(writeBox.y - toggleBox.y) <= 1, attached], [popoverId, true, true],
       `弹层由这一章「写作此章」旁的选项按钮打开，贴着它展开：${JSON.stringify({ writeBox, toggleBox, popoverBox })}`)
     assert.equal(await page.getByRole('dialog').count(), 1, '只弹出写作弹层，不再弹旧的创作对话框')
-  } },
+  }, after: ({ page }) => runsSettled(page) },
   'blueprint-regression': { model: true, setup: withKeeperInChapter3, run: async ({ page, fake }) => {
     await blueprint.open(page)
     await blueprint.writeNext(page)
@@ -304,7 +304,7 @@ export const BLUEPRINT_SCENARIOS = {
       proseModel: prose.model,
       proseMessages: prose.messages,
     }
-  } },
+  }, after: ({ page }) => runsSettled(page) },
 
   'blueprint-page': { model: false, setup: withChapter4End, run: async ({ page }) => {
     await blueprint.open(page)
