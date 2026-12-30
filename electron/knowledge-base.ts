@@ -11,7 +11,7 @@ import { rebuildEmbeddings } from './embedding-rebuild'
 import { EmbeddingRequestError, EmbeddingResponseValidationError } from './services/embedding-response-error'
 import { knowledgeFillRunning, runKnowledgeFill } from './services/knowledge-fill'
 import { knowledgeRebuildRunning, knowledgeRebuildSettled, runKnowledgeRebuild, stopKnowledgeRebuild, type KnowledgeRebuildResult } from './services/knowledge-rebuild'
-import type { KnowledgeCopyView } from '../src/shared/ipc-channels'
+import type { KnowledgeCopyView, MissingFinalChapter } from '../src/shared/ipc-channels'
 import { hasRequiredApiKey } from '../src/shared/provider-presets'
 import { connectionFailureCode } from '../src/shared/connection-failure'
 import { proxyFailureCode } from './network-proxy'
@@ -334,15 +334,16 @@ export async function removeDocument(docId: string, projectPath: string): Promis
   return removeDocFromStore(projectPath, docId)
 }
 
-export async function clearPlanningMaterials(projectPath: string, confirmedIds: string[] | undefined, assertActive: () => void): Promise<boolean> {
+export async function clearPlanningMaterials(projectPath: string, confirmedIds: string[], assertActive: () => void): Promise<boolean> {
+  if (!Array.isArray(confirmedIds) || !confirmedIds.length) return false
   await ensureMigration(projectPath)
   await stopKnowledgeRebuild(projectPath)
   return withImportGate(projectPath, { assertActive }, async () => {
     const documents = await readDocuments(projectPath)
     assertActive()
     const linked = FinalizationRepository.knowledgeDocumentChapters()
-    const confirmed = confirmedIds && new Set(confirmedIds)
-    const ids = documents.filter(doc => (!confirmed || confirmed.has(doc.id)) && canClearPlanningMaterial(doc, linked)).map(doc => doc.id)
+    const confirmed = new Set(confirmedIds)
+    const ids = documents.filter(doc => confirmed.has(doc.id) && canClearPlanningMaterial(doc, linked)).map(doc => doc.id)
     return removeDocuments(projectPath, ids)
   })
 }
@@ -401,8 +402,9 @@ async function writeImportedText(
   materialRole: KnowledgeMaterialRole,
   supersedes?: (document: DocumentInfo) => boolean,
   docId: string = randomUUID(),
+  reuseCopy = false,
 ): Promise<KnowledgeImportResult> {
-  writeKnowledgeCopy(getProjectDataRoot(projectPath), docId, {
+  if (!reuseCopy) writeKnowledgeCopy(getProjectDataRoot(projectPath), docId, {
     content: text, indexedHash: createHash('sha256').update(text).digest('hex'), edited: false, indexDirty: false,
   })
   const result = await addImportedChunks(projectPath, docId, fileName, chunks, embedding, `${KNOWLEDGE_COPY_MARKER}${docId}`,
@@ -418,37 +420,65 @@ async function missingFinalLinks(projectPath: string, assertActive: () => void) 
   return FinalizationRepository.currentKnowledgeLinks().filter(link => !present.has(link.documentId))
 }
 
-export async function missingFinalChapters(projectPath: string, assertActive: () => void): Promise<number[]> {
-  await ensureMigration(projectPath)
-  return (await missingFinalLinks(projectPath, assertActive)).map(link => link.chapterNumber)
+function finalCopyState(projectPath: string, { draftId, documentId }: { draftId: number; documentId: string }) {
+  const source = FinalizationRepository.knowledgeSource(draftId, documentId)
+  if (!source?.contentSnapshot.trim()) return { status: 'unverified' } as const
+  let copy: KnowledgeCopy | null
+  try {
+    copy = readKnowledgeCopy(getProjectDataRoot(projectPath), documentId)
+  } catch {
+    return { status: 'unreadable' } as const
+  }
+  if (copy && (copy.edited || copy.content !== source.contentSnapshot)) return { status: 'conflict', copy } as const
+  return { status: 'recoverable', source, copy } as const
 }
 
-export async function restoreFinalChapters(projectPath: string, model: EmbeddingModel, assertActive: () => void) {
+export async function missingFinalChapters(projectPath: string, assertActive: () => void, draftId?: number): Promise<MissingFinalChapter[]> {
   await ensureMigration(projectPath)
+  return withImportGate(projectPath, { assertActive }, async () => {
+    const links = await missingFinalLinks(projectPath, assertActive)
+    return links.filter(link => draftId === undefined || link.draftId === draftId).map(link => ({
+      chapterNumber: link.chapterNumber, draftId: link.draftId, status: finalCopyState(projectPath, link).status,
+    }))
+  })
+}
+
+export async function readProtectedFinalCopy(projectPath: string, draftId: number, assertActive: () => void) {
+  await ensureMigration(projectPath)
+  return withImportGate(projectPath, { assertActive }, async () => {
+    const link = (await missingFinalLinks(projectPath, assertActive)).find(item => item.draftId === draftId)
+    const state = link && finalCopyState(projectPath, link)
+    return state?.status === 'conflict' ? state.copy.content : null
+  })
+}
+
+export async function restoreFinalChapters(projectPath: string, draftIds: number[], model: EmbeddingModel, assertActive: () => void) {
+  await ensureMigration(projectPath)
+  const requested = new Set(draftIds)
   return withImportGate(projectPath, { assertActive }, async () => {
     const missing = await missingFinalLinks(projectPath, assertActive)
     let restored = 0
-    for (const { draftId, documentId } of missing) {
+    for (const link of missing) {
+      const { draftId, documentId } = link
+      if (!requested.has(draftId)) continue
       assertActive()
-      const source = FinalizationRepository.knowledgeSource(draftId, documentId)
-      if (!source) continue
-      const { contentSnapshot, targetFileName } = source
-      const existing = readKnowledgeCopy(getProjectDataRoot(projectPath), documentId)
-      if (existing && (existing.edited || existing.content !== contentSnapshot)) continue
-      const failure = await importFailure(contentSnapshot, projectPath)
-      if (failure) return { success: false, restored, error: failure.error }
-      assertActive()
+      const state = finalCopyState(projectPath, link)
+      if (state.status !== 'recoverable') continue
+      if (!knowledgeStoreSupportsCommits(projectPath)) return { success: false, restored, error: 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED' }
+      const { contentSnapshot, targetFileName } = state.source
       const result = await writeImportedText(contentSnapshot, targetFileName, projectPath,
-        importedChunks(contentSnapshot, model), undefined, 'finalized-chapter', undefined, documentId)
+        importedChunks(contentSnapshot, model), undefined, 'finalized-chapter', undefined, documentId, Boolean(state.copy))
       if (!result.success) return { success: false, restored, error: result.error }
       assertActive()
       if (!FinalizationRepository.knowledgeSource(draftId, documentId)) {
-        await removeDocFromStore(projectPath, documentId)
+        if (!await removeDocuments(projectPath, [documentId], { keepCopies: Boolean(state.copy) })) {
+          return { success: false, restored, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+        }
         continue
       }
       restored += 1
     }
-    return { success: restored === missing.length, restored }
+    return { success: true, restored }
   })
 }
 

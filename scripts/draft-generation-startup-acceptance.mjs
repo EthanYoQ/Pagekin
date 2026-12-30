@@ -164,7 +164,7 @@ if (process.argv.includes('--help')) {
   process.stdout.write(JSON.stringify({ event: 'startup-isolation', root, projectRootLength: path.join(roots.projects, '合成正文验收').length }) + '\n')
   for (const [name, directory] of Object.entries(roots)) if (name !== 'canonical') fs.mkdirSync(directory, { recursive: true })
   try {
-    let session = await launch(['outline']), projectPath, projectId, firstPlan, firstCommit, saved
+    let session = await launch(['outline']), projectPath, projectId, firstPlan, firstCommit, saved, materialId
     try {
       const created = await invoke(session.page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(session.app, session.page, roots.projects)).grantId, name: '合成正文验收', genre: '合成测试',
         targetAudience: '合成读者', writingLanguage: 'zh-CN' }, randomUUID())
@@ -180,6 +180,7 @@ if (process.argv.includes('--help')) {
       assert.equal(imported.success, true, imported.error)
       const prepared = await prepare(session.page, context, 1)
       assert.equal(prepared.prepared.knowledgeSnapshot.passages[0].documentId, imported.docId)
+      materialId = imported.docId
       firstPlan = await plan(session.page, context, prepared)
       results.push({ name: 'prepare-real-knowledge-and-complete-outline', outcome: 'PASS', originalDocumentIdentity: true,
         rootActionId: firstPlan.handle.rootActionId, outlineArtifactId: firstPlan.expected.artifactId, outlinePromptHash: firstPlan.expected.promptHash })
@@ -250,7 +251,7 @@ if (process.argv.includes('--help')) {
       const prepared = await prepare(session.page, context, 2, [saved.id])
       assert.equal(prepared.prepared.selectedDrafts[0].contentHash, saved.contentHash)
       const secondCommit = await generate(session.page, context, await plan(session.page, context, prepared))
-      const cleared = await invoke(session.page, 'kb:clear-all', projectPath, context)
+      const cleared = await invoke(session.page, 'kb:clear-all', projectPath, [materialId], context)
       assert.equal(cleared.success, true, cleared.error)
       await assert.rejects(invoke(session.page, 'generation:commit-draft', secondCommit, context), /GENERATION_KNOWLEDGE_SOURCE_STALE/)
       assert.deepEqual(await invoke(session.page, 'generation:commit-draft', firstCommit, context), saved)

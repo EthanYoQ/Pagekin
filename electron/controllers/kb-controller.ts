@@ -357,18 +357,23 @@ export function registerKBController() {
     })
   })
 
-  registerKnowledgeBaseHandler('kb:missing-final-chapters', async (_event, expectedProjectPath: string) => {
+  registerKnowledgeBaseHandler('kb:missing-final-chapters', async (_event, expectedProjectPath: string, draftId?: number) => {
     const projectPath = requireProjectPath(expectedProjectPath)
-    return knowledgeBaseLoader.run(kb => kb.missingFinalChapters(projectPath, () => requireProjectPath(projectPath)))
+    return knowledgeBaseLoader.run(kb => kb.missingFinalChapters(projectPath, () => requireProjectPath(projectPath), draftId))
   })
 
-  registerKnowledgeBaseHandler('kb:restore-final-chapters', async (_event, expectedProjectPath: string) => {
+  registerKnowledgeBaseHandler('kb:read-protected-final-copy', async (_event, draftId: number, expectedProjectPath: string) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    return knowledgeBaseLoader.run(kb => kb.readProtectedFinalCopy(projectPath, draftId, () => requireProjectPath(projectPath)))
+  })
+
+  registerKnowledgeBaseHandler('kb:restore-final-chapters', async (_event, expectedProjectPath: string, draftIds: number[]) => {
     const projectPath = requireProjectPath(expectedProjectPath)
     const model = getEmbeddingConfig()?.model ?? UNCONFIGURED_EMBEDDING_MODEL
-    return knowledgeBaseLoader.run(kb => kb.restoreFinalChapters(projectPath, model, () => requireProjectPath(projectPath)))
+    return knowledgeBaseLoader.run(kb => kb.restoreFinalChapters(projectPath, draftIds, model, () => requireProjectPath(projectPath)))
   })
 
-  registerKnowledgeBaseHandler('kb:clear-all', async (_event, expectedProjectPath: string, confirmedIds?: string[]) => {
+  registerKnowledgeBaseHandler('kb:clear-all', async (_event, expectedProjectPath: string, confirmedIds: string[]) => {
     const projectPath = requireProjectPath(expectedProjectPath)
     return knowledgeBaseLoader.run(async (kb) => {
       const success = await kb.clearPlanningMaterials(projectPath, confirmedIds, () => requireProjectPath(projectPath))

@@ -97,8 +97,8 @@ export async function backfillVectors(expectedProjectPath: string): Promise<{ su
   return ipc.invoke('kb:backfill-vectors', expectedProjectPath) as Promise<{ success: boolean; processed: number; failed: number; error?: string }>
 }
 
-export async function clearKnowledgeBase(expectedProjectPath: string): Promise<{ success: boolean; error?: string }> {
-  return ipc.invoke('kb:clear-all', expectedProjectPath)
+export async function clearKnowledgeBase(expectedProjectPath: string, confirmedIds: string[]): Promise<{ success: boolean; error?: string }> {
+  return ipc.invoke('kb:clear-all', expectedProjectPath, confirmedIds)
 }
 
 export async function selectPlanningMaterials(): Promise<PlanningMaterial[]> {

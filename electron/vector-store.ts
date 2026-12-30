@@ -1406,12 +1406,12 @@ export async function removeDocument(projectPath: string, docId: string): Promis
   return removeDocuments(projectPath, [docId])
 }
 
-export async function removeDocuments(projectPath: string, ids: string[]): Promise<boolean> {
+export async function removeDocuments(projectPath: string, ids: string[], options?: { keepCopies: boolean }): Promise<boolean> {
   if (!ids.length) return true
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => removeDocumentsInternal(projectPath, ids))
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => removeDocumentsInternal(projectPath, ids, options?.keepCopies))
 }
 
-async function removeDocumentsInternal(projectPath: string, ids: string[]): Promise<boolean> {
+async function removeDocumentsInternal(projectPath: string, ids: string[], keepCopies = false): Promise<boolean> {
   try {
     const db = await getConnection(projectPath)
     const registry = await loadOrRegisterLegacyRegistry(projectPath, db, await db.tableNames())
@@ -1431,6 +1431,7 @@ async function removeDocumentsInternal(projectPath: string, ids: string[]): Prom
     console.error('[AI Novel VectorStore] 删除失败:', error)
     return false
   }
+  if (keepCopies) return true
   for (const id of ids) {
     try { fs.rmSync(knowledgeCopyPath(getProjectDataRoot(projectPath), id), { force: true }) }
     catch (error) { console.warn('[AI Novel VectorStore] 资料已删除，副本文件没删掉:', error) }

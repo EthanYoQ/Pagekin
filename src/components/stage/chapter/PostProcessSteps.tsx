@@ -1,5 +1,6 @@
 import type { LocalizedText } from '../../../i18n/core'
 import { useEffect, useRef, useState } from 'react'
+import type { MissingFinalChapter } from '../../../shared/ipc-channels'
 import { ipc } from '../../../services/ipc-client'
 import { globalEventBus } from '../../../shared/event-bus'
 import { sameProjectSessionContext } from '../../../shared/project-session-context'
@@ -44,27 +45,28 @@ function refreshFailureReason(failureCode: string | null, text: LocalizedText, l
     ?? failureText(locale, reasonOf(failureCode) ?? { note: catalogNote('error.unregisteredCode') })
 }
 
-function useMissingFinalCopy(chapterNumber: number, imported: boolean) {
+function useMissingFinalCopy(chapterNumber: number, draftId: number | undefined, imported: boolean) {
   const project = useProjectStore(s => s.currentProject)
-  const [missing, setMissing] = useState<string>()
-  const key = `${project?.sessionLease}:${chapterNumber}`
+  const [missing, setMissing] = useState<{ key: string; status: MissingFinalChapter['status'] }>()
+  const key = `${project?.sessionLease}:${chapterNumber}:${draftId}`
   useEffect(() => {
     const session = captureProjectSession(project)
-    if (!session || !imported) return
+    if (!session || !imported || !draftId) return
     let latest = 0
     const load = async () => {
       const read = ++latest
-      const chapters = await ipc.invokeWithProjectSession(session, 'kb:missing-final-chapters', session.projectPath).catch(() => null)
+      const chapters = await ipc.invokeWithProjectSession(session, 'kb:missing-final-chapters', session.projectPath, draftId).catch(() => null)
       if (latest !== read || !isProjectSessionCurrent(session)) return
-      setMissing(Array.isArray(chapters) && chapters.includes(chapterNumber) ? key : undefined)
+      const item = Array.isArray(chapters) && chapters.find(chapter => chapter.chapterNumber === chapterNumber && chapter.draftId === draftId)
+      setMissing(item ? { key, status: item.status } : undefined)
     }
     void load()
     const off = globalEventBus.on('REFRESH_RESOURCE', event => {
       if (event.resources.includes('all') && sameProjectSessionContext(session, event.projectSession)) void load()
     })
     return () => { latest += 1; off() }
-  }, [project, imported, chapterNumber, key])
-  return imported && missing === key
+  }, [project, imported, chapterNumber, draftId, key])
+  return imported && missing?.key === key ? missing.status : undefined
 }
 
 export default function PostProcessSteps({
@@ -103,7 +105,7 @@ export default function PostProcessSteps({
     postProcessStatus === undefined,
   )
   const { status, loading, steps } = postProcessStatus ?? fallbackPostStatus
-  const missingCopy = useMissingFinalCopy(chapterNumber, !finalizing && Boolean(status?.steps.kb_import?.ok))
+  const missingCopy = useMissingFinalCopy(chapterNumber, draftId, !finalizing && Boolean(status?.steps.kb_import?.ok))
   const fallbackRegen = usePostProcessRegenerationState({
     chapterNumber,
     draftId: preloadedOverlays === undefined ? draftId : undefined,
@@ -144,7 +146,7 @@ export default function PostProcessSteps({
       retryLabel: text('重新写入正文', 'Write again', '本文を再度書き込む'),
     }] : []),
     ...steps.map(({ key, step, presentation: shown }) => {
-      const missing = key === 'kb_import' && missingCopy
+      const missing = key === 'kb_import' && !plan.retired.has(key) && missingCopy
       const presentation = missing ? 'failed' as const : plan.retired.has(key) ? 'retired' as const : shown
       const overlay = isRegenerableFinalizationStep(key) ? overlays[key] : undefined
       return {
@@ -152,7 +154,9 @@ export default function PostProcessSteps({
         label: postProcessStepName(locale, key, step),
         presentation,
         detail: missing
-          ? text('已导入过，当前缺少副本。请到知识库恢复检索。', 'Copy missing. Restore search in the knowledge base.', 'コピーがありません。ナレッジベースで検索を復元してください。')
+          ? missing === 'recoverable'
+            ? text('已导入过，当前缺少副本。请到知识库恢复检索。', 'Previously imported. The copy is missing. Restore search in the knowledge base.', '取り込み済みですが、コピーがありません。ナレッジベースで検索を復元してください。')
+            : text('已导入过，当前无法自动恢复检索。请到知识库查看原因。', 'Previously imported. Search cannot be restored automatically. See the knowledge base for details.', '取り込み済みですが、検索を自動復元できません。ナレッジベースで詳細を確認してください。')
           : key === 'kb_import' && presentation === 'success'
             ? text('定稿时已导入', 'Imported at finalization', '定稿時に取り込み済み')
             : stepDetail(presentation, step.error, text, locale),

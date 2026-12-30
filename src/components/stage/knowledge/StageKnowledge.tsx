@@ -335,6 +335,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                   <span>{documentName(document)}</span>
                   {kb.staleDocIds.includes(document.id) && <span className="stage-kb-doc-stale"><TriangleAlert size={12} aria-hidden="true" />{text('还查不到', 'Not found yet', '未反映')}</span>}
                 </button>
+                {document.protectedMaterial && <p className="stage-kb-help">{text('旧版资料，批量清空时保留', 'Legacy material kept when clearing', '一括消去の対象外の旧版資料')}</p>}
               </li>
             ))}
             {current.documents.length === 0 && (current.role !== 'reference' || (referenceArchives.length === 0 && !kb.archiveError)) && !kb.loadError && (
@@ -345,7 +346,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
         <section className="stage-kb-col stage-kb-reader" aria-label={text('资料原文', 'Material text', '資料の原文')}>
           {loadError && <Notice tone="danger" title={text('读取知识库失败', 'Could not read the knowledge base', 'ナレッジベースを読み込めませんでした。')}>{loadError}</Notice>}
-          {kb.missingCount > 0 && !loadError && (
+          {kb.missingCount > 0 && !kb.loadError && (
             <Notice
               tone="warn"
               title={text(`有 ${kb.missingCount} 章定稿还查不到`, `${kb.missingCount} final ${pluralEn(kb.missingCount, 'chapter')} missing from search`, `定稿済みの${kb.missingCount}章が検索できません`)}
@@ -354,6 +355,24 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
               </Button>}
             >
               {text('从当前定稿恢复字词检索。正文和版本不变。', 'Restore keyword search from the current final text. Manuscript and versions stay unchanged.', '現在の定稿からキーワード検索を復元します。本文や版は変わりません。')}
+            </Notice>
+          )}
+          {kb.blocked.length > 0 && !kb.loadError && (
+            <Notice title={text('部分定稿无法自动恢复检索', 'Some final chapters need attention', '検索を自動復元できない章があります')}>
+              {kb.blocked.map(item => {
+                const n = item.chapterNumber
+                if (item.status === 'conflict') return (
+                  <p key={item.draftId}>
+                    {text('旧副本有改动，已保留。', 'The edited copy was kept.', '変更のある旧コピーを残しました。')}
+                    <Button variant="text" size="sm" onClick={() => void kb.viewProtectedCopy(item)}>
+                      {text(`查看第 ${n} 章旧副本`, `View old copy of chapter ${n}`, `第${n}章の旧コピーを表示`)}
+                    </Button>
+                  </p>
+                )
+                return <p key={item.draftId}>{item.status === 'unreadable'
+                  ? text(`第 ${n} 章旧副本无法读取，已保留。请检查作品备份。`, `The old copy of chapter ${n} could not be read. It was kept. Check your backups.`, `第${n}章の旧コピーを読み込めないため残しました。バックアップを確認してください。`)
+                  : text(`无法核实第 ${n} 章的定稿记录，请核对版本历史。`, `Could not verify chapter ${n}. Check version history.`, `第${n}章の定稿記録を確認できません。版の履歴を確認してください。`)}</p>
+              })}
             </Notice>
           )}
           {kb.archiveError && (
@@ -580,6 +599,15 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           }}
         />
         <SameNameDialog conflicts={sameName.subject} onChoose={sameName.answer} />
+        {kb.protectedCopy && <InkDialog
+          open
+          onOpenChange={open => { if (!open) kb.closeProtectedCopy() }}
+          title={text(`第 ${kb.protectedCopy.chapterNumber} 章旧副本`, `Chapter ${kb.protectedCopy.chapterNumber} · Old copy`, `第${kb.protectedCopy.chapterNumber}章の旧コピー`)}
+          description={text('可以复制全文另存为创作资料。原定稿不变。', 'Copy the text to save it as planning material. The final chapter stays unchanged.', '全文をコピーして創作資料として保存できます。定稿は変わりません。')}
+          footer={<Button variant="secondary" onClick={kb.closeProtectedCopy}>{text('关闭', 'Close', '閉じる')}</Button>}
+        >
+          <textarea className="stage-kb-editor" readOnly rows={10} aria-label={text('旧副本全文', 'Old copy text', '旧コピーの全文')} value={kb.protectedCopy.content} />
+        </InkDialog>}
         <InkDialog
           open={extraction.subject !== null}
           onOpenChange={open => { if (!open) extraction.answer(false) }}
