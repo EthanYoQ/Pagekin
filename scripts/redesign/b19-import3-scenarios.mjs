@@ -195,13 +195,15 @@ export const B19_IMPORT3_SCENARIOS = {
       await runSheet.lastRun(page).and(page.locator('[data-state="failed"]')).waitFor({ state: 'visible', timeout: 60_000 })
       await runSheet.sheet(page).getByRole('button', { name: '从断点继续', exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
       await page.getByTestId('run-reference-isolated-archive').waitFor({ state: 'visible', timeout: 15_000 })
-      const copyCount = await page.getByTestId('run-reference-isolated-archive').getByRole('button', { name: /复制到本书设定/ }).count()
-      assert.ok(copyCount >= 1)
+      const archive = page.getByTestId('run-reference-isolated-archive')
+      const applyStyle = archive.getByRole('button', { name: '应用到本书文风', exact: true })
+      assert.ok(await applyStyle.isEnabled())
+      assert.equal(await archive.getByRole('button', { name: /复制到本书设定/ }).count(), 0)
       await shoot('runcard-import-resume-and-isolated')
       return {
         hasResumeButton: true,
         hasIsolatedArchive: true,
-        copyButtons: copyCount,
+        hasApplyStyleButton: true,
       }
     },
   },

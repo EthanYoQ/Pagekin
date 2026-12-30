@@ -252,6 +252,7 @@
 .import-dialog-foot {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
@@ -265,12 +266,20 @@
   min-width: 0;
 }
 
+.import-dialog-foot-left:has(.import-dialog-foot-note) {
+  flex: 1 1 12em;
+}
+
+.import-dialog-foot-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
 .import-dialog-foot-note {
   font-size: var(--fs-12);
   color: var(--ink-3);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  text-wrap: balance;
 }
 
 @media (max-width: 560px) {

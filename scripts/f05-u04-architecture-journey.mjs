@@ -152,7 +152,7 @@ async function readCore(_page, context) {
   assert.equal(path.dirname(projectRoot), path.resolve(profile.projects), 'database read escaped isolated project root')
   const database = new Database(path.join(projectRoot, '.ai-novel', 'project.db'), { readonly: true, fileMustExist: true })
   try {
-    const row = database.prepare("SELECT premise, core_outline, worldbuilding, synopsis FROM project_core WHERE id='main'").get()
+    const row = database.prepare("SELECT premise, core_outline, worldbuilding, synopsis, total_chapters FROM project_core WHERE id='main'").get()
     assert(row, 'project core missing from isolated SQLite')
     return row
   } finally { database.close() }
@@ -333,7 +333,8 @@ async function main() {
 
     mark('U04.A03-completed-range')
     await architecture(page)
-    await arch.section(page, 'synopsis').getByText(/^上次生成到第 2 章停下了，第 3–\d+ 章还没有大纲。$/).waitFor({ state: 'visible' })
+    assert(Number.isSafeInteger(first.total_chapters) && first.total_chapters >= 4)
+    await arch.section(page, 'synopsis').getByText(`第 3–${first.total_chapters} 章还没有大纲。`, { exact: true }).waitFor({ state: 'visible' })
     pass('U04.A03-completed-range', 'U04.A03', 'The outline section displayed the completed range from the persisted 1..2 checkpoint', { coveredTo: 2 })
 
     mark('U04.A04-continue-batch')

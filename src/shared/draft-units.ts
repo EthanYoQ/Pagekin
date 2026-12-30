@@ -47,7 +47,10 @@ export function hasDraftUnits(text: string): boolean {
 
 export function countDraftUnits(text: string): number {
   if (lastCounted?.text === text) return lastCounted.units
-  const units = collectDraftUnitSpans(text.normalize('NFC')).length
+  const normalizedText = text.normalize('NFC')
+  DRAFT_UNIT_SPAN_PATTERN.lastIndex = 0
+  let units = 0
+  while (DRAFT_UNIT_SPAN_PATTERN.test(normalizedText)) units++
   lastCounted = { text, units }
   return units
 }

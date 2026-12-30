@@ -91,12 +91,15 @@ function OutlineNotice({ overview, onGenerate }: { overview: ArchitectureOvervie
   }
   if (progress.kind === 'partial') {
     const { coveredTo, total } = progress
+    const next = coveredTo + 1
+    const title = next === total
+      ? text(`第 ${next} 章还没有大纲。`, `Chapter ${next} has no outline yet.`, `第${next}章のアウトラインがまだありません。`)
+      : text(`第 ${next}–${total} 章还没有大纲。`, `Chapters ${next}–${total} have no outline yet.`, `第${next}–${total}章のアウトラインがまだありません。`)
     return (
-      <Notice tone="warn"
-        title={text(`上次生成到第 ${coveredTo} 章停下了，第 ${coveredTo + 1}–${total} 章还没有大纲。`, `Generation stopped at chapter ${coveredTo}; chapters ${coveredTo + 1}–${total} have no outline yet.`, `前回は第${coveredTo}章で止まりました。第${coveredTo + 1}–${total}章のアウトラインがありません。`)}
+      <Notice tone="warn" title={title}
         actions={(
           <Button variant="secondary" size="sm" disabled={busy || overview.loading} onClick={() => { void overview.handleContinueOutlineBatch() }}>
-            <Sparkles size={14} aria-hidden />{text(`续写第 ${coveredTo + 1} 章起`, `Continue from ch. ${coveredTo + 1}`, `第${coveredTo + 1}章から続きを生成`)}
+            <Sparkles size={14} aria-hidden />{text(`续写第 ${next} 章起`, `Continue from ch. ${next}`, `第${next}章から続きを生成`)}
           </Button>
         )}>
         {text(`已生成的 ${coveredTo} 章保留不动，续写只追加缺少的章节。`, `${coveredTo === 1 ? 'Chapter 1 stays as it is' : `Chapters 1–${coveredTo} stay as they are`}; only missing chapters are added.`, `生成済みの${coveredTo}章分はそのまま残し、不足している章だけを追加します。`)}
