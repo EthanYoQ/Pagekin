@@ -7,7 +7,7 @@ import type { StoreApi } from 'zustand'
 import '../../../../index.css'
 import '../../../../styles/paper-ink/index.css'
 import '../../stage.css'
-import { translate } from '../../../../i18n/core'
+import { copyLocale, translate } from '../../../../i18n/core'
 import type { Locale } from '../../../../i18n/types'
 import { globalEventBus } from '../../../../shared/event-bus'
 import type { ProjectData } from '../../../../shared/ipc-channels'
@@ -1028,6 +1028,32 @@ describe('知识库', () => {
     await click(/林舟人物小传/)
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     await vi.waitFor(() => expect(document.querySelector('textarea')?.value).toBe(copies.people))
+  })
+
+  it.each([
+    ['zh-CN', '更多操作', '清空知识库…', '取消', [
+      /定稿章节[^。]*副本/, /前文/, /重建[^。]*索引[^。]*(?:不能|无法|找不回|也不)/,
+      /创作资料/, /修改|改动|编辑/, /参考[^。]*原文/, /正文/, /档案/, /保留|不受影响|不变|仍在/,
+    ]],
+    ['en-US', 'More actions', 'Clear knowledge base…', 'Cancel', [
+      /copies of final chapters|final chapter copies/i, /earlier|previous/i, /rebuild[^.]*index[^.]*(?:cannot|can't|won't|will not|does not)/i,
+      /planning material/i, /edits|changes/i, /reference texts?/i, /manuscript/i, /archives?/i, /keep|kept|remain|stay|unaffected/i,
+    ]],
+    ['ja-JP', 'その他の操作', 'ナレッジベースを空にする…', 'キャンセル', [
+      /定稿済みの章[^。]*コピー/, /前の章|前章|過去の章|前文/, /インデックス[^。]*再構築[^。]*(?:ません|ない)/,
+      /創作資料/, /変更|編集|修正/, /参考[^。]*原文/, /本文/, /アーカイブ/, /残り|保持|影響しません/,
+    ]],
+  ] as const)('%s 清空知识库前说明副本删除、前文检索损失和保留内容，取消不清空', async (locale, menu, open, cancel, warnings) => {
+    useLocaleStore.setState({ locale: copyLocale(locale), interfaceLocale: locale })
+    await renderPage()
+    await click(menu)
+    await click(open)
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const message = dialog.innerText
+    await click(cancel)
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('kb:clear-all')
+    for (const warning of warnings) expect(message).toMatch(warning)
   })
 
   it('清空知识库收在更多操作菜单里，先危险确认，确认后才清空', async () => {
