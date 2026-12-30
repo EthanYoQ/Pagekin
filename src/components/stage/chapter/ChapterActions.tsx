@@ -742,7 +742,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
     <>
       {!draft.mergeData && <div className="stage-ch-actions stage-ch-actions-sticky">{bar}</div>}
       <div className="stage-ch-notices">
-        {!busy && shortUnits > 0 && shortUnits < draftTargetUnitRange(shortTarget).minimum && (
+        {!draft.mergeData && !busy && shortUnits > 0 && shortUnits < draftTargetUnitRange(shortTarget).minimum && (
           <Notice
             title={text(
               `草稿共 ${draftUnits.amount(shortUnits)}，目标 ${draftUnits.amount(shortTarget)}`,

@@ -30,6 +30,7 @@ import { authorError, errorCodeOf, titledFallback } from '../../i18n/app-errors'
 import { AuthorError, note, type AuthorNote } from '../../shared/failure'
 import { errorLocaleForRun } from '../../i18n/core'
 import { currentInterfaceLocale } from '../../stores/locale-store'
+import { isRevisionSourceCurrent } from '../../stores/navigation/chapter-facts'
 
 export { MAX_BATCH_CHAPTERS, MIN_BATCH_CHAPTERS }
 
@@ -95,6 +96,46 @@ function toChapterInfo(
 function throwIfCancelled(context: WorkflowContext, uiLocale: Locale) {
   if (context.cancelled) {
     throw new WorkflowCancelledError(localeText(uiLocale, '批量创作已取消', 'Batch writing was cancelled.'))
+  }
+}
+
+export async function assertShortDraftBatchFinalizable(
+  session: ProjectSessionContext,
+  draftId: number,
+  locale: Parameters<typeof authorError>[0] = currentInterfaceLocale(),
+  knownDraft?: { id: number; chapterNumber: number; version: number; status?: string; content: string },
+): Promise<void> {
+  const pending = await ipc.invokeWithProjectSession(session, 'db:revision-get-pending', draftId, session.projectPath)
+  const { useEditorStore } = await import('../../stores/editor-store')
+  const draftPath = `ai-novel://draft/${draftId}`
+  const dirtyTabs = () => useEditorStore.getState().tabs.filter(candidate => (
+    candidate.type === 'chapter'
+    && sameProjectPathKey(candidate.projectKey, session.projectPath)
+    && (candidate.filePath === draftPath || candidate.draftId === draftId)
+    && Boolean(candidate.dirty)
+  ))
+  const draft = knownDraft ?? (pending.length > 0 || dirtyTabs().length > 0
+    ? await ipc.invokeWithProjectSession(session, 'db:draft-get-full', draftId, session.projectPath)
+    : null)
+  if (pending.length > 0 && draft) {
+    const normalized = { ...draft, status: draft.status ?? 'draft' }
+    for (const { id } of pending) {
+      const revision = await ipc.invokeWithProjectSession(session, 'db:revision-get-full', id, session.projectPath)
+      if (isRevisionSourceCurrent(revision?.sourceDraft, normalized)) {
+        throw authorError(locale, { note: note(
+          '本章有待核对的修稿。请先完成合并，再定稿。',
+          'This chapter has pending edits. Finish merging them before finalizing.',
+          'この章には確認待ちの修正があります。先に結合を完了してから確定してください。',
+        ) })
+      }
+    }
+  }
+  if (draft && dirtyTabs().some(candidate => (candidate.content ?? '') !== draft.content)) {
+    throw authorError(locale, { note: note(
+      '本章有未保存的修改。请先保存并手动定稿。',
+      'This chapter has unsaved edits. Save and finalize it manually.',
+      'この章には未保存の変更があります。保存して手動で確定してください。',
+    ) })
   }
 }
 
@@ -375,6 +416,19 @@ async function runOneBatchChapter(
     context.cancelled = true
     const message = note('本章偏短，已保存草稿。请先核对，再继续自动定稿。', 'Short draft saved. Check this chapter before resuming auto-finalization.', '短めの草稿を保存しました。この章を確認してから自動確定を再開してください。')
     throw new WorkflowCancelledError(localeText(uiLocale, '本章偏短，已保存草稿', 'Short draft saved.'), message)
+  }
+  if (
+    saved
+    && savedDraft
+    && !existingFinalizationId
+    && (progress.shortDraftChapter === chapterNumber || countDraftUnits(draftContent) < draftTargetUnitRange(chapterWordsTarget).minimum)
+  ) {
+    await assertShortDraftBatchFinalizable(
+      projectSession,
+      saved.draftId,
+      errorLocaleForRun(uiLocale, currentInterfaceLocale()),
+      savedDraft,
+    )
   }
   const snapshot = existingFinalizationId ? undefined : await captureBatchFinalizationSnapshot(
     draftPath,

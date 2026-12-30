@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { localize } from '../../i18n/core'
 import { ipc } from '../../services/ipc-client'
+import { assertShortDraftBatchFinalizable } from '../../services/workflows/batch-chapter-workflow'
 import { createBatchRecoveryWorkflow, createDraftRecoveryWorkflow } from '../../services/workflows/draft-recovery-workflow'
 import { createReviewRevisionRecoveryWorkflow } from '../../services/workflows/review-revision-recovery-workflow'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
@@ -8,7 +9,6 @@ import { globalEventBus } from '../../shared/event-bus'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import { openPlanningRecoveryDraft, useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useStageStore, type StageSheet } from '../../stores/navigation/stage-store'
-import { isRevisionSourceCurrent } from '../../stores/navigation/chapter-facts'
 import { isChapterViewTab } from '../stage/chapter/chapter-tab-routing'
 import { activeInterfaceLocale, currentInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
 import { useProjectStore } from '../../stores/project-store'
@@ -294,7 +294,7 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
       const { shortDraftChapter } = entry.batch
       if (shortDraftChapter) {
         const saved = entry.batch.completedChapters.find(chapter => chapter.chapterNumber === shortDraftChapter)
-        if (saved) await checkPendingRevision(current, saved.draftId)
+        if (saved) await assertShortDraftBatchFinalizable(current, saved.draftId)
       }
       try {
         return await createBatchRecoveryWorkflow(current, entry.batchId, switchTo)
@@ -328,21 +328,6 @@ export function useRunRecovery(sheet: Extract<StageSheet, { kind: 'run' }>): Run
       await setRecoveryAbandoned(current, handle, true)
       showUndo(current, handle, entry.title)
     }),
-  }
-}
-
-async function checkPendingRevision(session: ProjectSessionContext, draftId: number) {
-  const pending = await ipc.invokeWithProjectSession(session, 'db:revision-get-pending', draftId, session.projectPath)
-  if (!pending.length) return
-  const draft = await ipc.invokeWithProjectSession(session, 'db:draft-get-full', draftId, session.projectPath)
-  if (!draft) return
-  for (const { id } of pending) {
-    const revision = await ipc.invokeWithProjectSession(session, 'db:revision-get-full', id, session.projectPath)
-    if (isRevisionSourceCurrent(revision?.sourceDraft, draft)) throw authorError(currentInterfaceLocale(), { note: note(
-      '本章有待核对的修稿。请先完成合并，再定稿。',
-      'This chapter has pending edits. Finish merging them before finalizing.',
-      'この章には確認待ちの修正があります。先に結合を完了してから確定してください。',
-    ) })
   }
 }
 
