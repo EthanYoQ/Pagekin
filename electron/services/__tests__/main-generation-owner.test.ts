@@ -1258,7 +1258,7 @@ describe('automatic short outline binding', () => {
     coverage: { required: 1, included: 1, complete: true }, included: [{ sourceId: 'author:required', revision: 1, contentHash: 'a'.repeat(64), category: 'author' as const, required: true, units: 1 }], omitted: [] }
   const outlineTask = { purpose: DRAFT_SHORT_OUTLINE_PURPOSE, output: 'visible-text' as const, messages: [{ role: 'user' as const, content: outlinePrompt }] }
   const draftTask = (content: string) => ({ ...task, messages: [{ role: 'user' as const, content }] })
-  it.each(['短答', '行内推理', '满额', '围栏', '重写同片', '重写分片', '越界', '错误字段', '错误类型', '超长键名', '额外字段', '整篇正文', '空答', '截断'] as const)('结构化短细纲原生分片只限制可见要点，重开后不重发：%s', async scenario => {
+  it.each(['短答', '行内推理', '满额', '围栏', '重写同片', '重写分片', '越界', '错误字段', '错误类型', '超长键名', '长键加正文', '额外字段', '整篇正文', '空白循环', '对象内空白', '空串循环', '括号循环', '空答', '截断'] as const)('结构化短细纲原生分片只限制可见要点，重开后不重发：%s', async scenario => {
     const reasoning: string[] = []
     const f = fixture(undefined, false, event => reasoning.push(event.text))
     Object.assign(f.model, { provider: 'custom', baseUrl: 'http://localhost:8000/v1', modelName: 'hand-entered', capabilities: null })
@@ -1276,6 +1276,11 @@ describe('automatic short outline binding', () => {
       : scenario === '错误类型' ? ['{"items":"', ...over]
       : scenario === '超长键名' ? ['{"', ...over]
       : scenario === '额外字段' ? ['{"items":["灯"],"body":"', ...over]
+      : scenario === '长键加正文' ? ['{"' + '晚'.repeat(1400) + '":"', '风'.repeat(200), '不得再读取']
+      : scenario === '空白循环' ? ['\n'.repeat(2000), '不得再读取']
+      : scenario === '对象内空白' ? ['{"items":[\n', ' '.repeat(2000), '不得再读取']
+      : scenario === '空串循环' ? ['{"items":[', '"",'.repeat(1100), '不得再读取']
+      : scenario === '括号循环' ? ['{', '[]'.repeat(1000), '不得再读取']
       : scenario === '整篇正文' ? over
       : scenario === '围栏' ? ['```js', 'on\n', ...parts, '"]}\n```']
       : [...parts, ...ended, ...(parts.length ? ['"]}'] : [])]
@@ -1307,6 +1312,8 @@ describe('automatic short outline binding', () => {
     expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).not.toHaveProperty('response_format')
     expect(read.some(event => event.includes('不得再读取'))).toBe(false)
     expect(first.outcome.content).not.toContain('推理过程')
+    if (scenario === '整篇正文') expect(first.outcome.content).toBe('')
+    if (scenario === '长键加正文') expect(first.outcome.content).not.toContain('风')
     expect(() => f.owner.composeVisible(handle, [first.outcome.receipt.visibleArtifact.artifactId], undefined, DRAFT_VISIBLE_TEXT_VERSION))
       .toThrow('GENERATION_COMPOSITION_SOURCE_INVALID')
     const accepted = scenario === '短答' || scenario === '行内推理' || scenario === '满额' || scenario === '围栏' || !!prefix

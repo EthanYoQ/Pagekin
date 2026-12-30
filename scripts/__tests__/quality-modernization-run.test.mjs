@@ -4012,6 +4012,14 @@ test.each([1, 2])('第 %i 章规划与正文只认本章蓝图和对应的作者
   const draft = `${chapterNumber === 1 ? '【本章信息】' : '【本章写作方向与核心任务】'}\n${JSON.stringify(expected)}\n\n【后续章节大纲预告】`
   const legacy = legacyDraftShortOutlinePrompt('zh-CN', material + draft)
   assert.equal(check(outline, expected, 'chapter-draft-short-outline'), true)
+  const noTasks = { ...basic, keyEvents: '', suspenseHook: '', userGuidance: '' }
+  const onlyBlueprint = draftShortOutlinePrompt('zh-CN', {
+    materials: '作者资料', architecture: '', guidance: '', facts: '{}',
+    chapter: JSON.stringify(basic), authorItems: '', secrets: '',
+  })
+  assert.equal(check(onlyBlueprint, noTasks, 'chapter-draft-short-outline'), true)
+  assert.equal(check(onlyBlueprint, expected, 'chapter-draft-short-outline'), false)
+  assert.equal(check(outline, noTasks, 'chapter-draft-short-outline'), false)
   assert.equal(check(legacy, expected, 'chapter-draft-short-outline'), true)
   assert.equal(check(legacyDraftShortOutlinePrompt('zh-CN', material + draft.replace('收齐线索', '旧事件')),
     expected, 'chapter-draft-short-outline'), false)

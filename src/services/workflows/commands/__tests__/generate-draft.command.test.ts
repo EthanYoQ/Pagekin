@@ -1504,6 +1504,10 @@ ${heading}${sourced}`)
       const initial = setup({ runtime, wordsTarget: 100, batchId: scenario.selectedBatch })
       await initial.command.execute({ step: {}, context: initial.context, callbacks: initial.callbacks })
       const initialDraftTask = structuredClone(runtime.complete.mock.calls[0]![0])
+      initialDraftTask.messages[1]!.content = initialDraftTask.messages[1]!.content.replace(
+        /若预计不足 (\d+) 字，请在原有场景内补足细节，结尾后不再续写。/u, '少于 $1 字会被退回。',
+      )
+      expect(initialDraftTask.messages[1]!.content).toContain('字会被退回。')
       const plan = '目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。'
       const base = stripDraftShortOutlineBlock(initialDraftTask.messages[1]!.content, plan, legacyDraftShortOutlineBlock)!
       initialDraftTask.messages[1]!.content = initialDraftTask.messages[1]!.content.replace(plan, novel)
