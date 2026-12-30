@@ -716,8 +716,8 @@ export async function probeModelReasoning(
     }
     if (candidate && candidateFailure(call) === 'rejected') options?.onRejected?.(candidate.directive)
     const isCandidateErr = candidate !== undefined && candidateFailure(call) === 'error'
-    if (isCandidateErr) {
-      candidateError ??= call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
+    if (isCandidateErr && (!candidateError || call.error === 'PROBE_TIMEOUT')) {
+      candidateError = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
     const candidateServerError = call.httpStatus !== null
       && call.httpStatus >= 500 && call.httpStatus <= 599

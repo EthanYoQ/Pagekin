@@ -580,6 +580,45 @@ describe('first use readiness', () => {
     }
   })
 
+  it('候选格式先遇 502 再遇 504 且最终无可用映射时，预热退避后转入后台重试', async () => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => pending.promise)
+      .mockImplementationOnce(probeModelReasoning)
+    const { gate, ready } = setup(probe, model)
+    const reasoning = JSON.stringify({ choices: [{ delta: { reasoning_content: '思'.repeat(200) } }] })
+    const content = JSON.stringify({ choices: [{ delta: {
+      content: JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 }),
+    }, finish_reason: 'stop' }] })
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      if (body.reasoning_effort === 'low') return new Response('bad gateway', { status: 502 })
+      if (body.thinking_budget !== undefined) return new Response('gateway timeout', { status: 504 })
+      if (body.reasoning_effort !== undefined || body.enable_thinking !== undefined || body.thinking !== undefined) {
+        return new Response('rejected', { status: 400 })
+      }
+      return new Response(`data: ${reasoning}\n\ndata: ${content}\n\ndata: [DONE]\n\n`, {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    })
+    try {
+      expect(gate.schedule(model.id).started).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('后台低档初步可用但基线未完成时，保留上次实测的关闭指令', async () => {
     const model = modelProfile({ reasoningOverride: 'off' })
     model.reasoningAutoProbe = { version: 2, status: 'probed', probedFor: resolveAutoProbeFingerprint(model)!,
