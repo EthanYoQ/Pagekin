@@ -37,6 +37,7 @@ function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   session: Pick<GenerationSession, 'complete'>
   writingLanguage?: 'zh-CN' | 'en-US'
   allowPostDispatchContextLengthSplit?: boolean
+  allowPostDispatchIncompleteRetry?: boolean
 }) {
   return createRuntimeStructuredBatchExecutor({
     ...dependencies,
@@ -1970,6 +1971,170 @@ describe('StructuredBatchExecutor seam', () => {
       items: [{ chapterNumber: 1 }, { chapterNumber: 2 }, { chapterNumber: 3 }],
       receipt: { calls: 6, splitCount: 2, requestedTokens: 600 },
     })
+  })
+
+  it('surfaces OUTPUT_TOO_LONG immediately on single-item length truncation when allowPostDispatchIncompleteRetry is false', async () => {
+    const complete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[{"chapterNumber":1', 1, 100, 100, 'length'))
+      .mockRejectedValue(new Error("Error invoking remote method 'import-generation:execute': Error: GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE"))
+
+    const result = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete },
+      allowPostDispatchIncompleteRetry: false,
+    }).execute({
+      items: [1],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit' },
+      receipt: { calls: 1, splitCount: 0, compactSingleFallbackCount: 0, requestedTokens: 100 },
+    })
+    expect(shownText(result)).toBe('内容太长写不下。请到设置调大最大输出，或换个模型。')
+    if (result.ok) throw new Error('expected failure')
+    expect(failureText(shown('en-US'), result.failure.failure)).toBe(
+      'Too long for the model. In Settings, raise its max output or use another model.',
+    )
+    expect(complete).toHaveBeenCalledOnce()
+  })
+
+  it('surfaces OUTPUT_TOO_LONG without splitting or compact fallback on multi-item and syntax-repair length truncation when allowPostDispatchIncompleteRetry is false', async () => {
+    const multiComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 1, 100, 100, 'length'))
+      .mockRejectedValue(new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))
+
+    const multiResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: multiComplete },
+      allowPostDispatchIncompleteRetry: false,
+    }).execute({
+      items: [1, 2, 3],
+      batches: [[1, 2, 3]],
+      limits: { maxBatchItems: 3, maxCompactSingleFallbacks: 3 },
+    })
+
+    expect(multiResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit' },
+      receipt: { calls: 1, splitCount: 0, compactSingleFallbackCount: 0, requestedTokens: 100 },
+    })
+    expect(shownText(multiResult)).toBe('内容太长写不下。请到设置调大最大输出，或换个模型。')
+    expect(multiComplete).toHaveBeenCalledOnce()
+
+    const singleRepairComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[{"chapterNumber":1,"title":"一"}', 1, 100, 100, 'stop'))
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 2, 100, 200, 'length'))
+      .mockRejectedValue(new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))
+
+    const singleRepairResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: singleRepairComplete },
+      allowPostDispatchIncompleteRetry: false,
+    }).execute({
+      items: [1],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(singleRepairResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit' },
+      receipt: { calls: 2, splitCount: 0, compactSingleFallbackCount: 0, requestedTokens: 200 },
+    })
+    expect(shownText(singleRepairResult)).toBe('内容太长写不下。请到设置调大最大输出，或换个模型。')
+    expect(singleRepairComplete).toHaveBeenCalledTimes(2)
+
+    const multiRepairComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[{"chapterNumber":1,"title":"一"}', 1, 100, 100, 'stop'))
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 2, 100, 200, 'length'))
+      .mockRejectedValue(new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))
+
+    const multiRepairResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: multiRepairComplete },
+      allowPostDispatchIncompleteRetry: false,
+    }).execute({
+      items: [1, 2],
+      batches: [[1, 2]],
+      limits: { maxBatchItems: 2, maxCompactSingleFallbacks: 2 },
+    })
+
+    expect(multiRepairResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit' },
+      receipt: { calls: 2, splitCount: 0, compactSingleFallbackCount: 0, requestedTokens: 200 },
+    })
+    expect(shownText(multiRepairResult)).toBe('内容太长写不下。请到设置调大最大输出，或换个模型。')
+    expect(multiRepairComplete).toHaveBeenCalledTimes(2)
+  })
+
+  it('still runs syntax repair and compact diagnostic retries on stop outcomes when allowPostDispatchIncompleteRetry is false, and preserves length retry when true', async () => {
+    const strictContract: StructuredBatchContract<number, Blueprint> = {
+      ...blueprintContract,
+      decode: (content, items) => {
+        const blueprints = blueprintContract.decode(content, items)
+        if (blueprints.some(blueprint => !blueprint.title.trim())) {
+          throw new StructuredContractDiagnostic('invalid_value', 'blueprints[0].title')
+        }
+        return blueprints
+      },
+    }
+    let stopAttempt = 0
+    const stopComplete = vi.fn<GenerationSession['complete']>(async task => {
+      stopAttempt += 1
+      if (stopAttempt === 1) {
+        return batchOutcome('{"blueprints":[{"chapterNumber":1,"title":""}', stopAttempt, 100, 100, 'stop')
+      }
+      if (task.purpose.endsWith(':structured-syntax-repair')) {
+        return batchOutcome('{"blueprints":[{"chapterNumber":1,"title":""}]}', stopAttempt, 100, 200, 'stop')
+      }
+      expect(task.purpose).toBe('chapter-blueprints:compact-single')
+      return batchOutcome(blueprintJson([1]), stopAttempt, 100, 300, 'stop')
+    })
+
+    const stopResult = await createStructuredBatchExecutor({
+      contract: strictContract,
+      session: { complete: stopComplete },
+      allowPostDispatchIncompleteRetry: false,
+    }).execute({
+      items: [1],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(stopResult).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '第1章' }],
+      receipt: { calls: 3, splitCount: 0, compactSingleFallbackCount: 1, requestedTokens: 300 },
+    })
+    expect(stopComplete).toHaveBeenCalledTimes(3)
+
+    let enabledAttempt = 0
+    const enabledComplete = vi.fn<GenerationSession['complete']>(async task => {
+      enabledAttempt += 1
+      const { items } = taskPayload(task)
+      if (enabledAttempt === 1 || (enabledAttempt === 2 && !task.purpose.endsWith(':compact-single'))) {
+        return batchOutcome('{"blueprints":[', enabledAttempt, 100, enabledAttempt * 100, 'length')
+      }
+      return batchOutcome(blueprintJson(items), enabledAttempt, 100, enabledAttempt * 100, 'stop')
+    })
+
+    const enabledResult = await createStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: enabledComplete },
+      allowPostDispatchIncompleteRetry: true,
+    }).execute({
+      items: [1, 2],
+      batches: [[1, 2]],
+      limits: { maxBatchItems: 2, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(enabledResult).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '第1章' }, { chapterNumber: 2, title: '第2章' }],
+      receipt: { calls: 4, splitCount: 1, compactSingleFallbackCount: 1, requestedTokens: 400 },
+    })
+    expect(enabledComplete).toHaveBeenCalledTimes(4)
   })
 })
 it('failure exposes only fully validated items, never the later JSON fragment', async () => {

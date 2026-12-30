@@ -636,6 +636,192 @@ describe('InferBlueprintsPerChapterCommand', () => {
     expect(calls).toBe(1)
   })
 
+  function createImportSlotEnforcingDeps(preSplitChapters?: number) {
+    let attemptCount = 0
+    let previousFinishReasons: string[] = []
+    return {
+      attempts: () => attemptCount,
+      deps: {
+        createRuntime: async (
+          options: Parameters<typeof workflowRuntimeDependencies.createRuntime>[0],
+          main: Parameters<typeof workflowRuntimeDependencies.createRuntime>[1],
+        ) => {
+          attemptCount = 0
+          previousFinishReasons = []
+          const inner = await workflowRuntimeDependencies.createRuntime(options, main)
+          return {
+            close: () => inner.close(),
+            execute: <T>(operation: Parameters<typeof inner.execute<T>>[0]) => inner.execute(scope => operation({
+              session: {
+                complete: async (task, execution) => {
+                  if (
+                    preSplitChapters !== undefined
+                    && task.budgetDemand?.kind === 'structured-items'
+                    && task.budgetDemand.requestedItems > preSplitChapters
+                  ) {
+                    throw new Error(`Error invoking remote method 'import-generation:execute': Error: TASK_BUDGET_SCOPE_SPLIT_REQUIRED:${preSplitChapters}`)
+                  }
+                  if (previousFinishReasons.some(reason => reason !== 'stop')) {
+                    throw new Error("Error invoking remote method 'import-generation:execute': Error: GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE")
+                  }
+                  attemptCount += 1
+                  const outcome = await scope.session.complete(task, execution)
+                  previousFinishReasons.push(outcome.finishReason)
+                  return outcome
+                },
+              },
+            })),
+          }
+        },
+      } satisfies typeof workflowRuntimeDependencies,
+    }
+  }
+
+  it('surfaces OUTPUT_TOO_LONG on single-chapter length truncation after pre-dispatch split without triggering GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE', async () => {
+    stubIpcInvoke(() => ({ success: true }))
+    useLLMStore.setState({ defaultModelId: 'model-a' })
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.('{"blueprints":[{"chapterNumber":1,"title":"匿名信"', undefined, 'length')
+        return 'length-single'
+      }),
+    })
+    const { deps, attempts } = createImportSlotEnforcingDeps(1)
+    const log = vi.fn()
+    const context = createContext()
+    context.uiLocale = 'en-US'
+    context.interfaceLocale = shown('en-US')
+    context.data.importRunPurpose = 'author-manuscript'
+    context.data.chapters = [
+      { number: 1, title: '匿名信', content: '雨夜来信。', wordCount: 5 },
+      { number: 2, title: '茶馆', content: '茶客低语。', wordCount: 5 },
+      { number: 3, title: '河对岸', content: '渡船靠岸。', wordCount: 5 },
+    ]
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(deps).execute({
+      step: {},
+      context,
+      callbacks: { ...callbacks, log },
+    })).rejects.toThrow()
+
+    const lines = log.mock.calls.map(([line]) => String(line))
+    expect(attempts()).toBe(1)
+    expect(lines).toContain('Blueprint inference did not finish: Too long for the model. In Settings, raise its max output or use another model.')
+    expect(lines.some(line => line.includes('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))).toBe(false)
+    expect(lines.some(line => line.includes('Retrying Chapter 1 with validation feedback'))).toBe(false)
+  })
+
+  it('surfaces OUTPUT_TOO_LONG on multi-chapter and syntax-repair length truncation without a follow-up execute call', async () => {
+    stubIpcInvoke(() => ({ success: true }))
+    useLLMStore.setState({ defaultModelId: 'model-a' })
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.('{"blueprints":[', undefined, 'length')
+        return 'length-multi'
+      }),
+    })
+    const multiSlot = createImportSlotEnforcingDeps()
+    const multiLog = vi.fn()
+    const multiContext = createContext()
+    multiContext.data.chapters = [
+      { number: 1, title: '启程', content: '主角走出家门。', wordCount: 7 },
+      { number: 2, title: '夜渡', content: '潮水漫过码头。', wordCount: 7 },
+    ]
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(multiSlot.deps).execute({
+      step: {},
+      context: multiContext,
+      callbacks: { ...callbacks, log: multiLog },
+    })).rejects.toThrow()
+
+    const multiLines = multiLog.mock.calls.map(([line]) => String(line))
+    expect(multiSlot.attempts()).toBe(1)
+    expect(multiLines).toContain('蓝图推演没完成：内容太长写不下。请到设置调大最大输出，或换个模型。')
+    expect(multiLines.some(line => line.includes('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))).toBe(false)
+
+    let repairCall = 0
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+        repairCall += 1
+        if (repairCall === 1) {
+          streamCallbacks.onDone?.('{"blueprints":[{"chapterNumber":1,"title":"启程"', undefined, 'stop')
+        } else {
+          streamCallbacks.onDone?.('{"blueprints":[{"chapterNumber":1', undefined, 'length')
+        }
+        return `length-repair-${repairCall}`
+      }),
+    })
+    const repairSlot = createImportSlotEnforcingDeps()
+    const repairLog = vi.fn()
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(repairSlot.deps).execute({
+      step: {},
+      context: createContext(),
+      callbacks: { ...callbacks, log: repairLog },
+    })).rejects.toThrow()
+
+    const repairLines = repairLog.mock.calls.map(([line]) => String(line))
+    expect(repairSlot.attempts()).toBe(2)
+    expect(repairLines).toContain('蓝图推演没完成：内容太长写不下。请到设置调大最大输出，或换个模型。')
+    expect(repairLines.some(line => line.includes('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))).toBe(false)
+  })
+
+  it('still runs syntax repair and compact validation retry when previous attempts finish with stop', async () => {
+    stubIpcInvoke(() => { throw new Error('unexpected IPC') })
+    useLLMStore.setState({ defaultModelId: 'model-a' })
+    const invalidSchemaJson = JSON.stringify({
+      blueprints: [{
+        chapterNumber: 1,
+        title: '启程',
+        role: '建置',
+        purpose: '引出主角目标',
+        keyEvents: '主角发现异常',
+        characters: ['主角', '故人'],
+        relationships: [{ from: '主角', to: '故人' }],
+        suspenseHook: '门外有人',
+      }],
+    })
+    const validBlueprintJson = JSON.stringify({
+      blueprints: [{
+        chapterNumber: 1,
+        title: '启程',
+        role: '建置',
+        purpose: '引出主角目标',
+        keyEvents: '主角发现异常',
+        characters: ['主角', '故人'],
+        relationships: [{ from: '主角', to: '故人', relation: '旧识' }],
+        suspenseHook: '门外有人',
+      }],
+    })
+    const malformedJson = `${invalidSchemaJson.slice(0, -1)},}`
+    let call = 0
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+        call += 1
+        const payload = call === 1 ? malformedJson : call === 2 ? invalidSchemaJson : validBlueprintJson
+        streamCallbacks.onDone?.(payload, undefined, 'stop')
+        return `stop-retry-${call}`
+      }),
+    })
+    const { deps, attempts } = createImportSlotEnforcingDeps()
+    const log = vi.fn()
+    const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>()
+      .mockRejectedValue(new Error('captured-commit'))
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(deps, commit).execute({
+      step: {},
+      context: createContext(),
+      callbacks: { ...callbacks, log },
+    })).rejects.toThrow('captured-commit')
+
+    expect(attempts()).toBe(3)
+    expect(log).toHaveBeenCalledWith('  正在按校验诊断重试第 1 章...')
+    expect(commit.mock.calls[0]?.[0].blueprints).toMatchObject([{
+      chapterNumber: 1,
+      relationshipHints: [{ from: '主角', to: '故人', relation: '旧识' }],
+    }])
+  })
+
   it('performs zero per-chapter writes and throws when the one range commit fails', async () => {
     const invoke = stubIpcInvoke((channel) => {
       if (channel === 'db:blueprint-commit-range') return { success: false, failure: { code: 'BLUEPRINT_WRITE_FAILED', note: { key: 'error.blueprintWriteFailed' } } }

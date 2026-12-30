@@ -948,6 +948,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       session: planningSession,
       writingLanguage,
       allowPostDispatchContextLengthSplit: false,
+      allowPostDispatchIncompleteRetry: false,
       onAttempt: receipt => this.reportGenerationPromptBudget(callbacks, receipt),
     }).execute({
       items: orderedChapters,

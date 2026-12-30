@@ -184,10 +184,12 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   session: Pick<GenerationSession, 'complete'>
   writingLanguage: WritingLanguage
   allowPostDispatchContextLengthSplit?: boolean
+  allowPostDispatchIncompleteRetry?: boolean
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
   const allowPostDispatchContextLengthSplit = dependencies.allowPostDispatchContextLengthSplit ?? true
+  const allowPostDispatchIncompleteRetry = dependencies.allowPostDispatchIncompleteRetry ?? true
 
   class ExecutionFailure extends Error {
     constructor(readonly failure: StructuredBatchFailure) {
@@ -373,6 +375,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         if (
           outcome.status === 'incomplete'
           && outcome.finishReason === 'length'
+          && allowPostDispatchIncompleteRetry
           && canUseCompactFallback
         ) {
           await runCompactFallback()
@@ -396,7 +399,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               detail: `finishReason=${outcome.finishReason}`,
             })
           }
-          if (items.length <= 1) {
+          if (items.length <= 1 || !allowPostDispatchIncompleteRetry) {
             throw new ExecutionFailure({
               code: 'limit_exceeded',
               reason: 'output_limit',
@@ -453,16 +456,18 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               const stop = receiptStop(repaired.receipt, repaired.finishReason === 'error' ? 'syntaxRepair finishReason=error' : undefined)
               if (stop) throw new ExecutionFailure(stop)
               if (repaired.finishReason === 'length') {
-                if (items.length > 1) {
-                  const midpoint = Math.floor(items.length / 2)
-                  receipt.splitCount += 1
-                  await executeBatch(items.slice(0, midpoint))
-                  await executeBatch(items.slice(midpoint))
-                  return
-                }
-                if (canUseCompactFallback) {
-                  await runCompactFallback()
-                  return
+                if (allowPostDispatchIncompleteRetry) {
+                  if (items.length > 1) {
+                    const midpoint = Math.floor(items.length / 2)
+                    receipt.splitCount += 1
+                    await executeBatch(items.slice(0, midpoint))
+                    await executeBatch(items.slice(midpoint))
+                    return
+                  }
+                  if (canUseCompactFallback) {
+                    await runCompactFallback()
+                    return
+                  }
                 }
                 throw new ExecutionFailure({
                   code: 'limit_exceeded',
