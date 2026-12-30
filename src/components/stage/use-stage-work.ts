@@ -88,6 +88,7 @@ function workflowRefreshKey(runs: readonly WorkflowRun[], history: readonly Work
 }
 
 interface StoryFactsReminder {
+  reviewId: symbol
   projectSession: ProjectSessionContext
   architecture: boolean | undefined
   blueprints: boolean | undefined
@@ -95,15 +96,18 @@ interface StoryFactsReminder {
 
 export function useStoryFactsReminder(session: ProjectSessionContext | null) {
   const [reminder, setReminder] = useState<StoryFactsReminder | null>(null)
-  const boundary = useRef<ReturnType<typeof latestBlueprintOperation> | null>(null)
+  const pending = useRef<{ id: symbol; boundary: ReturnType<typeof latestBlueprintOperation> | null } | null>(null)
   const [reads] = useState(() => new LatestRequestGate())
   useEffect(() => {
     const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession, sourceImport }) => {
       if (!isProjectSessionCurrent(projectSession)) return
       const request = reads.begin()
-      if (!sourceImport) boundary.current = latestBlueprintOperation(projectSession)
-      const filter = sourceImport && boundary.current
-        ? { runId: sourceImport.runId, throughOperationId: await boundary.current }
+      if (!sourceImport || !pending.current) {
+        pending.current = { id: Symbol(), boundary: sourceImport ? null : latestBlueprintOperation(projectSession) }
+      }
+      const review = pending.current
+      const filter = sourceImport && review.boundary
+        ? { runId: sourceImport.runId, throughOperationId: await review.boundary }
         : sourceImport?.runId
       if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
       const [architecture, count] = await Promise.all([
@@ -111,23 +115,31 @@ export function useStoryFactsReminder(session: ProjectSessionContext | null) {
         getBlueprintCount(projectSession, filter),
       ])
       if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
-      if (count === 0) boundary.current = null
+      if (architecture === false && count === 0) {
+        pending.current = null
+        setReminder(null)
+        return
+      }
+      if (count === 0) review.boundary = null
       const blueprints = count === undefined ? undefined : count > 0
-      setReminder(architecture === false && blueprints === false ? null : { projectSession, architecture, blueprints })
+      setReminder({ reviewId: review.id, projectSession, architecture, blueprints })
     })
     return () => {
       off()
       reads.begin()
-      boundary.current = null
+      pending.current = null
     }
   }, [session?.projectId, session?.projectPath, session?.leaseId, reads])
   if (!reminder || !sameProjectSessionContext(reminder.projectSession, session)) return null
+  const { reviewId, ...notice } = reminder
   function dismiss() {
-    reads.begin()
-    boundary.current = null
-    setReminder(null)
+    if (pending.current?.id === reviewId) {
+      reads.begin()
+      pending.current = null
+    }
+    setReminder(current => current?.reviewId === reviewId ? null : current)
   }
-  return { ...reminder, dismiss }
+  return { ...notice, dismiss }
 }
 
 export function useStageWorkRefresh(): void {
