@@ -1,6 +1,5 @@
 import { ignoreFailure } from '../shared/ignore-failure'
-import type { ProjectCoreData } from '../../electron/repositories/project-core-repository'
-import type { BlueprintCountFilter, NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
+import type { NovelConfig, ProjectSessionContext } from '../shared/ipc-channels'
 import type { GenerationRecoveryContext } from '../shared/generation-owner-contract'
 import { CANONICAL_PROJECT_DIRECTORY } from '../shared/project-format'
 import { outlineProgress } from '../shared/plot-outline-checkpoint'
@@ -90,22 +89,14 @@ export async function checkArchConfirmed(
   return { ...judgeArchCore(core, progress.kind).confirmed, characters: roster.status === 'ready' }
 }
 
-export function hasArchitectureText(core: ProjectCoreData | null | undefined): boolean {
-  return [core?.premise, core?.worldbuilding, core?.charactersArch, core?.synopsis].some(value => value?.trim())
-}
-
 export async function readArchitecturePresence(session: ProjectSessionContext): Promise<boolean | undefined> {
   const core = await ignoreFailure('saved architecture unavailable', () =>
     ipc.invokeWithProjectSession(session, 'db:project-core-get', session.projectPath))
-  return core === undefined ? undefined : hasArchitectureText(core)
+  if (core === undefined) return undefined
+  return [core?.premise, core?.worldbuilding, core?.charactersArch, core?.synopsis].some(value => value?.trim())
 }
 
-export function latestBlueprintOperation(projectSession: ProjectSessionContext) {
-  return ignoreFailure('blueprint operation unavailable', () =>
-    ipc.invokeWithProjectSession(projectSession, 'db:blueprint-latest-operation', projectSession.projectPath))
-}
-
-export async function getBlueprintCount(projectSession: ProjectSessionContext, filter?: BlueprintCountFilter): Promise<number | undefined> {
+export async function getBlueprintCount(session: ProjectSessionContext): Promise<number | undefined> {
   return ignoreFailure('saved blueprints unavailable', () =>
-    ipc.invokeWithProjectSession(projectSession, 'db:blueprint-count', filter ?? null, projectSession.projectPath))
+    ipc.invokeWithProjectSession(session, 'db:blueprint-count', session.projectPath))
 }

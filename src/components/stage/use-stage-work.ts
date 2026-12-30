@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { checkArchConfirmed, getBlueprintCount, latestBlueprintOperation, readArchitecturePresence } from '../../services/architecture-service'
+import { checkArchConfirmed, getBlueprintCount, readArchitecturePresence } from '../../services/architecture-service'
 import { ipc } from '../../services/ipc-client'
 import { globalEventBus } from '../../shared/event-bus'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
@@ -88,58 +88,34 @@ function workflowRefreshKey(runs: readonly WorkflowRun[], history: readonly Work
 }
 
 interface StoryFactsReminder {
-  reviewId: symbol
   projectSession: ProjectSessionContext
-  architecture: boolean | undefined
-  blueprints: boolean | undefined
+  architecture: boolean
+  blueprints: boolean
 }
 
 export function useStoryFactsReminder(session: ProjectSessionContext | null) {
   const [reminder, setReminder] = useState<StoryFactsReminder | null>(null)
-  const pending = useRef<{ id: symbol; boundary: ReturnType<typeof latestBlueprintOperation> | null } | null>(null)
-  const [reads] = useState(() => new LatestRequestGate())
   useEffect(() => {
-    const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession, sourceImport }) => {
+    const reads = new LatestRequestGate()
+    const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession }) => {
       if (!isProjectSessionCurrent(projectSession)) return
       const request = reads.begin()
-      if (!sourceImport || !pending.current) {
-        pending.current = { id: Symbol(), boundary: sourceImport ? null : latestBlueprintOperation(projectSession) }
-      }
-      const review = pending.current
-      const filter = sourceImport && review.boundary
-        ? { runId: sourceImport.runId, throughOperationId: await review.boundary }
-        : sourceImport?.runId
-      if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
       const [architecture, count] = await Promise.all([
-        sourceImport?.hadArchitecture ?? readArchitecturePresence(projectSession),
-        getBlueprintCount(projectSession, filter),
+        readArchitecturePresence(projectSession),
+        getBlueprintCount(projectSession),
       ])
       if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
-      if (architecture === false && count === 0) {
-        pending.current = null
-        setReminder(null)
-        return
-      }
-      if (count === 0) review.boundary = null
-      const blueprints = count === undefined ? undefined : count > 0
-      setReminder({ reviewId: review.id, projectSession, architecture, blueprints })
+      const blueprints = (count ?? 0) > 0
+      setReminder(architecture || blueprints ? { projectSession, architecture: !!architecture, blueprints } : null)
     })
     return () => {
       off()
       reads.begin()
-      pending.current = null
     }
-  }, [session?.projectId, session?.projectPath, session?.leaseId, reads])
+  }, [session?.projectId, session?.projectPath, session?.leaseId])
   if (!reminder || !sameProjectSessionContext(reminder.projectSession, session)) return null
-  const { reviewId, ...notice } = reminder
-  function dismiss() {
-    if (pending.current?.id === reviewId) {
-      reads.begin()
-      pending.current = null
-    }
-    setReminder(current => current?.reviewId === reviewId ? null : current)
-  }
-  return { ...notice, dismiss }
+  const dismiss = () => setReminder(current => current === reminder ? null : current)
+  return { ...reminder, dismiss }
 }
 
 export function useStageWorkRefresh(): void {

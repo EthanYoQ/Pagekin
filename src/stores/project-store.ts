@@ -10,7 +10,7 @@ import type {
   NovelConfig,
 } from '../shared/ipc-channels'
 import { configText, type AiSources } from '../shared/novel-config-ai-sources'
-import { globalEventBus, type StoryFactsImport } from '../shared/event-bus'
+import { globalEventBus } from '../shared/event-bus'
 import { LatestRequestGate } from '../shared/latest-request-gate'
 import { alertError } from '../components/ui/AlertDialog'
 import { showFinalizationRepairNotice } from '../components/finalization-repair-notice'
@@ -267,10 +267,10 @@ function savedConfigBeforeWrite(project: ProjectData) {
   return getProjectEditorDraft(readConfigDraftLedger(), project.path)?.baseValue ?? project.novelConfig
 }
 
-function announceStoryFactChanges(projectSession: ProjectSessionContext, base: NovelConfig, saved: Partial<NovelConfig>, sourceImport?: StoryFactsImport) {
+function announceStoryFactChanges(projectSession: ProjectSessionContext, base: NovelConfig, saved: Partial<NovelConfig>) {
   const fields = ['coreOutline', 'worldSetting', 'goldenFinger', 'protagonistProfile'] as const
   if (fields.some(key => Object.hasOwn(saved, key) && configText(base[key]).trim() !== configText(saved[key]).trim())) {
-    globalEventBus.emit('STORY_FACTS_SAVED', { projectSession, sourceImport })
+    globalEventBus.emit('STORY_FACTS_SAVED', { projectSession })
   }
 }
 
@@ -448,10 +448,10 @@ interface ProjectState {
   createProject: (config: CreateProjectConfig) => Promise<boolean>
   openProject: (target: ProjectOpenTarget) => Promise<boolean>
   importLegacyProject: (source?: ProjectDirectoryGrant) => Promise<boolean>
-  saveProject: (expectedProjectSession?: ProjectSessionContext) => Promise<boolean>
+  saveProject: (expectedProjectSession?: ProjectSessionContext, source?: 'setup') => Promise<boolean>
   updateNovelConfig: (config: Partial<NovelConfig>, expectedProjectSession?: ProjectSessionContext) => void
   setAiSources: (sources: AiSources, expectedProjectSession: ProjectSessionContext) => void
-  publishSavedNovelConfig: (saved: Partial<NovelConfig>, expectedProjectSession: ProjectSessionContext, keep: 'none' | 'unsaved-edits' | 'current', sourceImport?: StoryFactsImport) => void
+  publishSavedNovelConfig: (saved: Partial<NovelConfig>, expectedProjectSession: ProjectSessionContext, keep: 'none' | 'unsaved-edits' | 'current') => void
   commitGeneratedNovelConfig: (config: Partial<NovelConfig>, expectedConfig: NovelConfig, expectedProjectSession: ProjectSessionContext,
     generationRunHandle: import('../services/generation/generation-runtime').MainGenerationRunHandle,
     persistEffect?: () => Promise<Partial<NovelConfig> | void>,
@@ -930,7 +930,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     }
   },
 
-  saveProject: async (expectedProjectSession) => {
+  saveProject: async (expectedProjectSession, source) => {
     const project = get().currentProject
     console.log('[project-store.saveProject] 开始保存，项目ID:', project?.id)
     if (!project) {
@@ -951,7 +951,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     }
     try {
       const plainData = toPlainProjectData(project)
-      const base = savedConfigBeforeWrite(project)
+      const base = source === 'setup' ? savedConfigBeforeWrite(project) : null
       console.log('[project-store.saveProject] 准备调用 IPC，数据大小:', JSON.stringify(plainData).length)
       const result = await withTimeout(
         ipc.invokeWithProjectSession(
@@ -978,7 +978,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
         plainData.novelConfig,
         currentValue ?? plainData.novelConfig,
       ))
-      announceStoryFactChanges(projectSession, base, plainData.novelConfig)
+      if (base) announceStoryFactChanges(projectSession, base, plainData.novelConfig)
       return true
     } catch (err) {
       console.error('[project-store.saveProject] 保存失败:', err)
@@ -1018,7 +1018,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     return true
   },
 
-  publishSavedNovelConfig: (saved, expectedProjectSession, keep, sourceImport) => {
+  publishSavedNovelConfig: (saved, expectedProjectSession, keep) => {
     const project = get().currentProject
     if (!project || !sameProjectSessionContext(expectedProjectSession, projectSessionContextFromProject(project))) return
     const ledger = readConfigDraftLedger()
@@ -1030,7 +1030,6 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     }
     set({ currentProject: { ...project, novelConfig: next } })
     persistConfigDraftLedger(settleProjectEditorSave(ledger, project.path, { ...base, ...saved }, next))
-    announceStoryFactChanges(expectedProjectSession, base, saved, sourceImport)
   },
 
   updateNovelConfig: (config, expectedProjectSession) => {

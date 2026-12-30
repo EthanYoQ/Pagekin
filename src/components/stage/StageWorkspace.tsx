@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
 import { useProjectStore } from '../../stores/project-store'
 import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useLayoutStore } from '../../stores/layout-store'
@@ -13,7 +13,6 @@ import { captureProjectSession } from '../project-session-gate'
 import { Button } from '../ui/Button'
 import { EmptyState } from '../ui/EmptyState'
 import { DangerConfirm } from '../ui/DangerConfirm'
-import { preserveSetupPosition } from './setup/notice-scroll'
 import { Notice } from '../ui/Notice'
 import { useStoryFactsReminder } from './use-stage-work'
 import RunSheet from './run/RunSheet'
@@ -98,39 +97,24 @@ function skipCoveredFocus(event: FocusEvent<HTMLElement>, slot: HTMLElement | nu
 
 function StoryFactsNotice({ architecture, blueprints, dismiss }: NonNullable<ReturnType<typeof useStoryFactsReminder>>) {
   const { text } = useLocaleStore()
-  const materials = (arch: boolean, plans: boolean) => {
-    if (arch && plans) return text('架构和蓝图', 'story architecture and blueprints', '物語の構成とブループリント')
-    if (arch) return text('架构', 'story architecture', '物語の構成')
-    if (plans) return text('蓝图', 'blueprints', 'ブループリント')
-    return null
-  }
-  const existing = materials(architecture === true, blueprints === true)
-  const unknown = materials(architecture === undefined, blueprints === undefined)
-  const action = useRef<HTMLButtonElement>(null)
-  useLayoutEffect(() => {
-    const notice = action.current?.closest('.pi-notice')
-    if (notice) return preserveSetupPosition(notice, STAGE_CONTENT_ID)
-  }, [])
+  const materials = architecture && blueprints
+    ? text('架构和蓝图', 'story architecture and blueprints', '物語の構成とブループリント')
+    : architecture
+      ? text('架构', 'story architecture', '物語の構成')
+      : text('蓝图', 'blueprints', 'ブループリント')
   const close = () => {
     dismiss()
     document.getElementById(STAGE_CONTENT_ID)?.focus({ preventScroll: true })
   }
   return (
     <Notice
-      title={text('已保存的设定有变', 'Saved setup changed', '保存済みの設定が変わりました')}
-      actions={<Button ref={action} variant="secondary" size="sm" onClick={close}>{text('知道了', 'Got it', '確認しました')}</Button>}
-    >
-      {existing && <p>{text(
-        `已有${existing}不会自动更新，写作前请核对。`,
-        `Your existing ${existing} won’t update automatically. Check before writing.`,
-        `既存の${existing}は自動で更新されません。執筆前に確認してください。`,
-      )}</p>}
-      {unknown && <p>{text(
-        `未能核实是否已有${unknown}，请自行核对。`,
-        `Could not check whether you have ${unknown}. Please check manually.`,
-        `${unknown}があるか確認できませんでした。ご自身で確認してください。`,
-      )}</p>}
-    </Notice>
+      title={text(
+        `已有${materials}不会自动更新，请核对`,
+        `Existing ${materials} won’t update automatically. Check as needed.`,
+        `既存の${materials}は自動で更新されません。必要に応じて確認してください。`,
+      )}
+      actions={<Button variant="text" size="sm" onClick={close}>{text('知道了', 'Got it', '確認しました')}</Button>}
+    />
   )
 }
 

@@ -18,14 +18,13 @@
 
 .stage-panel > .pi-notice {
   flex: none;
-  padding: var(--s-3) 28px;
+  padding: var(--s-2) var(--s-4);
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
 }
 
-.stage-panel > .pi-notice .pi-notice-body {
-  flex-direction: row;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--s-2);
+.stage-panel > .pi-notice .pi-notice-actions {
+  grid-column: 3;
 }
 
 .stage-body {

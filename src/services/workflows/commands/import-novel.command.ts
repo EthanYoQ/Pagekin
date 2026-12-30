@@ -36,7 +36,6 @@ import { useProjectStore } from '../../../stores/project-store'
 import { composePromptSystemRole, resolvePromptTemplate } from '../../prompt-templates'
 import { ImportPromptBuilder } from '../../prompts/prompt-builder'
 import { ipc } from '../../ipc-client'
-import { hasArchitectureText } from '../../architecture-service'
 import { unwrapKnowledgeValue } from '../../knowledge-service'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../../shared/project-session-context'
 import {
@@ -719,10 +718,7 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
     }
     const authoritativeNovelConfig = { ...baseConfig, ...savedFields }
     if (commitReceipt.mode !== 'reference-isolated') {
-      useProjectStore.getState().publishSavedNovelConfig(savedFields, projectSession, 'unsaved-edits', frozen && {
-        runId: frozen.slot.runId,
-        hadArchitecture: hasArchitectureText(frozen.core),
-      })
+      useProjectStore.getState().publishSavedNovelConfig(savedFields, projectSession, 'unsaved-edits')
     }
     const unknown = promptLanguageText(writingLanguage, '未知', 'Unknown')
     const none = promptLanguageText(writingLanguage, '（无）', '(none)')

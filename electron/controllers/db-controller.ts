@@ -73,7 +73,7 @@ import { loadApplicationImportSourceSecret } from '../services/import-source-ide
 import { RevisionRepository } from '../repositories/revision-repository'
 import { ReviewRepository } from '../repositories/review-repository'
 import { ReviewCycleRepository } from '../repositories/review-cycle-repository'
-import type { BlueprintCountFilter, ExpectedDraftSource, ProjectSessionContext } from '../../src/shared/ipc-channels'
+import type { ExpectedDraftSource, ProjectSessionContext } from '../../src/shared/ipc-channels'
 import { PostProcessRepository } from '../repositories/post-process-repository'
 
 import { LLMHistoryRepository } from '../repositories/llm-repository'
@@ -638,19 +638,14 @@ export function registerDatabaseController() {
     }),
   }
 
+  blueprints.handle('db:blueprint-count', async (_event, expectedProjectPath: string) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return BlueprintRepository.count()
+  })
+
   blueprints.handle('db:blueprint-get-all', async (_event, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     return BlueprintRepository.getAll()
-  })
-
-  blueprints.handle('db:blueprint-latest-operation', async (_event, expectedProjectPath: string) => {
-    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    return BlueprintRepository.latestOperationId()
-  })
-
-  blueprints.handle('db:blueprint-count', async (_event, filter: BlueprintCountFilter | null, expectedProjectPath: string) => {
-    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
-    return BlueprintRepository.count(filter)
   })
 
   blueprints.handle('db:blueprint-get', async (_event, chapterNumber: number, expectedProjectPath: string) => {
