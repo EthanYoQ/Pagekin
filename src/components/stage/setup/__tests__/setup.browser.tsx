@@ -21,6 +21,7 @@ import { useWorkflowStore } from '../../../../stores/workflow-store'
 import { IS_MAC } from '../../shortcut-keys'
 import { useStageShortcuts } from '../../use-stage-shortcuts'
 import { useStageWorkRefresh } from '../../use-stage-work'
+import StageWorkspace from '../../StageWorkspace'
 import { recordAiSources, type AiSources } from '../../../../shared/novel-config-ai-sources'
 import StageSetup from '../StageSetup'
 
@@ -55,9 +56,9 @@ function Shortcuts() {
   return null
 }
 
-function WorkRefresh() {
+function WorkRefresh({ library = false, focus = false }: { library?: boolean; focus?: boolean }) {
   useStageWorkRefresh()
-  return null
+  return <StageWorkspace library={library} focus={focus} />
 }
 
 async function mount(withWork = false) {
@@ -66,7 +67,9 @@ async function mount(withWork = false) {
   host.style.cssText = 'width: 1200px; height: 900px;'
   document.body.append(host)
   root = createRoot(host)
-  await act(async () => root!.render(<><Shortcuts />{withWork && <WorkRefresh />}<StageSetup projectKey={PATH} /></>))
+  if (withWork) host.style.cssText = 'position:fixed;inset:10px;display:flex;'
+  await act(async () => root!.render(<><Shortcuts />{withWork ? <WorkRefresh /> : <StageSetup projectKey={PATH} />}</>))
+  if (withWork) await vi.waitFor(() => expect(field(/^核心大纲/)).toBeTruthy())
 }
 
 const alertText = () => [...host!.querySelectorAll('[role="alert"]')].map(node => node.textContent).join(' | ')
@@ -115,6 +118,9 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  const toasts = document.querySelectorAll<HTMLButtonElement>('button[aria-label="关闭通知"]')
+  for (const close of toasts) await act(async () => close.click())
+  if (toasts.length) await vi.waitFor(() => expect(byName('关闭通知')).toBeUndefined())
   await act(async () => root?.unmount())
   host?.remove()
   root = undefined
@@ -554,8 +560,10 @@ describe('设定页', () => {
 describe('设定保存后核对已有内容', () => {
   const outline = '第四日涨潮。'
   const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'setup', runId: 'fill' }
-  const reminders = () => [...document.querySelectorAll('.pi-toast:not([data-exiting])')]
-    .map(item => item.textContent).filter(message => message?.includes('核对'))
+  const notices = () => [...host!.querySelectorAll<HTMLElement>('[role="status"]')]
+    .filter(item => item.checkVisibility() && item.textContent?.includes('已保存的设定有变'))
+  const reminder = () => notices()[0]
+  const reminders = () => notices().map(card => card.textContent)
   const revise = (value = '第六日涨潮。') => write(field(/^核心大纲/) as HTMLTextAreaElement, value)
   const restoreDrafts = snapshot(useDraftStore)
   const restoreWork = snapshot(useStageStore)
@@ -583,12 +591,14 @@ describe('设定保存后核对已有内容', () => {
     useProjectStore.setState({ saveProject: useProjectStore.getInitialState().saveProject })
     dirtyConfigTab()
     vi.stubGlobal('aiNovelAPI', {
+      on: () => vi.fn(),
       invoke: async (channel: string, _id: string, data: ProjectData) => {
         switch (channel) {
           case 'db:project-core-get': return source.core()
           case 'db:character-roster-read': return { status: 'empty', entries: [] }
           case 'db:blueprint-count': return source.blueprint ? 1 : 0
           case 'db:blueprint-get-all': return source.blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
+          case 'generation:list':
           case 'db:draft-list-all':
           case 'db:story-secrets-get': return []
           case 'fs:read-json': await checkpoint; return { success: false }
@@ -624,16 +634,78 @@ describe('设定保存后核对已有内容', () => {
     expect(reminders()).toEqual([])
   })
 
-  it('提醒避开设定页底栏，“下一步”上沿可以点击', async () => {
+  it('提醒不遮住核心大纲和下一步按钮，光标仍可移动到文字中间', async () => {
     await openBook()
-    host!.style.cssText = 'position:fixed;inset:10px;display:block;height:auto;width:auto;'
-    await revise()
+    const input = field(/^核心大纲/) as HTMLTextAreaElement
+    await revise('大潮夜提前到第四日。'.repeat(8))
+    input.focus()
+    const scroll = host!.querySelector<HTMLElement>('.stage-setup-scroll')!
+    scroll.scrollTop += input.getBoundingClientRect().top - scroll.getBoundingClientRect().bottom + 100
+    const before = input.getBoundingClientRect()
+    expect(document.elementFromPoint(before.right - 78, before.top + 50)).toBe(input)
     await click(byName(/^保存/))
-    const card = document.querySelector<HTMLElement>('.pi-toast:not([data-exiting])')!
-    await Promise.all(card.getAnimations().map(animation => animation.finished))
+    const card = reminder()!
+    expect(card).toBeTruthy()
+    expect(document.activeElement).toBe(input)
+    const box = input.getBoundingClientRect()
+    expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(box.top)
+    expect(document.elementFromPoint(box.right - 78, box.top + 50)).toBe(input)
+    await act(async () => userEvent.click(input, { position: { x: box.width - 78, y: 50 } }))
+    expect(document.activeElement).toBe(input)
+    expect(input.selectionStart).toBeLessThan(input.value.length)
     const button = next().getBoundingClientRect()
     expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(button.top)
     expect(document.elementFromPoint(button.left + button.width / 2, button.top + 5)?.closest('button')).toBe(next())
+    await act(async () => userEvent.click(next(), { position: { x: button.width / 2, y: 5 } }))
+    expect(useEditorStore.getState().tabs.map(tab => tab.type)).toContain('world-building')
+    expect(reminders()).toHaveLength(1)
+  })
+
+  it('提醒不超时，作者关闭后焦点回到作品，下一次实际更改可再次提醒', async () => {
+    await openBook()
+    await revise()
+    await click(byName(/^保存/))
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+    expect(reminders()).toHaveLength(1)
+    await act(async () => userEvent.click(byName('知道了')!))
+    expect(reminders()).toEqual([])
+    expect(document.activeElement).toBe(host!.querySelector('.stage-content'))
+    await revise('第七日涨潮。')
+    await click(byName(/^保存/))
+    expect(reminders()).toHaveLength(1)
+  })
+
+  it('切换语言时按当前语言显示未核实项，窄窗不横向溢出', async () => {
+    const source = await openBook(true, true)
+    host!.style.width = '420px'
+    source.core.mockRejectedValueOnce(new Error('read failed'))
+    await revise()
+    await click(byName(/^保存/))
+    const card = reminder()!
+    expect(card.textContent).toContain('已有蓝图不会自动更新')
+    expect(card.textContent).toContain('未能核实是否已有架构')
+    for (const [locale, unknown] of [['en-US', 'Could not check'], ['ja-JP', '確認できませんでした']] as const) {
+      await act(async () => useLocaleStore.setState({ interfaceLocale: locale, locale: 'en-US' }))
+      expect(card.textContent).toContain(unknown)
+      expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth)
+      expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(host!.querySelector('.stage-body')!.getBoundingClientRect().top)
+    }
+  })
+
+  it('无设定标签的作品也显示提醒，在设置和书架上隐藏，回到同一作品仍可关闭', async () => {
+    await openBook()
+    await act(async () => useEditorStore.setState({ tabs: [], activeTabId: null }))
+    await act(async () => useProjectStore.getState().publishSavedNovelConfig({ coreOutline: '新大纲' }, SESSION, 'none'))
+    expect(reminders()).toHaveLength(1)
+    await act(async () => useLayoutStore.setState({ settingsOpen: true }))
+    expect(reminders()).toEqual([])
+    await act(async () => useLayoutStore.setState({ settingsOpen: false }))
+    await act(async () => root!.render(<><Shortcuts /><WorkRefresh library /></>))
+    expect(reminders()).toEqual([])
+    await act(async () => root!.render(<><Shortcuts /><WorkRefresh focus /></>))
+    expect(reminders()).toHaveLength(1)
+    await act(async () => userEvent.click(byName('知道了')!))
+    expect(reminders()).toEqual([])
   })
 
   it('初次读取架构检查点未完成时保存，不漏掉已落库的架构', async () => {
@@ -673,6 +745,8 @@ describe('设定保存后核对已有内容', () => {
     { premise: '旧前提', oldChapter: 7, expected: '架构和蓝图' },
     { premise: '旧前提', oldChapter: 7, expected: '架构', failure: '收据' },
     { premise: '旧前提', oldChapter: 7, expected: '蓝图', failure: '架构' },
+    { premise: '', oldChapter: 7, expected: '', failure: '收据' },
+    { premise: '', oldChapter: 7, expected: '', failure: '两项' },
     { premise: '旧前提', oldChapter: 7, expected: '', failure: '提交' },
     { premise: '旧前提', oldChapter: 7, expected: '', failure: '重开' },
   ])('续导原稿补齐设定时只核对本次导入前的材料 %o', async ({ premise, oldChapter, expected, failure }) => {
@@ -708,7 +782,7 @@ describe('设定保存后核对已有内容', () => {
           case 'db:import-run-list-chapters': return []
           case 'db:blueprint-count':
             blueprintReads.push([channel, id, stage])
-            if (failure === '收据') throw new Error('读收据失败')
+            if (failure === '收据' || failure === '两项') throw new Error('读收据失败')
             return oldChapter ? 1 : 0
           case 'db:blueprint-get-all':
             blueprintReads.push([channel])
@@ -725,7 +799,7 @@ describe('设定保存后核对已有内容', () => {
           case 'db:import-run-advance-stage': return { success: true, run: { ...run, stage: 'refresh' } }
           case 'db:project-core-get':
             if (saved) return after
-            if (failure === '架构') throw new Error('读架构失败')
+            if (failure === '架构' || failure === '两项') throw new Error('读架构失败')
             if (failure === '重开') return new Promise(resolve => { finishRead = () => resolve(before) })
             return before
           default: throw new Error(channel)
@@ -748,7 +822,13 @@ describe('设定保存后核对已有内容', () => {
       await act(async () => reopen())
       await act(async () => finishRead())
     }
-    expect(reminders()).toEqual(expected ? [expect.stringContaining(`已有${expected}不会自动更新`)] : [])
+    const unknown = failure === '架构' ? '架构' : failure === '收据' ? '蓝图' : failure === '两项' ? '架构和蓝图' : ''
+    if (unknown) {
+      expect(reminders()).toEqual([expect.stringContaining(`未能核实是否已有${unknown}`)])
+      expect(reminder()!.textContent).not.toMatch(/没有|不存在/)
+      if (!expected) expect(reminder()!.textContent).not.toContain('不会自动更新')
+    }
+    if (!unknown || expected) expect(reminders()).toEqual(expected ? [expect.stringContaining(`已有${expected}不会自动更新`)] : [])
   })
 
   it.each(['none', 'current', 'unsaved-edits'] as const)('采纳或复制时只提醒实际写入的核心设定，保留策略 %s', async keep => {
@@ -768,7 +848,8 @@ describe('设定保存后核对已有内容', () => {
     await revise()
     await click(byName(/^保存/))
     expect(useEditorStore.getState().tabs[0].dirty).toBe(false)
-    expect(reminders()).toEqual([])
+    expect(reminders()).toEqual([expect.stringContaining('未能核实是否已有架构')])
+    expect(reminder()!.textContent).not.toMatch(/没有|不存在|不会自动更新/)
     let finish!: () => void
     source.core.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ premise: '大潮。' }) }))
     await revise('第七日涨潮。')
