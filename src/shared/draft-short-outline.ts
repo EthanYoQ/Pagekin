@@ -46,37 +46,45 @@ export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: 
 const chineseLabel = /^(?:第\d+章[:：])?(?:本章原目标|原?目标|前驱|前章已完成(?:的事)?|时点与约束|行动(?:与结果)?|结果|约束|结尾(?:状态)?)[:：]/u
 const englishLabel = /^(?:(?:original )?goals?|predecessor|previous chapter|timing and constraints|actions?(?: and results)?|results?|constraints?|ending(?: state)?)[:：]/iu
 const listMark = /^(?:[-*]\s+|•\s*|\d+(?:\.(?!\d)|[)、])\s*)/u
-const quotedText = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\p{L})'[^']*'/gu
+const wordApostrophe = /(?<=\p{Script=Latin})['’](?=\p{Script=Latin})/gu
+const quotedText = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\p{Script=Latin})'[^']*'/gu
 const initials = /\b[A-Za-z]\.(?:\s*[A-Za-z]\.)+|\b[A-Z]\.(?=\s+\p{Lu})/gu
 const abbreviation = /\b(?:Mr|Mrs|Ms|Dr|Prof|Rev|Capt|Col|Gen|St|(?<!\d\s+)Ft|Vol|No|Ex)\.(?=\s+[\p{Lu}\d])|\bvs\.(?=\s+\S)/gu
-const citationLink = /^(?:[、，,；;]|和|与|及|或|改成|改为|替换为|and|or|with)$/iu
+const citationLink = /^(?:[、，,；;]|和|与|及|或|改成|改为|替换为|and|or|with|vs|versus)$/iu
 
 function sentenceCount(text: string): number {
-  return text.replace(/[。！？!?.]+$/u, '').split(/(?:[。！？!?]+|\.+(?=\s))\s*/u).length
+  return text.replace(/[。！？!?.]+$/u, '').split(/(?:[。！？!?]+|\.+(?=\s)|(?<=\p{Script=Han})\.(?=\p{Script=Han}))\s*/u).length
 }
 
-function outlineItemShape(item: string, marked: boolean) {
-  const text = item.replace(abbreviation, 'X').replace(initials, 'X')
+function outlineItemShape(item: string, kind: 'label' | 'list' | 'plain') {
+  const marked = kind !== 'plain'
+  const removePeriods = (word: string) => word.replaceAll('.', '')
+  const text = item.replace(wordApostrophe, '').replace(abbreviation, removePeriods).replace(initials, removePeriods)
   let cursor = 0
   let turns = 0
   let endsInSpeech = false
   for (const match of text.matchAll(quotedText)) {
     const before = text.slice(cursor, match.index).trim()
+    const linked = cursor > 0 && citationLink.test(before)
     cursor = match.index + match[0].length
     const after = text.slice(cursor).trimStart()
     const quote = match[0].slice(1, -1).trim()
-    const complete = /[。！？!?.，,]$/u.test(quote)
+    const atEnd = /^[。！？!?.]*$/u.test(after)
+    const complete = /[。！？!?.，,]$/u.test(quote) || (atEnd && after.length > 0)
     if (sentenceCount(quote) > (complete || !before ? 1 : 2)) return null
-    if (!before && !after) return 'speech'
+    if (!before && atEnd) {
+      if (kind === 'label') return 'point'
+      return complete ? null : 'speech'
+    }
     if (/^[“‘"'「『]/u.test(after)) return null
-    if (!complete) continue
+    const attributed = /[：:]$/u.test(before)
+    if (!complete && !(attributed && atEnd)) continue
     if (!before || /[。！？!?.]$/u.test(before)) return null
-    const linked = turns > 0 && citationLink.test(before)
     if (!linked) turns++
     if (turns > 2) return null
-    endsInSpeech = !linked && /^[。！？!?.]*$/u.test(after)
+    endsInSpeech = !linked && atEnd
     if (!after || /^[。！？!?.]/u.test(after)) continue
-    if (!marked || /[：:]$/u.test(before) || /^\p{Lu}/u.test(after)) return null
+    if (!marked || attributed || /^\p{Lu}/u.test(after)) return null
   }
   if (sentenceCount(text.replace(quotedText, '◇')) > (marked ? 2 : 1)) return null
   return endsInSpeech ? 'speech' : 'point'
@@ -90,11 +98,12 @@ export function isDraftShortOutlinePlan(text: string): boolean {
   if (!lines.length || lines.length > 6) return false
   let previousSpeech = false
   for (const line of lines) {
-    const item = line.replace(listMark, '').replace(chineseLabel, '').replace(englishLabel, '').trim()
-    const marked = item !== line
+    const content = line.replace(listMark, '')
+    const item = content.replace(chineseLabel, '').replace(englishLabel, '').trim()
+    const kind = item !== content ? 'label' : content !== line ? 'list' : 'plain'
     if (!/[\p{L}\p{N}]/u.test(item)) return false
-    if (!marked && (lines.length !== 1 || !/[。.]$/u.test(item))) return false
-    const shape = outlineItemShape(item, marked)
+    if (kind === 'plain' && (lines.length !== 1 || !/[。.]$/u.test(item))) return false
+    const shape = outlineItemShape(item, kind)
     if (!shape || (previousSpeech && shape === 'speech')) return false
     previousSpeech = shape === 'speech'
   }
