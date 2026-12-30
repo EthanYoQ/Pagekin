@@ -11,10 +11,9 @@ export function isProjectSessionContext(value: unknown): value is ProjectSession
 }
 
 export function projectPathKey(projectPath: string | null | undefined): string | null {
-  if (!projectPath) return null
+  if (!projectPath?.trim()) return null
 
-  let value = projectPath.trim().replace(/\//g, '\\')
-  if (!value) return null
+  let value = projectPath.replace(/\//g, '\\')
 
   if (value.startsWith('\\\\?\\')) {
     value = value.slice(4)
