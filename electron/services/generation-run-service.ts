@@ -44,14 +44,9 @@ export interface ExecuteGenerationRequest {
     replayTask?: import('../../src/services/generation/generation-harness').GenerationTask;
     reconciliationInjected?: boolean;
     compatibilityRetryOf?: string;
-    preAnswer?: { stage: import('../../src/shared/reasoning-types').GenerationReasoningStage; local: boolean; importBatches?: number };
+    trackPreAnswerTime?: boolean;
     reasoning?: import('../../src/shared/reasoning-types').ProviderReasoningDirective | null;
 }
-const preAnswerLimits = {
-    extraction: [4096, 75_000], drafting: [6144, 90_000], general: [6144, 90_000],
-    planning: [12288, 120_000], review: [16384, 150_000],
-} as const;
-export const REASONING_LIMIT = 'GENERATION_REASONING_LIMIT_EXCEEDED';
 export const REASONING_REJECTED = 'GENERATION_REASONING_REJECTED';
 export const GENERATION_STOPPED = new DOMException('GENERATION_STOPPED', 'AbortError');
 export interface GenerationRunServiceDependencies {
@@ -107,7 +102,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
         controller: AbortController;
         rootId: string;
         flush: () => void;
-        stopWaiting: () => void;
+        recordPreAnswerTime: () => void;
         suspend: () => void;
     }>(), pending = new Map<string, Promise<GenerationExecutionReceipt>>();
     const failedRoots = new Set<string>();
@@ -131,13 +126,6 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 || ![request.inputUpperBoundTokens, request.reasoningUpperBoundTokens].every(v => Number.isSafeInteger(v) && v >= 0)
                 || request.reservedTokens < request.inputUpperBoundTokens + request.requestedOutputTokens + request.reasoningUpperBoundTokens + policy.safetyMarginTokens)
                 throw new Error('GENERATION_RESERVATION_INVALID');
-            const { stage, local, importBatches } = request.preAnswer ?? { stage: 'general', local: false };
-            const [characters, limitMs] = preAnswerLimits[stage];
-            const multiplier = local ? 2 : 1;
-            const remainingWait = importBatches === undefined ? Infinity
-                : Math.min(900_000, 300_000 + 15_000 * importBatches) * multiplier
-                  - deps.repository.budget(run.rootActionId).attempts.reduce((sum, item) => sum + (item.preAnswerMs ?? 0), 0);
-            if (remainingWait <= 0) throw new Error(REASONING_LIMIT);
             let receipt: GenerationExecutionReceipt;
             try {
                 receipt = deps.repository.reserve(request.runId, request.invocationNonce, requestHash, request.reservedTokens, request.requestedOutputTokens, policy, request.purpose, request.replayTask, request.budgetDecision, request.reconciliationInjected, request.reasoning, request.compatibilityRetryOf);
@@ -160,14 +148,15 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             const events = new Map<string, string>();
             const notify = () => ignoreFailureSync(`Failed to notify snapshot listener for run ${run.runId}`, () =>
                 deps.onSnapshot?.({ attemptId, visibleText: text, durableText: durable, durableRevision: revision, storageFailed, diagnostics }));
+            const saveSnapshot = (next: string) => {
+                const artifact = deps.repository.snapshot(attemptId, revision, next, finalStart);
+                revision = artifact.revision;
+                durable = artifact.text;
+            };
             const flush = () => {
                 if (storageFailed || text === durable)
                     return;
-                try {
-                    const artifact = deps.repository.snapshot(attemptId, revision, text, finalStart);
-                    revision = artifact.revision;
-                    durable = artifact.text;
-                }
+                try { saveSnapshot(text); }
                 catch {
                     storageFailed = true;
                     unsavedTails.set(attemptId, Object.freeze({ attemptId, artifactId: receipt.artifact!.artifactId,
@@ -179,25 +168,25 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 }
                 notify();
             };
-            let preAnswerTimer: ReturnType<typeof setTimeout> | undefined;
-            let started = 0, reasoningChars = 0;
-            const exceed = () => controller.abort(new Error(REASONING_LIMIT));
-            const stopWaiting = () => {
-                if (!preAnswerTimer) return;
-                clearTimeout(preAnswerTimer);
-                preAnswerTimer = undefined;
-                if (importBatches !== undefined) {
-                    try { deps.repository.recordPreAnswer(attemptId, Math.max(0, Math.round(performance.now() - started))); }
-                    catch {
-                        storageFailed = true;
-                        failedRoots.add(run.rootActionId);
-                        controller.abort();
-                        ignoreFailureSync(`Failed to block root ${run.rootActionId} after pre-answer storage failure, retaining in-memory fence`, () =>
-                            deps.repository.block(run.rootActionId, 'GENERATION_STORAGE_FAILED'));
-                    }
+            let preAnswerStarted: number | undefined;
+            const recordPreAnswerTime = (pendingText = text) => {
+                if (preAnswerStarted === undefined) return;
+                const elapsed = Math.max(0, Math.round(performance.now() - preAnswerStarted));
+                preAnswerStarted = undefined;
+                try { deps.repository.recordPreAnswer(attemptId, elapsed); }
+                catch {
+                    if (pendingText !== durable)
+                        ignoreFailureSync(`Failed to save pending import output for run ${run.runId} after pre-answer storage failure`, () => saveSnapshot(pendingText));
+                    text = durable;
+                    unsavedTails.delete(attemptId);
+                    storageFailed = true;
+                    failedRoots.add(run.rootActionId);
+                    controller.abort();
+                    ignoreFailureSync(`Failed to block root ${run.rootActionId} after pre-answer storage failure, retaining in-memory fence`, () =>
+                        deps.repository.block(run.rootActionId, 'GENERATION_STORAGE_FAILED'));
                 }
             };
-            controllers.set(attemptId, { controller, rootId: run.rootActionId, flush, stopWaiting,
+            controllers.set(attemptId, { controller, rootId: run.rootActionId, flush, recordPreAnswerTime,
                 suspend: () => { receipt = deps.repository.receipt(attemptId); suspended = true; controller.abort(); } });
             let timer: ReturnType<typeof setInterval> | undefined;
             let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -224,8 +213,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     failedRoots.add(run.rootActionId);
                 } controller.abort(GENERATION_STOPPED); }, remaining);
                 const cancelled = new Promise<never>((_resolve, reject) => { const abort = () => reject(new Error('GENERATION_CANCELLED')); controller.signal.addEventListener('abort', abort, { once: true }); removeAbortListener = () => controller.signal.removeEventListener('abort', abort); });
-                started = performance.now();
-                preAnswerTimer = setTimeout(exceed, Math.min(limitMs * multiplier, remainingWait));
+                if (request.trackPreAnswerTime) preAnswerStarted = performance.now();
                 const provider = deps.dispatch(request.providerRequest, { signal: controller.signal, onDiagnostics: value => {
                         if (terminal || storageFailed || controller.signal.aborted) return;
                         diagnostics = { ...value };
@@ -233,7 +221,6 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         notify();
                     }, onReasoning: chunk => {
                         if (terminal || storageFailed || controller.signal.aborted || !chunk) return;
-                        if (preAnswerTimer && (reasoningChars += chunk.length) > characters) return exceed();
                         ignoreFailureSync(`Failed to notify reasoning listener for run ${run.runId}`, () =>
                             deps.onReasoning?.({ runId: run.runId, rootActionId: run.rootActionId, attemptId, text: chunk }));
                     }, onFinalStart: offset => {
@@ -264,14 +251,17 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             controller.abort();
                             return;
                         }
-                        if (preAnswerTimer && event.text.trim()) stopWaiting();
+                        if (preAnswerStarted !== undefined && event.text.trim()) {
+                            recordPreAnswerTime(next);
+                            if (storageFailed) return;
+                        }
                         text = next;
                         notify();
                         if (Buffer.byteLength(text) - Buffer.byteLength(durable) >= 4096)
                             flush();
                     } });
                 const result = await Promise.race([provider, cancelled]);
-                stopWaiting();
+                recordPreAnswerTime();
                 if (controller.signal.aborted)
                     throw new Error('GENERATION_CANCELLED');
                 const usage = streamFailed ? null : settleProviderUsage(result.usage, policy);
@@ -279,13 +269,14 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 receipt = deps.repository.settle(attemptId, usage, storageFailed ? 'error' : result.finishReason, storageFailed ? 'GENERATION_STORAGE_FAILED' : undefined, diagnostics);
             }
             catch (error) {
-                stopWaiting();
+                recordPreAnswerTime();
                 if (diagnostics && !diagnostics.endReason) diagnostics = { ...diagnostics, ...safeTransportError(error),
                     elapsedMs: diagnostics.elapsedMs + Math.max(0, Math.round(performance.now() - diagnosticsAt)),
                     endReason: controller.signal.aborted ? 'cancelled' : 'failed' };
                 flush();
                 try {
-                    if (suspended) return { ...receipt, ...(storageFailed ? { unsavedTail: text.slice(durable.length) } : {}), failureCode: 'GENERATION_PROJECT_CLOSED' };
+                    if (suspended) return { ...receipt, ...(storageFailed ? { unsavedTail: text.slice(durable.length) } : {}),
+                        failureCode: storageFailed ? 'GENERATION_STORAGE_FAILED' : 'GENERATION_PROJECT_CLOSED' };
                     const current = deps.repository.receipt(attemptId);
                     if (current.attempt.status === 'dispatch-marked') {
                         const networkCode = diagnostics?.causeCode ?? diagnostics?.errorCode;
@@ -296,7 +287,6 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         else if (!text.trim() && request.reasoning && error instanceof Error && error.message === REASONING_REJECTED) known = REASONING_REJECTED;
                         else if (network) known = 'NETWORK_ERROR';
                         const failureCode = storageFailed ? 'GENERATION_STORAGE_FAILED' : timedOut ? 'ROOT_BUDGET_EXHAUSTED'
-                            : controller.signal.reason?.message === REASONING_LIMIT ? REASONING_LIMIT
                             : streamFailed ? 'GENERATION_STREAM_INVALID' : controller.signal.aborted ? 'GENERATION_CANCELLED' : known;
                         receipt = deps.repository.settle(attemptId, null, null, failureCode, diagnostics);
                     }
@@ -335,7 +325,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
     const stopRoot = (rootId: string) => {
         for (const [controller, root] of waiting) if (root === rootId) controller.abort(GENERATION_STOPPED);
         for (const item of controllers.values()) if (item.rootId === rootId) {
-            item.stopWaiting();
+            item.recordPreAnswerTime();
             item.controller.abort(GENERATION_STOPPED);
         }
     };
@@ -352,7 +342,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
         open: (request: OpenGenerationRunRequest) => deps.repository.open(request), execute,
         suspendForProjectClose: () => {
             for (const controller of waiting.keys()) controller.abort(GENERATION_STOPPED);
-            for (const item of controllers.values()) { item.stopWaiting(); item.flush(); }
+            for (const item of controllers.values()) { item.recordPreAnswerTime(); item.flush(); }
             let failure: unknown;
             try { deps.repository.recoverInterrupted(); } catch (error) { failure = error; }
             for (const item of controllers.values()) {
