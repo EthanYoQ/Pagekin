@@ -180,6 +180,7 @@ const ERROR_KEYS = {
   IMPORT_SOURCE_SELECTION_FAILED: 'error.externalFileUnreadable',
   SECURE_FS_ALREADY_EXISTS: 'error.exportTargetExists',
   SECURE_FS_CREATE_UNSUPPORTED: 'error.exportCreateUnsupported',
+  SECURE_FS_CREATE_BLOCKED: 'error.exportCreateBlocked',
   SECURE_FS_TARGET_IN_USE: 'error.fileTargetInUse',
   GENERATION_REQUEST_FAILED: 'error.generationRequestFailed',
   GENERATION_PROJECT_SESSION_STALE: 'error.generationProjectSessionStale',

@@ -50,6 +50,7 @@ const GRANT_FAILURES: Readonly<Record<string, GrantFailure>> = {
   SECURE_FS_UNSUPPORTED_PLATFORM: UNAVAILABLE,
   SECURE_FS_ALREADY_EXISTS: ['SECURE_FS_ALREADY_EXISTS', 'error.exportTargetExists'],
   SECURE_FS_CREATE_UNSUPPORTED: ['SECURE_FS_CREATE_UNSUPPORTED', 'error.exportCreateUnsupported'],
+  SECURE_FS_CREATE_BLOCKED: ['SECURE_FS_CREATE_BLOCKED', 'error.exportCreateBlocked'],
   SECURE_FS_TARGET_IN_USE: ['SECURE_FS_TARGET_IN_USE', 'error.exportTargetInUse'],
 }
 

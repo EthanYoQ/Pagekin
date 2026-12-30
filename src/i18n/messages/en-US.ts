@@ -127,6 +127,7 @@ export const enUS = {
   'error.externalFileServiceUnavailable': 'The secure external file service is unavailable; the operation was rejected.',
   'error.exportTargetExists': 'A file with this name already exists and was left unchanged. Choose another folder and try again.',
   'error.exportCreateUnsupported': 'A file cannot be created safely here. Choose a local folder instead.',
+  'error.exportCreateBlocked': 'Could not create the file safely. Check permissions or choose a local folder.',
   'error.exportTargetInUse': 'Nothing was exported: the file is open in another program. Close it and try again.',
   'error.fileTargetInUse': 'The file was not changed. Another program has it open. Close that program, then try again.',
   'error.externalGrantFailed': 'The external file grant operation failed.',

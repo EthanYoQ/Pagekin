@@ -606,7 +606,10 @@ static void WriteAtomically(
     ? renameatx_np(parent, temporaryName.fileSystemRepresentation, parent, leaf.fileSystemRepresentation, RENAME_EXCL)
     : renameat(parent, temporaryName.fileSystemRepresentation, parent, leaf.fileSystemRepresentation);
   if (result < 0) {
-    errorCode = exclusive && errno == EEXIST ? @"SECURE_FS_ALREADY_EXISTS" : kWriteFailed;
+    int savedErrno = errno;
+    errorCode = kWriteFailed;
+    if (exclusive && savedErrno == EEXIST) errorCode = @"SECURE_FS_ALREADY_EXISTS";
+    if (exclusive && (savedErrno == ENOTSUP || savedErrno == EOPNOTSUPP)) errorCode = @"SECURE_FS_CREATE_UNSUPPORTED";
     unlinkat(parent, temporaryName.fileSystemRepresentation, 0);
     close(parent);
     WriteResponse(Failure(errorCode));
