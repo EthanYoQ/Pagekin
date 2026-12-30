@@ -15,6 +15,7 @@ interface StoredDraftCommit extends GenerationDraftCommitReceipt {
   chapterNumber: number
   handle: MainGenerationRunHandle
   batchId?: string
+  shortDraft?: boolean
 }
 interface AttemptRow { attempt_id: string; run_id: string; usage_receipt_json: string }
 type BatchSourceConflict = 'GENERATION_DRAFT_RECEIPT_INVALID' | 'GENERATION_BATCH_DRAFT_REPLACED' | 'GENERATION_BATCH_FINALIZATION_CONFLICT'
@@ -163,7 +164,7 @@ export class GenerationDraftEffects {
     let sourceConflict: BatchSourceConflict | null = null
     for (const row of commits.get(batchId) ?? []) {
       const saved = this.verifiedCommit(row)!
-      if (!saved.matchesBody) sourceConflict ??= 'GENERATION_DRAFT_RECEIPT_INVALID'
+      if (!saved.matchesBody) sourceConflict ??= saved.receipt.shortDraft ? 'GENERATION_BATCH_DRAFT_REPLACED' : 'GENERATION_DRAFT_RECEIPT_INVALID'
       const committed = saved.receipt
       if (committed.handle.rootActionId !== root.rootActionId) throw new Error('GENERATION_BATCH_LINEAGE_INVALID')
       const latest = this.db.prepare('SELECT id FROM drafts WHERE chapter_number=? ORDER BY version DESC,id DESC LIMIT 1').pluck().get(committed.chapterNumber)
@@ -227,10 +228,12 @@ export class GenerationDraftEffects {
       if (this.runs.receipt(artifact).result?.finishReason !== 'stop') throw new Error('GENERATION_DRAFT_INCOMPLETE')
       const target = Number((run.binding.sourceManifest.authorInputs as { id: string; text: string }[] | undefined)?.find(item => item.id === 'draft:target-units')?.text)
       if (!Number.isSafeInteger(target) || target < 1) throw new Error('GENERATION_DRAFT_INCOMPLETE')
-      const units = countDraftUnits(composition.text), range = draftTargetUnitRange(target)
-      if (units < range.minimum) throw new Error('GENERATION_DRAFT_INCOMPLETE')
+      const units = countDraftUnits(composition.text)
+      if (!units) throw new Error('GENERATION_DRAFT_INCOMPLETE')
+      let shortDraft = false
       if (request.batchId) {
         const progress = this.readBatch(request.batchId, request.handle.projectId)
+        shortDraft = progress.mode === 'auto_finalize' && units < draftTargetUnitRange(target).minimum
         if (progress.rootHandle.rootActionId !== run.rootActionId || progress.nextChapterNumber !== request.chapterNumber
           || progress.targetUnits !== target
           || progress.completedChapters.some(item => item.chapterNumber === request.chapterNumber)) throw new Error('GENERATION_BATCH_PROGRESS_CONFLICT')
@@ -252,7 +255,7 @@ export class GenerationDraftEffects {
       const receipt: GenerationDraftCommitReceipt = { success: true, id, version, contentHash: composition.textHash, content: composition.text }
       const row = this.attempts(run.runId).find(item => item.attempt_id === artifact)!
       const usage = JSON.parse(row.usage_receipt_json)
-      const stored: StoredDraftCommit = { ...receipt, chapterNumber: request.chapterNumber,
+      const stored: StoredDraftCommit = { ...receipt, chapterNumber: request.chapterNumber, ...(shortDraft ? { shortDraft } : {}),
         handle: { ...request.handle, epoch: usage.artifactIdentity.epoch }, ...(request.batchId ? { batchId: request.batchId } : {}) }
       this.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?').run(JSON.stringify({ ...usage, draftCommit: stored }), artifact)
       if (request.batchId) this.readBatch(request.batchId, request.handle.projectId)

@@ -58,6 +58,8 @@ function staleProjectError(): { success: false; error: string } {
 export type DraftsByChapter = Record<number, DraftMeta[]>
 
 interface DraftState {
+  shortDraftTargets: Record<number, number>
+  setShortDraftTarget: (id: number, target?: number) => void
   draftsByChapter: DraftsByChapter
   loading: boolean
   dataProjectKey: string | null
@@ -102,7 +104,14 @@ interface DraftState {
 }
 
 export const useDraftStore = create<DraftState>()((set, get) => ({
+  setShortDraftTarget: (id, target) => set(state => {
+    const shortDraftTargets = { ...state.shortDraftTargets }
+    if (target) shortDraftTargets[id] = target
+    else delete shortDraftTargets[id]
+    return { shortDraftTargets }
+  }),
   draftsByChapter: {},
+  shortDraftTargets: {},
   loading: false,
   dataProjectKey: null,
   dataProjectSession: null,
@@ -113,6 +122,7 @@ export const useDraftStore = create<DraftState>()((set, get) => ({
     loadAllDraftsRequestSequence++
     set({
       draftsByChapter: {},
+      shortDraftTargets: {},
       loading: true,
       dataProjectKey: null,
       dataProjectSession: null,
@@ -125,6 +135,7 @@ export const useDraftStore = create<DraftState>()((set, get) => ({
     loadAllDraftsRequestSequence++
     set({
       draftsByChapter: {},
+      shortDraftTargets: {},
       loading: false,
       dataProjectKey: null,
       dataProjectSession: null,

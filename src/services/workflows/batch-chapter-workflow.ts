@@ -24,6 +24,7 @@ import { BATCH_STATE_CHECK_FINALIZATION_ID_KEY } from '../blueprint-state-check'
 import { getChapterFinalizeScope, readPostProcessStatus } from './workflow-utils'
 import type { FinalizeOutcome } from '../../shared/finalization-gap'
 import { normalizeChapterWordsTarget } from './chapter-creation-parameters'
+import { countDraftUnits, draftTargetUnitRange } from '../../shared/draft-units'
 import { WorkflowCancelledError } from './workflow-cancellation'
 import { authorError, errorCodeOf, titledFallback } from '../../i18n/app-errors'
 import { AuthorError, note, type AuthorNote } from '../../shared/failure'
@@ -370,6 +371,11 @@ async function runOneBatchChapter(
   }
 
   const existingFinalizationId = saved?.pendingFinalizationId ?? saved?.finalizationId
+  if (!saved && countDraftUnits(draftContent) < draftTargetUnitRange(chapterWordsTarget).minimum) {
+    context.cancelled = true
+    const message = note('本章偏短，已保存草稿。请先核对，再继续自动定稿。', 'Short draft saved. Check this chapter before resuming auto-finalization.', '短めの草稿を保存しました。この章を確認してから自動確定を再開してください。')
+    throw new WorkflowCancelledError(localeText(uiLocale, '本章偏短，已保存草稿', 'Short draft saved.'), message)
+  }
   const snapshot = existingFinalizationId ? undefined : await captureBatchFinalizationSnapshot(
     draftPath,
     draftContent,
