@@ -940,8 +940,9 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
     }))
     const budgetFor = (inputTokens: number) => materialBudgetFrom({ contextWindowTokens: inputTokens + 1, contextWindowSource: 'preset', reservedOutputTokens: 1, safetyMarginTokens: 0 })
 
-    async function draftPrompt(inputTokens: number, continuityNodes: ContinuityNode[]): Promise<string> {
+    async function draftPrompt(inputTokens: number, continuityNodes: ContinuityNode[], longer = '正文'): Promise<string> {
       const f = setup({ runtime: fakeOutcomes(), wordsTarget: 900, mainDefault: true, characters: ['林岚'], materialBudget: budgetFor(inputTokens), continuityNodes,
+        ...(longer === '规划' ? { chapterPurpose: '寻'.repeat(2900), customDraftTemplate: proseOnlyTemplate } : {}),
         characterCards: [{ name: '林岚', characterId: 'lin', role: 'protagonist', currentState: {} }],
         knowledgeResults: [{ fileName: '设定.txt', score: 0.9, text: KNOWLEDGE }] })
       f.context.generationModelId = '合成模型'
@@ -968,16 +969,17 @@ describe('GenerateDraftCommand generation runtime boundary', () => {
       expect(JSON.stringify(read)).toContain('["lin"]')
     })
 
-    it('刚好放得下知识库片段的窗口，加上时间线后片段还在', async () => {
+    it.each(['规划', '正文'])('%s较长时刚好放得下知识库片段的窗口，加上时间线后片段还在', async longer => {
       let [tooSmall, enough] = [0, 16_384]
       while (enough - tooSmall > 1) {
         const middle = Math.floor((tooSmall + enough) / 2)
-        if ((await draftPrompt(middle, [])).includes(KNOWLEDGE)) enough = middle
+        if ((await draftPrompt(middle, [], longer)).includes(KNOWLEDGE)) enough = middle
         else tooSmall = middle
       }
-      const prompt = await draftPrompt(enough, timelineNodes)
+      const prompt = await draftPrompt(enough, timelineNodes, longer)
       expect(prompt).toContain('作者设定（自第1章起）与角色0的关系')
       expect(prompt).toContain(KNOWLEDGE)
+      expect(await draftPrompt(tooSmall, timelineNodes, longer)).not.toContain(KNOWLEDGE)
     })
 
     it('窗口很小时时间线还在，可选材料按额度收缩', async () => {
@@ -3406,6 +3408,7 @@ ${headingPrefix}第3章：潮门
         .toBe(createHash('sha256').update(prompt).digest('hex'))
       for (const fact of ['检查门锁', '楼内停电', '不碰铁柜', '陈默已经离开。', '钥匙只有一把。', '建立冲突']) expect(prompt).toContain(fact)
       expect(prompt).not.toMatch(/写作技能哨兵|文风哨兵|本章篇幅合同|Chapter length contract|只输出小说正文|仅输出纯文本正文/u)
+      expect(prompt).not.toMatch(/每条一句|one short sentence/u)
       expect(runtime.complete.mock.calls.map(([task]) => task.purpose)).toEqual(['chapter-draft', 'chapter-draft-continuation'])
       for (const [task] of runtime.complete.mock.calls) {
         for (const text of [plan, '写作技能哨兵', '文风哨兵', '不碰铁柜']) expect(task.messages.at(-1)!.content).toContain(text)

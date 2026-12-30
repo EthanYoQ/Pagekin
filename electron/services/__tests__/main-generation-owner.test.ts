@@ -1416,7 +1416,7 @@ describe('automatic short outline binding', () => {
     await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'replace', task: draftTask(composed + '改目标') })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
     expect(dispatch).toHaveBeenCalledTimes(2)
   })
-  it.each(['旧版', '旧版带技能', '新身份', '有正文', '无批次'])('重试旧批次失败的空首稿只替换细纲：%s', async state => {
+  it.each(['旧版', '旧版带技能', '旧版重写', '新身份', '有正文', '无批次'])('重试旧批次失败的空首稿只替换细纲：%s', async state => {
     const novel = '旧港的雨下了一晚。傍晚灯塔熄灭。'.repeat(60)
     const skill = state === '旧版带技能' ? '【补充写作 Skill：动作】\n简洁。' : ''
     const prefix = skill ? skill + '\n\n' : ''
@@ -1427,15 +1427,20 @@ describe('automatic short outline binding', () => {
         sections: [{ sectionName: 'writing-skill', displayName: '动作', messageIndex: 1, finalText: skill }] }
       return { ...task, messages, ...(skill ? { promptBudget: budget } : {}) }
     }
-    const safe = prose(draftShortOutlineBlock('zh-CN', novel))
-    const old = prose(renderDraftShortOutlineBlock('zh-CN', novel))
+    const final = state === '旧版重写' ? '- 核对证词。' : novel
+    const safe = prose(draftShortOutlineBlock('zh-CN', final))
+    const old = prose(renderDraftShortOutlineBlock('zh-CN', state === '旧版重写' ? novel + final : novel))
     let calls = 0
     const f = fixture(async (_request, options) => {
       if (++calls === 2) {
         if (state === '有正文') options.onVisible({ kind: 'delta', text: '已有正文' })
         throw new Error('GENERATION_PROVIDER_FAILED')
       }
-      options.onVisible({ kind: 'delta', text: calls === 1 ? novel : '重试成功。' })
+      if (calls === 1 && state === '旧版重写') {
+        options.onVisible({ kind: 'delta', text: novel })
+        options.onFinalStart!(novel.length)
+      }
+      options.onVisible({ kind: 'delta', text: calls === 1 ? final : '重试成功。' })
       return { finishReason: 'stop', usage: null }
     })
     const authorInputs = [{ id: 'draft:target-units', text: '20' }]
@@ -1452,6 +1457,9 @@ describe('automatic short outline binding', () => {
       .run(JSON.stringify(old), textHash(JSON.stringify([old, modelLeaseRevision, policyHash])), id)
     const owner = f.reopen(), resumed = await owner.resume(handle)
     expect(owner.readContext(resumed.handle).draftShortOutline?.initialDraftTask).toEqual(old)
+    if (state === '旧版重写') expect(owner.readContext(resumed.handle).draftShortOutline).toMatchObject({
+      completedOutput: final, legacyCompletedOutput: novel + final,
+    })
     const send = (candidate: typeof safe) => owner.execute({ handle: resumed.handle, invocationNonce: 'retry', task: candidate })
     for (const candidate of [old, ...[0, 1].map(index => {
       const changed = structuredClone(safe)

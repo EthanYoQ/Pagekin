@@ -2,6 +2,17 @@ import { expect, it } from 'vitest'
 import { DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../draft-short-outline'
 
 it.each([
+  '- Verify the signature on “Capt. Rivera’s report” before noon.\n- Seal the envelope.',
+  '- Inspect Dr. Li and Mr. Smith.\n- Seal the envelope.',
+  '- 参考“Vol. IV”',
+  '- “U.S.” Army report',
+  '- 把“门已锁好。”写在告示上。',
+  '- Obtain 2 U.S. Army reports.',
+  '- In 1969 Mr. Smith landed.',
+  '- On page 5 Dr. Li signed.',
+  '- Inspect 3.14 kg of ore. Report the finding.',
+  '- Read “Vol. IV” and “Capt. Rivera’s report” together.',
+  '- 进门\r- 开灯\r- 搜查\r- 取信\r- 熄灯\r- 离开',
   '- Goal: verify the "Gen. Smith" file\n- Keep the witness safe.',
   '- Compare “Capt. Rivera” and “Rev. Gray” in the index.',
   '- Inspect “No. 1” and “Ex. A” first.',
@@ -39,24 +50,63 @@ it.each([
 })
 
 it.each([
-  '灯'.repeat(DRAFT_SHORT_OUTLINE_UNITS) + '。',
-  '- ' + 'a'.repeat(DRAFT_SHORT_OUTLINE_UNITS * 3 - 1),
-  '- ' + ' '.repeat(4000) + '进门。',
-  'I saw Alice. She saw Bob. He saw Charlie.',
-  'I saw Bob. She saw Tom. He saw Tim.',
+  '- Inspect Dr. Li and Mr. Smith at dawn.',
+  '- Dr. Smith met Mr. Jones.',
+  '- Inspect Dr. Li and Mr. Smith.',
+  '- Inspect Dr. Li and Mr. Smith, then return.',
+  '- Mr. Chu confirmed Dr. Al’s order.',
+  '- Meet Dr. Xu and Mr. Ma。',
+  '- I saw Alice. She saw Bob. He saw Tim.',
+])('短细纲回灌保留两个称谓与同形的短项，不把豁免扩展到整段 %#', text => {
+  expect(draftShortOutlineBlock('en-US', text)).toContain(text)
+  const paragraph = '- ' + (text.slice(2) + ' ').repeat(5)
+  expect(draftShortOutlineBlock('en-US', paragraph)).toBe('[Use the original chapter goals, author constraints and prior material directly.]')
+})
+
+it.each([
   '- I saw Kim. She saw Ann.',
-  'Go. Run.',
   '- Find Bob. He waits.',
   '- Find John. He waits.',
   '- Open door 3. Then leave.',
   '- He jumped 10 Ft. Then he fell.',
   '- He walked 10 ft. Then he stopped.',
   '- Wait until 3 p.m. Then leave.',
-  '- Confirm "Leave. Hide." before entering.',
   '- He said “Leave. Hide”',
+  '- Run. Hide.',
+  '- 来人了。门开了。',
+  '- 打开信封。找到证据。',
+  '- 他说“走。”她点头。',
+])('有标记的短要点可以写行动和结果，无标记的多句叙述不作简纲 %#', text => {
+  expect(draftShortOutlineBlock('en-US', text)).toContain(text)
+  expect(draftShortOutlineBlock('en-US', text.slice(2))).toBe('[Use the original chapter goals, author constraints and prior material directly.]')
+})
+
+it.each([
+  '灯'.repeat(DRAFT_SHORT_OUTLINE_UNITS) + '。',
+  '- ' + 'a'.repeat(DRAFT_SHORT_OUTLINE_UNITS * 3 - 1),
+  '- ' + ' '.repeat(4000) + '进门。',
+  'I saw Alice. She saw Bob. He saw Charlie.',
+  'I saw Bob. She saw Tom. He saw Tim.',
+  'Go. Run.',
+  'He opened the door. 12 guards rushed in. 3 ran away.',
+  'He opened the door. 他们进来了。',
+  'He opened the door. an alarm sounded.',
+  '- He opened the door. 12 guards rushed in. 3 ran away.',
+  '- The rain poured. I waited. Silence.',
+  '- Go. Run. Hide.',
+  '- Go. Run. Hide inside.',
+  '1.5 小时后。她醒来。',
+  '- I saw Alice. She left. He stayed.',
+  '- Dr. Chen leaves. She watches.',
+  'Dr. Chen leaves. She watches.',
+  '- ' + 'He looked at Ann. He looked at Bob. He looked at Eve. '.repeat(5),
+  '- 林岚说“快走。门要关了。再晚就来不及了”',
+  '- 来人了。门开了。她举起灯。',
+  '- ' + '风把窗户吹开了。雨水落到地板上。'.repeat(20),
+  '- ' + '“快来！”“别过去！”'.repeat(25),
+  '- Confirm "Leave. Hide." before entering.',
   '- 文书写道：“今晚见。”他离开。',
   '- 阅读“门开了。快走。”上的编号。',
-  '- Run. Hide.',
   'Go. Hide.',
   'I saw Alice. She saw Bob.',
   '- 林岚说“快走。门要关了。”',
@@ -65,15 +115,13 @@ it.each([
   '- "Wait."Then he ran.',
   '- She knocked. "Who is it?"',
   '- She said “Wait. Keep quiet.”',
-  '- Dr. Chen leaves. She watches.',
   '- 林岚说：「好。」她走了。',
   '- She asks, “Who?” He answers, “Me!”',
   '- She asks “Who?” He leaves.',
-  '- 他说“走。”她点头。',
   '- “你是谁？”“我是守门人。”他推开了门。',
   '- She says, “Wait.” He leaves.',
-  '- 来人了。门开了。',
   '- 进门。\n'.repeat(7),
+  ...['\r', '\r\n', '\v', '\f', '\u0085', '\u2028', '\u2029'].map(separator => ('- 进门' + separator).repeat(7)),
 ])('短细纲不带入超出预留或不合格式的文本 %#', text => {
   expect(draftShortOutlineBlock('en-US', text)).toBe('[Use the original chapter goals, author constraints and prior material directly.]')
 })

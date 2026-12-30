@@ -31,7 +31,7 @@ import { projectRecoveryCandidateSupplement, readVerifiedRecoveryCandidateSupple
 import Database from 'better-sqlite3'
 import { POST_UI_REVIEW_POLICY, reviewedDraftSelection, validateReviewedDraft, productionScenario, scenarioAuthorSetting } from '../quality-modernization-driver.mjs'
 import { countDraftUnits, draftTargetUnitRange } from '../../src/shared/draft-units'
-import { legacyDraftShortOutlinePrompt } from '../../src/shared/draft-short-outline'
+import { draftShortOutlinePrompt, legacyDraftShortOutlinePrompt } from '../../src/shared/draft-short-outline'
 import { freezeChapterGoals } from '../../src/shared/chapter-goal-review'
 import { draftReconciliationBlock, parseDraftReconciliation } from '../../src/shared/draft-reconciliation'
 import { parseReviewGenerationResult, buildReviewGenerationReport } from '../../src/shared/review-generation-report'
@@ -3890,9 +3890,13 @@ test.each([1, 2])('第 %i 章规划与正文只认本章蓝图和对应的作者
   const expected = { ...basic, keyEvents: '收齐线索', suspenseHook: chapterNumber === 1 ? '灯亮' : '', userGuidance: '核对雨表\n保持沉默' }
   const items = ['- 必需事件: 收齐线索', ...(chapterNumber === 1 ? ['- 章节钩子: 灯亮'] : []), '- 作者本章指导: 核对雨表\n保持沉默'].join('\n')
   const material = `作者资料\n${JSON.stringify(expected)}\n${items}\n\n`
-  const outline = `【本章蓝图】\n${JSON.stringify(basic)}\n\n${items}\n\n只写短细纲。`
+  const outline = draftShortOutlinePrompt('zh-CN', {
+    materials: '作者资料', architecture: '旧港有雾。', guidance: '', facts: '{}',
+    chapter: JSON.stringify(basic), authorItems: items, secrets: '',
+  })
   const draft = `${chapterNumber === 1 ? '【本章信息】' : '【本章写作方向与核心任务】'}\n${JSON.stringify(expected)}\n\n【后续章节大纲预告】`
   const legacy = legacyDraftShortOutlinePrompt('zh-CN', material + draft)
+  assert.equal(check(outline, expected, 'chapter-draft-short-outline'), true)
   assert.equal(check(legacy, expected, 'chapter-draft-short-outline'), true)
   assert.equal(check(legacyDraftShortOutlinePrompt('zh-CN', material + draft.replace('收齐线索', '旧事件')),
     expected, 'chapter-draft-short-outline'), false)
