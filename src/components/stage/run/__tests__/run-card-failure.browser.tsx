@@ -44,9 +44,9 @@ afterEach(async () => {
   setActiveProjectSessionContext(null); restores.forEach(restore => restore()); vi.restoreAllMocks()
 })
 
-async function failedCard(thrown: unknown) {
+async function failedCard(thrown: unknown, output = '') {
   await useWorkflowStore.getState().startWorkflow({ type: 'chapter_creation', title: '第 3 章 · 写稿', projectPath: session.projectPath, projectSession: session, steps: [
-    { name: { key: 'chapter.draft' }, executor: async () => { throw thrown } },
+    { name: { key: output ? 'planning.generate-character-candidates' : 'chapter.draft' }, executor: async (_step, _context, callbacks) => { if (output) callbacks.appendText(output); throw thrown } },
   ] })
   await act(async () => root.render(<Card />))
   const row = host.querySelector<HTMLButtonElement>('button.run-step-row')
@@ -57,6 +57,12 @@ async function failedCard(thrown: unknown) {
     notice: host.querySelector('.pi-notice-text p')?.textContent ?? null,
   }
 }
+
+it('预算耗尽时不将已返回的部分结果说成格式错误', async () => {
+  await failedCard(new Error('ROOT_BUDGET_EXHAUSTED'), '{"results":[{"sourceId":"1:1","characterCards":[]}]}')
+  expect(host.querySelector('.run-output-summary')?.textContent).toBe('以下是模型返回的原始内容')
+  expect(host.querySelector('.run-raw-output')).not.toBeNull()
+})
 
 it('只带已登记码、message 为空的失败步骤能展开并显示说明', async () => {
   const shown = await failedCard(Object.assign(new Error(''), { code: 'PROJECT_NOT_OPEN' }))

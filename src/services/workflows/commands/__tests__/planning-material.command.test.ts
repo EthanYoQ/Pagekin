@@ -11,7 +11,6 @@ import {
   ExtractPlanningMaterialCharactersCommand as RuntimeCommand,
 } from '../planning-material.command'
 import { fakeRuntimeDependencies, useFakeModelStream } from './workflow-generation-runtime.fixture'
-import { GenerationHarnessError } from '../../../generation/generation-harness'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
 import { copyLocale } from '../../../../i18n/core'
 
@@ -599,21 +598,55 @@ describe('planning material character extraction', () => {
   })
 
   it.each([
-    ['zh-CN', '角色卡提取失败：生成超过了时限，请重试。'],
-    ['en-US', 'Character-card extraction failed. Generation ran past its time limit. Try again.'],
-    ['ja-JP', 'キャラクターカードを抽出できませんでした。生成の制限時間を超えました。もう一度お試しください。'],
-  ] as const)('超时只显示 %s 安全说明，不显示服务诊断', async (locale, message) => {
-    const complete = vi.fn(async () => { throw new GenerationHarnessError('DEADLINE_EXHAUSTED', 'PRIVATE_DIAGNOSTIC') })
-    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], {
+    ['zh-CN', '角色卡提取失败：生成超过了时限，请重试。', 'AI 模型连接失败'],
+    ['en-US', 'Character-card extraction failed. Generation ran past its time limit. Try again.', 'The connection to the AI model failed.'],
+    ['ja-JP', 'キャラクターカードを抽出できませんでした。生成の制限時間を超えました。もう一度お試しください。', 'AIモデルとの接続に失敗しました。'],
+  ] as const)('按回执用 %s 区分超时和断连，不显示诊断或原文', async (locale, timeout, network) => {
+    for (const signal of [{ httpStatus: 408 }, { causeCode: 'UND_ERR_CONNECT_TIMEOUT' }, { causeCode: 'UND_ERR_SOCKET' }]) {
+      const complete = vi.fn(async () => ({ content: 'PRIVATE_REPLY', finishReason: 'error' as const }))
+      const base = fakeRuntimeDependencies(complete)
+      const command = new RuntimeCommand([{ fileName: '资料.md', text: 'PRIVATE_SOURCE' }], proposalRuntimeFixture({
+        async createRuntime(options, main) {
+          const runtime = await base.createRuntime(options, main)
+          return { ...runtime, execute: operation => runtime.execute(({ session }) => operation({ session: {
+            ...session,
+            async complete(task, opts) {
+              const outcome = await session.complete(task, opts)
+              outcome.receipt.failureCode = signal.httpStatus ? 'GENERATION_PROVIDER_FAILED' : 'NETWORK_ERROR'
+              outcome.receipt.diagnostics = { startedAt: 0, elapsedMs: 2, firstResponseMs: null, lastResponseMs: null, lastOutputMs: null,
+                phase: 'request', endReason: 'failed', visibleEvents: 0, reasoningEvents: 0, ...signal }
+              return outcome
+            },
+          } })) }
+        },
+      }))
+      const error = await command.execute({
+        step: {}, context: { ...context, uiLocale: copyLocale(locale), interfaceLocale: shown(locale) }, callbacks,
+      }).then(() => null, reason => reason as Error)
+      expect(error?.message).toContain(signal.causeCode === 'UND_ERR_SOCKET' ? network : timeout)
+      expect(error?.message).not.toMatch(/PRIVATE|UND_ERR/)
+      expect(complete).toHaveBeenCalledOnce()
+      expect(context.data).not.toHaveProperty('characterProposalBatch')
+    }
+  })
+
+  it.each([
+    ['zh-CN', '已达到请求次数或时长上限，本次没有可确认的角色卡。'],
+    ['en-US', 'The request or time limit was reached. There are no character cards to confirm for this run.'],
+    ['ja-JP', 'リクエスト回数または時間の上限に達しました。今回確認できるキャラクターカードはありません。'],
+  ] as const)('预算耗尽时用 %s 说明没有可确认的角色卡', async (locale, reason) => {
+    const complete = vi.fn(async () => { throw new Error('ROOT_BUDGET_EXHAUSTED') })
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], proposalRuntimeFixture({
       async createRuntime() {
         return { execute: operation => operation({ session: { complete } }), close: async () => {} }
       },
-    })
+    }))
     await expect(command.execute({
       step: {}, context: { ...context, uiLocale: copyLocale(locale), interfaceLocale: shown(locale) }, callbacks,
-    })).rejects.toMatchObject({ message })
+    })).rejects.toThrow(reason)
     expect(complete).toHaveBeenCalledOnce()
     expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
   })
 
   it('整批截断后首片成功、次片仍截断，不提交部分候选', async () => {
