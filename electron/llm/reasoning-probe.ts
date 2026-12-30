@@ -168,6 +168,7 @@ interface ProbeStreamOutcome {
   finishReason: string | null
   sawDone: boolean
   abortedEarly: boolean
+  timedOut?: boolean
   error?: string
 }
 
@@ -253,6 +254,7 @@ async function runProbeCall(
       finishReason: null,
       sawDone: false,
       abortedEarly: false,
+      timedOut: !callerSignal?.aborted,
       error: callerSignal?.aborted ? 'PROBE_CANCELLED' : 'PROBE_TIMEOUT',
     }
   }
@@ -319,9 +321,10 @@ async function runProbeCall(
       if (httpStatus === 402 && body) void ignoreFailure('Failed to discard probe response body', () => body.cancel())
       const text = httpStatus === 402 ? '' : await readErrorPrefix(response, callController.signal)
       const noBalance = isInsufficientBalance({ status: httpStatus, body: text, contentType: response.headers.get('content-type') ?? undefined })
-      const error = timedOut || httpStatus === 504 ? 'PROBE_TIMEOUT'
+      const error = timedOut ? 'PROBE_TIMEOUT'
         : callerSignal?.aborted ? 'PROBE_CANCELLED'
         : noBalance ? 'PROBE_NO_BALANCE'
+        : httpStatus === 504 ? 'PROBE_TIMEOUT'
         : withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT) || `HTTP ${httpStatus}`
       return {
         httpStatus,
@@ -333,6 +336,7 @@ async function runProbeCall(
         finishReason: null,
         sawDone: false,
         abortedEarly: false,
+        timedOut,
         error,
       }
     }
@@ -540,6 +544,7 @@ async function runProbeCall(
       finishReason,
       sawDone,
       abortedEarly: false,
+      timedOut,
       error: timedOut
         ? 'PROBE_TIMEOUT'
         : callerSignal?.aborted ? 'PROBE_CANCELLED' : sanitizeError(error, model),
@@ -716,7 +721,7 @@ export async function probeModelReasoning(
     }
     const candidateServerError = call.httpStatus !== null
       && call.httpStatus >= 500 && call.httpStatus <= 599
-      && call.error !== 'PROBE_TIMEOUT' && call.error !== 'PROBE_CANCELLED'
+      && !call.timedOut && call.error !== 'PROBE_CANCELLED'
     if (fatal && ((isCandidateErr && !candidateServerError) || (!candidate && (call.httpStatus !== 200 || call.error)))) {
       failure = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
