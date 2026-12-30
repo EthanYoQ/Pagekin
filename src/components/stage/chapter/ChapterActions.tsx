@@ -398,8 +398,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
 
   const { mergeData, openPendingRevision } = draft
   useLayoutEffect(() => {
-    if (sheetOpen || draft.isChapterBusy || mergeData || ask === 'refine' || ask === 'finalize') onCollapsePreview?.()
-  }, [sheetOpen, draft.isChapterBusy, mergeData, ask, onCollapsePreview])
+    if (sheetOpen || busy || mergeData || ask === 'refine' || ask === 'finalize') onCollapsePreview?.()
+  }, [sheetOpen, busy, mergeData, ask, onCollapsePreview])
   const openRevision = useCallback((revision: RevisionMeta) => {
     setOpened(revision)
     void openPendingRevision(revision)

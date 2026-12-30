@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import { EditorView } from '@codemirror/view'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import '../../../../index.css'
@@ -1356,8 +1357,9 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
   }
 
-  async function startInlinePreview(width = 1280, height = 900, pending?: Promise<void>, atEnd = false) {
-    const draft = backend.addDraft({ status: 'draft', content: atEnd ? LONG : ORIGINAL })
+  async function startInlinePreview(width = 1280, height = 900, pending?: Promise<void>, selection: boolean | string = false) {
+    const body = typeof selection === 'string' ? LONG + '\n' + selection + '\n' + LONG : selection ? LONG : ORIGINAL
+    const draft = backend.addDraft({ status: 'draft', content: body })
     const answer = backend.invoke.getMockImplementation()!
     const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'inline' }
     const content = '雨打在灰色站台上。'.repeat(150)
@@ -1381,19 +1383,28 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
       return answer(channel, ...args)
     })
     await page.viewport(width, height)
+    expect([window.innerWidth, window.innerHeight]).toEqual([width, height])
     await mount()
     host!.style.cssText = `display:flex;flex-direction:column;position:absolute;left:276px;top:85px;width:${width - 276}px;height:${height - 95}px`
     await openDraft(draft.id)
     const review = page.getByRole('button', { name: 'AI 审稿', exact: true })
     await expect.element(review).toBeVisible()
-    if (atEnd) {
+    if (typeof selection === 'string') {
+      const view = EditorView.findFromDOM(host!.querySelector('.cm-editor')!)!
+      const anchor = LONG.length + 1
+      await act(async () => {
+        view.focus()
+        view.dispatch({ selection: { anchor, head: anchor + selection.length },
+          effects: EditorView.scrollIntoView(anchor, { y: 'start', yMargin: 110 }) })
+      })
+    } else if (selection) {
       await userEvent.click(page.getByText('第 1 段。', { exact: false }))
       await userEvent.keyboard(IS_MAC ? '{Meta>}{End}{/Meta}' : '{Control>}{End}{/Control}')
       await userEvent.keyboard('{Shift>}{Home}{/Shift}')
     } else {
       await act(async () => page.getByText('雨从傍晚开始就没有停过。', { exact: true }).click({ clickCount: 3 }))
     }
-    const action = atEnd ? '扩写' : '润色'
+    const action = selection ? '扩写' : '润色'
     await expect.element(page.getByRole('button', { name: action, exact: true })).toBeEnabled()
     await click(action)
     const replace = page.getByRole('button', { name: '替换', exact: true })
@@ -1426,6 +1437,59 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     expect(Math.abs(scroller.scrollTop - end)).toBeLessThanOrEqual(1)
     expect(Math.abs(line.element().getBoundingClientRect().top - y)).toBeLessThanOrEqual(1)
     expect(activeTab()?.content).toBe(LONG)
+  })
+
+  it.each(['上方', '下方', '上沿遮住', '下沿截断', '可见且含末尾换行'])('较高选区在可读区%s时取回，首尾都可见', async position => {
+    const passage = Array.from({ length: 8 }, (_, i) => `码头第${i + 1}盏灯。`).join('\n')
+    const newline = position === '可见且含末尾换行'
+    const { replace } = await startInlinePreview(683, 512, undefined, newline ? passage + '\n' : passage)
+    await expect.element(replace).toBeEnabled()
+    const view = EditorView.findFromDOM(host!.querySelector('.cm-editor')!)!
+    const scroller = host!.querySelector<HTMLElement>('.stage-ch-scroll')!
+    const from = LONG.length + 1
+    const first = () => view.coordsAtPos(from)!.top
+    const last = () => view.coordsAtPos(from + passage.length, -1)!.bottom
+    const top = () => host!.querySelector('.stage-ch-actions-sticky')!.getBoundingClientRect().bottom
+    const bottom = () => scroller.getBoundingClientRect().bottom
+    expect(last() - first()).toBeGreaterThan(scroller.clientHeight / 2)
+    expect(last() - first()).toBeLessThan(bottom() - top())
+    await click('更多操作')
+    await act(async () => page.getByRole('menuitem', { name: '直接修稿…' }).click())
+    await act(async () => page.getByRole('dialog').getByRole('button', { name: '取消' }).click())
+    if (position === '上方') scroller.scrollTop = scroller.scrollHeight
+    else if (position === '下方') scroller.scrollTop = 0
+    else if (position === '上沿遮住') scroller.scrollTop += first() - top() + 12
+    else scroller.scrollTop += last() - bottom() + (newline ? 6 : -12)
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame)
+    const before = scroller.scrollTop
+    expect(hits(page.getByRole('button', { name: '回到预览' }).element())).toBe(true)
+    await click('回到预览')
+    await vi.waitFor(() => expect(hits(replace.element())).toBe(true))
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame)
+    expect(first()).toBeGreaterThanOrEqual(top() - 1)
+    expect(last()).toBeLessThanOrEqual(bottom() + 1)
+    if (newline) expect(Math.abs(scroller.scrollTop - before)).toBeLessThanOrEqual(1)
+  })
+
+  it('切换草稿的第一帧就收起旧预览，无需等到新稿读完', async () => {
+    const other = backend.addDraft({ status: 'draft', version: 2 })
+    const { content, replace } = await startInlinePreview()
+    await expect.element(replace).toBeEnabled()
+    const answer = backend.invoke.getMockImplementation()!
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-get-full' && args[0] === other.id) await pending
+      return answer(channel, ...args)
+    })
+    try {
+      await act(async () => page.getByRole('button', { name: /本章版本/ }).click())
+      await act(async () => page.getByRole('menuitemradio', { name: /v2/ }).click())
+      await expect.element(page.getByText('正在切换稿件…')).toBeVisible()
+      expect(document.body.textContent).not.toContain(content)
+    } finally {
+      await act(async () => release())
+    }
   })
 
   it('润色未结束就切到审稿时，加载提示和晚到的建议都收起，主动取回才显示', async () => {
@@ -1483,7 +1547,7 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     expect(draft.content).toBe(ORIGINAL)
   })
 
-  it.each([[1280, 900], [1024, 640]])('%d × %d 修稿、定稿和审稿时收起选区预览，取回后仍可操作且不挡住按意见修稿按钮', async (width, height) => {
+  it.each([[1280, 900], [1024, 640], [683, 512]])('%d × %d 修稿、定稿和审稿时收起选区预览，取回后仍可操作且不挡住按意见修稿按钮', async (width, height) => {
     const { draft, content, review, replace } = await startInlinePreview(width, height)
     await expect.element(replace).toBeEnabled()
     const recover = async () => {
@@ -1510,7 +1574,12 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     await act(async () => globalEventBus.emit('WORKFLOW_COMPLETE', { type: 'review', projectPath: SESSION.projectPath, projectSession: SESSION, runId: 'chapter-run' }))
     const revise = page.getByRole('button', { name: '按 2 项意见修稿' })
     await expect.element(revise).toBeEnabled()
-    await expect.element(page.getByRole('complementary', { name: /审稿/ })).toBeVisible()
+    const report = page.getByRole('complementary', { name: /审稿/ })
+    await expect.element(report).toBeVisible()
+    if (width === 683) {
+      await act(async () => userEvent.keyboard('{Escape}'))
+      await expect.element(report).not.toBeInTheDocument()
+    }
     expect(hits(revise.element())).toBe(true)
     await recover()
     expect(backend.invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:execute')).toHaveLength(1)

@@ -270,7 +270,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
             <div className="stage-ch-prose" hidden={Boolean(draft.mergeData)} data-readonly={!editable || undefined}>
               <CodeMirrorEditor
                 ref={proseRef}
-                previewActionSlot={previewActionSlot}
+                previewActionSlot={switching ? null : previewActionSlot}
                 mode="prose"
                 fitContent
                 stickyTopInset={stickyActionsHeight}

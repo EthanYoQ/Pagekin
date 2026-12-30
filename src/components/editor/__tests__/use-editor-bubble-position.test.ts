@@ -32,8 +32,10 @@ afterEach(() => {
 describe('use-editor-bubble-position helpers', () => {
   it.each([
     [160, 880, null],
-    [140, 180, 'center'],
-    [900, 940, 'center'],
+    [140, 180, 'nearest'],
+    [900, 940, 'nearest'],
+    [151, 760, 'nearest'],
+    [310, 920, 'nearest'],
     [-200, 680, null],
     [840, 1600, 'start'],
     [-900, 120, 'start'],
