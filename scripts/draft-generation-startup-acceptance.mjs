@@ -21,6 +21,7 @@ const model = { id: 'synthetic-draft', name: '合成正文模型', provider: 'op
   baseUrl: 'https://api.openai.com/v1', apiKey: syntheticKey, maxTokens: 4096, temperature: 0.7, purposes: ['generation'] }
 const results = []
 let syntheticDispatches = 0
+let syntheticProbes = 0
 let productionHelpers
 async function helpers() {
   if (!productionHelpers) {
@@ -48,32 +49,54 @@ async function rejectsWithMainCode(session, promise, code) {
   await assert.rejects(promise, /IPC_HANDLER_FAILED/)
   assert.equal(await session.app.evaluate(() => globalThis.__ipcLoggedCodes.at(-1)), code)
 }
-async function launch(responseModes = []) {
+export function installDraftAcceptanceProvider(_electron, fixture) {
+  const state = { requests: [], probes: 0, unexpected: 0, responseModes: fixture.responseModes }
+  globalThis.__draftAcceptance = state
+  const reject = () => {
+    state.unexpected++
+    throw new Error('UNEXPECTED_SYNTHETIC_DISPATCH')
+  }
+  globalThis.fetch = async (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/chat/completions'
+      || new Headers(options?.headers).get('Authorization') !== `Bearer ${fixture.syntheticKey}`) return reject()
+    const request = JSON.parse(options.body)
+    const [first] = request.messages
+    const single = request.messages.length === 1 && first.role === 'user'
+    const probe = single && first.content.startsWith('The recorded inventory, entries, exits and movements are complete.')
+      && first.content.includes('holder0842')
+    let content
+    if (probe) {
+      if (!fixture.allowProbe || state.probes >= 2) return reject()
+      state.probes++
+      content = JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
+    } else {
+      const mode = single && first.content.startsWith('只写短细纲。') ? 'outline'
+        : first.role === 'system' && first.content === '只输出本章合成正文。' ? 'prose' : null
+      if (!mode || state.responseModes[0] !== mode) return reject()
+      state.responseModes.shift()
+      state.requests.push(request)
+      content = mode === 'outline' ? fixture.outlineText : fixture.visibleText
+    }
+    const chunks = [
+      { choices: [{ delta: { content }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 40, completion_tokens: 400, total_tokens: 440 } },
+    ]
+    return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+  }
+}
+async function launch(responseModes = [], allowProbe = false) {
   const env = { ...process.env, AI_NOVEL_APP_DATA_HOME: roots.canonical, AI_NOVEL_LEGACY_SOURCE_HOME: roots.legacy,
     AI_NOVEL_VELA_HOME: roots.legacy, HOME: roots.home, USERPROFILE: roots.home, APPDATA: roots.appData, LOCALAPPDATA: roots.localAppData }
   for (const name of ['ELECTRON_RUN_AS_NODE', 'VITE_DEV_SERVER_URL', 'AI_NOVEL_SMOKE_OPEN_PROJECT', 'AI_NOVEL_SMOKE_PROJECT_MARKER']) delete env[name]
   const app = await electron.launch({ cwd: repository, args: ['.', `--user-data-dir=${roots.userData}`], env, timeout: 30_000 })
   try {
-    await app.evaluate(async (_, fixture) => {
-      globalThis.__draftAcceptance = { dispatches: 0, requests: [], responseModes: fixture.responseModes }
+    await app.evaluate(installDraftAcceptanceProvider, { syntheticKey, visibleText, outlineText, responseModes, allowProbe })
+    await app.evaluate(() => {
       const logError = console.error
       globalThis.__ipcLoggedCodes = []
       console.error = (...args) => { if (String(args[0]).includes('抛出未登记的错误') && args[1] instanceof Error) globalThis.__ipcLoggedCodes.push(args[1].message); logError(...args) }
-      globalThis.fetch = async (url, options) => {
-        if (String(url) !== 'https://api.openai.com/v1/chat/completions'
-          || new Headers(options?.headers).get('Authorization') !== `Bearer ${fixture.syntheticKey}`) throw new Error('SYNTHETIC_FETCH_ONLY')
-        globalThis.__draftAcceptance.dispatches++
-        globalThis.__draftAcceptance.requests.push(JSON.parse(options.body))
-        const mode = globalThis.__draftAcceptance.responseModes.shift()
-        if (!mode) throw new Error('UNEXPECTED_SYNTHETIC_DISPATCH')
-        const chunks = [
-          { choices: [{ delta: { content: mode === 'outline' ? fixture.outlineText : fixture.visibleText }, finish_reason: 'stop' }] },
-          { choices: [], usage: { prompt_tokens: 40, completion_tokens: 400, total_tokens: 440 } },
-        ]
-        return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
-          { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
-      }
-    }, { syntheticKey, visibleText, outlineText, responseModes })
+    })
     const page = await app.firstWindow({ timeout: 30_000 })
     assert.equal(path.resolve(await app.evaluate(({ app }) => app.getPath('userData'))), roots.userData)
     await page.locator(STAGE_SHELL).waitFor({ state: 'visible', timeout: 30_000 })
@@ -83,8 +106,10 @@ async function launch(responseModes = []) {
 }
 async function close(session) {
   try {
-    const count = await session.app.evaluate(() => globalThis.__draftAcceptance.dispatches)
-    syntheticDispatches += count
+    const { requests, probes, unexpected } = await session.app.evaluate(() => globalThis.__draftAcceptance)
+    syntheticDispatches += requests.length
+    syntheticProbes += probes
+    assert.equal(unexpected, 0, 'UNEXPECTED_SYNTHETIC_DISPATCH')
   } finally { await session.app.close() }
 }
 const knowledgeQuery = { version: 2, fields: [{ kind: 'author-hint', text: '作者追加关键词' }, { kind: 'title', text: '灯塔' }] }
@@ -171,7 +196,7 @@ if (process.argv.includes('--help')) {
   process.stdout.write(JSON.stringify({ event: 'startup-isolation', root, projectRootLength: path.join(roots.projects, '合成正文验收').length }) + '\n')
   for (const [name, directory] of Object.entries(roots)) if (name !== 'canonical') fs.mkdirSync(directory, { recursive: true })
   try {
-    let session = await launch(['outline']), projectPath, projectId, firstPlan, firstCommit, saved
+    let session = await launch(['outline'], true), projectPath, projectId, firstPlan, firstCommit, saved
     try {
       const created = await invoke(session.page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(session.app, session.page, roots.projects)).grantId, name: '合成正文验收', genre: '合成测试',
         targetAudience: '合成读者', writingLanguage: 'zh-CN' }, randomUUID())
@@ -268,12 +293,12 @@ if (process.argv.includes('--help')) {
       results.push({ name: 'saved-receipt-replay-and-deleted-knowledge-refusal', outcome: 'PASS', oneDraftVersion: true, conflictCandidatePreserved: true })
     } finally { await close(session) }
     assert.equal(syntheticDispatches, 4)
-    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'PASS', physicalModelRequests: 0, syntheticDispatches,
+    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'PASS', physicalModelRequests: 0, syntheticDispatches, syntheticProbes,
       scope: 'Built Electron public IPC with real SQLite and LanceDB; not a full writing UI or model-quality qualification', results }, null, 2))
-    process.stdout.write(JSON.stringify({ outcome: 'PASS', scenarios: results.length, physicalModelRequests: 0, syntheticDispatches,
+    process.stdout.write(JSON.stringify({ outcome: 'PASS', scenarios: results.length, physicalModelRequests: 0, syntheticDispatches, syntheticProbes,
       root, evidence: path.join(root, 'evidence.json') }) + '\n')
   } catch (error) {
-    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'FAIL', physicalModelRequests: 0, syntheticDispatches, results,
+    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'FAIL', physicalModelRequests: 0, syntheticDispatches, syntheticProbes, results,
       error: error instanceof Error ? error.message : 'Unknown failure' }, null, 2))
     throw error
   }
