@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StoreApi } from 'zustand'
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import { userEvent } from 'vitest/browser'
 import { createRoot, type Root } from 'react-dom/client'
 
@@ -20,7 +20,7 @@ import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
 import { IS_MAC } from '../../shortcut-keys'
 import { useStageShortcuts } from '../../use-stage-shortcuts'
-import { useStageWorkRefresh } from '../../use-stage-work'
+import { useStageWorkRefresh, useStoryFactsReminder } from '../../use-stage-work'
 import StageWorkspace from '../../StageWorkspace'
 import { recordAiSources, type AiSources } from '../../../../shared/novel-config-ai-sources'
 import StageSetup from '../StageSetup'
@@ -651,6 +651,51 @@ describe('设定保存后核对已有内容', () => {
   }
 
   const pendingCount = { runId: 'resume', throughOperationId: 'first' }
+
+  it('第二次保存还在核对时确认旧提醒，新蓝图仍会提醒且续导保留本次核对', async () => {
+    const source = await openBook(true, false)
+    await revise()
+    await click(byName(/^保存/))
+    expect(reminders()).toEqual([expect.stringContaining('已有架构不会自动更新')])
+    source.blueprint = true
+    let resolve!: (value: number) => void
+    source.count.mockReturnValueOnce(new Promise<number>(finish => { resolve = finish }))
+    await revise('第七日涨潮。')
+    await click(byName(/^保存/))
+    expect(source.count).toHaveBeenCalledTimes(2)
+    expect(reminders()).toEqual([expect.stringContaining('已有架构不会自动更新')])
+    await act(async () => userEvent.click(byName('知道了')!))
+    expect(reminders()).toEqual([])
+    await act(async () => resolve(1))
+    expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
+    await resumeImport(true)
+    expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
+  })
+
+  it('旧提醒的确认回调晚于新提醒执行时，不会清掉新提醒', async () => {
+    const source = await openBook(true, false)
+    const observe = vi.fn<(value: ReturnType<typeof useStoryFactsReminder>) => void>()
+    function ObserveReminder() {
+      const notice = useStoryFactsReminder(SESSION)
+      useEffect(() => { observe(notice) }, [notice])
+      return null
+    }
+    await act(async () => root!.render(<ObserveReminder />))
+    const publish = (coreOutline: string) => act(async () => {
+      useProjectStore.getState().publishSavedNovelConfig({ coreOutline }, SESSION, 'none')
+    })
+    await publish('第六日涨潮。')
+    const previous = observe.mock.lastCall![0]!
+    expect(previous.blueprints).toBe(false)
+    source.blueprint = true
+    await publish('第七日涨潮。')
+    const latest = observe.mock.lastCall![0]!
+    expect(latest.blueprints).toBe(true)
+    await act(async () => previous.dismiss())
+    expect(observe.mock.lastCall![0]).toBe(latest)
+    await act(async () => latest.dismiss())
+    expect(observe.mock.lastCall![0]).toBeNull()
+  })
 
   it.each([true, false])('续导补空不吞掉手改后尚未确认的蓝图提醒，已有架构 %s', async architecture => {
     const source = await openBook(architecture)
