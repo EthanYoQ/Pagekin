@@ -6030,6 +6030,21 @@ describe('reasoning readiness before dispatch', () => {
     expect(f.model.reasoningMapping).toBeUndefined()
   })
 
+  it('低档规划请求可在超过 6144 个思考字符后完成', async () => {
+    const fetch = syntheticStream()
+    const answer = outlineEntry(1)
+    const chunk = JSON.stringify({ choices: [{ delta: { reasoning_content: '思'.repeat(6330), content: answer }, finish_reason: 'stop' }] })
+    fetch.mockResolvedValueOnce(new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`))
+    const f = fixture(undefined, false, undefined, undefined, undefined, gate(async () => ({ kind: 'verified', mapping })))
+    const view = f.owner.begin(outlineSelection(f, 1))
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'long-planning', task: outlineTask(view.plotOutline!) })
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body)).reasoning_effort).toBe('low')
+    expect(result.outcome.status).toBe('completed')
+    expect(result.outcome.content).toBe(answer)
+    expect(f.db.prepare('SELECT success, error_message FROM llm_calls').all()).toEqual([{ success: 1, error_message: '' }])
+    expect(fetch).toHaveBeenCalledOnce()
+  })
+
   it.each([
     ['deleted', 'GENERATION_MODEL_MISSING'],
     ['edited', 'GENERATION_SOURCE_CHANGED_MODEL'],
