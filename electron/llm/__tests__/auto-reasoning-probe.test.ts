@@ -580,7 +580,10 @@ describe('first use readiness', () => {
     }
   })
 
-  it('候选格式先遇 502 再遇 504 且最终无可用映射时，预热退避后转入后台重试', async () => {
+  it.each([
+    ['混合 502 与 504 走到候选汇总', 502, true],
+    ['首轮 504 且基线思考不足提前退出', 504, false],
+  ] as const)('%s且最终无可用映射时，预热退避后转入后台重试', async (_label, firstStatus, meaningful) => {
     vi.useFakeTimers()
     const model = modelProfile()
     const pending = deferred<ReasoningProbeResult>()
@@ -588,19 +591,22 @@ describe('first use readiness', () => {
       .mockImplementationOnce(probeModelReasoning)
     const { gate, ready } = setup(probe, model)
     const reasoning = JSON.stringify({ choices: [{ delta: { reasoning_content: '思'.repeat(200) } }] })
-    const content = JSON.stringify({ choices: [{ delta: {
-      content: JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 }),
-    }, finish_reason: 'stop' }] })
+    const content = JSON.stringify({
+      choices: [{ delta: {
+        content: JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 }),
+      }, finish_reason: 'stop' }],
+      ...(!meaningful ? { usage: { prompt_tokens: 10, completion_tokens: 30, total_tokens: 40,
+        completion_tokens_details: { reasoning_tokens: 20 } } } : {}),
+    })
     vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}'))
-      if (body.reasoning_effort === 'low') return new Response('bad gateway', { status: 502 })
+      if (body.reasoning_effort === 'low') return new Response('gateway failure', { status: firstStatus })
       if (body.thinking_budget !== undefined) return new Response('gateway timeout', { status: 504 })
       if (body.reasoning_effort !== undefined || body.enable_thinking !== undefined || body.thinking !== undefined) {
         return new Response('rejected', { status: 400 })
       }
-      return new Response(`data: ${reasoning}\n\ndata: ${content}\n\ndata: [DONE]\n\n`, {
-        headers: { 'Content-Type': 'text/event-stream' },
-      })
+      const chunks = meaningful ? `data: ${reasoning}\n\ndata: ${content}\n\ndata: [DONE]\n\n` : `data: ${content}\n\ndata: [DONE]\n\n`
+      return new Response(chunks, { headers: { 'Content-Type': 'text/event-stream' } })
     })
     try {
       expect(gate.schedule(model.id).started).toBe(true)
