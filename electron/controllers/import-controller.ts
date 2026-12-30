@@ -682,11 +682,11 @@ export function registerImportController(
       }
 
       if (authorPages) {
-        const sections = manuscriptSections(authorPages)
+        const sections = manuscriptSections(authorPages, !frozenProject)
         const legacyChoices = frozenProject ? [] : sections
           .filter(({ choice }) => choice.kind === 'front')
           .map(({ choice }) => ({ id: choice.id, action: 'keep' as const }))
-        const { chapters, choices } = composeManuscript(sections, legacyChoices)
+        const { chapters, choices } = composeManuscript(sections, legacyChoices, { prependToFirst: !frozenProject })
         if (chapters.length > limits.maxChapters) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
         if (!frozenProject) {
           if (sections.some(({ choice }) => choice.problem === 'limit')) throw new Error('AUTHOR_MANUSCRIPT_CHAPTER_TOO_LARGE')
@@ -704,7 +704,7 @@ export function registerImportController(
           inspection: inspectionStore.create({
             webContentsId: event.sender.id, purpose, sources, chapters,
             author: frozenProject ? {
-              sections, session: frozenProject.session, saved: new Map(),
+              sections, session: frozenProject.session, saved: new Map(), maxChapters: limits.maxChapters,
               sourcesCurrent: () => selected.every(source => {
                 const now = statSync(source.identity.canonicalLocation, { throwIfNoEntry: false })
                 return now?.size === source.selectedSize && now.mtimeMs === source.mtimeMs && now.ino === source.ino

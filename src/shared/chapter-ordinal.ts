@@ -89,6 +89,7 @@ export function parseChapterOrdinal(raw: string): number | null {
     const high = parseChineseUnder10000(wanParts[0]!, false)
     if (high === null || high < 1) return null
     if (!wanParts[1]) return high * 10000
+    if (/^[一二三四五六七八九]$/u.test(wanParts[1])) return null
     const low = parseChineseUnder10000(wanParts[1], true)
     return low !== null && low >= 1 ? high * 10000 + low : null
   }

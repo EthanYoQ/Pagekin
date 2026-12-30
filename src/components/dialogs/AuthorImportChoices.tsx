@@ -9,6 +9,7 @@ interface AuthorImportChoicesProps {
   choices: AuthorImportChoice[]
   sourceNames: string[]
   disabled: boolean
+  previewLoading: boolean
   materialError: number | null
   onChange: (choice: AuthorImportChoice, action?: AuthorImportAction) => void
   onSave: (id: number) => void
@@ -47,7 +48,7 @@ function problemLabel(problem: AuthorImportChoice['problem'], text: LocalizedTex
   }
 }
 
-export function AuthorImportChoices({ choices, sourceNames, disabled, onChange, onSave, materialError }: AuthorImportChoicesProps) {
+export function AuthorImportChoices({ choices, sourceNames, disabled, previewLoading, onChange, onSave, materialError }: AuthorImportChoicesProps) {
   const text = useLocaleStore(state => state.text)
   const group = useId()
   if (!choices.length) return null
@@ -81,7 +82,7 @@ export function AuthorImportChoices({ choices, sourceNames, disabled, onChange, 
             </label>
           ))}
           {selected === 'material' && !savedName && (
-            <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onSave(id)}>
+            <Button variant="secondary" size="sm" disabled={disabled || previewLoading} onClick={() => onSave(id)}>
               {text('确认转存', 'Confirm save', '保存を確定')}
             </Button>
           )}

@@ -41,6 +41,7 @@ export interface ResolvedImportInspectionIdentity {
 }
 
 export interface ManuscriptInspection {
+  maxChapters: number
   sourcesCurrent: () => boolean
   sections: ReturnType<typeof import('./manuscript-sections').manuscriptSections>
   session: import('../../src/shared/ipc-channels').ProjectSessionContext

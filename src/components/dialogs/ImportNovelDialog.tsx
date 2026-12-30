@@ -519,12 +519,17 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
 
   const changeDecision = (choice: AuthorImportChoice, action?: AuthorImportAction) => {
     const starts = authorPreview?.choices?.filter(item => item.kind === 'start' && item.sourceIndex === choice.sourceIndex)
-    const next = decisions.filter(item => item.id !== choice.id && (
+    const available = new Map(authorPreview?.choices?.map(item => [item.id, item.actions]))
+    const next = decisions.filter(item => item.id !== choice.id && available.get(item.id)?.includes(item.action) && (
       choice.kind !== 'start' || !starts?.some(start => start.id === item.id)
     ))
     if (action) next.push({ id: choice.id, action })
     setAuthorPreviewLoading(true)
     setMaterialError(null)
+    setAuthorPreview(preview => preview && ({
+      ...preview,
+      choices: preview.choices?.map(item => item.id === choice.id ? { ...item, selected: action } : item),
+    }))
     setDecisions(next)
   }
 
@@ -1536,7 +1541,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             <AuthorImportChoices
               choices={manuscript.choices}
               sourceNames={inspection.sourceDisplayNames}
-              disabled={authorPreviewLoading || savingMaterial || importing || splitting}
+              disabled={savingMaterial || importing || splitting}
+              previewLoading={authorPreviewLoading}
               onChange={changeDecision}
               onSave={saveMaterial}
               materialError={materialError}

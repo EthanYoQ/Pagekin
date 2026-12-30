@@ -22,7 +22,7 @@ export interface EpubChapter {
   title: string
   titleFromPath?: true
   documentTitle?: string
-  visibleHeading?: string
+  headings?: Array<{ title: string; level: number }>
   content: string
 }
 
@@ -176,7 +176,7 @@ function htmlToText(html: string, preserveIndent = false): string {
     .replace(/<[^>]+>/gu, ''))
     .replace(/\r\n?/gu, '\n')
     .split('\n')
-    .map(line => preserveIndent ? line : line.replace(/[\t ]+/gu, ' ').trim())
+    .map(line => preserveIndent ? line.replace(/^[\t ]+$/u, '') : line.replace(/[\t ]+/gu, ' ').trim())
     .filter((line, index, lines) => line || (index > 0 && lines[index - 1]))
     .join('\n')
     .replace(/\n{3,}/gu, '\n\n')
@@ -189,9 +189,10 @@ function extractBody(document: string): string {
 }
 
 function extractDocumentTitle(document: string) {
-  const heading = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/iu.exec(document)?.[1]
+  const headings = Array.from(document.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu),
+    match => ({ title: htmlToText(match[2], true).trim(), level: Number(match[1]) })).filter(heading => heading.title)
   const title = /<(?:[\w-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?title>/iu.exec(document)?.[1]
-  return { documentTitle: htmlToText(title ?? ''), visibleHeading: htmlToText(heading ?? '') }
+  return { documentTitle: htmlToText(title ?? ''), headings }
 }
 
 function openArchive(buffer: Buffer): Promise<yauzl.ZipFile> {
@@ -340,9 +341,9 @@ export async function extractEpubChapters(
       if (!documentEntry) invalidArchive()
       const document = await readEntry(zip, documentEntry, limits, consumed)
       const body = htmlToText(extractBody(document), author)
-      if (!body) continue
+      if (!body.trim()) continue
       const titles = extractDocumentTitle(document)
-      const title = titles.visibleHeading || titles.documentTitle
+      const title = titles.headings[0]?.title || titles.documentTitle
       chapters.push(title
         ? { title, content: body, ...(author && titles) }
         : { title: path.posix.parse(documentPath).name, titleFromPath: true, content: body })

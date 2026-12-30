@@ -449,7 +449,7 @@ export function registerDatabaseController() {
     )
     const { author } = inspection
     if (author) projectAccess.assertCurrentSession(author.session)
-    const composed = author && composeManuscript(author.sections, decisions)
+    const composed = author && composeManuscript(author.sections, decisions, { maxChapters: author.maxChapters })
     const chapters = composed?.chapters ?? inspection.chapters
     const preview = FinalizedDraftImportRepository.preview(chapters.map(chapter => ({
       chapterNumber: chapter.number,
@@ -462,7 +462,10 @@ export function registerDatabaseController() {
     for (const choice of choices) {
       if (!choice.number && !preview.newChapterNumbers.includes(1) && (choice.kind === 'zero' || choice.kind === 'front')) {
         choice.actions = choice.actions.filter(action => action !== 'append' && action !== 'keep')
-        if (choice.selected && !choice.actions.includes(choice.selected)) throw new Error('IMPORT_INSPECTION_INVALID')
+        if (choice.selected && !choice.actions.includes(choice.selected)) {
+          choice.selected = undefined
+          choice.requiresDecision = true
+        }
       }
       choice.savedName = author.saved.get(choice.id)?.fileName
     }
@@ -499,7 +502,7 @@ export function registerDatabaseController() {
     const { savePlanningMaterial } = await import('./kb-controller')
     const { knowledgeBaseLoader } = await import('../services/knowledge-base-loader')
     assertActive()
-    const fileName = inspected.sources[section.choice.sourceIndex].displayName
+    const fileName = inspected.sources[section.choice.sourceIndex].displayName.replace(/\.epub$/iu, '.txt')
     const result = await savePlanningMaterial(text, fileName, expectedProjectPath, [], undefined, assertActive)
     if (!result.success || !result.docId) return { success: false }
     const docId = result.docId
@@ -510,6 +513,7 @@ export function registerDatabaseController() {
       if (document) return { docId, fileName: document.fileName }
     })
     if (!saved || !('docId' in saved)) return { success: false }
+    assertActive()
     author.saved.set(id, saved)
     return { success: true, ...saved }
   })

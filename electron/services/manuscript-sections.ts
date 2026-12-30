@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { AuthorImportChoice, AuthorImportDecision } from '../../src/shared/author-manuscript-import'
 import { CHAPTER_MARKER, parseChapterOrdinal } from '../../src/shared/chapter-ordinal'
 import { countDraftUnits } from '../../src/shared/draft-units'
-import { MAX_IMPORT_CHAPTERS } from '../../src/shared/import-limits'
+import { MAX_IMPORT_CHAPTERS, MAX_IMPORT_SOURCE_FILES } from '../../src/shared/import-limits'
+import type { EpubChapter } from './epub-extraction-service'
 import type { InspectedImportChapter } from './import-inspection-store'
 
 export interface ManuscriptPage {
@@ -11,7 +12,7 @@ export interface ManuscriptPage {
   title: string
   number?: number
   content: string
-  visibleHeading?: string
+  headings?: EpubChapter['headings']
   titleFromPath?: true
 }
 
@@ -30,6 +31,7 @@ interface Section {
   source: string
   title: string
   body: number
+  fallback?: { number: number; title: string }
   prefix?: string
   separator?: AuthorImportChoice
   start?: AuthorImportChoice
@@ -43,6 +45,7 @@ function* boundaries(page: ManuscriptPage) {
   let fence = ''
   let numbered = false
   let line = 0
+  let headingIndex = 0
   for (const match of page.content.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     line++
     const label = match[0].trim()
@@ -56,14 +59,16 @@ function* boundaries(page: ManuscriptPage) {
       fence = delimiter
       continue
     }
-    const level = /^(#{1,6})\s+/u.exec(label)?.[1].length ?? 0
-    const text = label.slice(level).trimStart()
+    const heading = page.headings?.[headingIndex]
+    const visible = heading?.title === label
+    if (visible) headingIndex++
+    const level = visible ? heading.level : /^(#{1,6})\s+/u.exec(label)?.[1].length ?? 0
+    const text = visible ? label : label.slice(level).trimStart()
     const marker = CHAPTER_MARKER.exec(text)
     if (marker?.index === 0 && text[marker[0].length] === '的') continue
-    const visible = page.visibleHeading === label && line === 1
     const number = marker?.index === 0
       ? parseChapterOrdinal(marker[1] ?? marker[2]) ?? NaN
-      : prologue.test(text) ? 0 : visible ? page.number : undefined
+      : prologue.test(text) ? 0 : visible && line === 1 ? page.number : undefined
     if (number === undefined || (number === 0 && numbered)) continue
     if (!level && marker?.index === 0 && /^\s*(?:[,，；;]|。(?!。*$))/u.test(text.slice(marker[0].length))) continue
     if (number > 0) numbered = true
@@ -71,9 +76,9 @@ function* boundaries(page: ManuscriptPage) {
     const offset = match.index
     const after = offset + match[0].length
     const gap = /^(?:\r\n|\n|\r)/u.exec(page.content.slice(after))?.[0] ?? ''
-    const suffix = marker ? text.slice(marker[0].length) : ''
+    const suffix = marker?.index === 0 ? text.slice(marker[0].length) : ''
     const weak = !visible && !level && /^\s*[\p{L}\p{N}]/u.test(suffix) && sentenceEnd.test(text)
-    yield { line, offset, body: after + gap.length, weak, level: visible ? 7 : level, number, title }
+    yield { line, offset, body: after + gap.length, weak, level, number, title }
   }
 }
 
@@ -88,40 +93,43 @@ function excerpt(text: string) {
   return text.length <= 220 ? text : text.slice(0, 160) + '…' + text.slice(-55)
 }
 
-export function manuscriptSections(pages: ManuscriptPage[], limit = MAX_IMPORT_CHAPTERS): Section[] {
+export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Section[] {
   const result: Section[] = []
   let id = 0
   const scanned = pages.map(page => {
     const headings: Boundary[] = []
     for (const entry of boundaries(page)) {
-      if (++id > limit) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+      if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
       headings.push(entry)
     }
     return { page, headings }
   })
   const numbered = scanned.some(({ headings, page }) => headings.some(h => h.number > 0) || (page.number ?? 0) > 0)
-  const numberedPages = new Set<number>()
+  let chapterCount = 0
   const withFront = new Set<number>()
   const withChapter = new Set<number>()
   id = 0
   for (const { page, headings } of scanned) {
     const { sourceIndex, content, title } = page
     const position = { sourceIndex, ...(page.page && { page: page.page }) }
+    const fallback = {
+      number: page.number && Number.isSafeInteger(page.number) ? page.number : chapterCount + 1,
+      title,
+    }
     const lead = headings[0]
     if (lead && !lead.level && lead.number === 0 && page.number !== 0
       && headings.slice(1).every(h => !content.slice(h.body).trim())
       && ((lead.offset && lead.weak) || (prologue.test(lead.title)
-        && (page.number || sentenceEnd.test(lead.title) || headings.length > 1)))) {
+        && (page.number || (legacy && (sentenceEnd.test(lead.title) || headings.length > 1)))))) {
       headings.length = 0
     }
     const first = headings[0]
     const prefix = content.slice(0, first?.offset)
     const unmarked = !first && !lead && page.number === undefined
-    const embedded = headings.length === 1 && first.number > 0 && prefix.trim().length > 0
+    const embedded = headings.length === 1 && !first.level && first.number > 0 && prefix.trim().length > 0
       && (Boolean(page.number) || (first.weak && !/^(?:#\s+|《)/u.test(prefix)))
     const front = first ? !embedded && prefix.trim().length > 0
-      : page.number === 0 || (unmarked && numbered && !numberedPages.has(sourceIndex))
-    if (page.page && (first?.number > 0 || (page.number ?? 0) > 0)) numberedPages.add(sourceIndex)
+      : page.number === 0 || (unmarked && numbered && !chapterCount)
     if (front) {
       const zero = page.number === 0
       if (!zero) withFront.add(sourceIndex)
@@ -132,20 +140,25 @@ export function manuscriptSections(pages: ManuscriptPage[], limit = MAX_IMPORT_C
       result.push({ choice, source: prefix, title, body: 0 })
     }
     if (!first && !front) {
-      const number = page.number ?? page.page ?? page.sourceIndex + 1
+      chapterCount++
+      const number = page.number ?? fallback.number
+      const invalid = !Number.isSafeInteger(number)
       const ambiguous = unmarked && !page.titleFromPath && prologue.test(title)
       const choice: AuthorImportChoice = {
-        ...position, id: ++id, line: 1, endLine: lines(content), number,
+        ...position, id: ++id, line: 1, endLine: lines(content), number: invalid ? undefined : number,
         excerpt: excerpt(ambiguous && page.page ? title + '\n' + content : content),
-        kind: ambiguous ? 'front' : 'heading', actions: ambiguous ? ['keep', 'material'] : ['split'],
+        kind: ambiguous ? 'front' : 'heading', actions: ambiguous ? ['keep', 'material'] : invalid ? ['split', 'keep'] : ['split'],
         selected: ambiguous ? undefined : 'split',
       }
-      result.push({ choice, source: content, title, body: 0 })
+      if (invalid) choice.problem = Number.isNaN(number) ? 'invalid' : 'limit'
+      const heading = page.headings?.[0]?.title
+      const body = heading && content.startsWith(heading + '\n\n') ? heading.length + 2 : 0
+      result.push({ choice, source: content, title, body, fallback })
     }
     const firstLevel = headings.find(h => h.number > 0)?.level ?? 0
     const primary = headings.reduce((level, heading) =>
       heading.number > 0 && heading.level && heading.level < level ? heading.level : level, firstLevel)
-    const hasBody = headings.some((heading, i) => content.slice(heading.body, headings[i + 1]?.offset).trim())
+    const hasBody = headings.some((heading, i) => heading.number > 0 && content.slice(heading.body, headings[i + 1]?.offset).trim())
     const suggested = new Set<number>()
     for (let index = 0; index < headings.length; index++) {
       const current = headings[index]
@@ -174,14 +187,14 @@ export function manuscriptSections(pages: ManuscriptPage[], limit = MAX_IMPORT_C
         && ((hasBody && empty) || repeated || (h.weak && !suggested.has(i)))))
       const choice: AuthorImportChoice = {
         ...position, id: ++id, line: h.line, endLine: h.line + lines(source) - 1,
-        excerpt: excerpt(source), number: embedded ? page.number ?? 1 : Number.isSafeInteger(h.number) ? h.number : undefined,
+        excerpt: excerpt(source), number: Number.isSafeInteger(h.number) ? h.number : undefined,
         kind: zero ? 'zero' : 'heading', actions: zero ? ['append', 'material'] : ['split', 'keep'],
         selected: zero ? undefined : suggestedKeep ? 'keep' : 'split',
       }
       if (!Number.isSafeInteger(h.number)) choice.problem = Number.isNaN(h.number) ? 'invalid' : 'limit'
-      const entry: Section = { choice, source, title: embedded ? page.title : h.title, body, prefix: embedded ? prefix : undefined }
+      const entry: Section = { choice, source, title: h.title, body, fallback, prefix: embedded ? prefix : undefined }
       if (!zero && withFront.has(sourceIndex) && withChapter.has(sourceIndex)) {
-        entry.start = { ...choice, id: ++id, kind: 'start', actions: ['start'], selected: undefined }
+        entry.start = { ...choice, id: ++id, kind: 'start', actions: ['start'], selected: undefined, problem: undefined }
       }
       if (!zero) {
         const separator = /(?:^|\r?\n)(?:\r?\n)?---[ \t]*(?:\r?\n)*$/u.exec(source.slice(body))
@@ -194,6 +207,7 @@ export function manuscriptSections(pages: ManuscriptPage[], limit = MAX_IMPORT_C
         }
         withChapter.add(sourceIndex)
         if (!suggestedKeep) previous = h
+        if (!suggestedKeep || embedded) chapterCount++
       }
       result.push(entry)
     }
@@ -203,6 +217,7 @@ export function manuscriptSections(pages: ManuscriptPage[], limit = MAX_IMPORT_C
 
 export function composeManuscript(
   sections: Section[], decisions: AuthorImportDecision[] = [],
+  { prependToFirst = false, maxChapters = Infinity } = {},
 ) {
   const selected = new Map(decisions.map(({ id, action }) => [id, action]))
   if (selected.size !== decisions.length) throw new Error('IMPORT_INSPECTION_INVALID')
@@ -235,7 +250,7 @@ export function composeManuscript(
     starts.set(start.sourceIndex, choice.id)
     choice.selected = 'split'
   }
-  let current: { title: string; parts: string[]; choice: AuthorImportChoice; keepSeparator: boolean } | undefined
+  let current: { title: string; parts: string[]; choice: AuthorImportChoice; keepSeparator: boolean; gap?: string; restored?: boolean } | undefined
   const finish = (beforeHeading: boolean) => {
     if (!current) return
     const { choice, parts, title, keepSeparator: currentSeparator } = current
@@ -246,6 +261,7 @@ export function composeManuscript(
     if (!number || !Number.isSafeInteger(number) || title.length > 500) choice.problem ??= 'limit'
     else if (!content.trim()) choice.problem = 'empty'
     else if (seen.has(number)) choice.problem = 'duplicate'
+    else if (chapters.length >= maxChapters) choice.problem = 'limit'
     else {
       seen.add(number)
       chapters.push({
@@ -254,7 +270,7 @@ export function composeManuscript(
       })
     }
   }
-  for (const { choice, title, source, body, separator, prefix } of entries) {
+  for (const { choice, title, source, body, separator, prefix, fallback } of entries) {
     const same = current && current.choice.sourceIndex === choice.sourceIndex && current.choice.page === choice.page
     if (!same) finish(false)
     if (choice.kind !== 'heading' && !(choice.number && choice.selected === 'keep')) {
@@ -267,21 +283,36 @@ export function composeManuscript(
       continue
     }
     const start = starts.get(choice.sourceIndex)
-    if (start && choice.id < start) continue
-    const kept = choice.selected === 'keep'
-    if (!kept) finish(true)
-    const raw = separator?.selected === 'skip' ? source.slice(0, -separator.excerpt.length) : source
-    if (kept && current) {
-      current.parts.push(raw)
-      current.keepSeparator = separator?.selected === 'keep'
+    if (start && choice.id < start) {
       choice.problem = undefined
+      continue
+    }
+    const kept = choice.selected === 'keep'
+    const skipped = separator?.selected === 'skip' ? separator.excerpt : ''
+    const raw = skipped ? source.slice(0, -skipped.length) : source
+    const gap = skipped.split('---', 1)[0]
+    const keepSeparator = separator?.selected === 'keep'
+    if (kept) {
+      choice.problem = undefined
+      if (!current && fallback) {
+        choice.number = fallback.number
+        current = { choice, title: fallback.title, parts: [prefix ?? ''], keepSeparator, restored: true }
+      }
+      if (current) {
+        current.parts.push(current.gap ?? '', raw)
+        current.keepSeparator = keepSeparator
+        current.gap = gap
+      }
     } else {
-      current = { choice, title, parts: [prefix ?? '', kept ? raw : raw.slice(body)], keepSeparator: separator?.selected === 'keep' }
+      const parts = current?.restored ? [...current.parts, current.gap ?? ''] : []
+      if (!current?.restored) finish(true)
+      parts.push(prefix ?? '', raw.slice(body))
+      current = { choice, title, parts, keepSeparator, gap }
     }
   }
   finish(false)
   for (const chapter of chapters) {
-    if (chapter.number === 1) chapter.content = prefixes.join('') + chapter.content
+    if (prependToFirst ? chapter === chapters[0] : chapter.number === 1) chapter.content = prefixes.join('') + chapter.content
     chapter.contentFingerprint = createHash('sha256').update(chapter.content).digest('hex')
     chapter.contentSize = Buffer.byteLength(chapter.content, 'utf8')
     chapter.wordCount = countDraftUnits(chapter.content)
