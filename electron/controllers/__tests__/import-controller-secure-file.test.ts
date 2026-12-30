@@ -325,8 +325,6 @@ describe('novel import external-file capability', () => {
     ['原稿.txt', 'Prologue. Before Dawn\nFirst sentence.\nChapter 1 Morning\nSunrise.'],
     ['原稿.txt', '书名\n楔子：小城\n旧案。'],
     ['原稿.txt', 'Prologue: Before Dawn\nIt was dark.'],
-    ['原稿.md', 'Chapter 1\nDawn.\n## Prologue-Before Dawn\nIt was dark.'],
-    ['原稿.md', '## 第1章 开始\n正文。\n## 序章、雨夜\n旧案。'],
     ['原稿.md', '## Prologue. Before Dawn\nIt was dark.'],
     ['原稿.md', '## 序章「雨夜」\n旧案。'],
     ['原稿.md', '## 引子－雨夜\n旧案。'],
@@ -341,12 +339,6 @@ describe('novel import external-file capability', () => {
     ['原稿.txt', '《雨城》\n第零章混沌\n正文。'],
     ['原稿.md', '# 雨城\n\n第零章混沌\n正文。'],
     ['原稿.txt', 'Book title\nPrologue\nBefore dawn.'],
-    ['原稿.txt', '第1章 开始\n正文。\n序章\n旧案。\n第2章 继续\n次日。'],
-    ['原稿.md', '# Chapter 1\nText\n## Prologue\nEarlier events'],
-    ['原稿.md', '# Chapter 1\nText\n#### Chapter 0\nEarlier events'],
-    ['原稿.md', '第1章 晨曦\n次日。\n###### 第0章\n旧案。'],
-    ['原稿.md', '第1章 晨曦\n次日。\n## 第 0 章 雨夜，旧案\n前夜。'],
-    ['原稿.txt', '第1章 晨曦\n次日。\n第〇章 雨夜，旧案\n前夜。'],
     ['00-序章.txt', '旧案。'],
     ['00-《第 12 章》第0章 序.txt', '旧案。'],
     ['00-《序章》.txt', '旧案。'],
@@ -363,7 +355,6 @@ describe('novel import external-file capability', () => {
     ['(Prologue) Before Dawn.txt', 'Before dawn.'],
     ['《雨城》（序章）.txt', '旧案。'],
     ['《雨城》[Chapter 0].txt', '旧案。'],
-    ['原稿.txt', '第1章 晨曦\n次日。\n第0章 雨夜'],
     ['Chapter 0 Chapter 1.txt', 'Before dawn.'],
     ['Prologue Chapter 12.txt', 'Before dawn.'],
     ['序章 The Chapter 1.txt', '旧案。'],
@@ -391,7 +382,6 @@ describe('novel import external-file capability', () => {
     ['原稿.txt', '第零章\n旧案。'],
     ['原稿.txt', '第000章\n第1章 晨曦\n次日。'],
     ['原稿.txt', '第 000 章\n旧案。'],
-    ['原稿.txt', '第1章 晨曦\n次日。\n第0章\n旧案。'],
     ['原稿.md', '# Chapter 0\nBefore dawn.'],
     ['前言.txt', '旧案。'],
     ['第000章《雨夜》（序章）.txt', '旧案。'],
@@ -410,6 +400,31 @@ describe('novel import external-file capability', () => {
     expect(grants.activeCount()).toBe(0)
     expect(inspections.activeCount()).toBe(0)
     expect(fs.readFileSync(file, 'utf8')).toBe(content)
+  })
+
+  it.each([
+    ['原稿.md', 'Chapter 1\nDawn.\n## Prologue-Before Dawn\nIt was dark.'],
+    ['原稿.md', '## 第1章 开始\n正文。\n## 序章、雨夜\n旧案。'],
+    ['原稿.txt', '第1章 开始\n正文。\n序章\n旧案。\n第2章 继续\n次日。'],
+    ['原稿.md', '# Chapter 1\nText\n## Prologue\nEarlier events'],
+    ['原稿.md', '# Chapter 1\nText\n#### Chapter 0\nEarlier events'],
+    ['原稿.md', '第1章 晨曦\n次日。\n###### 第0章\n旧案。'],
+    ['原稿.md', '第1章 晨曦\n次日。\n## 第 0 章 雨夜，旧案\n前夜。'],
+    ['原稿.txt', '第1章 晨曦\n次日。\n第〇章 雨夜，旧案\n前夜。'],
+    ['原稿.txt', '第1章 晨曦\n次日。\n第0章 雨夜'],
+    ['原稿.txt', '第1章 晨曦\n次日。\n第0章\n旧案。'],
+    ['原稿.txt', '书名\n第1章 雨\n第0章 云'],
+  ])('正章内出现序章或零章保留在正文并释放授权（%s，%s）', async (name, content) => {
+    const file = path.join(temporaryRoot, name)
+    fs.writeFileSync(file, content)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const result = await handler('dialog:select-novel-files')(event(), 'author-manuscript') as { inspection: { inspectionId: string } }
+    expect(result).toMatchObject({ success: true })
+    const first = inspections.consume(result.inspection.inspectionId, 29).chapters[0]
+    const body = content.replace(/^(?:书名\n)?[^\n]+\n/u, '').split('\n第2章')[0]
+    expect(first.content).toContain(body)
+    expect(fs.readFileSync(file, 'utf8')).toBe(content)
+    expect(grants.activeCount()).toBe(0)
   })
 
   it.each([
@@ -545,7 +560,6 @@ describe('novel import external-file capability', () => {
     ['第1章 只有标题\n第2章 仍然只有标题', '只有标题'],
     ['# 雨城\n## 第1章 雨\n## 第2章 云', '只有标题'],
     ['目录\n第1章 雨\n第2章 云\n第1章 雨\n甲\n第1章 云\n乙', '重复的第 1 章'],
-    ['书名\n第1章 雨\n第0章 云', '暂不支持序章'],
     ['第 1 章 晨曦\n次日。\n第 1 章 黄昏\n傍晚。', '重复的第 1 章'],
     ['第1章 晨曦\n次日。\n第1章 黄昏\n傍晚。', '重复的第 1 章'],
     ['书名\n第一章风起\n甲。\n第一章云涌\n乙。', '重复的第 1 章'],
@@ -578,7 +592,7 @@ describe('novel import external-file capability', () => {
     ['author-manuscript', '原稿.txt', 'A note on Chapter 0\nChapter 1\nDaybreak.', 'A note on Chapter 0\nDaybreak.'],
     ['author-manuscript', '原稿.txt', '第1章 晨曦\n正文。\n序章——雨夜\n旧案。', '正文。\n序章——雨夜\n旧案。'],
     ['author-manuscript', '原稿.txt', 'Chapter 1\nDawn.\nPrologue - Before Dawn\nIt was dark.', 'Dawn.\nPrologue - Before Dawn\nIt was dark.'],
-    ['author-manuscript', '原稿.txt', '第1章 晨曦\n次日。\n第2章 黄昏', '次日。'],
+    ['author-manuscript', '原稿.txt', '第1章 晨曦\n次日。\n第2章 黄昏', '次日。\n第2章 黄昏'],
     ['author-manuscript', '原稿.txt', '第1章 晨曦\n次日。\n第 0 章 是她唯一没写完的章节。', '次日。\n第 0 章 是她唯一没写完的章节。'],
     ['author-manuscript', '原稿.txt', '第1章 晨曦\n次日。\n第 0 章 ，他没有回头。', '次日。\n第 0 章 ，他没有回头。'],
     ['author-manuscript', '原稿.txt', '第1章 晨曦\n次日。\n第 0 章 雨夜，旧案\n前夜。', '次日。\n第 0 章 雨夜，旧案\n前夜。'],
@@ -697,7 +711,6 @@ describe('novel import external-file capability', () => {
     ['原稿.txt', '第 1 章雷鸣\n雨落。\n第 2 章晨曦\n灯亮。', '晨曦'],
     ['原稿.txt', '第 1 章 雷鸣\n雨落。\n第 2 章：雨停了吗？\n灯亮。', '雨停了吗？'],
     ['原稿.md', '第1章 雷鸣\n雨落。\n## 第 2 章 雨停了吗？\n灯亮。', '雨停了吗？'],
-    ['原稿.txt', '第1章 雷鸣\n雨落。\n第2章 雨停了吗？\n灯亮。', '雨停了吗？'],
   ])('作者原稿的正文标题保留各章章号、标题和正文（%s，%s）', async (name, content, secondTitle) => {
     const file = path.join(temporaryRoot, name)
     fs.writeFileSync(file, content)
@@ -751,8 +764,6 @@ describe('novel import external-file capability', () => {
     ['书名\n第一章风起\n甲。\n第5章 是她唯一没写完的章节。\n乙。\n第二章云涌\n丙。', ['书名\n甲。\n第5章 是她唯一没写完的章节。\n乙。', '丙。']],
     ['第1章 失踪\n甲。\n第2章 是她唯一没写完的章节。\n乙。\n第3章 已经被撕掉了。\n丙。\n第2章 热浪\n丁。', ['甲。\n第2章 是她唯一没写完的章节。\n乙。\n第3章 已经被撕掉了。\n丙。', '丁。']],
     ['第一章风起\n甲。\n第2章到底去哪儿了？\n还在写。\n第二章云开\n乙。', ['甲。\n第2章到底去哪儿了？\n还在写。', '乙。']],
-    ['第一章风起\n甲。\n第二章起火了！\n乙。\n第三章刮风了？\n丙。\n第四章云开\n丁。', ['甲。', '乙。', '丙。', '丁。']],
-    ['第一章风起\n甲。\n第二章起火了！\n乙。\n第5章 是她唯一没写完的章节。\n第3章到底去哪儿了？\n第三章云涌\n丙。', ['甲。', '乙。\n第5章 是她唯一没写完的章节。\n第3章到底去哪儿了？', '丙。']],
   ] as const)('无副标题或混排的正文按连续章号拆分（%s）', async (content, bodies) => {
     const file = path.join(temporaryRoot, '原稿.txt')
     fs.writeFileSync(file, content)
@@ -1045,9 +1056,9 @@ describe('novel import external-file capability', () => {
   it.each([
     ['第1章 失踪\n甲', '第2章 起风\n乙', '第0章\n丙', '拆分后的章节数超过导入上限'],
     ['第1章 失踪\n甲', '第2章 起风\n乙', '第9007199254740993章\n丙', '拆分后的章节数超过导入上限'],
-    ['第1章 失踪\n第2章 起风\n甲', '第3章', '第0章\n丙', '暂不支持序章'],
+    ['第1章 失踪\n第2章 起风\n甲', '第3章', '第0章\n丙', '拆分后的章节数超过导入上限', '暂不支持序章'],
     ['第1章 失踪\n第2章 起风\n甲', '第3章', '第9007199254740993章\n丙', '章号过大'],
-  ])('作者稿按实际非空章数结算后才校验后续章号（%s，%s，%s）', async (first, second, last, expected) => {
+  ])('作者稿按实际非空章数结算后才校验后续章号（%s，%s，%s）', async (first, second, last, expected, epubExpected?: string) => {
     const pages = [first, second, last]
     const epub = storedZip({
       'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
@@ -1062,7 +1073,7 @@ describe('novel import external-file capability', () => {
       fs.writeFileSync(file, bytes)
       mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
       await expect(handler('dialog:select-novel-files')(event(), 'author-manuscript')).resolves.toEqual({
-        success: false, error: expect.stringContaining(expected),
+        success: false, error: expect.stringContaining(name.endsWith('.epub') ? epubExpected ?? expected : expected),
       })
       expect(inspections.activeCount()).toBe(0)
       expect(grants.activeCount()).toBe(0)

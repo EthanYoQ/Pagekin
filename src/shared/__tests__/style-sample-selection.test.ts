@@ -6,6 +6,7 @@ import {
   estimateStylePromptTemplateBaseTokens,
   estimateTextTokens,
   isFrontOrBackMatterHeading,
+  selectStyleSampleChapterNumbers,
   selectStyleSampleChapters,
   selectStyleSampleChaptersReport,
   selectStyleSampleChaptersWithEndpoints,
@@ -22,6 +23,27 @@ function makeChapter(number: number, title: string, units = 1500) {
 }
 
 describe('style sample selection', () => {
+  it.each([10, 1002])('抽取 %i 字的样章时保留逆序和重号的来源顺序', units => {
+    const chapters = [
+      makeChapter(101, '晚风', units),
+      makeChapter(20, '初雪', units),
+      makeChapter(101, '第二卷', units),
+    ]
+    const metadata = chapters.map(({ number }) => ({ number, nonEmpty: true, qualified: units >= 1000 }))
+    expect(selectStyleSampleChapterNumbers(metadata)).toEqual([101, 20, 101])
+    expect(selectStyleSampleChapters(chapters)).toEqual(chapters)
+    expect(selectStyleSampleChaptersReport(chapters).selected).toEqual(chapters)
+    expect(selectStyleSampleChaptersWithEndpoints(chapters).chapters).toEqual(chapters)
+  })
+
+  it('按原书位置取样，计字预览也使用同一批章节', () => {
+    const chapters = Array.from({ length: 20 }, (_, i) => makeChapter(20 - i, '雨', 1000 + i))
+    const counts = chapters.map(({ number, title, content }) => ({ number, title, wordCount: content.length }))
+    const result = selectStyleSampleChaptersReport(chapters)
+    expect(result.selected.map(({ number }) => number)).toEqual([18, 15, 11, 7, 3])
+    expect(summarizeStyleSampleFromCounts(counts).sampledDraftUnits).toBe(result.stats.sampledDraftUnits)
+  })
+
   it('recognizes Chinese and English front/back-matter headings', () => {
     expect(isFrontOrBackMatterHeading('序言')).toBe(true)
     expect(isFrontOrBackMatterHeading('序章 雨夜')).toBe(true)

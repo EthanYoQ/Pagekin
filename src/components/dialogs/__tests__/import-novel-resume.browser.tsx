@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 
 import ImportNovelDialog from '../ImportNovelDialog'
 import RunSheet from '../../stage/run/RunSheet'
@@ -670,7 +670,7 @@ describe('current-project reference import', () => {
     await act(async () => page.getByTestId('import-purpose-author').click())
     await expect.element(page.getByTestId('import-purpose-explanation')).toHaveTextContent('按章导入为定稿')
     await enterStep2()
-    expect(document.querySelector('[data-testid="import-target-new"]')).toBeNull()
+    await expect.element(page.getByTestId('import-target-current')).toHaveAttribute('aria-pressed', 'true')
     await act(async () => page.getByTestId('import-source-choose').click())
     expect(document.querySelector('[data-testid="author-preview-target-1"]')).toBeNull()
     await expect.element(page.getByTestId('author-import-confirmation-summary')).toHaveTextContent('确认后新增 1 章定稿，下一章是第 2 章')
@@ -690,6 +690,148 @@ describe('current-project reference import', () => {
       manifestFingerprint: 'd'.repeat(64),
     })
     expect(invoke.mock.calls.some(([channel]) => String(channel).startsWith('kb:'))).toBe(false)
+  })
+
+  it('新作品能逐章核对百章原稿，先选序章去向，再修正误分章并按最后一次预览导入', async () => {
+    const created = { ...project, id: 'new-book', sessionLease: 'new-lease', path: 'C:\\novels\\new-book' }
+    const createProject = vi.fn(async () => {
+      useProjectStore.setState({ currentProject: created as never })
+      return true
+    })
+    useProjectStore.setState({ createProject: createProject as never })
+    const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    const chapters = Array.from({ length: 100 }, (_, i) => ({
+      ...authorPreview.chapters[0], number: i + 1, title: `渡口${i + 1}`,
+    }))
+    const zero = { id: 0, sourceIndex: 0, line: 1, endLine: 5, kind: 'zero', excerpt: '引子', actions: ['append', 'material'] }
+    const heading = { id: 4, sourceIndex: 0, line: 25, endLine: 25, kind: 'heading', excerpt: '第10章 说过此事', actions: ['keep', 'split'] }
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'dialog:select-folder') return { grantId: 'folder-grant', displayName: '书稿文件夹' }
+      if (channel !== 'db:import-run-author-preview') return answer(channel, ...args)
+      const decisions = (args[2] ?? []) as { id: number; action: string }[]
+      const choices = [zero, heading].map(choice => ({
+        ...choice, selected: decisions.find(item => item.id === choice.id)?.action,
+      }))
+      return { ...authorPreview, chapters, chapterCount: 100, selectionToken: `preview-${decisions.length}`, requiresDecision: decisions.length < 2, choices }
+    })
+    await enterStep2('import-purpose-author')
+    expect(document.querySelector('[data-testid="import-target-new"]')).toBeTruthy()
+    await act(async () => page.getByTestId('import-target-new').click())
+    await act(async () => page.getByLabelText('作品名称').fill('新书'))
+    await act(async () => document.querySelector<HTMLInputElement>('input[placeholder="选择作品保存目录"]')!.parentElement!.querySelector('button')!.click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+    expect(createProject).toHaveBeenCalledOnce()
+    expect(document.querySelectorAll('.import-preview-row')).toHaveLength(100)
+    expect(document.querySelector('.import-preview-row:last-child')?.textContent).toContain('渡口100')
+    const submit = page.getByRole('button', { name: '导入 100 章' })
+    await expect.element(submit).toBeDisabled()
+    await act(async () => page.getByRole('radio', { name: '并入第 1 章开头' }).click())
+    await expect.element(submit).toBeDisabled()
+    await act(async () => page.getByRole('radio', { name: '改回正文' }).click())
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:import-run-author-preview').at(-1)?.slice(1, 4)).toEqual([
+      'inspection-1', created.path, [{ id: 0, action: 'append' }, { id: 4, action: 'keep' }],
+    ])
+    await act(async () => submit.click())
+    expect(invoke.mock.calls.find(([channel]) => channel === 'db:import-run-prepare-inspection')?.[1]).toMatchObject({
+      selectionToken: 'preview-2', purpose: 'author-manuscript',
+    })
+  })
+
+  it('只能转存的序章无默认去向，先说明取回和导出范围，失败重试成功后再允许确认正文', async () => {
+    const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    let saves = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'db:import-run-save-material') {
+        saves++
+        return saves === 1 ? { success: false } : { success: true, fileName: '引子 (2).txt', docId: 'saved' }
+      }
+      if (channel !== 'db:import-run-author-preview') return answer(channel, ...args)
+      const selected = (args[2] as { action: string }[] | undefined)?.[0]?.action
+      const savedName = saves > 1 ? '引子 (2).txt' : undefined
+      return {
+        ...authorPreview, selectionToken: `save-${saves}`, requiresDecision: !selected,
+        choices: [{ id: 5, sourceIndex: 0, line: 1, endLine: 4, kind: 'zero', excerpt: '引子', actions: ['material'], selected, savedName }],
+      }
+    })
+    await enterStep2('import-purpose-author')
+    await act(async () => page.getByTestId('import-source-choose').click())
+    expect(document.body.textContent).toContain('不会随正文导出')
+    expect(document.body.textContent).toContain('取回全文')
+    expect(document.querySelector('[type=radio]:checked')).toBeNull()
+    expect(document.body.textContent).not.toContain('并入第 1 章开头')
+    const submit = page.getByRole('button', { name: '导入 1 章' })
+    await expect.element(submit).toBeDisabled()
+    await act(async () => page.getByRole('radio', { name: '转存为创作资料' }).click())
+    expect(saves).toBe(0)
+    await expect.element(submit).toBeDisabled()
+    const save = page.getByRole('button', { name: '确认转存' })
+    await act(async () => save.click())
+    await expect.element(submit).toBeDisabled()
+    expect(document.body.textContent).toContain('重试')
+    await act(async () => save.click())
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'db:import-run-save-material').at(-1)?.[1]).toEqual({
+      inspectionId: 'inspection-1', selectionToken: 'save-1', id: 5,
+    })
+    expect(document.body.textContent).toContain('引子 (2).txt')
+    await expect.element(submit).toBeEnabled()
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-prepare-inspection')).toBe(false)
+    await act(async () => useProjectStore.setState({ currentProject: { ...project, sessionLease: 'switched' } as never }))
+    expect(document.body.textContent).not.toContain('引子 (2).txt')
+    expect(document.querySelector('.import-preview-row')).toBeNull()
+  })
+
+  it('正文确认失败后仍能看见已转存的资料名和去向', async () => {
+    prepareErrorCode = 'AUTHOR_IMPORT_PREVIEW_STALE'
+    authorPreview.choices = [{
+      id: 1, sourceIndex: 0, line: 1, endLine: 5, excerpt: '序章', kind: 'zero', actions: ['material'],
+      selected: 'material', savedName: '序章 (2).txt',
+    }]
+    await enterStep2('import-purpose-author')
+    await act(async () => page.getByTestId('import-source-choose').click())
+    await act(async () => page.getByRole('button', { name: '导入 1 章' }).click())
+    expect(document.body.textContent).toContain('序章 (2).txt')
+    expect(document.body.textContent).toContain('创作资料')
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['zh-CN', 'light', '并入第 1 章开头', '转存为创作资料', '不会随正文导出'],
+    ['en-US', 'dark', 'Add to the start of Chapter 1', 'Save as planning material', 'excluded from manuscript exports'],
+    ['ja-JP', 'light', '第1章の冒頭に加える', '創作資料に保存', '本文と一緒に出力されません'],
+  ] as const)('键盘核对序章去向后保留焦点（%s）', async (interfaceLocale, theme, append, material, hint) => {
+    const restore = useThemeStore.getState()
+    const viewport = [window.innerWidth, window.innerHeight] as const
+    await page.viewport(960, 720)
+    await act(async () => {
+      useThemeStore.setState({ resolvedTheme: theme })
+      useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
+    })
+    try {
+      await act(async () => root.render(<div />))
+      await act(async () => root.render(<div className="paper-ink" data-theme={theme}><ImportNovelDialog open onClose={vi.fn()} /></div>))
+      const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+      invoke.mockImplementation(async (channel, ...args) => {
+        if (channel !== 'db:import-run-author-preview') return answer(channel, ...args)
+        const selected = (args[2] as { action: string }[] | undefined)?.[0]?.action
+        return {
+          ...authorPreview, selectionToken: 'preview', requiresDecision: !selected,
+          choices: [{ id: 9, sourceIndex: 0, line: 1, endLine: 3, excerpt: '序章 车站', kind: 'zero', actions: ['append', 'material'], selected }],
+        }
+      })
+      await enterStep2('import-purpose-author')
+      await act(async () => page.getByTestId('import-source-choose').click())
+      expect(document.body.textContent).toContain(hint)
+      const radio = page.getByRole('radio', { name: material })
+      await act(async () => page.getByRole('radio', { name: append }).click())
+      await act(async () => userEvent.keyboard('{ArrowRight}'))
+      await page.screenshot({ path: `../../../../.runtime/rdx3-shots/author-check-${interfaceLocale}.png` })
+      expect(document.activeElement).toBe(radio.element())
+      await expect.element(radio).toBeChecked()
+      expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-save-material')).toBe(false)
+    } finally {
+      await act(async () => { useThemeStore.setState(restore, true) })
+      await page.viewport(...viewport)
+    }
   })
 
   it('shows the continuity requests with modular inference toggles and freezes the selected inference options', async () => {

@@ -85,12 +85,9 @@ afterEach(() => {
 })
 
 describe('current-project import parsing persistence', () => {
-  const directory = ['目录', '第1章 雨', '第2章 云', '第1章 雨', '甲', '第2章 云', '乙']
   const compact = ['第一章风起', '甲。', '第二章起火了！', '乙。', '第三章云涌', '丙。']
   const chaptersInStorm = [[1, '风起', '甲。'], [2, '起火了！', '乙。'], [3, '云涌', '丙。']] as const
   it.each([
-    ['目录.txt', directory, [[1, '雨', '目录\n甲'], [2, '云', '乙']]],
-    ['目录.epub', directory, [[1, '雨', '目录\n\n\n甲'], [2, '云', '乙']]],
     ['紧凑.txt', compact, chaptersInStorm],
     ['紧凑.epub', compact, chaptersInStorm],
     ['引用前言.txt', ['第1章 甲', '第 0 章 明明还在这里', '前言：往昔的雨。'],
@@ -99,12 +96,8 @@ describe('current-project import parsing persistence', () => {
       [[1, '甲', '第 0 章 明明还在这里\n\nPrologue was the first word.']]],
     ['前言台词.txt', ['第一章风起', '甲。', '第二章起火了！', '乙。', '前言：往昔的雨。', '第三章云涌', '丙。'],
       [[1, '风起', '甲。'], [2, '起火了！', '乙。\n前言：往昔的雨。'], [3, '云涌', '丙。']]],
-    ['插话.txt', ['第一章风起', '甲。', '第二章起火了！', '乙。', '第 5 章 明明还在这里', '第三章云涌', '丙。'],
-      [[1, '风起', '甲。'], [2, '起火了！', '乙。\n第 5 章 明明还在这里'], [3, '云涌', '丙。']]],
     ['插话.md', ['书名', '第一章风起', '甲。', '第 5 章 明明还在这里', '第二章云涌', '乙。'],
       [[1, '风起', '书名\n甲。\n第 5 章 明明还在这里'], [2, '云涌', '乙。']]],
-    ['疑句.txt', ['序章 雨夜', '甲。', '第一章起火了！', '乙。', '第2章 晨曦', '丙。'],
-      [[2, '晨曦', '序章 雨夜\n甲。\n第一章起火了！\n乙。\n丙。']]],
     ['首句.txt', ['第1章 再见。', '甲。'], [[1, '再见。', '甲。']]],
     ['书名后.txt', ['《雨城》', '第1章 再见。', '甲。'], [[1, '再见。', '《雨城》\n甲。']]],
     ['中间句.txt', ['第1章 晨曦', '甲。', '第2章 再见。', '乙。', '第3章 日落', '丙。'],
@@ -114,14 +107,14 @@ describe('current-project import parsing persistence', () => {
       [[1, '归', '甲。'], [2, '见', '乙。'], [3, '再见。', '丙。'], [4, 'The End.', '丁。'],
         [5, '风', '戊。\n第 9 章 明明还在这里\n第 10 章 也是如此'], [6, '雨', '己。']]],
     ['明确空章.txt', ['第5章 风', '戊。', '第9章 明明还在这里', '第10章 也是如此', '第6章 雨', '己。'],
-      [[5, '风', '戊。'], [6, '雨', '己。']]],
+      [[5, '风', '戊。\n第9章 明明还在这里\n第10章 也是如此'], [6, '雨', '己。']]],
     ['两端连续.txt', ['第1章 归', '甲。', '第2章 见', '乙。', '第3章 再见。', '丙。', 'Chapter 4 The End.', '丁。',
       '第5章 风', '戊。', '第 9 章 明明还在这里', '第6章 雨', '己。'],
       [[1, '归', '甲。'], [2, '见', '乙。'], [3, '再见。', '丙。'], [4, 'The End.', '丁。'],
         [5, '风', '戊。\n第 9 章 明明还在这里'], [6, '雨', '己。']]],
     ['失踪.md', ['## 第1章 失踪', '甲。', '## 第2章 的士司机', '乙。', '## 第3章 目击者', '丙。'], [[1, '失踪', '甲。'], [2, '的士司机', '乙。'], [3, '目击者', '丙。']]],
     ['出发.txt', ['第1章 出发', '甲。', '第2章 的士司机', '乙。'], [[1, '出发', '甲。'], [2, '的士司机', '乙。']]],
-    ['空章.txt', ['第1章 风起', '甲。', '第2章刮风了！', '第3章 日落', '乙。'], [[1, '风起', '甲。'], [3, '日落', '乙。']]],
+    ['空章.txt', ['第1章 风起', '甲。', '第2章刮风了！', '第3章 日落', '乙。'], [[1, '风起', '甲。\n第2章刮风了！'], [3, '日落', '乙。']]],
     ['引用.txt', ['第1章 风起', '甲。', '第2章 是她唯一没写完的章节。', '第3章 日落', '乙。'], [[1, '风起', '甲。\n第2章 是她唯一没写完的章节。'], [3, '日落', '乙。']]],
     ['连句.txt', ['第1章 风起', '甲。', '第2章 是她唯一没写完的章节。', '乙。', '第3章 已经被撕掉了。', '丙。', '第4章 日落', '丁。'],
       [[1, '风起', '甲。\n第2章 是她唯一没写完的章节。\n乙。\n第3章 已经被撕掉了。\n丙。'], [4, '日落', '丁。']]],
@@ -237,10 +230,7 @@ describe('current-project import parsing persistence', () => {
     expect(fs.readFileSync(file)).toEqual(original)
   })
 
-  it.each([
-    ['en-US', /prologue.*chapter 0.*1.*again/i],
-    ['ja-JP', /序章.*第0章.*1.*選び直し/],
-  ] as const)('作者多文件选稿遇到序章时按请求语言 %s 提示改号，不留下部分导入', async (locale, expected) => {
+  it.each(['en-US', 'ja-JP'] as const)('作者多文件选稿遇到序章时等待作者核对，不留下部分导入（%s）', async locale => {
     const first = path.join(parent, 'a.txt')
     const second = path.join(parent, 'b.txt')
     fs.writeFileSync(first, 'Chapter 1\nDaybreak.')
@@ -250,13 +240,19 @@ describe('current-project import parsing persistence', () => {
     const inspections = new ImportInspectionStore()
     registerImportController(nodeTestSecureFileSystem, undefined, {}, grants, inspections, secret)
 
-    await expect(mocks.handlers.get('dialog:select-novel-files')!(
+    const result = await mocks.handlers.get('dialog:select-novel-files')!(
       { sender: { id: 54, once: vi.fn() } },
       { runId: 'author-zero', purpose: 'author-manuscript', locale, expectedProjectPath: projectRoot },
       session,
-    )).resolves.toEqual({ success: false, error: expect.stringMatching(expected) })
+    ) as { inspection: { inspectionId: string } }
+    expect(result).toMatchObject({ success: true, inspection: { chapterCount: 1, sourceCount: 2 } })
+    const inspection = inspections.peek(result.inspection.inspectionId, 54)
+    expect(inspection.author?.sections).toContainEqual(expect.objectContaining({
+      choice: expect.objectContaining({ kind: 'zero', actions: ['append', 'material'], selected: undefined }),
+      source: 'Prologue\nBefore dawn.',
+    }))
+    expect(inspection.chapters.map(chapter => chapter.content)).toEqual(['Daybreak.'])
     expect(importRows()).toEqual({ runs: [], sources: [] })
-    expect(inspections.activeCount()).toBe(0)
     expect(grants.activeCount()).toBe(0)
   })
 

@@ -112,6 +112,28 @@ afterEach(async () => {
   }
 })
 
+it('序章作为创作资料可完整取回，重开重试复用同文且不覆盖旧稿', async () => {
+  const title = '序章.txt'
+  const original = '第000章 雨夜\r\n\r\n　　旧事。\r\n\r\n' + '　　下了一夜雨。\r\n'.repeat(900) + '　　终行。  \r\n'
+  const earlier = await importMaterial('手写笔记。', title)
+  const saved = await importMaterial(original, title)
+  expect(saved).toMatchObject({ success: true, replaced: [] })
+  expect(saved.docId).not.toBe(earlier.docId)
+  await stopKnowledgeTidy(mocks.projectPath)
+  closeConnection(mocks.projectPath)
+  const copy = await call<{ available: boolean; content: string }>('kb:read-document-copy', saved.docId, mocks.projectPath)
+  expect(copy.available).toBe(true)
+  expect(Buffer.from(copy.content).equals(Buffer.from(original))).toBe(true)
+  expect(await call('kb:search', '终行', 5, mocks.projectPath)).toContainEqual(expect.objectContaining({
+    fileName: '序章 (2).txt', role: 'author-material', text: expect.stringContaining('终行。'),
+  }))
+  expect(await importMaterial(original, title)).toMatchObject({ success: true, docId: saved.docId })
+  expect(await library()).toEqual([
+    ['author-material', '序章 (2).txt', original],
+    ['author-material', title, '手写笔记。'],
+  ].sort())
+})
+
 it('没有替换指令时，导入同名资料不删旧的，两份名字分得清', async () => {
   await importMaterial('港口的守塔人', '人物.txt')
   expect(await importMaterial('旧城的老板娘', '人物.txt')).toMatchObject({ success: true })
