@@ -586,7 +586,9 @@ describe('设定保存后核对已有内容', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const core = vi.fn<() => Promise<Core>>()
       .mockResolvedValue(typeof architecture === 'object' ? architecture : { premise: architecture ? '岛上靠潮汐计时。'.repeat(9) : '' })
-    const source = { core, blueprint }
+    const count = vi.fn<(runId: string | null) => Promise<number>>()
+    const source = { core, blueprint, count }
+    count.mockImplementation(async runId => !runId && source.blueprint ? 1 : 0)
     project({ coreOutline: outline, genre: '悬疑', targetAudience: '全龄' })
     useProjectStore.setState({ saveProject: useProjectStore.getInitialState().saveProject })
     dirtyConfigTab()
@@ -596,7 +598,7 @@ describe('设定保存后核对已有内容', () => {
         switch (channel) {
           case 'db:project-core-get': return source.core()
           case 'db:character-roster-read': return { status: 'empty', entries: [] }
-          case 'db:blueprint-count': return source.blueprint ? 1 : 0
+          case 'db:blueprint-count': return count(_id)
           case 'db:blueprint-get-all': return source.blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
           case 'generation:list':
           case 'db:draft-list-all':
@@ -632,6 +634,82 @@ describe('设定保存后核对已有内容', () => {
     expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
     await act(async () => reopen())
     expect(reminders()).toEqual([])
+  })
+
+  function resumeImport(hadArchitecture = false) {
+    return act(async () => useProjectStore.getState().publishSavedNovelConfig(
+      { worldSetting: '岛上以潮汐计时。' }, SESSION, 'none', { runId: 'resume', hadArchitecture },
+    ))
+  }
+
+  it.each([true, false])('续导补空不吞掉手改后尚未确认的蓝图提醒，已有架构 %s', async architecture => {
+    const source = await openBook(architecture)
+    await revise()
+    await click(byName(/^保存/))
+    const prior = reminders()
+    expect(prior).toEqual([expect.stringContaining('蓝图不会自动更新')])
+    await resumeImport(architecture)
+    expect(reminders()).toEqual(prior)
+    expect(source.count.mock.calls).toEqual([[null], ['resume'], [null]])
+  })
+
+  it.each(['已确认', '已删除', '读取失败'] as const)('续导时按当前蓝图和确认情况核实提醒：%s', async state => {
+    const source = await openBook(false)
+    await revise()
+    await click(byName(/^保存/))
+    if (state === '已确认') await act(async () => userEvent.click(byName('知道了')!))
+    if (state === '已删除') source.blueprint = false
+    if (state === '读取失败') source.count.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error('read failed'))
+    await resumeImport()
+    expect(reminders()).toEqual(state === '读取失败' ? [expect.stringContaining('未能核实是否已有蓝图')] : [])
+    expect(source.count.mock.calls).toEqual(state === '已确认' ? [[null], ['resume']] : [[null], ['resume'], [null]])
+  })
+
+  it.each(['确认', '重开'] as const)('续导核实期间%s后，迟到的蓝图计数不恢复提醒', async action => {
+    const source = await openBook(false)
+    await revise()
+    await click(byName(/^保存/))
+    let resolve!: (value: number) => void
+    const pending = new Promise<number>(done => { resolve = done })
+    source.count.mockResolvedValueOnce(0).mockReturnValueOnce(pending)
+    await resumeImport()
+    expect(source.count.mock.calls).toEqual([[null], ['resume'], [null]])
+    if (action === '确认') await act(async () => userEvent.click(byName('知道了')!))
+    else await act(async () => reopen())
+    await act(async () => resolve(1))
+    expect(reminders()).toEqual([])
+  })
+
+  it.each(['末行', '上沿反向选区'] as const)('快捷保存长大纲后%s仍可点，关闭提醒保留作者后续滚动位置', async position => {
+    await openBook()
+    const input = field(/^核心大纲/) as HTMLTextAreaElement
+    const scroll = host!.querySelector<HTMLElement>('.stage-setup-scroll')!
+    const line = '大潮将至。\n'
+    await revise(line.repeat(48) + '最后一行。')
+    input.focus()
+    const height = parseFloat(getComputedStyle(input).lineHeight)
+    const row = position === '末行' ? 48 : 20
+    const y = (index: number) => input.getBoundingClientRect().top + height * (index + 0.5) - input.scrollTop
+    const hit = () => document.elementFromPoint(input.getBoundingClientRect().left + 12, y(row))
+    if (position === '末行') {
+      input.setSelectionRange(input.value.length, input.value.length)
+      scroll.scrollTop += y(row) + height - scroll.getBoundingClientRect().bottom
+    } else {
+      input.setSelectionRange(row * line.length, (row + 5) * line.length, 'backward')
+      scroll.scrollTop += y(row) - height - scroll.getBoundingClientRect().top
+    }
+    expect(hit()).toBe(input)
+    const before = y(row)
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ...COMMAND, bubbles: true, cancelable: true })) })
+    expect(reminders()).toHaveLength(1)
+    expect(document.activeElement).toBe(input)
+    expect(hit()).toBe(input)
+    if (position === '末行') expect(Math.abs(y(row) - before)).toBeLessThan(1)
+    scroll.scrollTop += height * (position === '末行' ? -5 : 5)
+    const scrolled = y(row)
+    await act(async () => userEvent.click(byName('知道了')!))
+    expect(reminders()).toEqual([])
+    expect(Math.abs(y(row) - scrolled)).toBeLessThan(1)
   })
 
   it('提醒不遮住核心大纲和下一步按钮，光标仍可移动到文字中间', async () => {
