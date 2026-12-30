@@ -3189,8 +3189,10 @@ describe('main draft persistence and batch lineage', () => {
     const generated = await generate(f, { ...f.begin, authorInputs, batchId: batch.batchId, parentRootActionId: batch.rootHandle.rootActionId })
     const saved = f.owner.commitDraft(generated.request)
     const reopened = f.reopen()
-    expect(reopened.listRecovery().batches).toMatchObject([{ batchId: batch.batchId, nextChapterNumber: 1,
-      stalled: { cause: 'short-draft', chapterNumber: 1, stage: 'finalization' } }])
+    expect(reopened.listRecovery().batches).toMatchObject([{ batchId: batch.batchId, nextChapterNumber: 1, shortDraftChapter: 1 }])
+    f.modelSource.load = () => null
+    expect(reopened.listRecovery().batches).toMatchObject([{ batchId: batch.batchId, shortDraftChapter: 1,
+      stalled: { cause: 'model-missing', chapterNumber: 1, stage: 'finalization' } }])
     const edited = '她关上灯，在路灯亮起前踏上回家路。'
     DraftRepository.updateContent(saved.id, edited, edited.length)
     expect(reopened.listRecovery().batches).toEqual([])

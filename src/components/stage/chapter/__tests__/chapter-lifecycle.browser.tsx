@@ -131,8 +131,8 @@ describe('单章视图的主按钮随五种状态变化', () => {
   it.each(['采用此稿', '扩充场景…'])('新生成的偏短正文由作者选择%s，不自动请求模型', async action => {
     const draft = backend.addDraft({ status: 'draft' })
     await mount()
+    useDraftStore.getState().setShortDraftTarget(draft.id, 2000)
     await openDraft(draft.id)
-    await act(async () => useDraftStore.setState({ shortDraftTargets: { [draft.id]: 2000 } }))
     await click(action)
     if (action === '采用此稿') {
       await expect.element(page.getByRole('button', { name: '扩充场景…' })).not.toBeInTheDocument()
@@ -142,6 +142,19 @@ describe('单章视图的主按钮随五种状态变化', () => {
       expect((dialog.getByRole('textbox').element() as HTMLTextAreaElement).value).toContain('保留原有结尾')
     }
     expect(started()).toHaveLength(0)
+  })
+
+  it('偏短稿已有待合并修稿时，核对和稍后合并都不再提示采用或扩充原稿', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addRevision(draft)
+    await mount()
+    useDraftStore.getState().setShortDraftTarget(draft.id, 2000)
+    await openDraft(draft.id)
+    await expect.element(page.getByRole('button', { name: '完成合并' })).toBeVisible()
+    const shortActions = page.getByRole('button', { name: /采用此稿|扩充场景/ })
+    await expect.element(shortActions).not.toBeInTheDocument()
+    await click('稍后再合并')
+    await expect.element(shortActions).not.toBeInTheDocument()
   })
 
   it('草稿：主按钮是 AI 审稿，按勾选的检查维度对当前正文启动审稿', async () => {

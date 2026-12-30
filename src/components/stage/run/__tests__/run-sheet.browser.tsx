@@ -481,7 +481,7 @@ describe('运行侧页', () => {
   it('批次停在未定稿的当前章，先说明继续会采用草稿并自动定稿', async () => {
     batches = [{ batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
       range: { startChapter: 3, endChapter: 5 }, completedChapters: [{ chapterNumber: 3, draftId: 101, version: 1 }], nextChapterNumber: 3,
-      stalled: { stage: 'finalization', chapterNumber: 3, modelId: '甲', cause: 'short-draft' },
+      shortDraftChapter: 3,
       sourceCurrent: true, rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' } }]
     await render()
     await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
@@ -557,7 +557,7 @@ describe('运行侧页', () => {
   describe('批次停下后换模型（#1356）', () => {
     const CHANGE_FIRST = '内容被模型服务拦截。请给「定稿后处理」换模型再继续。'
     const stopped = (cause: string) => [{ batchId: '批次', modelId: '甲', models: { drafting: '甲', finalization: '甲' }, mode: 'auto_finalize', targetUnits: 900,
-      range: { startChapter: 3, endChapter: 5 }, completedChapters: [{ chapterNumber: 3 }], nextChapterNumber: 3, sourceCurrent: true,
+      range: { startChapter: 3, endChapter: 5 }, completedChapters: [{ chapterNumber: 3, draftId: 101 }], nextChapterNumber: 3, sourceCurrent: true,
       stalled: { stage: 'finalization', chapterNumber: 3, modelId: '甲', cause },
       rootHandle: { projectId: session.projectId, epoch: '旧会话', rootActionId: '根', runId: '批量' } }]
     const assign = (finalization: string) => useLLMStore.setState({ stageModelIds: { finalization } })
@@ -573,21 +573,63 @@ describe('运行侧页', () => {
       invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
         if (channel === 'generation:switch-batch-model') return undefined
         if (channel === 'generation:read-batch') return batches[0]
+        if (channel === 'db:revision-get-pending') return []
         return fallback(channel, ...args)
       })
     })
     afterEach(() => useLLMStore.setState(before, true))
 
-    it.each(['改稿', '读取失败', '刷新失败', '启动失败'] as const)('旧的偏短草稿恢复卡区分来源变化和实际失败（%s）', async scenario => {
-      batches = stopped('short-draft')
+    it('偏短草稿扩充后等待合并时不能自动定稿，已失效的修稿不阻塞', async () => {
+      batches = [{ ...stopped('other')[0], shortDraftChapter: 3 }]
+      const original = { id: 101, chapterNumber: 3, version: 1, status: 'draft', content: '她回家了。' }
+      let sourceDraft = original
+      const fallback = invoke.getMockImplementation()!
+      invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+        if (channel === 'db:revision-get-pending' && args[0] === 101) return [{ id: 10 }]
+        if (channel === 'db:draft-get-full') return original
+        if (channel === 'db:revision-get-full') return { sourceDraft }
+        return fallback(channel, ...args)
+      })
+      await render()
+      await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
+      await click('采用并继续自动定稿')
+      await vi.waitFor(() => expect(host!.textContent).toContain('请先完成合并'))
+      expect(startWorkflow).not.toHaveBeenCalled()
+      sourceDraft = { ...original, content: '旧稿。' }
+      await click('采用并继续自动定稿')
+      await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+    })
+
+    it('原定稿模型删除后，选好替代模型仍需明确采用短稿再自动定稿', async () => {
+      batches = [{ ...stopped('model-missing')[0], shortDraftChapter: 3 }]
+      await render()
+      await vi.waitFor(() => expect(button('去设置')).toBeTruthy())
+      expect(button('采用并继续自动定稿')?.disabled).toBe(true)
+      expect(host!.textContent).toContain('第 3 章草稿偏短')
+      await act(async () => assign('乙'))
+      expect(startWorkflow).not.toHaveBeenCalled()
+      expect(switches()).toEqual([])
+      expect(labels()).toEqual(['采用短稿并用「模型乙」自动定稿'])
+      await click('采用短稿并用「模型乙」自动定稿')
+      await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+      expect(switches()).toEqual([{ batchId: '批次', stage: 'finalization', modelId: '乙' }])
+    })
+
+    it.each(['改稿', '换模型后改稿', '定稿冲突', '批次已完成', '读取失败', '刷新失败', '启动失败'] as const)('旧的偏短草稿恢复卡区分来源变化和实际失败（%s）', async scenario => {
+      const switching = scenario === '换模型后改稿'
+      if (switching) assign('乙')
+      const resume = switching ? '采用短稿并用「模型乙」自动定稿' : '采用并继续自动定稿'
+      batches = [{ ...stopped(switching ? 'model-missing' : 'other')[0], shortDraftChapter: 3 }]
       const fallback = invoke.getMockImplementation()!
       let attempted = false
       invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
-        if (channel === 'generation:read-batch') {
+        if (channel === 'generation:read-batch' || channel === 'generation:switch-batch-model') {
           attempted = true
           if (scenario === '启动失败') return batches[0]
           if (scenario === '读取失败') throw new Error('NETWORK_ERROR')
           batches = []
+          if (scenario === '定稿冲突') throw new Error('GENERATION_BATCH_FINALIZATION_CONFLICT')
+          if (scenario === '批次已完成') throw new Error('GENERATION_BATCH_ALREADY_COMPLETED')
           throw new Error('GENERATION_BATCH_DRAFT_REPLACED')
         }
         if (channel === 'generation:list-recovery' && attempted && scenario === '刷新失败') throw new Error('NETWORK_ERROR')
@@ -596,16 +638,20 @@ describe('运行侧页', () => {
       let rejectStarted: (error: Error) => void
       if (scenario === '启动失败') startWorkflow.mockImplementationOnce(() => new Promise<string>((_, reject) => { rejectStarted = reject }))
       await render()
-      await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
-      await click('采用并继续自动定稿')
+      await vi.waitFor(() => expect(button(resume)).toBeTruthy())
+      await click(resume)
       if (scenario === '启动失败') {
         await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
         await act(async () => rejectStarted(new Error('NETWORK_ERROR')))
       }
-      if (scenario === '改稿') {
+      if (scenario === '改稿' || switching) {
         await vi.waitFor(() => expect(host!.textContent).toContain('草稿已变更'))
-        expect(button('采用并继续自动定稿')).toBeFalsy()
+        expect(button(resume)).toBeFalsy()
         expect(host!.textContent).toContain('手动定稿')
+      } else if (scenario === '定稿冲突' || scenario === '批次已完成') {
+        await vi.waitFor(() => expect(host!.textContent).toContain('定稿进度已变更'))
+        expect(button(resume)).toBeFalsy()
+        expect(host!.textContent).not.toContain('草稿已变更')
       } else {
         await vi.waitFor(() => expect(host!.textContent).toContain('网络'))
         expect(host!.textContent).not.toContain('草稿已变更')
