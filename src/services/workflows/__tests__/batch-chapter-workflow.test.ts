@@ -61,7 +61,7 @@ vi.mock('../../ipc-client', () => ({
       if (channel === 'generation:read') return { handle: args[0], status: 'running', nonReplayable: false, artifacts: [], ledger: { blockedCode: null } }
       if (channel === 'db:draft-get-full') {
         const item = doubles.batch?.completedChapters.find(item => item.draftId === args[0])
-        if (item) return { ...item, id: item.draftId, content: doubles.draftContents.get(item.draftId) ?? 'generated draft' }
+        if (item) return { ...item, id: item.draftId, status: 'draft', content: doubles.draftContents.get(item.draftId) ?? 'generated draft' }
       }
       return doubles.invokeWithProjectSession(context, channel, ...args)
     },
@@ -139,6 +139,10 @@ function projectSession() {
 }
 
 function resetWorkflowState() {
+  useEditorStore.setState({
+    tabs: [],
+    activeTabId: null,
+  })
   useWorkflowStore.setState({
     activeRuns: [],
     history: [],
@@ -179,6 +183,7 @@ beforeEach(() => {
       }
     }
     if (channel === 'db:draft-get-latest') return null
+    if (channel === 'db:revision-get-pending') return []
     throw new Error(`Unexpected IPC channel in batch workflow test: ${channel}`)
   })
   doubles.generateDraftExecute.mockImplementation(async ({ context }: { context: WorkflowContext }) => {
@@ -215,6 +220,127 @@ describe('batch chapter workflow limits', () => {
     expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(2)
     expect(doubles.finalizeChapterExecute).toHaveBeenCalledTimes(2)
     expect(useWorkflowStore.getState().history[0]?.status).toBe('completed')
+  })
+
+  it('恢复偏短草稿自动定稿前，当前草稿页签存在未保存的不同正文时拦下且保留批次进度', async () => {
+    const shortText = '她关上灯，回家了。'
+    const editedUnsaved = '她关上灯，又在门口停住了脚步。'
+    doubles.generateDraftExecute.mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+      context.data.draftPath = 'ai-novel://draft/101'
+      context.data.draftId = 101
+      context.data.draftVersion = 1
+      return shortText
+    })
+    await useWorkflowStore.getState().startWorkflow(createBatchChapterWorkflow({
+      projectPath, projectSession: projectSession(), startChapterNumber: 1, chapterCount: 2,
+      generationModelId: 'batch-model', completionMode: 'auto_finalize',
+    }))
+    useEditorStore.setState({
+      tabs: [{
+        id: 'ai-novel://draft/101',
+        name: '第1章',
+        type: 'chapter',
+        chapterNumber: 1,
+        draftId: 101,
+        filePath: 'ai-novel://draft/101',
+        projectKey: projectPath,
+        content: editedUnsaved,
+        savedContent: shortText,
+        dirty: true,
+      }],
+      activeTabId: 'ai-novel://draft/101',
+    })
+
+    await useWorkflowStore.getState().startWorkflow(await createBatchRecoveryWorkflow(projectSession(), doubles.batch!.batchId))
+    const failedRun = useWorkflowStore.getState().history[0]!
+    expect(failedRun.status).toBe('failed')
+    expect(shownFailure(failedRun, 'zh-CN')).toContain('未保存的修改')
+    expect(doubles.finalizeChapterExecute).not.toHaveBeenCalled()
+    expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(1)
+    expect(useEditorStore.getState().tabs[0]?.content).toBe(editedUnsaved)
+    expect(doubles.batch?.nextChapterNumber).toBe(1)
+  })
+
+  it('恢复偏短草稿自动定稿前，工作流启动后出现有效待合并修稿或修稿查询失败时均不执行定稿', async () => {
+    const shortText = '她关上灯，回家了。'
+    doubles.generateDraftExecute.mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+      context.data.draftPath = 'ai-novel://draft/101'
+      context.data.draftId = 101
+      context.data.draftVersion = 1
+      return shortText
+    })
+    await useWorkflowStore.getState().startWorkflow(createBatchChapterWorkflow({
+      projectPath, projectSession: projectSession(), startChapterNumber: 1, chapterCount: 2,
+      generationModelId: 'batch-model', completionMode: 'auto_finalize',
+    }))
+
+    const baseImpl = doubles.invokeWithProjectSession.getMockImplementation()!
+    doubles.invokeWithProjectSession.mockImplementation(async (session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:revision-get-pending' && args[0] === 101) return [{ id: 10 }]
+      if (channel === 'db:revision-get-full' && args[0] === 10) {
+        return { sourceDraft: { id: 101, chapterNumber: 1, version: 1, status: 'draft', content: shortText } }
+      }
+      return baseImpl(session, channel, ...args)
+    })
+    await useWorkflowStore.getState().startWorkflow(await createBatchRecoveryWorkflow(projectSession(), doubles.batch!.batchId))
+    expect(shownFailure(useWorkflowStore.getState().history[0]!, 'zh-CN')).toContain('请先完成合并')
+    expect(doubles.finalizeChapterExecute).not.toHaveBeenCalled()
+    expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(1)
+
+    doubles.invokeWithProjectSession.mockImplementation(async (session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:revision-get-pending' && args[0] === 101) throw new Error('NETWORK_ERROR')
+      return baseImpl(session, channel, ...args)
+    })
+    await useWorkflowStore.getState().startWorkflow(await createBatchRecoveryWorkflow(projectSession(), doubles.batch!.batchId))
+    expect(useWorkflowStore.getState().history[0]?.status).toBe('failed')
+    expect(doubles.finalizeChapterExecute).not.toHaveBeenCalled()
+    expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['dirty-same-text', 'stale-revision', 'other-chapter-dirty'] as const)('恢复偏短草稿自动定稿不误拦截无冲突场景（%s）', async scenario => {
+    const shortText = '她关上灯，回家了。'
+    doubles.generateDraftExecute.mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+      context.data.draftPath = 'ai-novel://draft/101'
+      context.data.draftId = 101
+      context.data.draftVersion = 1
+      return shortText
+    })
+    await useWorkflowStore.getState().startWorkflow(createBatchChapterWorkflow({
+      projectPath, projectSession: projectSession(), startChapterNumber: 1, chapterCount: 2,
+      generationModelId: 'batch-model', completionMode: 'auto_finalize',
+    }))
+
+    if (scenario === 'dirty-same-text') {
+      useEditorStore.setState({
+        tabs: [{
+          id: 'ai-novel://draft/101', name: '第1章', type: 'chapter', chapterNumber: 1, draftId: 101,
+          filePath: 'ai-novel://draft/101', projectKey: projectPath, content: shortText, savedContent: shortText, dirty: true,
+        }],
+        activeTabId: 'ai-novel://draft/101',
+      })
+    } else if (scenario === 'stale-revision') {
+      const baseImpl = doubles.invokeWithProjectSession.getMockImplementation()!
+      doubles.invokeWithProjectSession.mockImplementation(async (session: unknown, channel: string, ...args: unknown[]) => {
+        if (channel === 'db:revision-get-pending' && args[0] === 101) return [{ id: 10 }]
+        if (channel === 'db:revision-get-full' && args[0] === 10) {
+          return { sourceDraft: { id: 101, chapterNumber: 1, version: 1, status: 'draft', content: '旧版本短稿。' } }
+        }
+        return baseImpl(session, channel, ...args)
+      })
+    } else {
+      useEditorStore.setState({
+        tabs: [{
+          id: 'ai-novel://draft/999', name: '第9章', type: 'chapter', chapterNumber: 9, draftId: 999,
+          filePath: 'ai-novel://draft/999', projectKey: projectPath, content: '其他章节未保存草稿', savedContent: '', dirty: true,
+        }],
+        activeTabId: 'ai-novel://draft/999',
+      })
+    }
+
+    await useWorkflowStore.getState().startWorkflow(await createBatchRecoveryWorkflow(projectSession(), doubles.batch!.batchId))
+    expect(useWorkflowStore.getState().history[0]?.status).toBe('completed')
+    expect(doubles.finalizeChapterExecute).toHaveBeenCalledTimes(2)
+    expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(2)
   })
 
   it.each([

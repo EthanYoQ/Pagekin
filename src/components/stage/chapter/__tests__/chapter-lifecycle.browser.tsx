@@ -157,6 +157,28 @@ describe('单章视图的主按钮随五种状态变化', () => {
     await expect.element(shortActions).not.toBeInTheDocument()
   })
 
+  it('偏短稿查看已失效修稿对比时隐藏采用与扩充入口，关闭对比后恢复且无需先丢弃旧修稿', async () => {
+    const draft = backend.addDraft({ status: 'draft' })
+    backend.addRevision(draft, 'refine')
+    draft.content = `${ORIGINAL}\n\n作者补了一句，仍然偏短。`
+    await mount()
+    useDraftStore.getState().setShortDraftTarget(draft.id, 2000)
+    await openDraft(draft.id)
+    const shortActions = page.getByRole('button', { name: /采用此稿|扩充场景/ })
+    await expect.element(page.getByRole('button', { name: '扩充场景…' })).toBeVisible()
+    await expect.element(page.getByText('有 1 份修稿不能再合并')).toBeVisible()
+
+    await click('查看修稿')
+    await expect.element(page.getByRole('region', { name: '修稿合并' })).toBeVisible()
+    await expect.element(shortActions).not.toBeInTheDocument()
+
+    await click('稍后再合并')
+    await expect.element(page.getByRole('region', { name: '修稿合并' })).not.toBeInTheDocument()
+    await expect.element(page.getByRole('button', { name: '采用此稿' })).toBeVisible()
+    await click('扩充场景…')
+    await expect.element(page.getByRole('dialog', { name: '直接修稿' })).toBeVisible()
+  })
+
   it('草稿：主按钮是 AI 审稿，按勾选的检查维度对当前正文启动审稿', async () => {
     const draft = backend.addDraft({ status: 'draft' })
     await mount()

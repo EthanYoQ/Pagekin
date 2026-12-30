@@ -600,6 +600,49 @@ describe('运行侧页', () => {
       await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
     })
 
+    it('偏短草稿页签存在未保存的不同正文时，恢复卡片先提示保存并手动定稿，不启动旧稿自动定稿', async () => {
+      batches = [{ ...stopped('other')[0], shortDraftChapter: 3 }]
+      const original = { id: 101, chapterNumber: 3, version: 1, status: 'draft', content: '她回家了。' }
+      const fallback = invoke.getMockImplementation()!
+      invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+        if (channel === 'db:draft-get-full') return original
+        return fallback(channel, ...args)
+      })
+      useEditorStore.setState({
+        tabs: [{
+          id: 'ai-novel://draft/101',
+          name: '第3章',
+          type: 'chapter',
+          chapterNumber: 3,
+          draftId: 101,
+          filePath: 'ai-novel://draft/101',
+          projectKey: session.projectPath,
+          content: '她回家了，又推开了窗。',
+          savedContent: original.content,
+          dirty: true,
+        }],
+        activeTabId: 'ai-novel://draft/101',
+      })
+      try {
+        await render()
+        await vi.waitFor(() => expect(button('采用并继续自动定稿')).toBeTruthy())
+        await click('采用并继续自动定稿')
+        await vi.waitFor(() => expect(host!.textContent).toContain('未保存的修改'))
+        expect(startWorkflow).not.toHaveBeenCalled()
+
+        await act(async () => useEditorStore.setState({
+          tabs: [{
+            ...useEditorStore.getState().tabs[0]!,
+            content: original.content,
+          }],
+        }))
+        await click('采用并继续自动定稿')
+        await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledOnce())
+      } finally {
+        useEditorStore.setState({ tabs: [], activeTabId: null })
+      }
+    })
+
     it('原定稿模型删除后，选好替代模型仍需明确采用短稿再自动定稿', async () => {
       batches = [{ ...stopped('model-missing')[0], shortDraftChapter: 3 }]
       await render()
