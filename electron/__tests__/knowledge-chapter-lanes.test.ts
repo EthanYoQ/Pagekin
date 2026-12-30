@@ -7,7 +7,7 @@ import { closeProjectDatabase } from '../database'
 import { captureKnowledge, importText } from '../knowledge-base'
 import { withKnowledgeSourceGate } from '../services/knowledge-source-gate'
 import { getProjectDataRoot } from '../services/project-data-locator'
-import { closeConnection, getConnection } from '../vector-store'
+import { closeConnection, getConnection, restoreFinalChapterChunks } from '../vector-store'
 import { removeDirectoryWithWindowsRetry } from '../utils/remove-directory'
 
 const MODEL = { provider: 'openai', baseUrl: 'https://embedding.example/v1', apiKey: 'test-only', modelName: 'fixture' }
@@ -43,6 +43,29 @@ async function add(text: string, fileName: string, chapter?: number) {
   if (chapter !== undefined) linkedChapters.set(imported.docId!, chapter)
   return imported
 }
+
+it.each(['删表失败', '列举失败', '已有两表'])('恢复定稿时保留原写入失败并尽力回退本次新表（%s）', async scenario => {
+  if (scenario === '已有两表') await add(KEY_NOTE, '旧资料.txt')
+  const db = await getConnection(projectPath)
+  const original = new Error('KNOWLEDGE_BASE_UNWRITABLE')
+  const drop = vi.spyOn(db, 'dropTable')
+  const names = vi.spyOn(db, 'tableNames')
+  const commit = () => {
+    names.mockClear()
+    if (scenario === '删表失败') drop.mockRejectedValueOnce(new Error('EBUSY'))
+    else names.mockRejectedValueOnce(new Error('EIO'))
+    throw original
+  }
+  await expect(restoreFinalChapterChunks(projectPath, 'lost', '钟楼.txt', [CHAPTER_TEXT(1)],
+    { chapterNumber: 1, chapterTitle: '钟楼' }, commit)).rejects.toBe(original)
+  if (scenario === '删表失败') {
+    expect(drop.mock.calls.map(([table]) => table)).toEqual(['documents', 'chunks'])
+    expect(await db.tableNames()).toEqual(['documents'])
+  } else {
+    expect(drop).not.toHaveBeenCalled()
+    if (scenario === '已有两表') expect(names).not.toHaveBeenCalled()
+  }
+})
 async function found(chapterNumber: number, query: { title: string; keyEvents: string }, embedding = true) {
   const snapshot = await captureKnowledge({ projectPath, purpose: { kind: 'chapter-draft', chapterNumber }, query: writingKnowledgeQuery({ ...query, characters: ['沈砚'] }),
     linkedChapters, embedding: embedding ? { protocol: 'openai', model: MODEL } : null, rerank: { kind: 'none', reason: 'not-configured' } })

@@ -211,6 +211,12 @@ export interface KnowledgeTidyEvents {
   'kb:tidy-progress': KnowledgeTidyUpdate
 }
 
+export interface MissingFinalChapter {
+  chapterNumber: number
+  draftId: number
+  status: 'recoverable' | 'conflict' | 'unverified' | 'unreadable'
+}
+
 export interface KnowledgeCopyView {
   available: boolean
   content?: string
@@ -1423,7 +1429,7 @@ export interface KnowledgeBaseChannels {
   }
   'kb:search': { args: [query: string, topK: number | undefined, expectedProjectPath: string]; return: AppResult<KnowledgeSearchHit[]> }
   'kb:search-writing-context': { args: [query: string, topK: number | undefined, expectedProjectPath: string]; return: AppResult<Array<{ text: string; score: number; fileName: string }>> }
-  'kb:list-documents': { args: [expectedProjectPath: string]; return: AppResult<Array<{ id: string; fileName: string; importedAt: string; chunkCount: number; filePath: string; role: KnowledgeDocumentRole; finalizedChapter?: number }>> }
+  'kb:list-documents': { args: [expectedProjectPath: string]; return: AppResult<Array<{ id: string; fileName: string; importedAt: string; chunkCount: number; filePath: string; role: KnowledgeDocumentRole; protectedMaterial?: boolean; finalizedChapter?: number }>> }
   'kb:list-stale-documents': { args: [expectedProjectPath: string]; return: AppResult<string[]> }
   'kb:read-document-copy': {
     args: [docId: string, expectedProjectPath: string]
@@ -1434,7 +1440,10 @@ export interface KnowledgeBaseChannels {
     return: AppResult<{ success: boolean; error?: string; copy?: KnowledgeCopyView; searchError?: string }>
   }
   'kb:fill-document-vectors': { args: [docId: string, expectedProjectPath: string]; return: AppResult<{ success: boolean }> }
-  'kb:clear-all': { args: [expectedProjectPath: string]; return: { success: boolean; error?: string } }
+  'kb:missing-final-chapters': { args: [expectedProjectPath: string, draftId?: number]; return: AppResult<MissingFinalChapter[]> }
+  'kb:read-protected-final-copy': { args: [draftId: number, expectedProjectPath: string]; return: AppResult<string | null> }
+  'kb:restore-final-chapters': { args: [expectedProjectPath: string, draftIds: number[]]; return: { success: boolean; restored: number; error?: string } }
+  'kb:clear-all': { args: [expectedProjectPath: string, confirmedIds: string[]]; return: { success: boolean; error?: string } }
   'kb:stats': { args: [expectedProjectPath: string]; return: AppResult<{ documentCount: number; totalChunks: number; vectorDimension: number }> }
   'dialog:select-knowledge-files': { args: []; return: ExternalFileGrant[] | null }
   'kb:get-vectorless-count': { args: [expectedProjectPath: string]; return: AppResult<{ count: number }> }

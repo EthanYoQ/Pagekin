@@ -88,9 +88,9 @@ describe('generated content deletion affordances', () => {
     const kbController = source('electron/controllers/kb-controller.ts')
     const ipcChannels = source('src/shared/ipc-channels.ts')
 
-    expect(knowledgePage).toContain('清空知识库')
+    expect(knowledgePage).toContain('清空创作资料')
     expect(knowledgePage).toContain('captureProjectSession(project)')
-    expect(knowledgeData).toContain('const clearAll = async (projectSession: ProjectSessionContext) =>')
+    expect(knowledgeData).toContain('const clearAll = async (projectSession: ProjectSessionContext, confirmedIds: string[]) =>')
     expect(knowledgeData).toContain('isProjectSessionCurrent(projectSession)')
     expect(knowledgeData).toContain("ipc.invokeWithProjectSession(projectSession, 'kb:clear-all'")
     expect(knowledgeService).toContain('kb:clear-all')
