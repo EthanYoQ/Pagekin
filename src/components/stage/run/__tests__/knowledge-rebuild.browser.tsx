@@ -127,6 +127,22 @@ it('停下后不报失败，按钮变成继续；再点接着做', async () => {
   await act(async () => finish({ success: true, processed: 16_800, failed: 0 }))
 })
 
+it.each([
+  ['补全完成', idle, { success: true, processed: 18_000, failed: 0 }, { vectorlessCount: 0 }, '检查当前模型的向量索引'],
+  ['无需重建', { ...idle, vectorlessCount: 0 }, { success: true, processed: 0, failed: 0 }, { vectorlessCount: 0 }, '检查当前模型的向量索引'],
+  ['部分失败', idle, { success: false, processed: 1_200, failed: 16_800, errorCode: 'EMBEDDING_NO_BALANCE' }, { vectorlessCount: 16_800, resumable: true }, '已完成 1,200 / 18,000 段'],
+] as const)('手动检查没有进度通知时，%s 后只读取一次最新索引状态', async (_label, before, result, changes, expected) => {
+  status = before
+  await act(async () => root.render(<KnowledgeIndexSection />))
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  const initial = reads()
+  await act(async () => button('检查并重建向量索引')!.click())
+  status = { ...idle, ...changes }
+  await act(async () => finish(result))
+  expect(section().textContent).toContain(expected)
+  expect(reads() - initial).toBe(1)
+})
+
 it('重建途中才打开设置，也看得到进度和停止', async () => {
   status = { ...idle, rebuilding: running }
   await act(async () => root.render(<KnowledgeIndexSection />))
