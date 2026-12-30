@@ -366,7 +366,7 @@ describe('project refresh context', () => {
       if (channel === 'db:character-roster-read') {
         return Promise.resolve({ status: 'empty', renderedMarkdown: '' })
       }
-      if (channel === 'db:blueprint-get-all') return Promise.resolve([{ chapterNumber: 1 }])
+      if (channel === 'db:blueprint-count') return Promise.resolve(1)
       return Promise.resolve(null)
     })
 
@@ -380,6 +380,6 @@ describe('project refresh context', () => {
     await expect(getBlueprintCount(projectSession)).resolves.toBe(1)
     expect(invoke).toHaveBeenCalledWith('db:project-core-get', project('A').path)
     expect(invoke).toHaveBeenCalledWith('db:character-roster-read', project('A').path)
-    expect(invoke).toHaveBeenCalledWith('db:blueprint-get-all', project('A').path)
+    expect(invoke).toHaveBeenCalledWith('db:blueprint-count', null, project('A').path)
   })
 })

@@ -587,6 +587,7 @@ describe('设定保存后核对已有内容', () => {
         switch (channel) {
           case 'db:project-core-get': return source.core()
           case 'db:character-roster-read': return { status: 'empty', entries: [] }
+          case 'db:blueprint-count': return source.blueprint ? 1 : 0
           case 'db:blueprint-get-all': return source.blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
           case 'db:draft-list-all':
           case 'db:story-secrets-get': return []
@@ -691,30 +692,31 @@ describe('设定保存后核对已有内容', () => {
       runId: run.id, effectNamespace: run.effectNamespace, schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
       effectKey: 'global-facts', stage: 'global', batchId: 'done', kind: 'project-global-facts', state: 'prepared',
     }
-    const first = { chapterNumber: 1, title: oldChapter === 1 ? '旧蓝图' : '新蓝图' }
-    const input = oldChapter === 1 ? { ...first, retainedByFillEmpty: true } : first
-    const blueprintReceipt = {
-      runId: run.id, stage: 'blueprints', batchId: checkpoint, kind: 'chapter-blueprint-range', state: 'committed',
-      effectReceipt: { characterSyncInput: [input], snapshot: [first] },
-    }
+    const blueprintReads: unknown[][] = []
     const before = { ...BLANK, narrativePov: BLANK.narrativePOV, premise }
     const after = { ...before, coreOutline: outline, premise: premise || '新前提' }
     const committed = { ...prepared, state: 'committed', effectReceipt: { mode: 'fill-empty', core: after, suggestions: [] } }
     let saved = false
     let finishRead!: () => void
     vi.stubGlobal('aiNovelAPI', {
-      invoke: async (channel: string, _id: string, stage: string) => {
+      invoke: async (channel: string, id: string, stage: string) => {
         switch (channel) {
           case 'db:import-run-get': return run
           case 'db:import-run-start-resume': return { success: true, start: { run, execution } }
           case 'db:import-run-renew-execution': return { success: true, execution }
           case 'db:story-secrets-get':
           case 'db:import-run-list-chapters': return []
-          case 'db:import-run-list-effect-receipts':
+          case 'db:blueprint-count':
+            blueprintReads.push([channel, id, stage])
             if (failure === '收据') throw new Error('读收据失败')
-            return [blueprintReceipt]
+            return oldChapter ? 1 : 0
+          case 'db:blueprint-get-all':
+            blueprintReads.push([channel])
+            return [{ chapterNumber: 1 }]
+          case 'db:import-run-list-effect-receipts':
+            blueprintReads.push([channel])
+            return []
           case 'db:import-run-effect-receipt-get':
-            if (stage === 'blueprints') return blueprintReceipt
             return saved ? committed : prepared
           case 'db:import-run-effect-receipt-commit':
             if (failure === '提交') throw new Error('提交失败')
@@ -726,7 +728,6 @@ describe('设定保存后核对已有内容', () => {
             if (failure === '架构') throw new Error('读架构失败')
             if (failure === '重开') return new Promise(resolve => { finishRead = () => resolve(before) })
             return before
-          case 'db:blueprint-get-all': return oldChapter > 1 ? [first, { chapterNumber: oldChapter, title: '旧蓝图' }] : [first]
           default: throw new Error(channel)
         }
       },
@@ -742,6 +743,7 @@ describe('设定保存后核对已有内容', () => {
       else await result
     })
     expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(failure === '提交' ? '' : outline)
+    expect(blueprintReads).toEqual(saved ? [['db:blueprint-count', run.id, PATH]] : [])
     if (failure === '重开') {
       await act(async () => reopen())
       await act(async () => finishRead())

@@ -251,6 +251,35 @@ describe('作者原稿运行的反推阶段', () => {
 
     expect(advance()).toMatchObject({ stage: 'global' })
     expect(BlueprintRepository.getByChapter(2)).toMatchObject({ title: '作者写的第2章蓝图', userGuidance: '作者的微操' })
+    expect(BlueprintRepository.count(RUN_ID)).toBe(1)
+  })
+
+  it.each([false, true])('核对时只排除本次实际写入的蓝图，提交前已有同章为 %s', retained => {
+    const execution = authorRunAt('blueprints')
+    const batchId = createImportRunChapterBatchCheckpointId(CHAPTERS)
+    ImportRunRepository.prepareEffectReceipt({
+      runId: RUN_ID, stage: 'blueprints', batchId, effectKey: `blueprints:${batchId}`, kind: 'chapter-blueprint-range',
+      payload: {
+        mode: 'replace-range', operationId: `import-blueprints-${RUN_ID}-1-3`,
+        startChapter: 1, endChapter: 3, blueprints: [1, 2, 3].map(blueprint),
+      },
+    }, execution)
+    if (retained) BlueprintRepository.upsert({ ...blueprint(2), title: '作者保留的蓝图' })
+    const old = retained ? 1 : 0
+    expect(BlueprintRepository.count(RUN_ID)).toBe(old)
+    ImportRunRepository.commitEffectReceipt(RUN_ID, 'blueprints', batchId, execution)
+    expect(BlueprintRepository.count(null)).toBe(3)
+    expect(BlueprintRepository.count(RUN_ID)).toBe(old)
+    BlueprintRepository.upsert(blueprint(7))
+    expect(BlueprintRepository.count(RUN_ID)).toBe(old + 1)
+    expect(BlueprintRepository.count('missing-run')).toBe(0)
+    if (retained) expect(BlueprintRepository.getByChapter(2)?.title).toBe('作者保留的蓝图')
+    getProjectDb()!.prepare("UPDATE import_run_receipts SET payload_json = '{}' WHERE run_id = ? AND stage = 'author-commit'").run(RUN_ID)
+    expect(() => ImportRunRepository.listEffectReceipts(RUN_ID)).toThrow()
+    expect(BlueprintRepository.count(RUN_ID)).toBe(old + 1)
+    getProjectDb()!.prepare("UPDATE import_run_receipts SET effect_receipt_json = ? WHERE run_id = ? AND stage = 'blueprints'")
+      .run(JSON.stringify({ characterSyncInput: [{}] }), RUN_ID)
+    expect(() => BlueprintRepository.count(RUN_ID)).toThrow('BLUEPRINT_COMMIT_RECEIPT_INVALID')
   })
 })
 
