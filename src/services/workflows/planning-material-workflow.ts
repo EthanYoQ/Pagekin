@@ -1,6 +1,6 @@
 import { globalEventBus } from '../../shared/event-bus'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
-import type { PlanningReplacement } from '../../shared/planning-import'
+import type { PlanningImportOutcome, PlanningReplacement } from '../../shared/planning-import'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
 import { errorLocaleForRun, localize } from '../../i18n/core'
 import type { Locale } from '../../i18n/types'
@@ -20,7 +20,7 @@ export interface PlanningMaterialWorkflowParams {
 
 export interface PlanningMaterialImportWorkflowParams extends PlanningMaterialWorkflowParams {
   replacements?: ReadonlyMap<number, readonly PlanningReplacement[]>
-  onImported?: (index: number, result: { docId?: string; replaced?: readonly string[] }) => void
+  onImported?: (index: number, result: PlanningImportOutcome) => void
 }
 
 export interface PlanningMaterialCharacterWorkflowParams extends PlanningMaterialWorkflowParams {

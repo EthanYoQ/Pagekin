@@ -312,14 +312,268 @@ describe('createAutoReasoningProbeCoordinator', () => {
 })
 
 describe('first use readiness', () => {
-  function setup(probe: NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>, profile = modelProfile()) {
+  function setup(
+    probe: NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>,
+    profile = modelProfile(),
+    options: Pick<AutoReasoningProbeCoordinatorOptions, 'now' | 'timeoutMs'> = {},
+  ) {
     let models = [structuredClone(profile)]
     const gate = createAutoReasoningProbeCoordinator({
+      ...options,
       loadModelsForUpdate: () => structuredClone(models), saveModels: next => { models = next }, emit: vi.fn(), probe,
     })
     const ready = (signal = new AbortController().signal) => gate.ensureReady(profile, { signal, waitMs: 60_000 })
     return { gate, ready, stored: () => models[0] }
   }
+
+  const stalledFallback: NonNullable<AutoReasoningProbeCoordinatorOptions['probe']> = (_model, _signal, options) => {
+    options?.onRejected?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+    options?.onNumericFallbackStateChange?.(true)
+    return new Promise(() => {})
+  }
+
+  it('系统时间回拨不延长重叠等待，也不重开已经结束的等待', async () => {
+    vi.useFakeTimers()
+    const { gate, ready } = setup(() => new Promise(() => {}))
+    try {
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(30_000)
+      vi.setSystemTime(Date.now() - 3_600_000)
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(received).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(received).toHaveBeenCalledTimes(2)
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledTimes(3)
+      expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'provisional' }))
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['https://relay.example/v1', 60_000, 15_000],
+    ['http://localhost:11434/v1', 120_000, 30_000],
+  ] as const)('固定记录时间不延长 %s 的数字回退宽限', async (baseUrl, waitMs, graceMs) => {
+    vi.useFakeTimers()
+    const model = modelProfile({ baseUrl })
+    const { gate } = setup(stalledFallback, model, { now: () => '2026-01-01T00:00:00.000Z' })
+    try {
+      const received = vi.fn()
+      const start = () => gate.ensureReady(model, { signal: new AbortController().signal, waitMs }).then(received)
+      void start()
+      await vi.advanceTimersByTimeAsync(waitMs + 1_000)
+      void start()
+      await vi.advanceTimersByTimeAsync(graceMs - 1_001)
+      expect(received).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(received).toHaveBeenCalledTimes(2)
+      expect(received).toHaveBeenLastCalledWith({ kind: 'uncontrolled', reason: 'wait-timeout' })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('较短的调用期限只约束当前调用，不截短其他调用的等待或续开宽限', async () => {
+    vi.useFakeTimers()
+    const { gate, ready, stored } = setup(stalledFallback)
+    try {
+      const short = vi.fn()
+      const regular = vi.fn()
+      const start = (waitMs: number) => gate.ensureReady(stored(), { signal: new AbortController().signal, waitMs }).then(short)
+      void start(1_000)
+      void ready().then(regular)
+      await vi.advanceTimersByTimeAsync(1_000)
+      const timeout = { kind: 'uncontrolled', reason: 'wait-timeout' }
+      expect(short).toHaveBeenCalledWith(timeout)
+      await vi.advanceTimersByTimeAsync(64_000)
+      void start(0)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(short).toHaveBeenCalledTimes(2)
+      expect(regular).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(regular).toHaveBeenCalledWith(timeout)
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('宽限期中途加入的请求也在探测总时限到达时结束', async () => {
+    vi.useFakeTimers()
+    const { gate, ready } = setup(stalledFallback, modelProfile(), { timeoutMs: 66_000 })
+    try {
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(65_000)
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(received).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(received).toHaveBeenCalledTimes(2)
+      expect(received).toHaveBeenLastCalledWith({ kind: 'uncontrolled', reason: 'retryable' })
+      expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'backoff' })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('同一探测只从首次等待起计时，重叠和后续调用不重开窗口', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise)
+    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride: 'max' }))
+    try {
+      gate.schedule(stored().id)
+      await vi.advanceTimersByTimeAsync(10_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(40_000)
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(19_999)
+      expect(received).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(received).toHaveBeenCalledTimes(2)
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledTimes(3)
+      for (const [result] of received.mock.calls) {
+        expect(result).toMatchObject({ kind: 'provisional', mapping: LOW_MAPPING })
+      }
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      expect(probe).toHaveBeenCalledOnce()
+      pending.resolve({ status: 'probed', mapping: LOW_MAPPING, attempts: [],
+        provenance: { source: 'probed', probedFor: resolveAutoProbeFingerprint(stored())!, probedAt: new Date().toISOString() } })
+      await pending.promise
+      expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['替换模型', { kind: 'cancelled' }],
+    ['取消调用', { kind: 'cancelled' }],
+    ['拒绝低档', { kind: 'uncontrolled', reason: 'wait-timeout' }],
+    ['停用低档', { kind: 'uncontrolled', reason: 'wait-timeout' }],
+    ['数字回退就绪', { kind: 'provisional', directive: { adapter: 'openai-thinking-budget', thinkingBudget: 512 } }],
+  ] as const)('共享等待到期后，交付前%s不再返回标准低档', async (action, expected) => {
+    vi.useFakeTimers()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => new Promise(() => {}))
+    const { gate, ready, stored } = setup(probe)
+    try {
+      const first = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const low = { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } as const
+      expect(await first).toMatchObject({ kind: 'provisional', directive: low })
+      const options = probe.mock.calls[0][2]
+      const caller = new AbortController()
+      const received = vi.fn()
+      void ready(caller.signal).then(received)
+      if (action === '替换模型') {
+        stored().modelName = 'new-model'
+        gate.invalidateConfig(stored().id)
+      } else if (action === '取消调用') caller.abort()
+      else if (action === '停用低档') options?.onProvisionalSuppressed?.(low)
+      else {
+        options?.onRejected?.(low)
+        if (action === '数字回退就绪') {
+          options?.onProvisionalReady?.({ adapter: 'openai-thinking-budget', thinkingBudget: 512 },
+            { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 512 } })
+        }
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expect.objectContaining(expected))
+      expect(probe).toHaveBeenCalledOnce()
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('等待超时后重新检查标准低档，拒绝后仍能使用刚验证的数字回退', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => pending.promise)
+    const { gate, ready } = setup(probe)
+    try {
+      const first = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await first).toMatchObject({ kind: 'provisional', mapping: LOW_MAPPING })
+      const options = probe.mock.calls[0][2]
+      options?.onRejected?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+      const next = vi.fn()
+      void ready().then(next)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(next).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'wait-timeout' })
+      const directive = { adapter: 'openai-thinking-budget', thinkingBudget: 512 } as const
+      options?.onProvisionalReady?.(directive, { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 512 } })
+      expect(await ready()).toMatchObject({ kind: 'provisional', directive })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('在临时结果交付前替换模型时，旧结果失效且新探测有独立等待期', async () => {
+    vi.useFakeTimers()
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => pending.promise)
+    const { gate, ready, stored } = setup(probe)
+    try {
+      const first = ready()
+      await vi.advanceTimersByTimeAsync(59_000)
+      probe.mock.calls[0][2]?.onProvisionalReady?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, LOW_MAPPING)
+      stored().modelName = 'new-model'
+      gate.invalidateConfig(stored().id)
+      expect(await first).toEqual({ kind: 'cancelled' })
+      const received = vi.fn()
+      void gate.ensureReady(stored(), { signal: new AbortController().signal, waitMs: 60_000 }).then(received)
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(received).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ kind: 'provisional' }))
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('宽限期间加入的调用只等剩余宽限，之后不再续期', async () => {
+    vi.useFakeTimers()
+    const { gate, ready } = setup((_model, _signal, options) => {
+      options?.onProvisionalSuppressed?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+      options?.onNumericFallbackStateChange?.(true)
+      return new Promise(() => {})
+    })
+    try {
+      const first = ready()
+      await vi.advanceTimersByTimeAsync(70_000)
+      const late = vi.fn()
+      void ready().then(late)
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(late).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      const timeout = { kind: 'uncontrolled', reason: 'wait-timeout' }
+      expect(await first).toEqual(timeout)
+      expect(late).toHaveBeenCalledWith(timeout)
+      void ready().then(late)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(late).toHaveBeenCalledTimes(2)
+      expect(late).toHaveBeenLastCalledWith(timeout)
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
 
   it('backs off without caching a capability verdict when the account has no funds', async () => {
     const { gate, ready, stored } = setup(probeModelReasoning)
@@ -579,6 +833,11 @@ describe('first use readiness', () => {
       void firstWaiter.then(() => { settled = true })
       await Promise.resolve()
       expect(settled).toBe(false)
+      const late = ready()
+      const caller = new AbortController()
+      const cancelled = ready(caller.signal)
+      caller.abort()
+      expect(await cancelled).toEqual({ kind: 'cancelled' })
       await vi.advanceTimersByTimeAsync(4_500)
       const expected = {
         kind: 'provisional',
@@ -587,6 +846,7 @@ describe('first use readiness', () => {
       }
       expect(await firstWaiter).toEqual(expected)
       expect(await secondWaiter).toEqual(expected)
+      expect(await late).toEqual(expected)
     } finally {
       gate.cancelAll()
       vi.unstubAllGlobals()
@@ -606,8 +866,10 @@ describe('first use readiness', () => {
     try {
       const pending = ready()
       await vi.advanceTimersByTimeAsync(60_000)
+      const late = ready()
       endFallback()
       expect(await pending).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+      expect(await late).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
     } finally {
       gate.cancelAll()
       vi.useRealTimers()

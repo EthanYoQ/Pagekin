@@ -20,7 +20,7 @@ import type { ProjectOverview } from './project-overview'
 import type { ModelStage, StageModelIds } from './model-stage-routing'
 import type { KnowledgeDocumentRole } from './knowledge-document-role'
 import type { KnowledgeSearchHit } from './knowledge-ranking'
-import type { PlanningImportConflict, PlanningReplacement } from './planning-import'
+import type { PlanningImportConflict, PlanningImportOutcome, PlanningReplacement } from './planning-import'
 import type { Failure, WireFailure } from './failure'
 import type { InterfaceLocale } from '../i18n/types'
 import type { StartupChannels } from './startup-contract'
@@ -1411,7 +1411,7 @@ export interface DatabaseChannels {
 export interface KnowledgeBaseChannels {
   'kb:import-text': { args: [text: string, fileName: string, expectedProjectPath: string]; return: { success: boolean; docId?: string; chunkCount?: number; error?: string; errorCode?: AppErrorCode; failure?: Failure } }
   'kb:planning-import-conflicts': { args: [materials: Array<{ fileName: string; text: string }>, expectedProjectPath: string]; return: AppResult<PlanningImportConflict[]> }
-  'kb:import-planning-text': { args: [text: string, fileName: string, expectedProjectPath: string, replaces?: readonly PlanningReplacement[], importId?: string]; return: { success: boolean; docId?: string; chunkCount?: number; replaced?: string[]; error?: string; errorCode?: AppErrorCode; failure?: Failure } }
+  'kb:import-planning-text': { args: [text: string, fileName: string, expectedProjectPath: string, replaces?: readonly PlanningReplacement[], importId?: string]; return: PlanningImportOutcome & { success: boolean; chunkCount?: number; error?: string; errorCode?: AppErrorCode; failure?: Failure } }
   'kb:cancel-planning-import': { args: [expectedProjectPath: string, importId: string]; return: { success: boolean } }
   'kb:import-reference-text': {
     args: [

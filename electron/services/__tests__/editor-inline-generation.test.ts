@@ -52,6 +52,30 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch']) {
 import { createHash } from 'node:crypto'
 const input={action:'refine' as const,documentText:'甲😀林岚\r\n乙',from:1,to:5,selectedText:'😀林岚'}
 const request={input,modelId:'synthetic',uiActionNonce:'作者润色'}
+it.each([
+  '。', '  \n\t', '「……」！？', '— ✨',
+  '\u200b', '\u200d', '\u0301', '\ufe0f', '\u115f', '\u3164', '\u2764\ufe0f', '👩\u200d💻',
+])('选区 %j 没有正文，润色不创建运行', selectedText => {
+  const f = fixture()
+  const roots = rootCount(f.db)
+  const selection = { action: 'refine' as const, documentText: `甲${selectedText}乙`, from: 1, to: 1 + selectedText.length, selectedText }
+  expect(() => f.owner.beginEditorInline({ ...request, input: selection })).toThrow('GENERATION_EDITOR_INPUT_INVALID')
+  expect(rootCount(f.db)).toBe(roots)
+  expect(f.spy).not.toHaveBeenCalled()
+})
+it.each(['字', '「go！」', '7', 'I', 'e\u0301', '字\u{e0100}', '٧'])('选区 %j 可直接润色，原文与位置不变', selectedText => {
+  const f = fixture()
+  const selection = { action: 'refine' as const, documentText: `甲${selectedText}乙`, from: 1, to: 1 + selectedText.length, selectedText }
+  expect(f.owner.beginEditorInline({ ...request, input: selection }).context).toMatchObject(selection)
+})
+it('允许以句号为续写起点，也能只给句号加批注', () => {
+  const f = fixture()
+  const range = { documentText: '雨停。', from: 2, to: 3, selectedText: '。' }
+  expect(f.owner.beginEditorInline({ ...request, input: { ...range, action: 'continue' } }).context).toMatchObject(range)
+  const annotations = [{ id: '句末', from: 2, to: 3, selectedText: '。', instruction: '改成问号' }]
+  const batch = { ...range, action: 'batch-instruct' as const, from: 0, selectedText: range.documentText, annotations }
+  expect(f.owner.beginEditorInline({ ...request, input: batch, uiActionNonce: '批注' }).context).toMatchObject(batch)
+})
 it('main实际模板与UTF16原文hash冻结，不把草稿声称为canonical',()=>{
  const f=fixture(),recovery=f.owner.beginEditorInline(request)
  expect(recovery.context).toMatchObject({...input,kind:'author-draft',documentHash:createHash('sha256').update(input.documentText).digest('hex'),template:{key:'edit_selected_text',content:'固定作者模板 {{edit_instruction}}：{{selected_text}}'}})
@@ -59,6 +83,21 @@ it('main实际模板与UTF16原文hash冻结，不把草稿声称为canonical',(
  expect(()=>f.owner.beginEditorInline({...request,input:{...input,from:2}})).toThrow()
 })
 const replying=(text:string,finishReason:'stop'|'length'):GenerationRunServiceDependencies['dispatch']=>async(_request,options)=>{options.onVisible({kind:'delta',text});return {finishReason,usage:null}}
+it('重开旧版的句号润色任务，只保留已经生成的建议，未发送的不再续跑', async () => {
+  const f = fixture(replying('旧建议', 'stop'))
+  const selection = { ...input, documentText: '雨。', selectedText: '。', to: 2 }
+  const oldRule = vi.spyOn(await import('../../../src/shared/editor-inline-generation'), 'canStartEditorInline').mockReturnValue(true)
+  const sent = f.owner.beginEditorInline({ ...request, input: selection }).view.handle
+  await f.owner.executeEditorInline(sent)
+  const unsent = f.owner.beginEditorInline({ ...request, input: selection, uiActionNonce: '未发送' }).view.handle
+  oldRule.mockRestore()
+
+  const next = f.reopenStorage()
+  expect.soft(next.listRecovery().editors.map(item => item.view.handle.runId)).toEqual([sent.runId])
+  expect(next.readEditorInlineRecovery(sent).view.artifacts[0]?.text).toBe('旧建议')
+  await expect(next.executeEditorInline(unsent)).rejects.toThrow('GENERATION_EDITOR_INPUT_INVALID')
+  expect(f.spy).toHaveBeenCalledTimes(1)
+})
 it('半截建议和还没发出的选区任务列为选区恢复，不当作单章候选',async()=>{
  const f=fixture(replying('林岚停下','length'))
  const cut=f.owner.beginEditorInline({...request,uiActionNonce:'半截'}).view.handle

@@ -12,6 +12,7 @@ import type {
   PortableProjectRestoreRequest,
 } from '../../src/shared/ipc-channels'
 import { CANONICAL_PROJECT_DATABASE, CANONICAL_PROJECT_DIRECTORY } from '../../src/shared/project-format'
+import { protectWindowsDeviceName, trimDirectoryNameEnd } from '../../src/shared/project-file-name'
 import { getCurrentProjectPath, onProjectDatabaseBeforeClose } from '../database'
 import {
   ExternalFileGrantService,
@@ -125,18 +126,28 @@ function readRestoredProjectName(projectRoot: string): string {
   }
 }
 
-function safeSuggestedName(value: unknown, fallback: string): string {
+function truncateSuggestedStem(name: string): string {
+  const limit = 80
+  const lastCodePoint = name.codePointAt(limit - 1) ?? 0
+  const end = lastCodePoint > 0xffff ? limit - 1 : limit
+  return name.slice(0, end)
+}
+
+function safeSuggestedName(
+  value: unknown,
+  fallback: string,
+  trimEnd = (name: string) => name.replace(/[. ]+$/u, ''),
+): string {
   if (typeof value !== 'string') return fallback
   const safe = Array.from(value.trim(), character => (
     character.charCodeAt(0) < 32 || '<>:"/\\|?*'.includes(character) ? '-' : character
   )).join('')
-    .replace(/[. ]+$/g, '')
-    .slice(0, 80)
-  return safe || fallback
+  const stem = trimEnd(truncateSuggestedStem(safe)) || fallback
+  return trimEnd(truncateSuggestedStem(protectWindowsDeviceName(stem)))
 }
 
 function availableRestoreTarget(parent: string, suggestedName: string): string {
-  const base = path.join(parent, safeSuggestedName(suggestedName, 'restored-project'))
+  const base = path.join(parent, safeSuggestedName(suggestedName, 'restored-project', trimDirectoryNameEnd))
   if (!fs.existsSync(base)) return base
   for (let suffix = 2; suffix <= 999; suffix += 1) {
     const candidate = `${base}-${suffix}`

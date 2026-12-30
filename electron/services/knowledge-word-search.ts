@@ -26,7 +26,7 @@ export type WordRanking = (limit: number, withoutDocuments: ReadonlySet<unknown>
 
 const WORD_COLUMNS = ['id', 'docId', 'fileName', 'text']
 const mostCountIn = (term: string) => `CAST((character_length(text) - character_length(replace(text, ${quoteText(term)}, ''))) AS INT)`
-const anyTerm = (terms: readonly string[]) => terms.length ? `(${terms.map(containsTerm).join(' OR ')})` : ''
+const anyTerm = (terms: readonly string[]) => `(${terms.map(containsTerm).join(' OR ')})`
 const allOf = (...conditions: string[]) => conditions.filter(Boolean).join(' AND ') || 'true'
 
 function wordRows(found: ArrowTable): WordRow[] {
@@ -37,8 +37,8 @@ function wordRows(found: ArrowTable): WordRow[] {
 
 async function fewRows(table: Table, terms: readonly string[], filter: string): Promise<MatchedRows | undefined> {
   const query = table.query().where(allOf(anyTerm(terms), filter)).select(WORD_COLUMNS)
-  const found = await (terms.length ? query.limit(FEW_ROWS + 1) : query).toArrow()
-  if (terms.length && found.numRows > FEW_ROWS) return undefined
+  const found = await query.limit(FEW_ROWS + 1).toArrow()
+  if (found.numRows > FEW_ROWS) return undefined
   const rows = wordRows(found)
   return {
     documentIds: rows.map(row => row.docId),
@@ -92,6 +92,7 @@ async function scannedRows(table: Table, terms: readonly string[], filter: strin
 }
 
 export async function searchWords(table: Table, terms: readonly string[], filter: string): Promise<(scope: WordScope) => WordRanking> {
+  if (!terms.length) return () => async () => []
   const { documentIds, lengths, mostCounts, read } = await fewRows(table, terms, filter) ?? await scannedRows(table, terms, filter)
 
   return ({ totalRows, includes = () => true, identity }) => {
@@ -106,7 +107,7 @@ export async function searchWords(table: Table, terms: readonly string[], filter
         rowsWithTerm[term]! += 1
         found = true
       }
-      if (!found && terms.length) continue
+      if (!found) continue
       matched.push(row)
       characters += lengths[row]!
     }
@@ -114,7 +115,7 @@ export async function searchWords(table: Table, terms: readonly string[], filter
     const highest = new Float64Array(documentIds.length)
     for (const row of matched) highest[row] = wordScore(statistics, lengths[row]!, term => mostCounts[term]![row]!)
     const order = matched.sort((left, right) => highest[right]! - highest[left]!)
-    let readUpTo = 0, nextRead = terms.length ? FIRST_READ : order.length
+    let readUpTo = 0, nextRead = FIRST_READ
     let ranked: RankedText<WordRow>[] = []
 
     return async (limit, withoutDocuments) => {

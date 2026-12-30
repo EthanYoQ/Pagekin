@@ -158,9 +158,10 @@ async function exportThroughWriter(page, label, observationId) {
   await dialog.waitFor({ state: 'visible' })
   await dialog.getByText(label, { exact: true }).click()
   const outline = dialog.getByRole('checkbox', { name: '包含故事大纲' })
-  if (await outline.isChecked()) await outline.uncheck()
+  if (label === '合并 Markdown') await outline.uncheck()
+  else assert.equal(await outline.count(), 0, `${label} 不应提供大纲选项`)
   await dialog.getByRole('button', { name: '选择目录并导出', exact: true }).click()
-  const result = dialog.locator('.px-5.py-4.space-y-3 > .p-3.rounded-lg.text-xs')
+  const result = dialog.getByRole('status').or(dialog.getByRole('alert'))
   const observation = { observationId, label, resultText: null, dialogText: null,
     screenshot: path.relative(repository, path.join(receiptDir, `${observationId}.png`)), exportedFiles: [] }
   try {
