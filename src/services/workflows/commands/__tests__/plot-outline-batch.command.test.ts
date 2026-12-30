@@ -700,6 +700,38 @@ ${'宗门封锁前夜，林舟发现了旧铁锤里的秘密，并沿着灵脉�
     expect(harness.synopsisCommits).toHaveLength(0)
   })
 
+  it.each([
+    ['GENERATION_CONTEXT_LENGTH_EXCEEDED', 400, '上下文更长'],
+    ['GENERATION_PROVIDER_FAILED', 429, '稍后再试'],
+    ['GENERATION_PROVIDER_FAILED', 400, '请到恢复稿接着生成'],
+  ] as const)('逐章大纲第 2 章停止时仅显示当前请求的安全提示 %s %i', async (failureCode, httpStatus, advice) => {
+    useLLMStore.setState({ models: [{ id: '合成模型', purposes: ['generation'] }] as never, defaultModelId: '合成模型' })
+    const harness = harnessWith()
+    const plotOutline: PlotOutlineProgress = {
+      protocol: PLOT_OUTLINE_PROTOCOL, range: { from: 1, to: 5 }, content: PLOT_OUTLINE_CONTENT, targetUnits: 600,
+      cursor: { kind: 'request', chapterNumber: 2, attempt: 'normal' }, confirmedPrefix: '', composition: null,
+      sourceExpected: { synopsis: '', premise, charactersArch, worldbuilding, genre: novelConfig.genre, totalChapters: 5, wordsPerChapter: 3000,
+        writingLanguage: 'zh-CN', plotStructure: 'three_act', narrativePov: 'third_limited', globalGuidance: novelConfig.globalGuidance },
+    }
+    mainOwnedResponses(harness, '', plotOutline)
+    const original = harness.invoke.getMockImplementation()! as (channel: string, ...args: unknown[]) => Promise<unknown>
+    let failed = false
+    harness.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'generation:execute') {
+        failed = true
+        const receipt = { failureCode, finishReason: 'error', diagnostics: { httpStatus, errorName: '私密回复' } }
+        return { run: await original('generation:read'), outcome: { status: 'incomplete', content: '', finishReason: 'error', receipt } }
+      }
+      if (channel === 'generation:read' && failed) return { plotOutline: { ...plotOutline, cursor: { kind: 'stopped', chapterNumber: 2, reason: 'unknown-completion' } } }
+      return original(channel, ...args)
+    })
+    const failure = await makeCommand({ resumeSynopsis: true }, true).execute({ step: {}, context, callbacks }).catch((error: Error) => error)
+    expect((failure as Error).message).toContain('第 2 章')
+    expect((failure as Error).message).toContain(advice)
+    expect((failure as Error).message).not.toMatch(/私密回复|余额|GENERATION_/u)
+    expect(harness.synopsisCommits).toHaveLength(0)
+  })
+
   it('升级前以乱序大纲开跑、来源无效的逐章大纲任务续写时给出与恢复入口一致的说明，不露内部原因码', async () => {
     useLLMStore.setState({ models: [{ id: '合成模型', purposes: ['generation'] }] as never, defaultModelId: '合成模型' })
     const harness = harnessWith()

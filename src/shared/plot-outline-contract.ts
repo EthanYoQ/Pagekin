@@ -51,7 +51,9 @@ export interface PlotOutlineAuthorEditReceipt {
   payloadHash: string
   idempotent: boolean
 }
-export const PLOT_OUTLINE_RECOVERY_FAILURE_CODES = ['GENERATION_PROVIDER_NO_BALANCE', 'GENERATION_PROVIDER_AUTH_FAILED'] as const satisfies readonly TerminalProviderFailureCode[]
+const PLOT_OUTLINE_RECOVERY_FAILURE_CODES = [
+  'GENERATION_PROVIDER_NO_BALANCE', 'GENERATION_PROVIDER_AUTH_FAILED', 'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+] as const satisfies readonly TerminalProviderFailureCode[]
 export type PlotOutlineRecoveryFailureCode = typeof PLOT_OUTLINE_RECOVERY_FAILURE_CODES[number]
 
 export interface PlotOutlineRecovery {
@@ -60,12 +62,23 @@ export interface PlotOutlineRecovery {
   draft: string
   rejectedReply: string | null
   failureCode?: PlotOutlineRecoveryFailureCode
-  httpStatus?: 402
+  httpStatus?: 402 | 429
   completeChapters: number[]
   writeState: { kind: 'ready' } | { kind: 'blocked'; reason: 'in-flight' | 'source-changed' | 'author-saved' | 'source-invalid' }
   saved: PlotOutlineAuthorEditReceipt | null
   inFormalOutline: boolean
 }
+
+export type PlotOutlineFailure = Pick<PlotOutlineRecovery, 'failureCode' | 'httpStatus'>
+
+export function plotOutlineFailureDetails(code?: string | null, status?: number): PlotOutlineFailure {
+  if (code === 'GENERATION_PROVIDER_FAILED' && status === 429) return { httpStatus: 429 }
+  const failureCode = PLOT_OUTLINE_RECOVERY_FAILURE_CODES.find(value => value === code)
+  if (!failureCode) return {}
+  if (failureCode === 'GENERATION_PROVIDER_NO_BALANCE' && status === 402) return { failureCode, httpStatus: 402 }
+  return { failureCode }
+}
+
 export interface PlotOutlineSource {
   version: 1
   core: Omit<ProjectCoreRow, 'created_at' | 'updated_at' | 'character_states'>

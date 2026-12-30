@@ -326,6 +326,9 @@ describe('chapter outline main authority', () => {
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 402],
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '候选片段', 200],
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 429],
+    [2, 'GENERATION_CONTEXT_LENGTH_EXCEEDED', '', 400],
+    [2, 'GENERATION_PROVIDER_FAILED', '', 429],
+    [2, 'GENERATION_PROVIDER_FAILED', '', 400],
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '', undefined],
   ] as const)('大纲第 %i 章因 %s 停止，重开后列表和编辑器都能读到原因（%s，状态 %s）', async (chapter, failureCode, partial, httpStatus) => {
     const f = fixture(async (request, options) => {
@@ -348,11 +351,12 @@ describe('chapter outline main authority', () => {
     const owner = f.reopen()
     const context = owner.readContext(run.handle)
     expect(context.plotOutline!.cursor).toEqual({ kind: 'stopped', chapterNumber: chapter, reason: 'unknown-completion' })
-    expect(context.plotOutlineRecovery).toMatchObject({ failureCode, rejectedReply: partial || null, completeChapters: chapter === 2 ? [1] : [] })
+    expect(context.plotOutlineRecovery).toMatchObject({ rejectedReply: partial || null, completeChapters: chapter === 2 ? [1] : [] })
     const listed = owner.listRecovery().planning[0]?.plotOutlineRecovery
-    expect(listed).toMatchObject({ failureCode })
     for (const recovery of [listed, context.plotOutlineRecovery]) {
-      if (httpStatus === 402) expect(recovery).toHaveProperty('httpStatus', 402)
+      if (failureCode === 'GENERATION_PROVIDER_FAILED') expect(recovery).not.toHaveProperty('failureCode')
+      else expect(recovery).toHaveProperty('failureCode', failureCode)
+      if (httpStatus === 402 || httpStatus === 429 && failureCode === 'GENERATION_PROVIDER_FAILED') expect(recovery).toHaveProperty('httpStatus', httpStatus)
       else expect(recovery).not.toHaveProperty('httpStatus')
     }
     f.model.modelName = 'changed'
