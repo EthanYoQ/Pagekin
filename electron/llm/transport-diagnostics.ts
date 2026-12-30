@@ -3,6 +3,8 @@ import { safeTransportError, type GenerationTransportDiagnostics } from '../../s
 import { refusedRedirect } from '../../src/shared/connection-failure'
 import { proxyFailureCode } from '../network-proxy'
 
+const NOTIFY_INTERVAL_MS = 250
+
 export class StreamTransportDiagnostics {
   private readonly started = performance.now()
   private notifiedAt = -Infinity
@@ -20,7 +22,7 @@ export class StreamTransportDiagnostics {
 
   private notify(force = false): void {
     this.value.elapsedMs = this.elapsed()
-    if (!force && !this.value.endReason && this.value.elapsedMs - this.notifiedAt < 250) return
+    if (!force && !this.value.endReason && this.value.elapsedMs - this.notifiedAt < NOTIFY_INTERVAL_MS) return
     this.notifiedAt = this.value.elapsedMs
     ignoreFailureSync('Transport diagnostics callback failed', () => this.onDiagnostics?.({ ...this.value }))
   }
@@ -64,11 +66,12 @@ export class StreamTransportDiagnostics {
     return result
   }
 
-  output(kind: 'visibleEvents' | 'reasoningEvents'): void {
-    const firstOutput = this.value.lastOutputMs === null
+  output(kind: 'visibleEvents' | 'reasoningEvents', text: string): void {
+    if (!text.trim()) return
+    const previousOutput = this.value.lastOutputMs
     this.value[kind]++
     this.value.lastOutputMs = this.elapsed()
-    this.notify(firstOutput)
+    this.notify(previousOutput === null || this.value.lastOutputMs - previousOutput >= NOTIFY_INTERVAL_MS)
   }
 
   errorCode(code: string): void {
