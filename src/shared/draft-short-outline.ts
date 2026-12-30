@@ -85,11 +85,12 @@ function fallbackBlock(language: WritingLanguage): string {
     : '【直接按本章原目标、作者约束和已有材料执行。】'
 }
 
-export function savedDraftShortOutlineBlock(language: WritingLanguage, prompt: string, output: string, legacyOutput?: string): string | null {
+export function savedDraftShortOutlineBlock(language: WritingLanguage, prompt: string, output: string,
+  legacyOutput?: string, use: 'restore' | 'retry' = 'restore'): string | null {
   const fallback = fallbackBlock(language)
   if (prompt.endsWith('\n\n' + fallback)) return fallback
   for (const candidate of [output, legacyOutput]) {
-    if (!candidate || utf8.encode(candidate.trim()).byteLength > reservedBytes) continue
+    if (!candidate || use === 'retry' && utf8.encode(candidate.trim()).byteLength > reservedBytes) continue
     const block = renderDraftShortOutlineBlock(language, candidate)
     if (prompt.endsWith('\n\n' + block)) return block
   }

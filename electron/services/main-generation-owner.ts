@@ -341,7 +341,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       ...(initialDraftTask && output?.legacyKept ? { legacyCompletedOutput: output.legacyKept } : {}),
       ...(initialDraftTask ? { initialDraftTask } : {}) }
   }
-  const persistedOutlineBlock = (task: GenerationTask, outline: NonNullable<GenerationRecoveryContext['draftShortOutline']>, promptHash: string) => {
+  const persistedOutlineBlock = (task: GenerationTask, outline: NonNullable<GenerationRecoveryContext['draftShortOutline']>,
+    promptHash: string, use: 'replay' | 'retry' | 'continue') => {
     const users = task.messages.filter(message => message.role === 'user')
     if (users.length !== 1) return null
     const prompt = users[0]!.content
@@ -352,12 +353,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (!prompt.startsWith(prefix)) return null
     for (const language of ['zh-CN', 'en-US'] as const) {
       const block = outline.structured ? draftShortOutlineBlock(language, outline.completedOutput)
-        : savedDraftShortOutlineBlock(language, prompt, outline.completedOutput, outline.legacyCompletedOutput)
+        : savedDraftShortOutlineBlock(language, prompt, outline.completedOutput, outline.legacyCompletedOutput, use === 'retry' ? 'retry' : 'restore')
       const suffix = '\n\n' + (block ?? renderDraftShortOutlineBlock(language, outline.legacyCompletedOutput ?? outline.completedOutput))
       if (!prompt.endsWith(suffix)) continue
       const base = prompt.slice(0, -suffix.length)
       if (textHash(base) !== promptHash) return null
-      if (textHash(prefix + legacyDraftShortOutlinePrompt(language, base.slice(prefix.length))) === outline.promptHash)
+      if (use !== 'replay' && textHash(prefix + legacyDraftShortOutlinePrompt(language, base.slice(prefix.length))) === outline.promptHash)
         return legacyDraftShortOutlineBlock(language, outline.completedOutput)
       return block
     }
@@ -793,7 +794,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         } else {
           if (!outline.completedOutput && !outline.skipped) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_REQUIRED')
           const original = outline.initialDraftTask
-          const persisted = original && persistedOutlineBlock(original, outline, materialDecision.promptHash)
+          const persisted = original && persistedOutlineBlock(original, outline, materialDecision.promptHash,
+            task.purpose !== 'chapter-draft' ? 'continue'
+              : prior.find(attempt => attempt.purpose === 'chapter-draft')?.invocationNonce === request.invocationNonce ? 'replay' : 'retry')
           if (original && persisted === null) throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
           if (task.purpose === 'chapter-draft') {
             const stripped = outline.skipped ? userPrompt

@@ -3627,7 +3627,7 @@ ${headingPrefix}第3章：潮门
         if (start === 'resume' && finish === 'cancelled') expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:cancel')).toHaveLength(1)
       },
     )
-    it.each(['before-prose', 'before-budget', 'after-prose', 'frozen-fallback', 'frozen-plan', 'frozen-rewrite', 'legacy', 'legacy-budget', 'legacy-before-skill', 'legacy-prose', 'legacy-rewrite', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
+    it.each(['before-prose', 'before-budget', 'after-prose', 'frozen-fallback', 'frozen-plan', 'frozen-long', 'frozen-rewrite', 'legacy', 'legacy-budget', 'legacy-before-skill', 'legacy-prose', 'legacy-rewrite', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
       const hash = (text: string) => createHash('sha256').update(text).digest('hex')
       const planningRuntime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
       const previous = state.endsWith('-budget') ? budgetBoundary : undefined
@@ -3638,6 +3638,7 @@ ${headingPrefix}第3章：潮门
       const plan = '目标：读信；前驱：信已送到；行动与结果：本章读完信；结尾：保留原约束。'
       const base = stripDraftShortOutlineBlock(initialTask.messages[1]!.content, plan, legacyDraftShortOutlineBlock)!
       const savedPlan = state === 'frozen-fallback' ? '- 核对“东门”“西门”两处入口。'
+        : state === 'frozen-long' ? '- ' + '潮'.repeat(700)
         : state === 'frozen-plan' ? '- 她说“走！”他说“好！”' : plan
       const combined = '- 已完成上章。\n' + savedPlan
       const savedBlock = state === 'frozen-fallback' ? legacyDraftShortOutlineBlock('zh-CN', '整章'.repeat(500))

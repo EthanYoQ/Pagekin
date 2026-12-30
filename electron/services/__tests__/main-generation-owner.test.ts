@@ -1628,13 +1628,14 @@ describe('automatic short outline binding', () => {
   it.each([
     ['保留', 'chapter-draft-continuation'],
     ['合并旧答', 'chapter-draft-continuation'],
+    ['已附长规划', 'chapter-draft-continuation'],
     ['回退', 'chapter-draft-continuation'],
     ['保留', 'chapter-draft-no-progress-recovery'],
     ['回退', 'chapter-draft-condense'],
     ['篡改哈希', 'chapter-draft-continuation'],
   ] as const)('隔离规划首稿重新打开后只按已落盘的短细纲块恢复：%s %s', async (state, purpose) => {
     const prefix = state === '合并旧答' ? '- 已完成上章。\n' : ''
-    const plan = '- 核对“东门”“西门”两处入口。'
+    const plan = state === '已附长规划' ? '- ' + '潮'.repeat(700) : '- 核对“东门”“西门”两处入口。'
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (request, options) => {
       const planning = (request as { task: GenerationTask }).task.purpose === DRAFT_SHORT_OUTLINE_PURPOSE
       if (planning && prefix) options.onFinalStart!(prefix.length)
@@ -1646,7 +1647,7 @@ describe('automatic short outline binding', () => {
     await f.owner.execute({ handle, invocationNonce: 'outline', task: outlineTask })
     const initial = draftTask(base + '\n\n' + legacyDraftShortOutlineBlock('zh-CN', plan))
     const first = await f.owner.execute({ handle, invocationNonce: 'draft', task: initial })
-    const block = state === '保留' || prefix ? renderDraftShortOutlineBlock('zh-CN', prefix + plan) : legacyDraftShortOutlineBlock('zh-CN', '整章'.repeat(500))
+    const block = state === '保留' || state === '已附长规划' || prefix ? renderDraftShortOutlineBlock('zh-CN', prefix + plan) : legacyDraftShortOutlineBlock('zh-CN', '整章'.repeat(500))
     const saved = draftTask(base + '\n\n' + block)
     const { modelLeaseRevision, policyHash } = new GenerationRunRepository(() => f.db).get(handle.runId).binding.fingerprint
     const hash = textHash(JSON.stringify([saved, modelLeaseRevision, policyHash]))
@@ -1656,6 +1657,12 @@ describe('automatic short outline binding', () => {
     const resumed = await owner.resume(handle)
     const restore = (content: string) => owner.execute({ handle: resumed.handle, invocationNonce: 'resume',
       task: { ...draftTask(content), purpose } })
+    if (state === '已附长规划') {
+      const repeat = (candidate: typeof saved) => owner.execute({ handle: resumed.handle, invocationNonce: 'draft', task: candidate })
+      await expect(repeat(draftTask(saved.messages[0]!.content.replace('潮', '风')))).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+      expect((await repeat(saved)).outcome.receipt.visibleArtifact).toEqual(first.outcome.receipt.visibleArtifact)
+      expect(dispatch).toHaveBeenCalledTimes(2)
+    }
     await expect(restore(base + '\n\n' + renderDraftShortOutlineBlock('zh-CN', '替换'))).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
     if (state === '篡改哈希') await expect(restore(saved.messages[0]!.content)).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
     else await expect(restore(saved.messages[0]!.content)).resolves.toMatchObject({ outcome: { content: '正文。' } })
@@ -1706,6 +1713,10 @@ describe('automatic short outline binding', () => {
     if (state === '旧版重写') expect(owner.readContext(resumed.handle).draftShortOutline).toMatchObject({
       completedOutput: final, legacyCompletedOutput: novel + final,
     })
+    const again = await owner.execute({ handle: resumed.handle, invocationNonce: 'first', task: old })
+    expect(again.outcome.receipt.visibleArtifact.attemptId).toBe(id)
+    expect(again.outcome.receipt.failureCode).toBe('GENERATION_PROVIDER_FAILED')
+    expect(calls).toBe(2)
     const send = (candidate: typeof safe) => owner.execute({ handle: resumed.handle, invocationNonce: 'retry', task: candidate })
     for (const candidate of [old, ...[0, 1].map(index => {
       const changed = structuredClone(safe)
