@@ -118,6 +118,34 @@ afterEach(async () => {
 })
 
 describe('CodeMirror editor AI generation boundary', () => {
+  it('句号、空白、零宽字符和表情不能润色，仍可在句号处续写或添加批注', async () => {
+    await act(async () => root.render(<CodeMirrorEditor content={'雨。  \u200b\u2764\ufe0f'} mode="prose" />))
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!
+    const refine = page.getByRole('button', { name: '润色' })
+    const select = async (anchor: number, head: number) => {
+      await act(async () => view.dispatch({ selection: { anchor, head } }))
+      await expect.element(page.getByRole('toolbar', { name: '选中文字的操作' })).toBeVisible()
+    }
+    await select(1, 2)
+    expect.soft(refine.element()).toBeDisabled()
+    await select(2, 4)
+    expect.soft(refine.element()).toBeDisabled()
+    await select(4, 5)
+    expect.soft(refine.element()).toBeDisabled()
+    await select(5, 7)
+    expect.soft(refine.element()).toBeDisabled()
+    await select(0, 1)
+    expect(refine.element()).toBeEnabled()
+    await select(1, 2)
+    await act(async () => page.getByRole('button', { name: '添加批注' }).click())
+    await expect.element(page.getByRole('textbox', { name: '批注意见' })).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '取消' }).click())
+    expect(invoke.mock.calls.some(([channel]) => channel === 'editor-inline:begin')).toBe(false)
+    await act(async () => page.getByRole('button', { name: '续写' }).click())
+    await vi.waitFor(() => expect(invoke.mock.calls.find(([channel]) => channel === 'editor-inline:begin')?.[1])
+      .toMatchObject({ input: { action: 'continue', selectedText: '。', from: 1, to: 2 } }))
+  })
+
   it('localizes search and AI-result actions for an English interface', async () => {
     useLocaleStore.setState({ locale: 'en-US' })
     await act(async () => root.render(

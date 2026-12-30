@@ -50,7 +50,7 @@ import { ImportGeneration, importSlotNonce } from './import-generation'
 import { IMPORT_SLOT_MAX_REQUESTS, type ImportGenerationSlot } from '../../src/shared/import-generation'
 import { importGenerationSlotKey } from './import-generation-source'
 import type { ApproveCharacterProposalRequest, ResolveFinalizedCharacterGroupRequest } from '../../src/shared/character-proposal'
-import type { EditorInlineInput, EditorInlineRecovery, EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
+import { canStartEditorInline, type EditorInlineInput, type EditorInlineRecovery, type EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import { validateEditorInlineInput, readEditorInlineContext, readEditorInlineTask } from './editor-inline-generation'
 import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../../src/shared/finalization-generation'
 import { FinalizationGeneration, characterContractFailure } from './finalization-generation'
@@ -1226,14 +1226,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (!handle || Object.keys(handle).some(key => !['projectId', 'epoch', 'rootActionId', 'runId'].includes(key))
       || handle.projectId !== deps.projectId || typeof handle.epoch !== 'string' || !handle.epoch) throw new Error('GENERATION_RUN_IDENTITY_MISMATCH')
     const run = repository.get(handle.runId)
-    readEditorInlineContext(run)
+    const context = readEditorInlineContext(run)
     if (run.binding.projectId !== handle.projectId || run.rootActionId !== handle.rootActionId
       || handle.epoch !== run.binding.epoch && handle.epoch !== run.binding.sourceManifest.editorInlineOriginEpoch) throw new Error('GENERATION_RUN_IDENTITY_MISMATCH')
-    return run
+    return { run, context }
   }
   const readEditorInlineRecovery = (handle: MainGenerationRunHandle): EditorInlineRecovery => {
-    const run = requireEditorInlineRun(handle)
-    const context = readEditorInlineContext(run)
+    const { run, context } = requireEditorInlineRun(handle)
     const view = viewOf(run)
     const outputs = view.candidates ?? view.artifacts
     const hasFinishedCandidate = outputs.some(item => item.status === 'completed' && item.compositionEligible === true && item.text.trim().length > 0)
@@ -1806,7 +1805,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     readEditorInlineRecovery,
     cancelEditorInline: (handle: MainGenerationRunHandle) => {
-      const run = requireEditorInlineRun(handle)
+      const { run } = requireEditorInlineRun(handle)
       service.cancel(run.rootActionId)
       return viewOf(repository.get(run.runId))
     },
@@ -1822,12 +1821,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (!isDeepStrictEqual(input, prior.binding.sourceManifest.editorInlineInput) || request.modelId !== modelReceipt(prior.binding).modelId) throw new Error('GENERATION_NONCE_CONFLICT')
         return readEditorInlineRecovery(handleOf(prior))
       }
+      if (!canStartEditorInline(input)) throw new Error('GENERATION_EDITOR_INPUT_INVALID')
       const view = begin({ operation: 'editor-inline', uiActionNonce: request.uiActionNonce, modelId: request.modelId,
         selectedDraftIds: [], selectedFinalizedDraftIds: [], promptKeys: ['edit_selected_text'], skillStages: [], output: 'visible-text', editorInlineInput: input }, false, true)
       return readEditorInlineRecovery(view.handle)
     },
     executeEditorInline: async (handle: MainGenerationRunHandle) => {
-      const run = requireEditorInlineRun(handle), task = readEditorInlineTask(run)
+      const { run, context } = requireEditorInlineRun(handle)
+      const task = readEditorInlineTask(run)
       const invocationNonce = 'editor-inline:0'
       const requestHash = textHash(JSON.stringify([task, run.binding.fingerprint.modelLeaseRevision, run.binding.fingerprint.policyHash]))
       const prior = repository.findInvocation(run.runId, invocationNonce, requestHash)
@@ -1836,12 +1837,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         return running ? running.promise : outcomeOf(volatileReceipts.get(prior.attempt.attemptId) ?? prior, task)
       }
       if (runAttempts(run.runId).length !== 0) throw new Error('GENERATION_EDITOR_ATTEMPT_CONFLICT')
+      if (!canStartEditorInline(context)) throw new Error('GENERATION_EDITOR_INPUT_INVALID')
       const current = viewOf(run).nonReplayable ? await resume(handleOf(run)) : viewOf(run)
       repository.markEditorInlineAwaitingDelivery(run.runId)
       return execute({ handle: current.handle, invocationNonce, task }, false, true)
     },
     acknowledgeEditorInline: (handle: MainGenerationRunHandle) => {
-      repository.recordEditorInlineDelivery(requireEditorInlineRun(handle).runId)
+      const { run } = requireEditorInlineRun(handle)
+      repository.recordEditorInlineDelivery(run.runId)
     },
     readImportGeneration: (slot: ImportGenerationSlot, runId?: string) => {
       assertCurrent()
