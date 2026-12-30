@@ -16,6 +16,7 @@ import { useWorkflowStore, type WorkflowRun, type WorkflowStep } from '../../../
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { runProgress, stepWait, type StepWait } from '../../../stores/navigation/stage-progress'
 import { CharacterProposalSelectionPanel } from '../../characters/CharacterProposalSelectionPanel'
+import { materialCharacterGroups, materialGroupsComplete } from '../../../shared/material-character-groups'
 import { finalizationGapReasons } from '../../run/finalization-gap-reasons'
 import { isCurrentSessionRun, openArchitectureFor, openNovelConfigurationFor, runFailure, useResumePlotOutline } from '../../run/run-failure'
 import { ACTIVE_RUN_STATUSES, splitThinking } from '../../run/run-output'
@@ -123,6 +124,7 @@ export function RunDetails({ run, primary = true }: { run: WorkflowRun; primary?
 
 function RunConfirmation({ confirmation, primary, text }: { confirmation: WorkflowConfirmation; primary: boolean; text: LocalizedText }) {
   const { proposal, blocked, ready, nextStepName } = confirmation
+  const groupsReady = !proposal || materialGroupsComplete(materialCharacterGroups(proposal.batch), proposal.choices.materialGroups)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   return (
     <section className="run-confirm" aria-label={text('需要你确认', 'Needs your confirmation', '確認が必要です')}>
@@ -135,9 +137,12 @@ function RunConfirmation({ confirmation, primary, text }: { confirmation: Workfl
           </div>
         </>
       )}
-      {blocked && <p className="run-note" role="status">{blocked}</p>}
+      {(blocked || !groupsReady) && <p className="run-note" role="status">{blocked || text(
+        '请先核对上方的同名角色，选择合并或分别保留。', 'Review the matching names above and choose whether to merge or keep them separate.',
+        '上の同名の人物を確認し、まとめるか別々に残すかを選択してください。',
+      )}</p>}
       <p className="run-confirm-next">{text('下一步：', 'Next: ', '次のステップ：')}{runStepName(interfaceLocale, nextStepName)}</p>
-      <Button variant={primary ? 'primary' : 'secondary'} className="run-confirm-button" disabled={!ready} onClick={confirmation.confirm}>
+      <Button variant={primary ? 'primary' : 'secondary'} className="run-confirm-button" disabled={!ready || !groupsReady} onClick={confirmation.confirm}>
         {confirmation.confirmLabel}
       </Button>
     </section>
@@ -419,6 +424,8 @@ function StepOutput({ content, live, stepKey, stepStatus, text }: { content: str
       summary = jsonInfo.count > 0 && !failedStep
         ? text(`已生成 ${jsonInfo.count} 章蓝图`, `Generated ${jsonInfo.count} chapter ${pluralEn(jsonInfo.count, 'blueprint')}`, `${jsonInfo.count}章分のブループリントを生成しました`)
         : text('没有生成可用的蓝图', 'No usable blueprints were generated', '使えるブループリントを生成できませんでした')
+    } else if (failedStep && stepKey === 'planning.generate-character-candidates') {
+      summary = text('以下是模型返回的原始内容', 'Raw content returned by the model', 'モデルが返した元の内容です')
     } else if (failedStep) {
       summary = stepKey === 'import.blueprints'
         ? text('没有生成可用的蓝图', 'No usable blueprints were generated', '使えるブループリントを生成できませんでした')

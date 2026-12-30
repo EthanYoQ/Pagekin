@@ -3323,21 +3323,74 @@ describe('durable character proposals from actual generation artifacts', () => {
     expect(() => f.owner.characterProposals.stage(f.source)).toThrow('CHARACTER_PROPOSAL_RECEIPT_INVALID')
     expect(f.db.prepare('SELECT COUNT(*) FROM characters').pluck().get()).toBe(0)
   })
-  async function proposed(beforeBegin?: (f: ReturnType<typeof fixture>) => void) {
-    const output = JSON.stringify({ results: ['1:1', '2:1'].map(sourceId => ({ sourceId, characterCards: [{ name: '林岚', role: 'supporting', background: '模型背景', appearance: '模型外貌', notes: `来源${sourceId}` }] })) })
+  async function proposed(beforeBegin?: (f: ReturnType<typeof fixture>) => void, sameFile = false) {
+    const output = JSON.stringify({ results: ['1:1', sameFile ? '1:2' : '2:1'].map(sourceId => ({ sourceId, characterCards: [{ name: '林岚', role: 'supporting', background: '模型背景', appearance: '模型外貌', notes: `来源${sourceId}` }] })) })
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
       options.onVisible({ kind: 'delta', text: output }); return { finishReason: 'stop', usage: null }
     })
     const f = fixture(dispatch)
     beforeBegin?.(f)
     const run = f.owner.begin({ ...f.begin, operation: 'planning-material-character-extraction', output: 'structured-data',
-      promptKeys: ['planning_material_character_extraction'], authorInputs: [0, 1].map(index => ({ id: `planning-material:${index}`, text: JSON.stringify({ fileName: `资料${index}.txt`, text: '作者资料原文' }) })) })
+      promptKeys: ['planning_material_character_extraction'], authorInputs: (sameFile ? [0] : [0, 1]).map(index => ({ id: `planning-material:${index}`, text: JSON.stringify({ fileName: `资料${index}.txt`, text: sameFile ? '林岚'.repeat(6001) : '作者资料原文' }) })) })
     const execution = await f.owner.execute({ handle: run.handle, invocationNonce: 'extract', task: { ...task, purpose: 'planning-material-character-extraction', output: 'structured-data' } })
     const artifact = execution.run.artifacts[0]!
     const source = { kind: 'generation' as const, inputKind: 'planning-material' as const, handle: run.handle,
       artifacts: [{ artifactId: artifact.artifactId, revision: artifact.revision, textHash: artifact.textHash }] }
     return { ...f, fixture: f, source, dispatch }
   }
+  it('同份资料跨片同名必须核对，合并后保留两片的备注，重试不重建', async () => {
+    const f = await proposed(undefined, true)
+    const service = f.owner.characterProposals
+    const batch = service.stage(f.source)
+    const selections = batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const }))
+    const request = { proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'material-merge', selections }
+    expect(() => service.approve(request)).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    expect(service.identitySnapshot().characters).toHaveLength(0)
+    const merge = { ...request, materialGroups: [{ selectionKey: selections[0].selectionKey, mode: 'merge' as const }], selections: selections.slice(0, 1) }
+    expect(() => service.approve({ ...merge, selections })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    expect(() => service.approve({
+      ...merge,
+      materialGroups: [{ ...merge.materialGroups[0], excludedRelationshipKeys: ['x'] } as unknown as typeof merge.materialGroups[0]],
+    })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    const result = service.approve(merge)
+    expect(result.created).toHaveLength(1)
+    expect(service.approve(merge)).toEqual(result)
+    expect(() => service.approve({ ...merge, materialGroups: [{ ...merge.materialGroups[0], mode: 'separate' }] }))
+      .toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+    expect(service.identitySnapshot().characters.map(c => c.fields.notes)).toEqual(['来源1:1；来源1:2'])
+    expect(service.read(batch.proposalBatchId).items).toEqual(batch.items)
+  })
+  it('同份资料中的同名不同人，可确认分别建卡', async () => {
+    const f = await proposed(undefined, true)
+    const batch = f.owner.characterProposals.stage(f.source)
+    const request = { proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'material-split',
+      materialGroups: [{ selectionKey: batch.items[0].selectionKey, mode: 'separate' as const }],
+      selections: batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })) }
+    expect(f.owner.characterProposals.approve(request).created).toHaveLength(2)
+    expect(f.owner.characterProposals.identitySnapshot().characters.map(c => c.fields.notes).sort()).toEqual(['来源1:1', '来源1:2'])
+  })
+  it('分别保留并将两段候选按第二段优先的顺序关联到同一空字段角色时，落库保留第二段字段', async () => {
+    let existingId = ''
+    const f = await proposed(seed => seed.db.transaction(() => {
+      const seeded = commitCharacterIdentities(seed.db, { approval: { operationId: 'seed-empty-notes', expectedRevision: 0,
+        action: 'author-edit', source: { kind: 'author', source: { projectId: 'project', epoch: 'epoch-1', sourceId: 'author-roster',
+          revision: 0, contentHash: textHash('作者空备注角色') } } },
+        changes: [], creations: [{ selectionKey: 'seed', fields: { name: '林岚', role: 'supporting' } }],
+        retireIds: [], relationships: [], resolutions: [] }, () => true)
+      refreshCharacterIdentityProjection(seed.db)
+      existingId = seeded.created[0]!.characterId
+    }).immediate(), true)
+    const batch = f.owner.characterProposals.stage(f.source)
+    f.owner.characterProposals.approve({
+      proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'split-map-order',
+      materialGroups: [{ selectionKey: batch.items[0].selectionKey, mode: 'separate' }],
+      selections: [
+        { selectionKey: batch.items[1]!.selectionKey, action: 'map', characterId: existingId },
+        { selectionKey: batch.items[0]!.selectionKey, action: 'map', characterId: existingId },
+      ],
+    })
+    expect(f.owner.characterProposals.identitySnapshot().characters[0]?.fields.notes).toBe('来源1:2')
+  })
   it('stages equal names separately and writes IDs only after an explicit decision', async () => {
     const f = await proposed(), batch = f.owner.characterProposals.stage(f.source)
     expect(batch.items).toHaveLength(2)
@@ -3376,7 +3429,7 @@ describe('durable character proposals from actual generation artifacts', () => {
       fields: { name: '同 nonce 的不同改名' } }] })).toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
     expect(f.db.prepare('SELECT COUNT(*) FROM characters').pluck().get()).toBe(1)
   })
-  it('maps a partially edited candidate without overwriting existing author facts', async () => {
+  it.each([false, true])('maps a partially edited candidate without overwriting existing author facts (merged: %s)', async sameFile => {
     let existingId = ''
     const f = await proposed(seed => seed.db.transaction(() => {
       const seeded = commitCharacterIdentities(seed.db, { approval: { operationId: 'seed-author', expectedRevision: 0,
@@ -3386,14 +3439,17 @@ describe('durable character proposals from actual generation artifacts', () => {
         retireIds: [], relationships: [], resolutions: [] }, () => true)
       refreshCharacterIdentityProjection(seed.db)
       existingId = seeded.created[0]!.characterId
-    }).immediate())
+    }).immediate(), sameFile)
     const batch = f.owner.characterProposals.stage(f.source)
     const request = { proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'map-edited',
-      selections: batch.items.map((item, index) => index === 0
+      ...(sameFile ? { materialGroups: [{ selectionKey: batch.items[0].selectionKey, mode: 'merge' as const }] } : {}),
+      selections: (sameFile ? batch.items.slice(0, 1) : batch.items).map((item, index) => index === 0
         ? { selectionKey: item.selectionKey, action: 'map' as const, characterId: existingId }
         : { selectionKey: item.selectionKey, action: 'keep-unresolved' as const }),
       edits: [{ selectionKey: batch.items[0]!.selectionKey, fields: { age: '32' } }] }
     const approved = f.owner.characterProposals.approve(request)
+    expect(approved.created).toHaveLength(0)
+    expect(f.owner.characterProposals.identitySnapshot().characters).toHaveLength(1)
     const row = f.db.prepare('SELECT name,age,background,appearance,notes,static_provenance AS provenance FROM characters WHERE character_id=?')
       .get(existingId) as Record<string, string>
     expect(row).toMatchObject({ name: '林岚', age: '32', background: '作者背景', appearance: '模型外貌', notes: '作者笔记' })

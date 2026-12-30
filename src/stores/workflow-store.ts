@@ -3,6 +3,7 @@ import { caughtFailure, displayedErrorMessage, failureText, authorError, reasonO
 import { authorOwned, note, type Failure } from '../shared/failure'
 import type { GenerationTransportDiagnostics } from '../shared/generation-contract'
 import type { CharacterProposalBatch } from '../shared/character-proposal'
+import { materialApprovalView, materialCharacterGroups, materialGroupsComplete } from '../shared/material-character-groups'
 import type { CharacterProposalChoices } from '../services/character-proposal-choices'
 import { create } from 'zustand'
 import { randomUUID } from '../utils/id'
@@ -370,7 +371,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     if (!run || run.status !== 'waiting' || !context || context.cancelled || !batch
       || !sameProjectSessionContext(run.projectSession, projectSessionContextFromProject(useProjectStore.getState().currentProject))
       || choices.proposalBatchId !== batch.proposalBatchId || choices.revision !== batch.revision) return false
-    const keys = new Set(batch.items.map(item => item.selectionKey))
+    const keys = new Set(materialApprovalView(batch, choices.materialGroups).items.map(item => item.selectionKey))
     if (choices.selections.length !== keys.size || new Set(choices.selections.map(choice => choice.selectionKey)).size !== keys.size
       || choices.selections.some(choice => !keys.has(choice.selectionKey))) return false
     const frozen = structuredClone(choices)
@@ -384,6 +385,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     if (!targetId) return
     const run = get().activeRuns.find(candidate => candidate.id === targetId)
     if (run?.characterProposalBatch && !sameProjectSessionContext(run.projectSession, projectSessionContextFromProject(useProjectStore.getState().currentProject))) return
+    if (run?.characterProposalBatch && !materialGroupsComplete(materialCharacterGroups(run.characterProposalBatch), run.characterProposalChoices?.materialGroups)) return
     const resolve = continueResolveRefs.get(targetId)
     if (resolve) {
       resolve()

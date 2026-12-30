@@ -2046,6 +2046,22 @@ describe('main-process stop codes reach the failure', () => {
     expect(shownText(result)).toBe('模型请求失败，请重试。')
   })
 
+  it.each([
+    { httpStatus: 408 }, { causeCode: 'UND_ERR_CONNECT_TIMEOUT' }, { errorCode: 'UND_ERR_HEADERS_TIMEOUT' },
+    { causeCode: 'UND_ERR_BODY_TIMEOUT' }, { errorCode: 'ETIMEDOUT' }, { errorName: 'TimeoutError' },
+  ])('按回执判断超时 %j，取消不被覆盖', async signal => {
+    const receipt = { ...batchOutcome('', 1, 200, 200, 'error').receipt,
+      failureCode: 'httpStatus' in signal ? 'GENERATION_PROVIDER_FAILED' as const : 'NETWORK_ERROR' as const,
+      diagnostics: { startedAt: 1, elapsedMs: 50, firstResponseMs: null, lastResponseMs: null, lastOutputMs: null,
+        visibleEvents: 0, reasoningEvents: 0, phase: 'request' as const, endReason: 'failed' as const, ...signal } }
+    const result = await execute(async () => ({ status: 'incomplete', finishReason: 'error', content: '', receipt }))
+    expect(shownText(result)).toBe('生成超过了时限，请重试。')
+    const attempt = await execute(async () => { throw new GenerationAttemptError('PROVIDER_REQUEST_FAILED', 'PRIVATE', receipt) })
+    expect(shownText(attempt)).toBe(shownText(result))
+    const cancelled = await execute(async () => { throw new GenerationAttemptError('CANCELLED', 'PRIVATE', receipt) })
+    expect(cancelled).toMatchObject({ failure: { reason: 'cancelled' } })
+  })
+
   it('reports an in-flight active-time stop as a deadline with its code', async () => {
     const result = await execute(async () => ({ status: 'incomplete', finishReason: 'error', content: '',
       receipt: { ...batchOutcome('', 1, 200, 200, 'error').receipt, failureCode: 'ROOT_BUDGET_EXHAUSTED' } } as GenerationOutcome))
@@ -2054,6 +2070,7 @@ describe('main-process stop codes reach the failure', () => {
 
   it('tags a request-limit stop thrown before dispatch with its code', async () => {
     const result = await execute(async () => { throw new Error('ROOT_BUDGET_EXHAUSTED') })
+    expect(shownText(result)).not.toContain('保留')
     expect(result).toMatchObject({ ok: false, failure: { code: 'limit_exceeded', reason: 'root_budget', failure: { code: 'ROOT_BUDGET_EXHAUSTED' } } })
   })
 
@@ -2071,12 +2088,12 @@ describe('main-process stop codes reach the failure', () => {
     expect(result).toMatchObject({ ok: false, failure: { code: 'generation_failed', failure: { code: 'GENERATION_STORAGE_FAILED' } } })
   })
 
-  it('keeps reporting an incomplete provider error without a stop code as a server error', async () => {
+  it('keeps the network code and finish reason for a disconnected request', async () => {
     const result = await execute(async () => ({ status: 'incomplete', finishReason: 'error', content: '',
       receipt: { ...batchOutcome('', 1, 200, 200, 'error').receipt, failureCode: 'NETWORK_ERROR' } } as GenerationOutcome))
+    expect(shownText(result)).toContain('AI 模型连接失败')
     expect(result).toMatchObject({ ok: false, failure: { code: 'generation_failed', reason: 'server_error' } })
-    expect(shownText(result)).toBe('模型请求失败，请重试。')
-    expect(result).toMatchObject({ failure: { detail: 'finishReason=error' } })
+    expect(result).toMatchObject({ failure: { failure: { code: 'NETWORK_ERROR' }, detail: 'finishReason=error' } })
   })
 
   it('reports a filtered incomplete reply as unfinished and asks to try again', async () => {
