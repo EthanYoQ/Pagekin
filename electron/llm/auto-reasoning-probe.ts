@@ -179,12 +179,12 @@ export function createAutoReasoningProbeCoordinator(
     pump()
   }
 
-  const transient = (run: ActiveRun) => {
+  const transient = (run: ActiveRun, timedOut = false) => {
     if (!current(run)) return
     const id = run.model.id
     const previous = backoff.get(id)
     const count = previous?.count ?? 0
-    const background = previous?.background || run.waitUntil !== undefined && performance.now() >= run.waitUntil
+    const background = previous?.background || run.waitUntil !== undefined && (timedOut || performance.now() >= run.waitUntil)
     backoff.set(id, { count: count + 1, until: clock() + delays[Math.min(count, delays.length - 1)], background })
     finish(run, 'settled', { kind: 'uncontrolled', reason: 'retryable' })
   }
@@ -196,7 +196,7 @@ export function createAutoReasoningProbeCoordinator(
     run.deadlineAt = performance.now() + runTimeoutMs
     run.timer = setTimeout(() => {
       controller.abort()
-      transient(run)
+      transient(run, true)
     }, runTimeoutMs)
     run.timer.unref?.()
     try {
@@ -221,7 +221,9 @@ export function createAutoReasoningProbeCoordinator(
         },
       })
       if (!current(run)) return
-      if (result.status !== 'probed' && !isTerminalAutoProbeStatus(result.status)) return transient(run)
+      if (result.status !== 'probed' && !isTerminalAutoProbeStatus(result.status)) {
+        return transient(run, result.error === 'PROBE_TIMEOUT')
+      }
       const models = loadModelsForUpdate()
       const index = models.findIndex(item => item.id === id && sameConfig(item, model))
       const updated = index < 0 ? null : applyAutoProbeResultToStoredModel(models[index], fingerprint, result, now, quarantined.has(id))
@@ -331,8 +333,8 @@ export function createAutoReasoningProbeCoordinator(
     if (!model || !sameModelIdentity(model, leased)) return { kind: 'cancelled' }
     if (model.apiKey !== leased.apiKey) return { kind: 'uncontrolled', reason: 'credentials-changed' }
     const mapping = resolveModelProfileReasoningMapping(model)
-    const record = model.reasoningAutoProbe
-    const fresh = record && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(record, clock())
+    const record = isMatchingAutoProbeRecord(model) ? model.reasoningAutoProbe : undefined
+    const fresh = record && isAutoProbeRecordFresh(record, clock())
     const source = resolveModelProfileReasoningSource(model)
     const blocked = quarantined.has(model.id) && supportsRejected(model.id, mapping)
     if (blocked) return { kind: 'uncontrolled', reason: 'quarantined' }
@@ -344,6 +346,7 @@ export function createAutoReasoningProbeCoordinator(
     if (fresh) return { kind: 'uncontrolled', reason: record.status }
     const run = start(model)
     if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
+    if (record?.status === 'non-reasoning') return { kind: 'uncontrolled', reason: record.status }
     if (!run.resolved && (backoff.get(model.id)?.background || source === 'probed' && mapping)) {
       return { kind: 'uncontrolled', reason: supportsRejected(model.id, mapping) ? 'quarantined' : 'refreshing' }
     }
