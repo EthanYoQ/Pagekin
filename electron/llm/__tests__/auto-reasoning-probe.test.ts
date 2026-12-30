@@ -581,21 +581,22 @@ describe('first use readiness', () => {
   })
 
   it.each([
-    ['混合 502 与 504 走到候选汇总', 502, true],
-    ['首轮 504 且基线思考不足提前退出', 504, false],
-  ] as const)('%s且最终无可用映射时，预热退避后转入后台重试', async (_label, firstStatus, meaningful) => {
+    ['混合 502 与 504 走到候选汇总', 502, 200],
+    ['首轮 504 且基线思考不足提前退出', 504, 20],
+    ['首轮 504 且基线零思考返回', 504, 0],
+  ] as const)('%s且最终无可用映射时，不落盘负记录且预热退避后转入后台重试', async (_label, firstStatus, tokens) => {
     vi.useFakeTimers()
     const model = modelProfile()
     const pending = deferred<ReasoningProbeResult>()
     const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => pending.promise)
       .mockImplementationOnce(probeModelReasoning)
-    const { gate, ready } = setup(probe, model)
+    const { gate, ready, stored } = setup(probe, model)
     const reasoning = JSON.stringify({ choices: [{ delta: { reasoning_content: '思'.repeat(200) } }] })
     const content = JSON.stringify({
       choices: [{ delta: {
         content: JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 }),
       }, finish_reason: 'stop' }],
-      ...(!meaningful ? { usage: { prompt_tokens: 10, completion_tokens: 30, total_tokens: 40,
+      ...(tokens === 20 ? { usage: { prompt_tokens: 10, completion_tokens: 30, total_tokens: 40,
         completion_tokens_details: { reasoning_tokens: 20 } } } : {}),
     })
     vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
@@ -605,12 +606,13 @@ describe('first use readiness', () => {
       if (body.reasoning_effort !== undefined || body.enable_thinking !== undefined || body.thinking !== undefined) {
         return new Response('rejected', { status: 400 })
       }
-      const chunks = meaningful ? `data: ${reasoning}\n\ndata: ${content}\n\ndata: [DONE]\n\n` : `data: ${content}\n\ndata: [DONE]\n\n`
+      const chunks = tokens === 200 ? `data: ${reasoning}\n\ndata: ${content}\n\ndata: [DONE]\n\n` : `data: ${content}\n\ndata: [DONE]\n\n`
       return new Response(chunks, { headers: { 'Content-Type': 'text/event-stream' } })
     })
     try {
       expect(gate.schedule(model.id).started).toBe(true)
       await vi.advanceTimersByTimeAsync(0)
+      expect(stored().reasoningAutoProbe).toBeUndefined()
       expect(await ready()).toMatchObject({ reason: 'backoff' })
       await vi.advanceTimersByTimeAsync(60_000)
       const received = vi.fn()
