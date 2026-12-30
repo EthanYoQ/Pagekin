@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { it, vi } from 'vitest'
 vi.mock('playwright', () => ({ _electron: { launch: () => { throw new Error('UNIT_TEST_MUST_NOT_LAUNCH_ELECTRON') } } }))
-import { assertShortOutlineRecovery, generate, plan, prepare } from '../draft-generation-startup-acceptance.mjs'
+import { assertShortOutlineRecovery, generate, installDraftAcceptanceProvider, plan, prepare } from '../draft-generation-startup-acceptance.mjs'
 import { countDraftUnits, draftTargetUnitRange } from '../../src/shared/draft-units'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
@@ -15,6 +15,32 @@ const recovery = () => ({ attemptedPurposes: ['chapter-draft-short-outline', 'ch
   initialDraftTask: structuredClone(expected.initialDraftTask),
   retry: { kind: 'unavailable' },
 } })
+
+it('启动验收按请求用途区分探测和规划，拒绝重复规划与无关请求', async () => {
+  const previous = globalThis.fetch
+  try {
+    installDraftAcceptanceProvider(null, { syntheticKey: 'fixture', visibleText: '正文', outlineText: '规划', responseModes: ['outline', 'prose'], allowProbe: true })
+    const send = (messages, extra = {}) => globalThis.fetch('https://api.openai.com/v1/chat/completions',
+      { headers: { Authorization: 'Bearer fixture' }, body: JSON.stringify({ messages, ...extra }) })
+    const probe = [{ role: 'user', content: 'The recorded inventory, entries, exits and movements are complete. Report holder0842.' }]
+    const outline = [{ role: 'user', content: '只写短细纲。' }]
+    const draft = [{ role: 'system', content: '只输出本章合成正文。' }, { role: 'user', content: '本章材料' }]
+    for (const options of [{ reasoning_effort: 'low' }, {}]) {
+      assert.match(await (await send(probe, options)).text(), /holder0842/)
+    }
+    assert.match(await (await send(outline)).text(), /规划/)
+    await assert.rejects(send(outline), /UNEXPECTED_SYNTHETIC_DISPATCH/)
+    await assert.rejects(send([{ role: 'user', content: '其他任务' }]), /UNEXPECTED_SYNTHETIC_DISPATCH/)
+    await assert.rejects(send(probe), /UNEXPECTED_SYNTHETIC_DISPATCH/)
+    assert.match(await (await send(draft)).text(), /正文/)
+    assert.equal(globalThis.__draftAcceptance.unexpected, 3)
+    assert.deepEqual(globalThis.__draftAcceptance.requests.map(request => request.messages), [outline, draft])
+    assert.equal(globalThis.__draftAcceptance.probes, 2)
+  } finally {
+    globalThis.fetch = previous
+    delete globalThis.__draftAcceptance
+  }
+})
 
 it('reopen evidence rejects missing or changed persisted outline identity', () => {
   assertShortOutlineRecovery(recovery(), expected, true)
