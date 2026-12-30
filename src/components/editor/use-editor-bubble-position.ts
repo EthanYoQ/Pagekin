@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
+import { EditorSelection } from '@codemirror/state'
 import { EditorView, type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import type { EditorInlineAnnotation } from '../../shared/editor-inline-generation'
 import type { FindPanelHandle } from './find-panel'
@@ -142,6 +143,13 @@ export function resolveRevealAnchor(
 ): BubbleAnchorRange {
   if (current) return clampAnchorRange(current, docLength)
   return firstAnnotationRange(annotations, docLength) ?? clampAnchorRange(fallback, docLength)
+}
+
+export function previewScrollTarget(start: number, end: number, top: number, bottom: number): 'start' | 'nearest' | null {
+  const height = bottom - top
+  if (end - start <= height) return start >= top && end <= bottom ? null : 'nearest'
+  const overlap = Math.min(end, bottom) - Math.max(start, top)
+  return overlap >= height / 2 ? null : 'start'
 }
 
 export function scrollAnchorIntoViewIfNeeded(
@@ -317,10 +325,23 @@ export function useEditorBubblePosition({
     const docLength = view.state.doc.length
     const anchor = resolveRevealAnchor(selectionRangeRef.current, fallback, annotations, docLength)
     setSelectionRange(anchor)
+    setBubbleOpen(true)
+    if (stickyTopInset && !annotations?.length) {
+      const rect = resolveScrollContainer(view, fitContent).getBoundingClientRect()
+      const inset = stickyTopInset(view.dom)
+      let to = anchor.to
+      while (to > anchor.from && view.state.sliceDoc(to - 1, to) === '\n') to--
+      const start = view.coordsAtPos(anchor.from)?.top ?? view.documentTop + view.lineBlockAt(anchor.from).top
+      const end = view.coordsAtPos(to, -1)?.bottom ?? view.documentTop + view.lineBlockAt(to).bottom
+      const y = previewScrollTarget(start, end, rect.top + inset, rect.bottom)
+      if (!y) return
+      const target = y === 'start' ? anchor.from : EditorSelection.range(anchor.from, to)
+      view.dispatch({ effects: EditorView.scrollIntoView(target, { y, yMargin: 0 }) })
+      return
+    }
     view.dispatch({ effects: EditorView.scrollIntoView(anchor.from, { y: 'center' }) })
     schedulePostLayoutScroll(view, anchor.from)
-    setBubbleOpen(true)
-  }, [editorRef, schedulePostLayoutScroll, setSelectionRange])
+  }, [editorRef, fitContent, schedulePostLayoutScroll, setSelectionRange, stickyTopInset])
 
   const openAtAnchor = useCallback((range: BubbleAnchorRange, inView: boolean) => {
     const view = editorRef.current?.view

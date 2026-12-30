@@ -201,7 +201,7 @@ function planReviewedActions(input: {
   }
 }
 
-export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, title, blueprintTitle, draft, facts, review, focus, annotation, onLocateQuote, switching, whileSwitching }: {
+export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, title, blueprintTitle, draft, facts, review, focus, annotation, onLocateQuote, onCollapsePreview, previewActionRef, switching, whileSwitching }: {
   sheetSlot: HTMLDivElement | null
   tab: EditorTab
   stage: ChapterStage
@@ -214,6 +214,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   focus: boolean
   annotation: AnnotationRevision | null
   onLocateQuote: LocateQuote | undefined
+  onCollapsePreview?: () => void
+  previewActionRef?: (bar: HTMLElement | null) => void
   switching: boolean
   whileSwitching: (run: () => Promise<void>) => Promise<void>
 }) {
@@ -395,6 +397,9 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const finalizeHint = olderDraft ? text('先以这一稿重新打开本章', 'Reopen the chapter with this draft first', '先にこの原稿で章を開き直してください。') : null
 
   const { mergeData, openPendingRevision } = draft
+  useLayoutEffect(() => {
+    if (sheetOpen || busy || mergeData || ask === 'refine' || ask === 'finalize') onCollapsePreview?.()
+  }, [sheetOpen, busy, mergeData, ask, onCollapsePreview])
   const openRevision = useCallback((revision: RevisionMeta) => {
     setOpened(revision)
     void openPendingRevision(revision)
@@ -599,6 +604,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       : followUpState ? followUpStateCopy(followUpState, text)
         : text('修稿已合并，可以定稿', 'The revision is merged and ready to finalize', '改稿をマージしました。定稿できます。')
 
+  const useEditHint = stage === 'draft' && !lockHint && !isBlankDraft
   const bar = (() => {
     switch (stage) {
       case 'draft':
@@ -612,7 +618,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
               <p className="stage-ch-options-foot">{text('只用于这一次审稿', 'Applies to this review only', '今回のレビューにのみ適用されます。')}</p>
             </SplitAction>
             {more}
-            <span className="stage-ch-hint">{lockHint ?? (isBlankDraft
+            <span ref={useEditHint ? previewActionRef : undefined} className="stage-ch-hint">{lockHint ?? (isBlankDraft
               ? text('写下正文后可审稿', 'Write text to enable review', '本文を書くとレビューできます')
               : text(`可以直接改正文，${commandLabel('s')} 保存`, `Edit the text directly; ${commandLabel('s')} saves`, `本文を直接編集し、${commandLabel('s')}で保存できます。`))}</span>
           </>
@@ -738,7 +744,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
 
   return (
     <>
-      {!draft.mergeData && <div className="stage-ch-actions stage-ch-actions-sticky">{bar}</div>}
+      {!draft.mergeData && <div ref={useEditHint ? undefined : previewActionRef} className="stage-ch-actions stage-ch-actions-sticky">{bar}</div>}
       <div className="stage-ch-notices">
         {!draft.mergeData && !sheetOpen && canRetryRecheck && checklist.recheckMessage?.kind === 'error' && (
           <Notice tone="danger" title={checklist.recheckMessage.text} />

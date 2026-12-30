@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
+import { EditorView } from '@codemirror/view'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import '../../../../index.css'
@@ -1356,14 +1357,16 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
   }
 
-  it.each([[1280, 900], [1024, 640]])('%d × %d 审稿后长润色预览仍可操作，且不挡住按意见修稿按钮', async (width, height) => {
-    const draft = backend.addDraft({ status: 'draft' })
+  async function startInlinePreview(width = 1280, height = 900, pending?: Promise<void>, selection: boolean | string = false) {
+    const body = typeof selection === 'string' ? LONG + '\n' + selection + '\n' + LONG : selection ? LONG : ORIGINAL
+    const draft = backend.addDraft({ status: 'draft', content: body })
     const answer = backend.invoke.getMockImplementation()!
     const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'inline' }
     const content = '雨打在灰色站台上。'.repeat(150)
     let context: object
     const run = { handle, status: 'completed', artifacts: [{ ...handle, text: content, status: 'completed', compositionEligible: true, artifactId: 'proof', textHash: 'proof-hash' }] }
     backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:story-secrets-get') return []
       if (channel === 'editor-inline:begin') {
         const input = (args[0] as { input: { documentText: string } }).input
         const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.documentText))
@@ -1372,6 +1375,7 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
         return { view: { handle, status: 'running', artifacts: [] }, modelId: 'grok', sourceStatus: 'current', context }
       }
       if (channel === 'editor-inline:execute') {
+        if (pending) await pending
         return { run, sourceStatus: 'current', outcome: { status: 'completed', content, finishReason: 'stop', receipt: { finishReason: 'stop' } } }
       }
       if (channel === 'editor-inline:read-recovery') return { view: run, modelId: 'grok', sourceStatus: 'current', context }
@@ -1379,16 +1383,188 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
       return answer(channel, ...args)
     })
     await page.viewport(width, height)
+    expect([window.innerWidth, window.innerHeight]).toEqual([width, height])
     await mount()
     host!.style.cssText = `display:flex;flex-direction:column;position:absolute;left:276px;top:85px;width:${width - 276}px;height:${height - 95}px`
     await openDraft(draft.id)
     const review = page.getByRole('button', { name: 'AI 审稿', exact: true })
     await expect.element(review).toBeVisible()
-    await act(async () => page.getByText('雨从傍晚开始就没有停过。', { exact: true }).click({ clickCount: 3 }))
-    await expect.element(page.getByRole('button', { name: '润色', exact: true })).toBeEnabled()
-    await click('润色')
+    if (typeof selection === 'string') {
+      const view = EditorView.findFromDOM(host!.querySelector('.cm-editor')!)!
+      const anchor = LONG.length + 1
+      await act(async () => {
+        view.focus()
+        view.dispatch({ selection: { anchor, head: anchor + selection.length },
+          effects: EditorView.scrollIntoView(anchor, { y: 'start', yMargin: 110 }) })
+      })
+    } else if (selection) {
+      await userEvent.click(page.getByText('第 1 段。', { exact: false }))
+      await userEvent.keyboard(IS_MAC ? '{Meta>}{End}{/Meta}' : '{Control>}{End}{/Control}')
+      await userEvent.keyboard('{Shift>}{Home}{/Shift}')
+    } else {
+      await act(async () => page.getByText('雨从傍晚开始就没有停过。', { exact: true }).click({ clickCount: 3 }))
+    }
+    const action = selection ? '扩写' : '润色'
+    await expect.element(page.getByRole('button', { name: action, exact: true })).toBeEnabled()
+    await click(action)
     const replace = page.getByRole('button', { name: '替换', exact: true })
+    return { draft, content, review, replace }
+  }
+
+  it.each([[1280, 900], [1024, 640], [683, 512]])('%d × %d 长章末尾扩写，取消直接修稿后原地取回预览', async (width, height) => {
+    const { replace } = await startInlinePreview(width, height, undefined, true)
     await expect.element(replace).toBeEnabled()
+    const scroller = document.querySelector<HTMLElement>('.stage-ch-scroll')!
+    await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(scroller.clientHeight))
+    const end = scroller.scrollTop
+    const bar = document.querySelector<HTMLElement>('.stage-ch-actions-sticky')!
+    const heightBefore = bar.offsetHeight
+    const line = page.getByText('第 160 段。', { exact: false })
+    const y = line.element().getBoundingClientRect().top
+    await click('更多操作')
+    await act(async () => page.getByRole('menuitem', { name: '直接修稿…' }).click())
+    await act(async () => page.getByRole('dialog').getByRole('button', { name: '取消' }).click())
+    const back = page.getByRole('button', { name: '回到预览' })
+    await expect.element(back).toBeVisible()
+    expect(hits(back.element())).toBe(true)
+    expect(bar.offsetHeight).toBe(heightBefore)
+    expect(Math.abs(scroller.scrollTop - end)).toBeLessThanOrEqual(1)
+    expect(Math.abs(line.element().getBoundingClientRect().top - y)).toBeLessThanOrEqual(1)
+    await click('回到预览')
+    await expect.element(replace).toBeEnabled()
+    await vi.waitFor(() => expect(hits(replace.element())).toBe(true))
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame)
+    expect(Math.abs(scroller.scrollTop - end)).toBeLessThanOrEqual(1)
+    expect(Math.abs(line.element().getBoundingClientRect().top - y)).toBeLessThanOrEqual(1)
+    expect(activeTab()?.content).toBe(LONG)
+  })
+
+  it.each(['上方', '下方', '上沿遮住', '下沿截断', '可见且含末尾换行'])('较高选区在可读区%s时取回，首尾都可见', async position => {
+    const passage = Array.from({ length: 8 }, (_, i) => `码头第${i + 1}盏灯。`).join('\n')
+    const newline = position === '可见且含末尾换行'
+    const { replace } = await startInlinePreview(683, 512, undefined, newline ? passage + '\n' : passage)
+    await expect.element(replace).toBeEnabled()
+    const view = EditorView.findFromDOM(host!.querySelector('.cm-editor')!)!
+    const scroller = host!.querySelector<HTMLElement>('.stage-ch-scroll')!
+    const from = LONG.length + 1
+    const first = () => view.coordsAtPos(from)!.top
+    const last = () => view.coordsAtPos(from + passage.length, -1)!.bottom
+    const top = () => host!.querySelector('.stage-ch-actions-sticky')!.getBoundingClientRect().bottom
+    const bottom = () => scroller.getBoundingClientRect().bottom
+    expect(last() - first()).toBeGreaterThan(scroller.clientHeight / 2)
+    expect(last() - first()).toBeLessThan(bottom() - top())
+    await click('更多操作')
+    await act(async () => page.getByRole('menuitem', { name: '直接修稿…' }).click())
+    await act(async () => page.getByRole('dialog').getByRole('button', { name: '取消' }).click())
+    if (position === '上方') scroller.scrollTop = scroller.scrollHeight
+    else if (position === '下方') scroller.scrollTop = 0
+    else if (position === '上沿遮住') scroller.scrollTop += first() - top() + 12
+    else scroller.scrollTop += last() - bottom() + (newline ? 6 : -12)
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame)
+    const before = scroller.scrollTop
+    expect(hits(page.getByRole('button', { name: '回到预览' }).element())).toBe(true)
+    await click('回到预览')
+    await vi.waitFor(() => expect(hits(replace.element())).toBe(true))
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame)
+    expect(first()).toBeGreaterThanOrEqual(top() - 1)
+    expect(last()).toBeLessThanOrEqual(bottom() + 1)
+    if (newline) expect(Math.abs(scroller.scrollTop - before)).toBeLessThanOrEqual(1)
+  })
+
+  it('切换草稿的第一帧就收起旧预览，无需等到新稿读完', async () => {
+    const other = backend.addDraft({ status: 'draft', version: 2 })
+    const { content, replace } = await startInlinePreview()
+    await expect.element(replace).toBeEnabled()
+    const answer = backend.invoke.getMockImplementation()!
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-get-full' && args[0] === other.id) await pending
+      return answer(channel, ...args)
+    })
+    try {
+      await act(async () => page.getByRole('button', { name: /本章版本/ }).click())
+      await act(async () => page.getByRole('menuitemradio', { name: /v2/ }).click())
+      await expect.element(page.getByText('正在切换稿件…')).toBeVisible()
+      expect(document.body.textContent).not.toContain(content)
+    } finally {
+      await act(async () => release())
+    }
+  })
+
+  it('润色未结束就切到审稿时，加载提示和晚到的建议都收起，主动取回才显示', async () => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const { draft, content, replace } = await startInlinePreview(1280, 900, pending)
+    const loading = page.getByText(/正在生成/)
+    try {
+      await expect.element(loading).toBeVisible()
+      await click('更多操作')
+      await act(async () => page.getByRole('menuitem', { name: '直接修稿…' }).click())
+      await act(async () => page.getByRole('dialog').getByRole('button', { name: '取消' }).click())
+      await expect.element(loading).not.toBeInTheDocument()
+      await click('回到预览')
+      await expect.element(loading).toBeVisible()
+      await click('AI 审稿')
+      await vi.waitFor(() => expect(workflows.createReviewOnlyWorkflow).toHaveBeenCalledOnce())
+      backend.addReview(draft)
+      await act(async () => globalEventBus.emit('WORKFLOW_COMPLETE', { type: 'review', projectPath: SESSION.projectPath, projectSession: SESSION, runId: 'chapter-run' }))
+      await expect.element(page.getByRole('complementary', { name: /审稿/ })).toBeVisible()
+      await expect.element(loading).not.toBeInTheDocument()
+      expect(Object.values(useWorkflowStore.getState().activeInlineModelIds)).toHaveLength(1)
+    } finally {
+      await act(async () => release())
+    }
+    await vi.waitFor(() => expect(useWorkflowStore.getState().activeInlineModelIds).toEqual({}))
+    expect(page.getByText(content).elements()).toEqual([])
+    expect(backend.invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:delivered')).toHaveLength(0)
+    await click('回到预览')
+    await expect.element(page.getByText(content)).toBeVisible()
+    await expect.element(replace).toBeEnabled()
+    expect(backend.invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:execute')).toHaveLength(1)
+    expect(activeTab()?.content).toBe(ORIGINAL)
+  })
+
+  it('定稿后仍可取回选区建议，替换不会改写只读正文', async () => {
+    const { draft, content, replace } = await startInlinePreview()
+    await expect.element(replace).toBeEnabled()
+    await click('更多操作')
+    await act(async () => page.getByRole('menuitem', { name: '定稿…' }).click())
+    await click('确认定稿')
+    await vi.waitFor(() => expect(workflows.createFinalizeWorkflow).toHaveBeenCalledOnce())
+    expect(workflows.createFinalizeWorkflow.mock.calls[0][0].draftContent).toBe(ORIGINAL)
+    draft.status = 'finalized'
+    await act(async () => globalEventBus.emit('WORKFLOW_COMPLETE', { type: 'finalize', projectPath: SESSION.projectPath, projectSession: SESSION, runId: 'chapter-run' }))
+    await expect.element(page.getByText('已定稿，只读')).toBeVisible()
+    await click('回到预览')
+    await expect.element(page.getByText(content)).toBeVisible()
+    await click('替换')
+    await expect.element(page.getByText('正文已变为只读，结果未应用；你仍可复制预览内容')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '复制', exact: true })).toBeEnabled()
+    await expect.element(replace).toBeDisabled()
+    expect(host!.querySelector('.stage-ch-prose .cm-content')?.getAttribute('contenteditable')).toBe('false')
+    expect(activeTab()?.content).toBe(ORIGINAL)
+    expect(draft.content).toBe(ORIGINAL)
+  })
+
+  it.each([[1280, 900], [1024, 640], [683, 512]])('%d × %d 修稿、定稿和审稿时收起选区预览，取回后仍可操作且不挡住按意见修稿按钮', async (width, height) => {
+    const { draft, content, review, replace } = await startInlinePreview(width, height)
+    await expect.element(replace).toBeEnabled()
+    const recover = async () => {
+      await expect.element(page.getByText(content)).not.toBeInTheDocument()
+      await click('回到预览')
+      await expect.element(page.getByText(content)).toBeVisible()
+      await expect.element(replace).toBeEnabled()
+      expect(activeTab()?.content).toBe(ORIGINAL)
+    }
+    for (const [name, cancel] of [['直接修稿…', '取消'], ['定稿…', '再看看']]) {
+      await click('更多操作')
+      await act(async () => page.getByRole('menuitem', { name }).click())
+      await expect.element(page.getByRole('dialog')).toBeVisible()
+      expect(document.body.textContent).not.toContain(content)
+      await act(async () => page.getByRole('dialog').getByRole('button', { name: cancel }).click())
+      await recover()
+    }
     await act(async () => {
       review.element().focus()
       await userEvent.keyboard('{Enter}')
@@ -1398,12 +1574,26 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     await act(async () => globalEventBus.emit('WORKFLOW_COMPLETE', { type: 'review', projectPath: SESSION.projectPath, projectSession: SESSION, runId: 'chapter-run' }))
     const revise = page.getByRole('button', { name: '按 2 项意见修稿' })
     await expect.element(revise).toBeEnabled()
-    await expect.element(page.getByRole('complementary', { name: /审稿/ })).toBeVisible()
-    await expect.element(page.getByText(content)).toBeVisible()
+    const report = page.getByRole('complementary', { name: /审稿/ })
+    await expect.element(report).toBeVisible()
+    if (width === 683) {
+      await act(async () => userEvent.keyboard('{Escape}'))
+      await expect.element(report).not.toBeInTheDocument()
+    }
+    expect(hits(revise.element())).toBe(true)
+    await recover()
+    expect(backend.invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:execute')).toHaveLength(1)
     await vi.waitFor(() => {
       expect(hits(replace.element())).toBe(true)
       expect(hits(revise.element())).toBe(true)
     })
+    await click('按 2 项意见修稿')
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(2))
+    backend.addRevision(draft)
+    await act(async () => globalEventBus.emit('WORKFLOW_COMPLETE', { type: 'refine', projectPath: SESSION.projectPath, projectSession: SESSION, runId: 'revision-run' }))
+    await expect.element(page.getByRole('button', { name: '稍后再合并' })).toBeVisible()
+    await click('稍后再合并')
+    await recover()
     expect(activeTab()?.content).toBe(ORIGINAL)
   })
 
