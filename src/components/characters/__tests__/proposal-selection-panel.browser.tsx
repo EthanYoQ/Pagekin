@@ -79,6 +79,65 @@ it('同名资料有差异时先展示来源，作者确认合并后能核对两�
   expect(latest.relationships).toHaveLength(0)
 })
 
+it('一段有两位同名角色，另一段再出现同名时仍逐张确认', async () => {
+  const batch = materialBatch('旧港')
+  batch.items.push({ ...batch.items[0], selectionKey: 'third' })
+  await renderMaterial(batch)
+  expect(host.querySelector('select[aria-label^="同名角色"]')).toBeNull()
+  expect(host.querySelectorAll('select[aria-label^="采用方式"]')).toHaveLength(3)
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create', 'create'])
+})
+
+it.each(['approved', 'cancelled'] as const)('历史提案 %s 可查阅每段原始候选，不要求重新选择', async status => {
+  await renderMaterial({ ...materialBatch('新港'), status })
+  expect(host.querySelector('select[aria-label^="同名角色"]')).toBeNull()
+  expect(host.querySelectorAll('select[aria-label^="采用方式"]:disabled')).toHaveLength(2)
+})
+
+async function mergeMaterial(batch: CharacterProposalBatch) {
+  await renderMaterial(batch)
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label^="同名角色"]')!
+  await act(async () => {
+    group.value = 'merge'
+    group.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+it('合并后保留第二段命中的已有角色和其他人指向合并角色的关系', async () => {
+  const batch = materialBatch('新港')
+  batch.items[1].resolution = { status: 'resolved', characterId: 'heroine' }
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:2', relationships: [{ targetName: '周岚', relation: '旧识' }] })
+  await mergeMaterial(batch)
+  expect(latest.selections[0]).toEqual({ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' })
+  expect(latest.relationships).toEqual([{ sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '旧识' }])
+})
+
+it('合并后多个匹配留给作者核对，不直接映射到首段角色', async () => {
+  const batch = materialBatch('新港')
+  batch.items[0].resolution = { status: 'resolved', characterId: 'other' }
+  batch.items[1].resolution = { status: 'unresolved', candidateIds: ['heroine'] }
+  await mergeMaterial(batch)
+  expect(latest.selections[0].action).toBe('keep-unresolved')
+  expect(host.textContent).toContain('已有匹配角色：林岚')
+})
+
+it('合并后新可用的入向关系默认勾选，不改变作者取消的无关关系', async () => {
+  const batch = materialBatch('新港')
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:1', relationships: [
+    { targetName: '周岚', relation: '友人' }, { targetName: '林岚', relation: '旧识' },
+  ] })
+  await renderMaterial(batch)
+  await act(async () => relationBox().click())
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label^="同名角色"]')!
+  await act(async () => {
+    group.value = 'merge'
+    group.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.relationships.filter(edge => edge.sourceSelectionKey === 'shen')).toEqual([
+    { sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '友人' },
+  ])
+})
+
 function Host() {
   const [choices, setChoices] = useState(() => createCharacterProposalChoices(architectureBatch, identities))
   return <CharacterProposalSelectionPanel batch={architectureBatch}

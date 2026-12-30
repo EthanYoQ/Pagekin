@@ -3046,6 +3046,8 @@ describe('durable character proposals from actual generation artifacts', () => {
     const result = service.approve(merge)
     expect(result.created).toHaveLength(1)
     expect(service.approve(merge)).toEqual(result)
+    expect(() => service.approve({ ...merge, materialGroups: [{ ...merge.materialGroups[0], mode: 'separate' }] }))
+      .toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
     expect(service.identitySnapshot().characters.map(c => c.fields.notes)).toEqual(['来源1:1；来源1:2'])
     expect(service.read(batch.proposalBatchId).items).toEqual(batch.items)
   })

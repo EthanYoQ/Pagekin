@@ -664,6 +664,58 @@ describe('planning material character extraction', () => {
     expect(context.data).not.toHaveProperty('characterProposalBatch')
   })
 
+  it.each(['error', 'length', 'stop'] as const)('取消后到达的 %s 回执不报错也不保留未审批结果', async finishReason => {
+    const complete = vi.fn(async () => ({ finishReason, content: finishReason === 'stop'
+      ? JSON.stringify({ results: [{ sourceId: '1:1', characterCards: [{ name: '林晓', role: 'supporting' }] }] }) : '未完' }))
+    const base = fakeRuntimeDependencies(complete)
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], proposalRuntimeFixture({
+      async createRuntime(options, main) {
+        const runtime = await base.createRuntime(options, main)
+        return { ...runtime, execute: operation => runtime.execute(({ session }) => operation({ session: {
+          ...session,
+          async complete(task, opts) {
+            const outcome = await session.complete(task, opts)
+            if (finishReason === 'error') {
+              outcome.receipt.failureCode = 'NETWORK_ERROR'
+              outcome.receipt.diagnostics = { startedAt: 0, elapsedMs: 1, firstResponseMs: null, lastResponseMs: null,
+                lastOutputMs: null, phase: 'request', endReason: 'failed', visibleEvents: 0, reasoningEvents: 0, httpStatus: 408 }
+            }
+            context.cancelled = true
+            return outcome
+          },
+        } })) }
+      },
+    }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('工作流已取消')
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
+  })
+
+  it('首批成功后触及请求上限，明确没有可确认的卡片，不提交半批资料', async () => {
+    const complete = vi.fn(async () => ({ finishReason: 'stop' as const, content: JSON.stringify({
+      results: ['1:1', '2:1'].map(sourceId => ({ sourceId, characterCards: [{ name: '林晓', role: 'supporting' }] })),
+    }) }))
+    const base = fakeRuntimeDependencies(complete)
+    const command = new RuntimeCommand(['甲', '乙', '丙'].map(fileName => ({ fileName, text: '林晓守塔。' })),
+      proposalRuntimeFixture({
+        async createRuntime(options, main) {
+          const runtime = await base.createRuntime(options, main)
+          return { ...runtime, execute: operation => runtime.execute(({ session }) => operation({ session: {
+            ...session,
+            async complete(task, opts) {
+              if (complete.mock.calls.length) throw new Error('ROOT_BUDGET_EXHAUSTED')
+              return session.complete(task, opts)
+            },
+          } })) }
+        },
+      }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('本次没有可确认的角色卡')
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
+  })
+
   it('提取触及真实预算上限时，后来的取消不掩盖失败', async () => {
     const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], proposalRuntimeFixture({
       async createRuntime() {
