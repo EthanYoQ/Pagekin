@@ -339,6 +339,29 @@ it.each(['首帧迟到', '续帧迟到', '完成迟到'] as const)('事件循环
     expect(f.repository.budget(run.rootActionId).blockedCode).toBe('ROOT_BUDGET_EXHAUSTED');
 });
 
+it('初始截止定时器提前唤醒时按单调时钟补足剩余毫秒，不提前中止请求', async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const f = fixture();
+    let signal!: AbortSignal;
+    const service = createGenerationRunService({ repository: f.repository, dispatch: async (_request, options) => {
+        signal = options.signal;
+        return new Promise(() => {});
+    } });
+    const limit = f.open.budget.maxActiveElapsedMs;
+    f.setNow(0);
+    const run = service.open(f.open);
+    const operation = service.execute(f.request(run.runId));
+    now = limit - 0.4;
+    vi.advanceTimersByTime(limit);
+    expect(signal.aborted).toBe(false);
+    now = limit;
+    vi.advanceTimersByTime(1);
+    expect(signal.aborted).toBe(true);
+    expect((await operation).failureCode).toBe('ROOT_BUDGET_EXHAUSTED');
+});
+
 it('never redirects an old repository into a newly active project database', () => {
     const f = fixture(), other = new Database(':memory:'); handles.push(other); other.exec(M01_GENERATION_SQL);
     let active = f.db;

@@ -197,10 +197,9 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 const { maxActiveElapsedMs } = receipt.budget.policy;
                 const remaining = Math.max(0, maxActiveElapsedMs - deps.repository.budget(run.rootActionId).activeElapsedMs);
                 let deadlineAt = performance.now() + remaining;
-                let hasProgress = false;
-                const expireIfOverdue = (fromTimer = false): boolean => {
+                const expireIfOverdue = (): boolean => {
                     if (controller.signal.aborted) return true;
-                    if (!(fromTimer && !hasProgress) && performance.now() < deadlineAt) return false;
+                    if (performance.now() < deadlineAt) return false;
                     timedOut = true;
                     try { deps.repository.block(run.rootActionId, 'ROOT_BUDGET_EXHAUSTED'); }
                     catch {
@@ -211,7 +210,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     return true;
                 };
                 const checkDeadline = () => {
-                    if (expireIfOverdue(true)) return;
+                    if (expireIfOverdue()) return;
                     deadline = setTimeout(checkDeadline, Math.ceil(deadlineAt - performance.now()));
                 };
                 deadline = setTimeout(checkDeadline, remaining);
@@ -224,10 +223,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         notify();
                     }, onReasoning: chunk => {
                         if (terminal || storageFailed || expireIfOverdue() || !chunk) return;
-                        if (chunk.trim()) {
-                            hasProgress = true;
-                            deadlineAt = performance.now() + maxActiveElapsedMs;
-                        }
+                        if (chunk.trim()) deadlineAt = performance.now() + maxActiveElapsedMs;
                         ignoreFailureSync(`Failed to notify reasoning listener for run ${run.runId}`, () =>
                             deps.onReasoning?.({ runId: run.runId, rootActionId: run.rootActionId, attemptId, text: chunk }));
                     }, onFinalStart: offset => {
@@ -259,7 +255,6 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             return;
                         }
                         if (next.slice(text.length).trim()) {
-                            hasProgress = true;
                             deadlineAt = performance.now() + maxActiveElapsedMs;
                             recordPreAnswerTime();
                         }
@@ -279,6 +274,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 receipt = deps.repository.settle(attemptId, usage, storageFailed ? 'error' : result.finishReason, storageFailed ? 'GENERATION_STORAGE_FAILED' : undefined, diagnostics);
             }
             catch (error) {
+                removeAbortListener();
                 recordPreAnswerTime();
                 if (diagnostics && !diagnostics.endReason) diagnostics = { ...diagnostics, ...safeTransportError(error),
                     elapsedMs: diagnostics.elapsedMs + Math.max(0, Math.round(performance.now() - diagnosticsAt)),
