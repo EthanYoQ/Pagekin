@@ -25,7 +25,7 @@ import {
   type CommandExecuteParams,
   type WorkflowGenerationRuntimeDependencies,
 } from './base-command'
-import { authorError } from '../../../i18n/app-errors'
+import { authorError, titledFailure } from '../../../i18n/app-errors'
 import { note } from '../../../shared/failure'
 
 const MATERIAL_EXTRACTION_BATCH_SIZE = 2
@@ -117,15 +117,27 @@ export class ExtractPlanningMaterialCharactersCommand extends BaseWorkflowComman
     })
     if (!extraction.ok) {
       if (extraction.failure.terminal) throw extraction.failure.terminal
+      const reason = extraction.failure.failure
+      const limitReached = extraction.failure.code === 'limit_exceeded' && extraction.failure.reason !== 'output_limit'
+      if (!limitReached && (!reason.code || reason.code === 'NETWORK_ERROR' || reason.code === 'GENERATION_PROVIDER_FAILED')) {
+        this.assertNotCancelled(context)
+      }
       console.warn('[planning-material] 角色卡提取失败：', extraction.failure.code, extraction.failure.reason)
-      throw authorError(context.interfaceLocale, { note: note('角色卡提取失败。', 'Character-card extraction failed.', 'キャラクターカードを抽出できませんでした。') })
+      throw authorError(context.interfaceLocale, titledFailure(
+        note('角色卡提取失败。', 'Character-card extraction failed.', 'キャラクターカードを抽出できませんでした。'),
+        reason.code === 'ROOT_BUDGET_EXHAUSTED' ? { ...reason, note: note(
+          '已达到请求次数或时长上限，本次没有可确认的角色卡。',
+          'The request or time limit was reached. There are no character cards to confirm for this run.',
+          'リクエスト回数または時間の上限に達しました。今回確認できるキャラクターカードはありません。',
+        ) } : reason,
+      ))
     }
 
+    this.assertNotCancelled(context)
     const records = planningMaterialCharacterRecords(extraction.items)
     const cards = normalizeCharacterCardsForPersistence(records.map(record => record.rawCard))
     context.data.planningMaterialCharacterRecords = records
     const entries = characterRosterEntriesFromCards(cards)
-    this.assertNotCancelled(context)
     const handle = context.data.planningMaterialGenerationHandle as MainGenerationRunHandle | undefined
     const artifacts = extraction.receipt.acceptedArtifacts.map(({ artifact }) => ({ artifactId: artifact.artifactId, revision: artifact.revision, textHash: artifact.textHash }))
     if (!handle || artifacts.length === 0) throw new Error('CHARACTER_PROPOSAL_GENERATION_ARTIFACT_REQUIRED')
@@ -177,6 +189,7 @@ export class CommitPlanningMaterialCharactersCommand extends BaseWorkflowCommand
       proposalBatchId: shown.proposalBatchId, expectedRevision: shown.revision,
       operationId: `planning-material-${context.runId}`,
       selections: choices?.selections ?? defaultCharacterProposalSelections(shown),
+      ...(choices?.materialGroups?.length ? { materialGroups: choices.materialGroups } : {}),
       relationships: choices ? adoptedRelationships(shown, choices) : [],
       ...(choices?.edits?.length ? { edits: choices.edits } : {}),
     })

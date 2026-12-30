@@ -6,7 +6,7 @@ import type { DraftSourceDependency } from '../../../../shared/draft-source-depe
 import type { DraftSource } from '../../../../shared/draft-source'
 import { WORKING_DRAFT_STATUSES } from '../../../../shared/draft-status'
 import type { FinalizationGenerationRecovery, FinalizationGenerationSlot } from '../../../../shared/finalization-generation'
-import type { ModelProfile, ProjectData } from '../../../../shared/ipc-channels'
+import type { MissingFinalChapter, ModelProfile, ProjectData } from '../../../../shared/ipc-channels'
 import type { RecoveryCandidate } from '../../../../shared/recovery-candidate'
 import type { ReviewCycleProjection, ReviewFindingStatus } from '../../../../shared/review-cycle'
 import type { ChapterBlueprint } from '../../../../services/workflows/directory-workflow'
@@ -71,6 +71,7 @@ export function createChapterBackend() {
     revisions: [] as Revision[],
     cycles: new Map<number, ReviewCycleProjection>(),
     postProcess: null as null | { steps: { stepKey: string; label: string; ok: boolean; errorMsg?: string; attemptCount?: number }[] },
+    missingFinalChapters: [] as MissingFinalChapter[],
     finalizationRecoveries: new Map<'chapter_notes' | 'character_cards', FinalizationGenerationRecovery | null>(),
     nextId: 100,
     mergeDisposition: 'required' as 'required' | 'not-required',
@@ -200,6 +201,7 @@ export function createChapterBackend() {
       }
       case 'db:post-process-get-latest-run': return state.postProcess ? { id: 'run-1', sourceLabel: '第3章定稿', createdAt: '', updatedAt: '', allCriticalPassed: false } : null
       case 'db:post-process-get-steps': return state.postProcess?.steps.map(step => ({ critical: false, completedAt: step.ok ? '2026-10-13 22:00:00' : '', ...step })) ?? []
+      case 'kb:missing-final-chapters': return args[1] === undefined ? state.missingFinalChapters : state.missingFinalChapters.filter(chapter => chapter.draftId === Number(args[1]))
       case 'db:consistency-exemption-list': return []
       case 'chapter:list-incomplete-deletions': return { success: true, operations: state.incompleteDeletions }
       case 'chapter:retry-deletion': {

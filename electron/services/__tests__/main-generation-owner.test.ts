@@ -30,7 +30,7 @@ import { formatGenerationBudgetDiagnostic } from '../../../src/services/generati
 import { composeVisibleContinuation } from '../../../src/shared/visible-continuation'
 import { sanitizeDraftText, DRAFT_VISIBLE_TEXT_VERSION, type DraftVisibleTextVersion } from '../../../src/shared/draft-visible-text'
 import { DRAFT_RECONCILE_PURPOSE, parseDraftReconciliation, renderDraftReconciliationBlock } from '../../../src/shared/draft-reconciliation'
-import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock } from '../../../src/shared/draft-short-outline'
+import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, legacyDraftShortOutlineBlock, draftShortOutlineOverrides, draftShortOutlinePrompt, draftShortOutlineTask, legacyDraftShortOutlinePrompt, renderDraftShortOutlineBlock } from '../../../src/shared/draft-short-outline'
 import { FinalizationRepository } from '../../repositories/finalization-repository'
 import { registerAsReopenDraft } from '../../../test/helpers/reopened-draft'
 import { PostProcessRepository } from '../../repositories/post-process-repository'
@@ -64,6 +64,7 @@ import { proveCharacterProposal } from '../generation-character-proposal-proof'
 import { CHARACTER_DETAIL_DESCRIPTION_FIELDS, CHARACTER_STATE_TEXT_FIELDS } from '../../../src/shared/character-proposal-parser'
 import { PLOT_OUTLINE_CONTENT, PLOT_OUTLINE_PROTOCOL, joinPlotOutlineEntries, plotOutlinePurpose, plotOutlineRequestContract, planningTargetInstruction, renderPlotOutlineSynopsis, renderPlotOutlineRange, type PlotOutlineProgress } from '../../../src/shared/plot-outline-contract'
 import { synopsisForDraftChapter } from '../../../src/services/workflows/commands/generate-draft.command'
+import { injectWritingSkillIntoTask } from '../../../src/services/workflows/commands/base-command'
 import { parseTextBlueprintsStrict } from '../../../src/services/workflows/directory-workflow'
 import { ProjectCoreRepository, type ProjectCoreSynopsisCommitRequest } from '../../repositories/project-core-repository'
 import { shown } from '../../../src/i18n/__tests__/shown-locale'
@@ -326,6 +327,9 @@ describe('chapter outline main authority', () => {
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 402],
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '候选片段', 200],
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 429],
+    [2, 'GENERATION_CONTEXT_LENGTH_EXCEEDED', '', 400],
+    [2, 'GENERATION_PROVIDER_FAILED', '', 429],
+    [2, 'GENERATION_PROVIDER_FAILED', '', 400],
     [2, 'GENERATION_PROVIDER_NO_BALANCE', '', undefined],
   ] as const)('大纲第 %i 章因 %s 停止，重开后列表和编辑器都能读到原因（%s，状态 %s）', async (chapter, failureCode, partial, httpStatus) => {
     const f = fixture(async (request, options) => {
@@ -348,11 +352,12 @@ describe('chapter outline main authority', () => {
     const owner = f.reopen()
     const context = owner.readContext(run.handle)
     expect(context.plotOutline!.cursor).toEqual({ kind: 'stopped', chapterNumber: chapter, reason: 'unknown-completion' })
-    expect(context.plotOutlineRecovery).toMatchObject({ failureCode, rejectedReply: partial || null, completeChapters: chapter === 2 ? [1] : [] })
+    expect(context.plotOutlineRecovery).toMatchObject({ rejectedReply: partial || null, completeChapters: chapter === 2 ? [1] : [] })
     const listed = owner.listRecovery().planning[0]?.plotOutlineRecovery
-    expect(listed).toMatchObject({ failureCode })
     for (const recovery of [listed, context.plotOutlineRecovery]) {
-      if (httpStatus === 402) expect(recovery).toHaveProperty('httpStatus', 402)
+      if (failureCode === 'GENERATION_PROVIDER_FAILED') expect(recovery).not.toHaveProperty('failureCode')
+      else expect(recovery).toHaveProperty('failureCode', failureCode)
+      if (httpStatus === 402 || httpStatus === 429 && failureCode === 'GENERATION_PROVIDER_FAILED') expect(recovery).toHaveProperty('httpStatus', httpStatus)
       else expect(recovery).not.toHaveProperty('httpStatus')
     }
     f.model.modelName = 'changed'
@@ -1250,13 +1255,162 @@ describe('automatic short outline binding', () => {
   const base = '原目标：读信。作者约束：不得离开房间。'
   const outlinePrompt = '短细纲输入'
   const outline = '前驱：信已送到；行动：在房内读信；结果：获知消息。'
-  const composed = `${base}\n\n${draftShortOutlineBlock('zh-CN', outline)}`
+  const composed = `${base}\n\n${legacyDraftShortOutlineBlock('zh-CN', outline)}`
   const decision = { version: 1 as const, verdict: 'admitted' as const,
     promptHash: textHash(base), shortOutlinePromptHash: textHash(outlinePrompt),
     capacity: { maxInputUnits: 8000, methodVersion: 'utf8-bytes-v1' as const, admittedUnits: 1 },
     coverage: { required: 1, included: 1, complete: true }, included: [{ sourceId: 'author:required', revision: 1, contentHash: 'a'.repeat(64), category: 'author' as const, required: true, units: 1 }], omitted: [] }
   const outlineTask = { purpose: DRAFT_SHORT_OUTLINE_PURPOSE, output: 'visible-text' as const, messages: [{ role: 'user' as const, content: outlinePrompt }] }
   const draftTask = (content: string) => ({ ...task, messages: [{ role: 'user' as const, content }] })
+  it.each(['短答', '行内推理', '满额', '围栏', '重写同片', '重写分片', '越界', '错误字段', '错误类型', '超长键名', '长键加正文', '额外字段', '整篇正文', '空白循环', '对象内空白', '空串循环', '括号循环', '空答', '截断'] as const)('结构化短细纲原生分片只限制可见要点，重开后不重发：%s', async scenario => {
+    const reasoning: string[] = []
+    const f = fixture(undefined, false, event => reasoning.push(event.text))
+    Object.assign(f.model, { provider: 'custom', baseUrl: 'http://localhost:8000/v1', modelName: 'hand-entered', capabilities: null })
+    const prompt = draftShortOutlinePrompt('zh-CN', {
+      materials: base, architecture: '', guidance: '', facts: '', chapter: '{}', authorItems: '在房内读信。', secrets: '',
+    })
+    const planning = draftShortOutlineTask('zh-CN', prompt)
+    const thought = '推理过程不作计划。'.repeat(1000)
+    const prose = '正文。'.repeat(400)
+    const count = scenario === '短答' || scenario === '行内推理' ? 1 : 1499
+    const parts = scenario === '空答' ? [] : ['{"items":["', '\\u706f'.repeat(count), '\\ud8', '3c\\udf', '27']
+    const ended = scenario === '越界' ? ['\\u706f', '不得再读取'] : []
+    const over = ['晚'.repeat(1501), '不得再读取']
+    const reply = scenario === '错误字段' ? ['{"body":"', ...over]
+      : scenario === '错误类型' ? ['{"items":"', ...over]
+      : scenario === '超长键名' ? ['{"', ...over]
+      : scenario === '额外字段' ? ['{"items":["灯"],"body":"', ...over]
+      : scenario === '长键加正文' ? ['{"' + '晚'.repeat(1400) + '":"', '风'.repeat(200), '不得再读取']
+      : scenario === '空白循环' ? ['\n'.repeat(2000), '不得再读取']
+      : scenario === '对象内空白' ? ['{"items":[\n', ' '.repeat(2000), '不得再读取']
+      : scenario === '空串循环' ? ['{"items":[', '"",'.repeat(1100), '不得再读取']
+      : scenario === '括号循环' ? ['{', '[]'.repeat(1000), '不得再读取']
+      : scenario === '整篇正文' ? over
+      : scenario === '围栏' ? ['```js', 'on\n', ...parts, '"]}\n```']
+      : [...parts, ...ended, ...(parts.length ? ['"]}'] : [])]
+    const prefix = scenario.startsWith('重写') ? '前'.repeat(1000) : ''
+    const chunks = scenario === '重写同片' ? [prefix + '</think>' + reply[0]!, ...reply.slice(1)]
+      : scenario === '重写分片' ? [prefix, '</thi', 'nk>' + reply[0]!, ...reply.slice(1)] : reply
+    const read: string[] = []
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      const plan = JSON.parse(String(init.body)).messages[0].content === prompt
+      const thinking = scenario === '行内推理'
+        ? [{ content: '<thi' }, { content: 'nk>' + thought }, { content: '</think>' }]
+        : [{ reasoning_content: thought }]
+      const deltas = plan ? [...thinking, ...chunks.map(content => ({ content }))] : [{ content: prose }]
+      const frames = deltas.map(delta => ({ choices: [{ delta, finish_reason: null }] }))
+      const finish = { choices: [{ delta: {}, finish_reason: plan && scenario === '截断' ? 'length' : 'stop' }] }
+      const events = [...frames, finish].map(frame => JSON.stringify(frame)).concat('[DONE]')
+      return { ok: true, body: new ReadableStream({
+        pull(controller) {
+          const event = events.shift()
+          if (event === undefined) return controller.close()
+          read.push(event)
+          controller.enqueue(new TextEncoder().encode('data: ' + event + '\n\n'))
+        },
+      }, { highWaterMark: 0 }) }
+    })
+    vi.stubGlobal('fetch', fetch)
+    const { handle } = f.owner.begin({ ...f.begin, outputOverrides: [{ purpose: planning.purpose, output: planning.output }], materialDecision: { ...decision, shortOutlinePromptHash: textHash(prompt) } })
+    const first = await f.owner.execute({ handle, invocationNonce: 'outline', task: planning })
+    expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).not.toHaveProperty('response_format')
+    expect(read.some(event => event.includes('不得再读取'))).toBe(false)
+    expect(first.outcome.content).not.toContain('推理过程')
+    if (scenario === '整篇正文') expect(first.outcome.content).toBe('')
+    if (scenario === '长键加正文') expect(first.outcome.content).not.toContain('风')
+    expect(() => f.owner.composeVisible(handle, [first.outcome.receipt.visibleArtifact.artifactId], undefined, DRAFT_VISIBLE_TEXT_VERSION))
+      .toThrow('GENERATION_COMPOSITION_SOURCE_INVALID')
+    const accepted = scenario === '短答' || scenario === '行内推理' || scenario === '满额' || scenario === '围栏' || !!prefix
+    if (accepted) {
+      expect(reasoning.join('')).toBe(thought)
+      expect(first.outcome.content).toBe(prefix + reply.join(''))
+    }
+    const block = draftShortOutlineBlock('zh-CN', accepted ? reply.join('') : '格式异常')
+    if (accepted) expect(block).toContain('灯'.repeat(count) + '🌧')
+    const owner = f.reopen()
+    const resumed = await owner.resume(handle)
+    expect(owner.readContext(resumed.handle).draftShortOutline).toMatchObject({
+      structured: true, skipped: !accepted, completedOutput: accepted ? reply.join('') : null, retry: { kind: 'unavailable' },
+    })
+    await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'wrong', task: draftTask(base + '已改动') }))
+      .rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    const draft = await owner.execute({ handle: resumed.handle, invocationNonce: 'prose', task: draftTask(accepted ? base + '\n\n' + block : base) })
+    expect(draft.outcome.content).toBe(prose)
+    expect(draft.run.ledger?.physicalRequests).toBe(2)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+  it.each(['{"items":["读信"]}', '无效规划'])('结构化短细纲之后首稿失败且没有正文时不留下空恢复卡 %s', async reply => {
+    const f = fixture(async (request, options) => {
+      if ((request as { task: GenerationTask }).task.purpose !== DRAFT_SHORT_OUTLINE_PURPOSE) throw new Error('GENERATION_PROVIDER_FAILED')
+      options.onVisible({ kind: 'delta', text: reply })
+      return { finishReason: 'stop', usage: null }
+    })
+    const { handle } = f.owner.begin({ ...f.begin, outputOverrides: draftShortOutlineOverrides(), materialDecision: decision })
+    await f.owner.execute({ handle, invocationNonce: 'outline', task: draftShortOutlineTask('zh-CN', outlinePrompt) })
+    expect(f.owner.listRecovery().drafts).toHaveLength(1)
+    const block = draftShortOutlineBlock('zh-CN', reply)
+    const failed = await f.owner.execute({ handle, invocationNonce: 'draft', task: draftTask(block ? base + '\n\n' + block : base) })
+    expect(failed.outcome.receipt.failureCode).toBe('GENERATION_PROVIDER_FAILED')
+    expect(f.reopen().listRecovery().drafts).toHaveLength(0)
+  })
+  it('结构化短细纲流中取消不能当成超限回退', async () => {
+    let started!: () => void
+    const reading = new Promise<void>(resolve => { started = resolve })
+    const f = fixture(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: '{"items":["灯' })
+      started()
+      return new Promise<never>((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
+    })
+    const { handle } = f.owner.begin({ ...f.begin, outputOverrides: draftShortOutlineOverrides(), materialDecision: decision })
+    const pending = f.owner.execute({ handle, invocationNonce: 'outline', task: draftShortOutlineTask('zh-CN', outlinePrompt) })
+    await reading
+    f.owner.cancel(handle)
+    expect((await pending).outcome.status).toBe('incomplete')
+    expect(f.owner.readContext(handle).draftShortOutline).toMatchObject({ skipped: false, completedOutput: null })
+    expect(f.reopen().listRecovery().drafts).toHaveLength(0)
+  })
+  it('结构化短细纲保留 HTTP 400 服务错误，不能按空答继续正文', async () => {
+    const f = fixture()
+    const fetch = vi.fn(async () => new Response('{"error":{"message":"invalid input"}}', { status: 400 }))
+    vi.stubGlobal('fetch', fetch)
+    const { handle } = f.owner.begin({ ...f.begin, outputOverrides: draftShortOutlineOverrides(), materialDecision: decision })
+    const failed = await f.owner.execute({ handle, invocationNonce: 'outline', task: draftShortOutlineTask('zh-CN', outlinePrompt) })
+    expect(failed.outcome.receipt.failureCode).toBe('GENERATION_PROVIDER_FAILED')
+    expect(f.owner.readContext(handle).draftShortOutline?.skipped).toBe(false)
+    await expect(f.owner.execute({ handle, invocationNonce: 'draft', task: draftTask(base) })).rejects.toThrow('GENERATION_DRAFT_SHORT_OUTLINE_REQUIRED')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+  it('批量写稿中一章短细纲超限只对本章回退，下一章仍使用规划', async () => {
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>()
+    const f = fixture(dispatch)
+    f.db.exec("INSERT INTO blueprints(chapter_number,title) VALUES(2,'第二章')")
+    const authorInputs = [{ id: 'draft:target-units', text: '20' }]
+    const batch = f.owner.beginBatch({ mode: 'draft_review', range: { startChapter: 1, endChapter: 2 }, targetUnits: 20,
+      uiActionNonce: 'batch', modelId: f.model.id, authorInputs, promptKeys: f.begin.promptKeys, skillStages: [] })
+    const selectedDraftIds: number[] = []
+    for (const chapterNumber of [1, 2]) {
+      const planned = JSON.stringify({ items: [chapterNumber === 1 ? '风'.repeat(1501) : outline] })
+      const prose = '清晨的街道渐渐苏醒，林岚带着昨日的线索走向城门。'
+      for (const text of [planned, prose]) dispatch.mockImplementationOnce(async (_request, options) => {
+        options.onVisible({ kind: 'delta', text })
+        return { finishReason: 'stop', usage: null }
+      })
+      const { handle } = f.owner.begin({ ...f.begin, chapterNumber, uiActionNonce: 'chapter-' + chapterNumber, authorInputs,
+        outputOverrides: draftShortOutlineOverrides(), batchId: batch.batchId, parentRootActionId: batch.rootHandle.rootActionId,
+        selectedDraftIds: [...selectedDraftIds], selectedBlueprintChapterNumbers: [chapterNumber], materialDecision: decision })
+      const plan = await f.owner.execute({ handle, invocationNonce: 'plan', task: draftShortOutlineTask('zh-CN', outlinePrompt) })
+      expect(() => f.owner.composeVisible(handle, [plan.outcome.receipt.visibleArtifact.artifactId], textHash(planned), DRAFT_VISIBLE_TEXT_VERSION))
+        .toThrow('GENERATION_COMPOSITION_SOURCE_INVALID')
+      expect(f.owner.readContext(handle).draftShortOutline?.skipped).toBe(chapterNumber === 1)
+      const prompt = chapterNumber === 1 ? base : base + '\n\n' + renderDraftShortOutlineBlock('zh-CN', outline)
+      const drafted = await f.owner.execute({ handle, invocationNonce: 'draft', task: draftTask(prompt) })
+      f.owner.composeVisible(handle, [drafted.outcome.receipt.visibleArtifact.artifactId], textHash(prose), DRAFT_VISIBLE_TEXT_VERSION)
+      const saved = f.owner.commitDraft({ handle, chapterNumber, source: 'write', batchId: batch.batchId, expectedCompositionHash: textHash(prose) })
+      expect(saved.content).toBe(prose)
+      selectedDraftIds.push(saved.id)
+    }
+    expect(dispatch).toHaveBeenCalledTimes(4)
+  })
   it('generates and saves three chapters with edited blueprints in one owner session', async () => {
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>()
     const f = fixture(dispatch)
@@ -1278,7 +1432,7 @@ describe('automatic short outline binding', () => {
       expect(context.draftShortOutline?.completedOutput).toBe(chapterOutline)
       outlineArtifacts.add(context.draftShortOutline!.artifactIds[0]!)
       const drafted = await f.owner.execute({ handle: run.handle, invocationNonce: 'prose',
-        task: draftTask(`${base}\n\n${draftShortOutlineBlock('zh-CN', chapterOutline)}`) })
+        task: draftTask(`${base}\n\n${legacyDraftShortOutlineBlock('zh-CN', chapterOutline)}`) })
       const visible = sanitizeDraftText(drafted.outcome.content)
       f.owner.composeVisible(run.handle, [drafted.outcome.receipt.visibleArtifact.artifactId], textHash(visible), DRAFT_VISIBLE_TEXT_VERSION)
       expect(f.owner.commitDraft({ handle: run.handle, chapterNumber, source: 'write', expectedCompositionHash: textHash(visible) }).content).toBe(prose)
@@ -1475,8 +1629,149 @@ describe('automatic short outline binding', () => {
     await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'replace', task: draftTask(composed + '改目标') })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
     expect(dispatch).toHaveBeenCalledTimes(2)
   })
-  it('短细纲先写一遍又自己重写：交给正文的只有重写后的一遍，重开后仍是那一遍', async () => {
-    const marked = planningReplies.marked['short-outline'], final = marked.split('</think>')[1]!
+  it.each([
+    ['保留', 'chapter-draft-continuation'],
+    ['合并旧答', 'chapter-draft-continuation'],
+    ['已附长规划', 'chapter-draft-continuation'],
+    ['回退', 'chapter-draft-continuation'],
+    ['保留', 'chapter-draft-no-progress-recovery'],
+    ['回退', 'chapter-draft-condense'],
+    ['篡改哈希', 'chapter-draft-continuation'],
+  ] as const)('隔离规划首稿重新打开后只按已落盘的短细纲块恢复：%s %s', async (state, purpose) => {
+    const prefix = state === '合并旧答' ? '- 已完成上章。\n' : ''
+    const plan = state === '已附长规划' ? '- ' + '潮'.repeat(700) : '- 核对“东门”“西门”两处入口。'
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (request, options) => {
+      const planning = (request as { task: GenerationTask }).task.purpose === DRAFT_SHORT_OUTLINE_PURPOSE
+      if (planning && prefix) options.onFinalStart!(prefix.length)
+      options.onVisible({ kind: 'delta', text: planning ? prefix + plan : '正文。' })
+      return { finishReason: 'stop', usage: null }
+    })
+    const f = fixture(dispatch)
+    const { handle } = f.owner.begin({ ...f.begin, materialDecision: decision })
+    await f.owner.execute({ handle, invocationNonce: 'outline', task: outlineTask })
+    const initial = draftTask(base + '\n\n' + legacyDraftShortOutlineBlock('zh-CN', plan))
+    const first = await f.owner.execute({ handle, invocationNonce: 'draft', task: initial })
+    const block = state === '保留' || state === '已附长规划' || prefix ? renderDraftShortOutlineBlock('zh-CN', prefix + plan) : legacyDraftShortOutlineBlock('zh-CN', '整章'.repeat(500))
+    const saved = draftTask(base + '\n\n' + block)
+    const { modelLeaseRevision, policyHash } = new GenerationRunRepository(() => f.db).get(handle.runId).binding.fingerprint
+    const hash = textHash(JSON.stringify([saved, modelLeaseRevision, policyHash]))
+    f.db.prepare("UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.replayTask',json(?),'$.requestHash',?) WHERE attempt_id=?")
+      .run(JSON.stringify(saved), state === '篡改哈希' ? textHash('另一任务') : hash, first.outcome.receipt.visibleArtifact.attemptId)
+    const owner = f.reopen()
+    const resumed = await owner.resume(handle)
+    const restore = (content: string) => owner.execute({ handle: resumed.handle, invocationNonce: 'resume',
+      task: { ...draftTask(content), purpose } })
+    if (state === '已附长规划') {
+      const repeat = (candidate: typeof saved) => owner.execute({ handle: resumed.handle, invocationNonce: 'draft', task: candidate })
+      await expect(repeat(draftTask(saved.messages[0]!.content.replace('潮', '风')))).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+      expect((await repeat(saved)).outcome.receipt.visibleArtifact).toEqual(first.outcome.receipt.visibleArtifact)
+      expect(dispatch).toHaveBeenCalledTimes(2)
+    }
+    await expect(restore(base + '\n\n' + renderDraftShortOutlineBlock('zh-CN', '替换'))).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    if (state === '篡改哈希') await expect(restore(saved.messages[0]!.content)).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    else await expect(restore(saved.messages[0]!.content)).resolves.toMatchObject({ outcome: { content: '正文。' } })
+    expect(dispatch).toHaveBeenCalledTimes(state === '篡改哈希' ? 2 : 3)
+  })
+  it.each(['旧版', '旧版带技能', '旧版重写', '新身份', '有正文', '无批次'])('重试旧批次失败的空首稿只替换细纲：%s', async state => {
+    const novel = '旧港的雨下了一晚。傍晚灯塔熄灭。'.repeat(60)
+    const inject = (input: GenerationTask) => injectWritingSkillIntoTask(input, {
+      runId: 'batch', projectPath: 'project', projectSession: { projectId: 'project', projectPath: 'project', leaseId: 'lease' },
+      writingLanguage: 'zh-CN', uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN'), data: {}, cancelled: false,
+      writingSkills: state === '旧版带技能' ? { drafting: {
+        skillId: 'user:action', name: '动作', stage: 'drafting', source: 'user', writingLanguage: 'zh-CN', content: '简洁。', utf8Bytes: 9,
+      } } : {},
+    }, 'drafting').task
+    const planning = inject({ ...outlineTask, messages: [{ role: 'user', content: state === '新身份' ? outlinePrompt : legacyDraftShortOutlinePrompt('zh-CN', base) }] })
+    const prose = (block: string) => inject({ ...task, messages: [{ role: 'system', content: '只写正文。' }, { role: 'user', content: base + '\n\n' + block }] })
+    const final = state === '旧版重写' ? '- 核对证词。' : novel
+    const safe = prose(legacyDraftShortOutlineBlock('zh-CN', final))
+    const old = prose(renderDraftShortOutlineBlock('zh-CN', state === '旧版重写' ? novel + final : novel))
+    if (state === '旧版带技能') expect(safe.promptBudget?.sections[0]?.sectionName).toBe('writing-skill')
+    let calls = 0
+    const f = fixture(async (_request, options) => {
+      if (++calls === 2) {
+        if (state === '有正文') options.onVisible({ kind: 'delta', text: '已有正文' })
+        throw new Error('GENERATION_PROVIDER_FAILED')
+      }
+      if (calls === 1 && state === '旧版重写') {
+        options.onVisible({ kind: 'delta', text: novel })
+        options.onFinalStart!(novel.length)
+      }
+      options.onVisible({ kind: 'delta', text: calls === 1 ? final : '重试成功。' })
+      return { finishReason: 'stop', usage: null }
+    })
+    const authorInputs = [{ id: 'draft:target-units', text: '20' }]
+    const batch = state !== '无批次' && f.owner.beginBatch({ mode: 'draft_review', range: { startChapter: 1, endChapter: 1 }, targetUnits: 20,
+      uiActionNonce: 'batch', modelId: f.model.id, authorInputs, promptKeys: f.begin.promptKeys, skillStages: [] })
+    const { handle } = f.owner.begin({ ...f.begin, authorInputs, ...(batch ? { batchId: batch.batchId, parentRootActionId: batch.rootHandle.rootActionId } : {}),
+      materialDecision: { ...decision, promptHash: textHash(inject(draftTask(base)).messages[0]!.content), shortOutlinePromptHash: textHash(planning.messages[0]!.content) } })
+    await f.owner.execute({ handle, invocationNonce: 'outline', task: planning })
+    const failed = await f.owner.execute({ handle, invocationNonce: 'first', task: safe })
+    expect(failed.outcome.receipt.failureCode).toBe('GENERATION_PROVIDER_FAILED')
+    const id = failed.outcome.receipt.visibleArtifact.attemptId
+    const { modelLeaseRevision, policyHash } = new GenerationRunRepository(() => f.db).get(handle.runId).binding.fingerprint
+    f.db.prepare("UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.replayTask',json(?),'$.requestHash',?) WHERE attempt_id=?")
+      .run(JSON.stringify(old), textHash(JSON.stringify([old, modelLeaseRevision, policyHash])), id)
+    const owner = f.reopen(), resumed = await owner.resume(handle)
+    expect(owner.readContext(resumed.handle).draftShortOutline?.initialDraftTask).toEqual(old)
+    if (state === '旧版重写') expect(owner.readContext(resumed.handle).draftShortOutline).toMatchObject({
+      completedOutput: final, legacyCompletedOutput: novel + final,
+    })
+    const again = await owner.execute({ handle: resumed.handle, invocationNonce: 'first', task: old })
+    expect(again.outcome.receipt.visibleArtifact.attemptId).toBe(id)
+    expect(again.outcome.receipt.failureCode).toBe('GENERATION_PROVIDER_FAILED')
+    expect(calls).toBe(2)
+    const send = (candidate: typeof safe) => owner.execute({ handle: resumed.handle, invocationNonce: 'retry', task: candidate })
+    for (const candidate of [old, ...[0, 1].map(index => {
+      const changed = structuredClone(safe)
+      changed.messages[index]!.content += '改动'
+      return changed
+    })]) await expect(send(candidate)).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    if (safe.promptBudget) {
+      await expect(send({ ...safe, promptBudget: { ...safe.promptBudget, limitUtf8Bytes: 9999 } })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+      await expect(send({ ...safe, promptBudget: { ...safe.promptBudget, sections: [] } })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    }
+    expect(calls).toBe(2)
+    if (!state.startsWith('旧版')) await expect(send(safe)).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    else {
+      const [retry, duplicate] = await Promise.all([send(safe), send(safe)])
+      expect(retry.outcome.content).toBe('重试成功。')
+      expect(duplicate.outcome.receipt.visibleArtifact).toEqual(retry.outcome.receipt.visibleArtifact)
+      expect((await send(safe)).outcome.receipt.visibleArtifact).toEqual(retry.outcome.receipt.visibleArtifact)
+      await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'other', task: safe })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+      expect(owner.readContext(resumed.handle).draftShortOutline?.initialDraftTask).toEqual(old)
+    }
+    expect(calls).toBe(state.startsWith('旧版') ? 3 : 2)
+  })
+  it('细纲误返小说时保留原回执，重开后拒绝把小说当计划回灌', async () => {
+    const novel = '门外响起脚步声。她把信塞进袖子里。'.repeat(200)
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: novel })
+      return { finishReason: 'stop', usage: null }
+    })
+    const f = fixture(dispatch)
+    const run = f.owner.begin({ ...f.begin, materialDecision: decision })
+    const planned = await f.owner.execute({ handle: run.handle, invocationNonce: 'outline', task: outlineTask })
+    expect(planned.run.artifacts[0]).toMatchObject({ text: novel, compositionEligible: false })
+    const owner = f.reopen()
+    const resumed = await owner.resume(run.handle)
+    expect(owner.readContext(resumed.handle).draftShortOutline?.completedOutput).toBe(novel)
+    const leaked = composed.replace(outline, novel)
+    await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'leak', task: draftTask(leaked) }))
+      .rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    const safe = legacyDraftShortOutlineBlock('zh-CN', novel)
+    expect(safe).not.toContain('门外响起脚步声')
+    await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'draft', task: draftTask(`${base}\n\n${safe}`) }))
+      .resolves.toMatchObject({ outcome: { status: 'completed' } })
+    expect(dispatch).toHaveBeenCalledTimes(2)
+  })
+  it.each([
+    planningReplies.marked['short-outline'],
+    planningReplies.marked['short-outline'].split('</think>')[0]! + '</think>- 打开铁柜。\n- 核对档案。',
+    '- 放弃搜查</think>继续搜查',
+  ])('短细纲重写后重开仍按第二遍核对正文 %#', async marked => {
+    const [first, final] = marked.split('</think>') as [string, string]
     let reply = marked
     vi.stubGlobal('fetch', vi.fn(async () => new Response([{ choices: [{ delta: { content: reply } }] }, { choices: [{ delta: {}, finish_reason: 'stop' }] }]
       .map(event => JSON.stringify(event)).concat('[DONE]').map(data => `data: ${data}\n\n`).join(''))))
@@ -1489,8 +1784,18 @@ describe('automatic short outline binding', () => {
     const resumed = await owner.resume(run.handle)
     expect(owner.readContext(resumed.handle).draftShortOutline?.completedOutput).toBe(final)
     reply = '正文。'
+    const block = legacyDraftShortOutlineBlock('zh-CN', final)
+    if (final.startsWith('- ')) expect(block).toContain(final)
+    else expect(block).not.toContain(final)
+    if (first.startsWith('- ') || final.startsWith('- ')) {
+      await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'old',
+        task: draftTask(`${base}\n\n${legacyDraftShortOutlineBlock('zh-CN', first + final)}`) })).rejects.toThrow('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    }
     await expect(owner.execute({ handle: resumed.handle, invocationNonce: 'prose',
-      task: draftTask(`${base}\n\n${draftShortOutlineBlock('zh-CN', final)}`) })).resolves.toMatchObject({ outcome: { status: 'completed' } })
+      task: draftTask(`${base}\n\n${block}`) })).resolves.toMatchObject({ outcome: { status: 'completed' } })
+    if (first.startsWith('- ')) expect(owner.readContext(resumed.handle).draftShortOutline).toMatchObject({
+      completedOutput: final, legacyCompletedOutput: first + final,
+    })
   })
   it.each(['length', 'error', 'empty'] as const)('never admits prose or resends a failed outline: %s', async failure => {
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
@@ -3018,21 +3323,74 @@ describe('durable character proposals from actual generation artifacts', () => {
     expect(() => f.owner.characterProposals.stage(f.source)).toThrow('CHARACTER_PROPOSAL_RECEIPT_INVALID')
     expect(f.db.prepare('SELECT COUNT(*) FROM characters').pluck().get()).toBe(0)
   })
-  async function proposed(beforeBegin?: (f: ReturnType<typeof fixture>) => void) {
-    const output = JSON.stringify({ results: ['1:1', '2:1'].map(sourceId => ({ sourceId, characterCards: [{ name: '林岚', role: 'supporting', background: '模型背景', appearance: '模型外貌', notes: `来源${sourceId}` }] })) })
+  async function proposed(beforeBegin?: (f: ReturnType<typeof fixture>) => void, sameFile = false) {
+    const output = JSON.stringify({ results: ['1:1', sameFile ? '1:2' : '2:1'].map(sourceId => ({ sourceId, characterCards: [{ name: '林岚', role: 'supporting', background: '模型背景', appearance: '模型外貌', notes: `来源${sourceId}` }] })) })
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
       options.onVisible({ kind: 'delta', text: output }); return { finishReason: 'stop', usage: null }
     })
     const f = fixture(dispatch)
     beforeBegin?.(f)
     const run = f.owner.begin({ ...f.begin, operation: 'planning-material-character-extraction', output: 'structured-data',
-      promptKeys: ['planning_material_character_extraction'], authorInputs: [0, 1].map(index => ({ id: `planning-material:${index}`, text: JSON.stringify({ fileName: `资料${index}.txt`, text: '作者资料原文' }) })) })
+      promptKeys: ['planning_material_character_extraction'], authorInputs: (sameFile ? [0] : [0, 1]).map(index => ({ id: `planning-material:${index}`, text: JSON.stringify({ fileName: `资料${index}.txt`, text: sameFile ? '林岚'.repeat(6001) : '作者资料原文' }) })) })
     const execution = await f.owner.execute({ handle: run.handle, invocationNonce: 'extract', task: { ...task, purpose: 'planning-material-character-extraction', output: 'structured-data' } })
     const artifact = execution.run.artifacts[0]!
     const source = { kind: 'generation' as const, inputKind: 'planning-material' as const, handle: run.handle,
       artifacts: [{ artifactId: artifact.artifactId, revision: artifact.revision, textHash: artifact.textHash }] }
     return { ...f, fixture: f, source, dispatch }
   }
+  it('同份资料跨片同名必须核对，合并后保留两片的备注，重试不重建', async () => {
+    const f = await proposed(undefined, true)
+    const service = f.owner.characterProposals
+    const batch = service.stage(f.source)
+    const selections = batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const }))
+    const request = { proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'material-merge', selections }
+    expect(() => service.approve(request)).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    expect(service.identitySnapshot().characters).toHaveLength(0)
+    const merge = { ...request, materialGroups: [{ selectionKey: selections[0].selectionKey, mode: 'merge' as const }], selections: selections.slice(0, 1) }
+    expect(() => service.approve({ ...merge, selections })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    expect(() => service.approve({
+      ...merge,
+      materialGroups: [{ ...merge.materialGroups[0], excludedRelationshipKeys: ['x'] } as unknown as typeof merge.materialGroups[0]],
+    })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    const result = service.approve(merge)
+    expect(result.created).toHaveLength(1)
+    expect(service.approve(merge)).toEqual(result)
+    expect(() => service.approve({ ...merge, materialGroups: [{ ...merge.materialGroups[0], mode: 'separate' }] }))
+      .toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+    expect(service.identitySnapshot().characters.map(c => c.fields.notes)).toEqual(['来源1:1；来源1:2'])
+    expect(service.read(batch.proposalBatchId).items).toEqual(batch.items)
+  })
+  it('同份资料中的同名不同人，可确认分别建卡', async () => {
+    const f = await proposed(undefined, true)
+    const batch = f.owner.characterProposals.stage(f.source)
+    const request = { proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'material-split',
+      materialGroups: [{ selectionKey: batch.items[0].selectionKey, mode: 'separate' as const }],
+      selections: batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })) }
+    expect(f.owner.characterProposals.approve(request).created).toHaveLength(2)
+    expect(f.owner.characterProposals.identitySnapshot().characters.map(c => c.fields.notes).sort()).toEqual(['来源1:1', '来源1:2'])
+  })
+  it('分别保留并将两段候选按第二段优先的顺序关联到同一空字段角色时，落库保留第二段字段', async () => {
+    let existingId = ''
+    const f = await proposed(seed => seed.db.transaction(() => {
+      const seeded = commitCharacterIdentities(seed.db, { approval: { operationId: 'seed-empty-notes', expectedRevision: 0,
+        action: 'author-edit', source: { kind: 'author', source: { projectId: 'project', epoch: 'epoch-1', sourceId: 'author-roster',
+          revision: 0, contentHash: textHash('作者空备注角色') } } },
+        changes: [], creations: [{ selectionKey: 'seed', fields: { name: '林岚', role: 'supporting' } }],
+        retireIds: [], relationships: [], resolutions: [] }, () => true)
+      refreshCharacterIdentityProjection(seed.db)
+      existingId = seeded.created[0]!.characterId
+    }).immediate(), true)
+    const batch = f.owner.characterProposals.stage(f.source)
+    f.owner.characterProposals.approve({
+      proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'split-map-order',
+      materialGroups: [{ selectionKey: batch.items[0].selectionKey, mode: 'separate' }],
+      selections: [
+        { selectionKey: batch.items[1]!.selectionKey, action: 'map', characterId: existingId },
+        { selectionKey: batch.items[0]!.selectionKey, action: 'map', characterId: existingId },
+      ],
+    })
+    expect(f.owner.characterProposals.identitySnapshot().characters[0]?.fields.notes).toBe('来源1:2')
+  })
   it('stages equal names separately and writes IDs only after an explicit decision', async () => {
     const f = await proposed(), batch = f.owner.characterProposals.stage(f.source)
     expect(batch.items).toHaveLength(2)
@@ -3071,7 +3429,7 @@ describe('durable character proposals from actual generation artifacts', () => {
       fields: { name: '同 nonce 的不同改名' } }] })).toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
     expect(f.db.prepare('SELECT COUNT(*) FROM characters').pluck().get()).toBe(1)
   })
-  it('maps a partially edited candidate without overwriting existing author facts', async () => {
+  it.each([false, true])('maps a partially edited candidate without overwriting existing author facts (merged: %s)', async sameFile => {
     let existingId = ''
     const f = await proposed(seed => seed.db.transaction(() => {
       const seeded = commitCharacterIdentities(seed.db, { approval: { operationId: 'seed-author', expectedRevision: 0,
@@ -3081,14 +3439,17 @@ describe('durable character proposals from actual generation artifacts', () => {
         retireIds: [], relationships: [], resolutions: [] }, () => true)
       refreshCharacterIdentityProjection(seed.db)
       existingId = seeded.created[0]!.characterId
-    }).immediate())
+    }).immediate(), sameFile)
     const batch = f.owner.characterProposals.stage(f.source)
     const request = { proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'map-edited',
-      selections: batch.items.map((item, index) => index === 0
+      ...(sameFile ? { materialGroups: [{ selectionKey: batch.items[0].selectionKey, mode: 'merge' as const }] } : {}),
+      selections: (sameFile ? batch.items.slice(0, 1) : batch.items).map((item, index) => index === 0
         ? { selectionKey: item.selectionKey, action: 'map' as const, characterId: existingId }
         : { selectionKey: item.selectionKey, action: 'keep-unresolved' as const }),
       edits: [{ selectionKey: batch.items[0]!.selectionKey, fields: { age: '32' } }] }
     const approved = f.owner.characterProposals.approve(request)
+    expect(approved.created).toHaveLength(0)
+    expect(f.owner.characterProposals.identitySnapshot().characters).toHaveLength(1)
     const row = f.db.prepare('SELECT name,age,background,appearance,notes,static_provenance AS provenance FROM characters WHERE character_id=?')
       .get(existingId) as Record<string, string>
     expect(row).toMatchObject({ name: '林岚', age: '32', background: '作者背景', appearance: '模型外貌', notes: '作者笔记' })
@@ -3181,6 +3542,24 @@ describe('main draft persistence and batch lineage', () => {
     const reopened = f.reopen({ crashed: true })
     expect(tree(f, generated.run.handle.rootActionId)).toMatchObject({ unsettled: false, runs: [{ status: 'paused' }] })
     expect(reopened.listRecovery().drafts.map(entry => entry.view.handle.runId)).toEqual([generated.run.handle.runId])
+  })
+  it('偏短草稿保存后重开批次，等待采用；作者改稿后不沿原批次自动定稿', async () => {
+    const f = drafting('她关上灯，回家了。')
+    const batch = f.owner.beginBatch({ mode: 'auto_finalize', range: { startChapter: 1, endChapter: 1 }, targetUnits: 20,
+      uiActionNonce: 'batch', modelId: f.model.id, authorInputs, promptKeys: f.begin.promptKeys, skillStages: [] })
+    const generated = await generate(f, { ...f.begin, authorInputs, batchId: batch.batchId, parentRootActionId: batch.rootHandle.rootActionId })
+    const saved = f.owner.commitDraft(generated.request)
+    const reopened = f.reopen()
+    expect(reopened.listRecovery().batches).toMatchObject([{ batchId: batch.batchId, nextChapterNumber: 1, shortDraftChapter: 1 }])
+    f.modelSource.load = () => null
+    expect(reopened.listRecovery().batches).toMatchObject([{ batchId: batch.batchId, shortDraftChapter: 1,
+      stalled: { cause: 'model-missing', chapterNumber: 1, stage: 'finalization' } }])
+    const edited = '她关上灯，在路灯亮起前踏上回家路。'
+    DraftRepository.updateContent(saved.id, edited, edited.length)
+    expect(reopened.listRecovery().batches).toEqual([])
+    expect(() => reopened.readBatch(batch.batchId)).toThrow('GENERATION_BATCH_DRAFT_REPLACED')
+    expect(DraftRepository.getFull(saved.id)?.content).toBe(edited)
+    expect(f.dispatch).toHaveBeenCalledTimes(1)
   })
   it('批量写完其中一章时，批次的根仍是进行中，下一章接着写', async () => {
     const f = drafting()
@@ -4340,7 +4719,7 @@ describe('main draft persistence and batch lineage', () => {
     expect(f.owner.readVisibleComposition(generated.run.handle)?.text).toBe(draftText)
   })
   it.each([
-    [1399, 'GENERATION_DRAFT_INCOMPLETE'],
+    [1399, null],
     [1400, null],
     [2600, null],
     [2601, null],
@@ -5089,7 +5468,7 @@ describe('next chapter after editing a reviewed batch draft (#438)', () => {
     await f.owner.execute({ handle: run.handle, invocationNonce: 'outline', task: { purpose: DRAFT_SHORT_OUTLINE_PURPOSE,
       output: 'visible-text' as const, messages: [{ role: 'user' as const, content: '短细纲输入' }] } })
     const drafted = await f.owner.execute({ handle: run.handle, invocationNonce: 'prose', task: { ...task,
-      messages: [{ role: 'user' as const, content: `${base}\n\n${draftShortOutlineBlock('zh-CN', `第3章：${outline}`)}` }] } })
+      messages: [{ role: 'user' as const, content: `${base}\n\n${legacyDraftShortOutlineBlock('zh-CN', `第3章：${outline}`)}` }] } })
     const visible = sanitizeDraftText(drafted.outcome.content)
     f.owner.composeVisible(run.handle, [drafted.outcome.receipt.visibleArtifact.artifactId], textHash(visible), DRAFT_VISIBLE_TEXT_VERSION)
 
@@ -5734,7 +6113,7 @@ describe('超长报错里学到真实窗口', () => {
     const f = fixture(dispatchOutlineThenReject()), run = f.owner.begin({ ...f.begin, materialDecision: decisionOf(budgetOf(1_048_576)) })
     await f.owner.execute({ handle: run.handle, invocationNonce: 'outline', task: outlineCall })
     const rejected = await f.owner.execute({ handle: run.handle, invocationNonce: 'prose',
-      task: { ...task, messages: [{ role: 'user', content: `${base}\n\n${draftShortOutlineBlock('zh-CN', outlineText)}` }] } })
+      task: { ...task, messages: [{ role: 'user', content: `${base}\n\n${legacyDraftShortOutlineBlock('zh-CN', outlineText)}` }] } })
     expect(rejected.outcome.receipt.retryWithLearnedWindow).toBe(true)
     const next = f.owner.restart(run.handle, { ...f.begin, uiActionNonce: 'click:retry', materialDecision: decisionOf(budgetOf(16_384)) })
     expect(next.handle.runId).not.toBe(run.handle.runId)

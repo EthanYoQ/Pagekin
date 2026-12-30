@@ -137,6 +137,7 @@ function BatchCard({ entry, recovery, text, abandon }: { entry: BatchEntry; reco
   const finalization = useLLMStore(s => routeStageModel('finalization', s).modelId)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   const plan = planBatchResume(entry.batch, { drafting, finalization })
+  const { shortDraftChapter } = entry.batch
   const blocked = plan.kind === 'change-model-first'
   const alsoOffer = plan.kind === 'continue' ? plan.alsoOffer : undefined
   const switchTo = plan.kind === 'switch' ? plan.to : alsoOffer
@@ -151,14 +152,22 @@ function BatchCard({ entry, recovery, text, abandon }: { entry: BatchEntry; reco
     : undefined
   return (
     <RecoveryShell
-      title={entry.title}
+      title={shortDraftChapter ? text(
+        `第 ${shortDraftChapter} 章草稿偏短，待定稿`,
+        `Chapter ${shortDraftChapter} is short and awaits finalization`,
+        `第${shortDraftChapter}章の草稿は短めです。確定してください`,
+      ) : entry.title}
       text={text}
       abandon={abandon}
-      notes={blockedReason ? [blockedReason] : []}
+      notes={[blockedReason, shortDraftChapter ? text(
+        `继续将采用第 ${shortDraftChapter} 章草稿并自动定稿。若改过正文，请手动定稿，再为剩余章节另开一批。`,
+        `Continuing will keep and finalize the draft of Chapter ${shortDraftChapter}. If you edited it, finalize it manually and start a new batch for the remaining chapters.`,
+        `続行すると第${shortDraftChapter}章の草稿を採用し、自動確定します。本文を編集した場合は手動で確定し、残りの章は新しく一括執筆してください。`,
+      ) : undefined]}
       actions={<>
         {plan.kind !== 'switch' && (
           <Button variant="secondary" size="sm" disabled={recovery.busy || blocked} onClick={() => recovery.resumeBatch(entry)}>
-            {text('继续此批次', 'Continue this batch', 'この一括執筆を続行')}
+            {shortDraftChapter ? text('采用并继续自动定稿', 'Keep and resume auto-finalization', '採用して自動確定を再開') : text('继续此批次', 'Continue this batch', 'この一括執筆を続行')}
           </Button>
         )}
         {blocked && (
@@ -172,7 +181,11 @@ function BatchCard({ entry, recovery, text, abandon }: { entry: BatchEntry; reco
         )}
         {switchTo && (
           <Button variant="secondary" size="sm" className="run-batch-switch" disabled={recovery.busy} onClick={() => recovery.resumeBatch(entry, switchTo)}>
-            {text(`改用「${name}」继续`, `Continue with ${name}`, `「${name}」で続行`)}
+            {shortDraftChapter ? text(
+              `采用短稿并用「${name}」自动定稿`,
+              `Keep the short draft and auto-finalize with ${name}`,
+              `短い草稿を採用し「${name}」で自動確定`,
+            ) : text(`改用「${name}」继续`, `Continue with ${name}`, `「${name}」で続行`)}
           </Button>
         )}
       </>}

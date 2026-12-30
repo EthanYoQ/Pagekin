@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { it, vi } from 'vitest'
 vi.mock('playwright', () => ({ _electron: { launch: () => { throw new Error('UNIT_TEST_MUST_NOT_LAUNCH_ELECTRON') } } }))
-import { assertShortOutlineRecovery, generate, prepare } from '../draft-generation-startup-acceptance.mjs'
+import { assertShortOutlineRecovery, generate, installDraftAcceptanceProvider, plan, prepare } from '../draft-generation-startup-acceptance.mjs'
 import { countDraftUnits, draftTargetUnitRange } from '../../src/shared/draft-units'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
@@ -10,11 +10,37 @@ const expected = { artifactId: 'outline-artifact', text: '先走到灯塔，再�
   initialDraftTask: { purpose: 'chapter-draft', output: 'visible-text', messages: [
     { role: 'system', content: '原系统提示' }, { role: 'user', content: '原正文和细纲组合提示' },
   ] } }
-const recovery = () => ({ attemptedPurposes: ['chapter-draft-short-outline', 'chapter-draft'], draftShortOutline: {
+const recovery = () => ({ attemptedPurposes: ['chapter-draft-short-outline', 'chapter-draft'], draftShortOutline: { structured: true, skipped: false,
   artifactIds: [expected.artifactId], completedOutput: expected.text, promptHash: expected.promptHash,
   initialDraftTask: structuredClone(expected.initialDraftTask),
   retry: { kind: 'unavailable' },
 } })
+
+it('启动验收按请求用途区分探测和规划，拒绝重复规划与无关请求', async () => {
+  const previous = globalThis.fetch
+  try {
+    installDraftAcceptanceProvider(null, { syntheticKey: 'fixture', visibleText: '正文', outlineText: '规划', responseModes: ['outline', 'prose'], allowProbe: true })
+    const send = (messages, extra = {}) => globalThis.fetch('https://api.openai.com/v1/chat/completions',
+      { headers: { Authorization: 'Bearer fixture' }, body: JSON.stringify({ messages, ...extra }) })
+    const probe = [{ role: 'user', content: 'The recorded inventory, entries, exits and movements are complete. Report holder0842.' }]
+    const outline = [{ role: 'user', content: '只写短细纲。' }]
+    const draft = [{ role: 'system', content: '只输出本章合成正文。' }, { role: 'user', content: '本章材料' }]
+    for (const options of [{ reasoning_effort: 'low' }, {}]) {
+      assert.match(await (await send(probe, options)).text(), /holder0842/)
+    }
+    assert.match(await (await send(outline)).text(), /规划/)
+    await assert.rejects(send(outline), /UNEXPECTED_SYNTHETIC_DISPATCH/)
+    await assert.rejects(send([{ role: 'user', content: '其他任务' }]), /UNEXPECTED_SYNTHETIC_DISPATCH/)
+    await assert.rejects(send(probe), /UNEXPECTED_SYNTHETIC_DISPATCH/)
+    assert.match(await (await send(draft)).text(), /正文/)
+    assert.equal(globalThis.__draftAcceptance.unexpected, 3)
+    assert.deepEqual(globalThis.__draftAcceptance.requests.map(request => request.messages), [outline, draft])
+    assert.equal(globalThis.__draftAcceptance.probes, 2)
+  } finally {
+    globalThis.fetch = previous
+    delete globalThis.__draftAcceptance
+  }
+})
 
 it('reopen evidence rejects missing or changed persisted outline identity', () => {
   assertShortOutlineRecovery(recovery(), expected, true)
@@ -102,8 +128,31 @@ it('startup preparation consumes captured sources through production material an
     assert.ok(decision.included.some(item => item.sourceId === 'kb:knowledge-native-id:chunk-0'))
     assert.ok(result.sourcePrompt.includes('林岚走到北岸。'))
     assert.ok(result.sourcePrompt.includes('灯塔在北岸。'))
+    const planning = result.outlineTask.messages[0].content
+    for (const fact of ['林岚走到北岸。', '灯塔在北岸。', '沿岸调查']) assert.ok(planning.includes(fact), fact)
+    assert.ok(!planning.includes('合成中文正文'))
     const fixtureProse = Array.from({ length: 80 }, (_, index) => `林岚数到第${index + 1}块青石，仍能看见灯塔上的微光。`).join('\n')
     const target = Number(result.selection.authorInputs.find(input => input.id === 'draft:target-units').text)
     assert.ok(countDraftUnits(fixtureProse) <= draftTargetUnitRange(target).maximum, 'synthetic prose must pass the unchanged production length gate')
   } finally { globalThis.window = previousWindow }
+})
+
+it('启动验收将合成计划实际注入首稿', async () => {
+  const handle = { runId: 'run' }
+  const points = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'
+  const text = JSON.stringify({ items: points.split('\n') })
+  const page = { evaluate: async (_, { channel }) => {
+    if (channel === 'generation:begin') return { handle }
+    if (channel === 'generation:execute') return { outcome: { finishReason: 'stop' },
+      run: { artifacts: [{ artifactId: 'outline', status: 'completed', compositionEligible: false, text }] } }
+    assert.equal(channel, 'generation:read-context')
+    return { attemptedPurposes: ['chapter-draft-short-outline'], draftShortOutline: { structured: true, skipped: false,
+      artifactIds: ['outline'], completedOutput: text, promptHash: hash('outline'), retry: { kind: 'unavailable' },
+    } }
+  } }
+  const planned = await plan(page, {}, { selection: { chapterNumber: 1, materialDecision: { shortOutlinePromptHash: hash('outline') } },
+    sourcePrompt: '合成正文任务', outlineTask: {} })
+  const prompt = planned.expected.initialDraftTask.messages[1].content
+  assert.ok(prompt.includes('合成正文任务'))
+  assert.ok(prompt.includes(points))
 })

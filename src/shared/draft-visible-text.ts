@@ -34,11 +34,14 @@ const SPLITS_REPLY = {
   'visible-append-v1': true,
 } satisfies Record<SplitReplyVersion, boolean>
 export function splitDraftReply({ text, finalStart }: Pick<VisibleArtifact, 'text' | 'finalStart'>, purpose: string,
-  version: SplitReplyVersion = VISIBLE_CONTINUATION_VERSION): { kept: string; replaced?: string } {
+  version: SplitReplyVersion = VISIBLE_CONTINUATION_VERSION): { kept: string; replaced?: string; legacyKept?: string } {
   const minimum = minFinalUnits(purpose)
   if (!SPLITS_REPLY[version] || finalStart === undefined || minimum === undefined) return { kept: text }
   const replaced = text.slice(0, finalStart).trim(), kept = text.slice(finalStart)
-  return replaced && countDraftUnits(kept) >= minimum ? { kept, replaced } : { kept: text }
+  if (!replaced) return { kept: text }
+  if (countDraftUnits(kept) >= minimum) return { kept, replaced }
+  if (purpose === DRAFT_SHORT_OUTLINE_PURPOSE && kept.trim()) return { kept, replaced, legacyKept: text }
+  return { kept: text }
 }
 
 export function paragraphRevisionText(artifact: Pick<VisibleArtifact, 'text' | 'finalStart'>): string {

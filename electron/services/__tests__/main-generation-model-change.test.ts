@@ -219,15 +219,23 @@ it('服务商流不合规被中止：调用记录仍是失败，不误记成已�
   expect(historyRows()).toMatchObject([{ purpose: 'plot-outline:chapter:1:normal', success: 0, finishReason: null }])
 })
 
-it('请求用完本次运行的总时长被中止：调用记录记为已取消，不记成服务商失败', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+it('请求输出后持续静默至预算耗尽才中止：调用记录记为已取消，不记成服务商失败', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
   cleanups.push(() => vi.useRealTimers())
-  const { dispatch, started } = providerLikeDispatch(options => options.onVisible({ kind: 'delta', text: '大纲开头' })), f = fixture(dispatch)
+  let signal: AbortSignal | undefined
+  const { dispatch, started } = providerLikeDispatch(options => {
+    signal = options.signal
+    options.onVisible({ kind: 'delta', text: '大纲开头' })
+  })
+  const f = fixture(dispatch)
   const run = f.owner.begin(f.selection)
   const pending = f.owner.execute({ handle: run.handle, invocationNonce: 'chapter-1', task: outlineTask(run.plotOutline!) }).catch(error => error)
   await started
 
-  await vi.advanceTimersByTimeAsync(3_600_000)
+  await vi.advanceTimersByTimeAsync(3_599_999)
+  expect(signal?.aborted).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(signal?.aborted).toBe(true)
   expect(JSON.stringify(await pending)).toContain('ROOT_BUDGET_EXHAUSTED')
   vi.useRealTimers()
   await vi.waitFor(() => expect(historyRows()).toHaveLength(1))

@@ -19,5 +19,10 @@ export function parseProviderContextLength(body: string): ProviderContextLengthV
     const tokens = Number(match.groups?.window)
     return { exceeded: true, windowTokens: Number.isSafeInteger(tokens) && tokens > 0 ? tokens : null }
   }
-  return { exceeded: false, windowTokens: null }
+  try {
+    const reply = JSON.parse(body)
+    return { exceeded: reply?.error?.code === 'context_length_exceeded', windowTokens: null }
+  } catch {
+    return { exceeded: false, windowTokens: null }
+  }
 }

@@ -106,8 +106,11 @@ export const THINKREST_SCENARIOS = {
     await startWriting(context, 5)
     await runSheet.openFromPalette(page)
     await runSheet.waitForRunDone(page)
-    const drafting = fake.chats.map(chat => chat.messages.map(message => message.content).join('\n')).filter(prompt => prompt.includes(SHORT_OUTLINE.trim()))
-    assert.ok(drafting.length > 0, '写正文的请求带着重写后的短细纲')
+    const requests = fake.chats.map(chat => chat.messages.map(message => message.content).join('\n'))
+    assert.ok(requests.some(prompt => prompt.includes('【本章篇幅合同】')), '按本章任务发出正文请求')
+    assert.ok(requests.every(prompt => !prompt.includes(SHORT_OUTLINE.trim().slice(0, 100))), '重写后仍是整篇小说，不带入正文')
+    assert.deepEqual(startsOf((await uiSession(context.app)).projectPath).find(([purpose]) => purpose === 'chapter-draft-short-outline'),
+      ['chapter-draft-short-outline', SHORT_OUTLINE_FIRST, SHORT_OUTLINE])
     const firstTail = SHORT_OUTLINE_FIRST.trim().slice(-100)
     assert.ok(fake.chats.every(chat => !JSON.stringify(chat.messages).includes(JSON.stringify(firstTail).slice(1, -1))), '没有请求带着先写的一遍')
     assert.equal(await notes(page).count(), 0)

@@ -49,17 +49,22 @@ function execute(workflow: WorkflowDefinition) {
 
 afterEach(() => { vi.unstubAllGlobals(); useProjectStore.setState(originalStore, true) })
 
-it.each(['failed', 'completed'] as const)('没有正文时可从原入口恢复细纲：%s', async state => {
+it.each(['failed', 'completed', 'skipped'] as const)('没有正文时可从原入口恢复细纲：%s', async state => {
   const recovery = recoveryFixture()
   recovery.composition = null
   recovery.lastCompositionFinishReason = null
   recovery.attemptedPurposes = ['chapter-draft-short-outline']
-  recovery.draftShortOutline = { artifactIds: ['outline'], promptHash: 'a'.repeat(64),
+  recovery.draftShortOutline = { ...(state === 'skipped' ? { structured: true, skipped: true } : {}),
+    artifactIds: ['outline'], promptHash: 'a'.repeat(64),
     completedOutput: state === 'completed' ? '完整细纲' : null,
     retry: state === 'failed' ? { kind: 'available', failedAttemptId: 'failed' } : { kind: 'unavailable' } }
   const invoke = bridge(recovery)
-  await expect(createDraftRecoveryWorkflow(session, handle)).resolves.toMatchObject({ generationModelId: 'synthetic-model' })
+  const workflow = await createDraftRecoveryWorkflow(session, handle)
+  expect(workflow).toMatchObject({ generationModelId: 'synthetic-model' })
   expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['generation:read-context'])
+  if (state === 'skipped') {
+    await expect(execute(workflow).result).rejects.toThrow('CONTEXT_READING_REACHED')
+  }
 })
 
 it('英文界面恢复正文时使用英文运行标题', async () => {

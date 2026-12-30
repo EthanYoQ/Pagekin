@@ -521,7 +521,7 @@ function SetupSession({ projectKey }: { projectKey: string }) {
         </div>
       </div>
 
-      <footer className="stage-setup-foot">
+      <footer className="stage-setup-foot" data-toast-protect="bottom">
         <Button variant="secondary" disabled={fillReason !== null || filling} aria-describedby={fillReason ? fillReasonId : undefined} onClick={requestFill}>
           {filling ? <LoaderCircle size={15} className="stage-update-spin" aria-hidden="true" /> : <Sparkles size={15} className="stage-setup-spark" aria-hidden="true" />}
           {filling ? text('AI 正在补全…', 'AI is filling in…', 'AIが補完中…') : text('AI 补全其余设定', 'Fill the rest with AI', 'AIで残りの設定を補完')}

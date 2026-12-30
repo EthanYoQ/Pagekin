@@ -127,6 +127,10 @@ describe('main generation provider failure classification', () => {
   })
 
   it('keeps raw transport errors from the network stack as network failures', () => {
+    for (const code of ['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'TimeoutError', 'ConnectTimeoutError']) {
+      expect(providerStreamFailureCode(code)).toBe('NETWORK_ERROR')
+    }
+    expect(providerStreamFailureCode('PRIVATE_TimeoutError_TEXT')).toBe('GENERATION_PROVIDER_FAILED')
     expect(providerStreamFailureCode('TypeError: fetch failed')).toBe('NETWORK_ERROR')
     expect(providerStreamFailureCode('Error: read ECONNRESET')).toBe('NETWORK_ERROR')
   })

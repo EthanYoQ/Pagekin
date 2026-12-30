@@ -4,7 +4,7 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 import type { CharacterProposalBatch } from '../../../shared/character-proposal'
-import { createCharacterProposalChoices, type CharacterProposalChoices } from '../../../services/character-proposal-choices'
+import { adoptedRelationships, createCharacterProposalChoices, type CharacterProposalChoices } from '../../../services/character-proposal-choices'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { CharacterProposalSelectionPanel } from '../CharacterProposalSelectionPanel'
 
@@ -22,6 +22,272 @@ let host: HTMLDivElement
 let latest: CharacterProposalChoices
 const identities = [{ characterId: 'heroine', name: '林岚', role: 'protagonist' }]
 const originalLocale = useLocaleStore.getState()
+
+function materialBatch(background: string): CharacterProposalBatch {
+  return {
+    ...architectureBatch,
+    source: { kind: 'generation', inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run' }, artifacts: [] },
+    items: ['旧港', background].map((place, index) => ({
+      selectionKey: `slot-${index}`, sourceId: `1:${index + 1}`, fields: { name: '周岚', role: 'supporting', background: place },
+      relationships: [{ targetName: '林岚', relation: '朋友' }], resolution: { status: 'unresolved', candidateIds: [] },
+    })),
+  }
+}
+
+function MaterialHost({ batch }: { batch: CharacterProposalBatch }) {
+  const [choices, setChoices] = useState(latest)
+  return <CharacterProposalSelectionPanel batch={batch} choices={choices} onChange={next => { latest = next; setChoices(next) }} />
+}
+
+async function renderMaterial(batch: CharacterProposalBatch) {
+  latest = createCharacterProposalChoices(batch, identities)
+  await act(async () => root.render(<MaterialHost batch={batch} />))
+}
+
+it('同份资料跨片完全相同建议合并，可以改回两张独立角色卡', async () => {
+  await renderMaterial(materialBatch('旧港'))
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group?.value).toBe('merge')
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'create' }])
+  expect(latest.relationships).toHaveLength(1)
+  await act(async () => {
+    group!.value = 'separate'
+    group!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create'])
+  expect(latest.relationships).toHaveLength(2)
+})
+
+it('同名资料有差异时先展示来源，作者确认合并后能核对两片背景并选择已有角色', async () => {
+  await renderMaterial(materialBatch('新港'))
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group?.value).toBe('')
+  expect(host.textContent).toContain('旧港')
+  expect(host.textContent).toContain('新港')
+  await act(async () => {
+    group!.value = 'merge'
+    group!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：slot-0"]')?.value).toBe('旧港；新港')
+  const target = host.querySelector<HTMLSelectElement>('select[aria-label^="采用方式"]')!
+  await act(async () => {
+    target.value = 'map:heroine'
+    target.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' }])
+  expect(latest.relationships).toHaveLength(0)
+})
+
+it('一段有两位同名角色，另一段再出现同名时仍逐张确认', async () => {
+  const batch = materialBatch('旧港')
+  batch.items.push({ ...batch.items[0], selectionKey: 'third' })
+  await renderMaterial(batch)
+  expect(host.querySelector('select[aria-label^="同名角色"]')).toBeNull()
+  expect(host.querySelectorAll('select[aria-label^="采用方式"]')).toHaveLength(3)
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create', 'create'])
+})
+
+it.each(['approved', 'cancelled'] as const)('历史提案 %s 可查阅每段原始候选，不要求重新选择', async status => {
+  await renderMaterial({ ...materialBatch('新港'), status })
+  expect(host.querySelector('select[aria-label^="同名角色"]')).toBeNull()
+  expect(host.querySelectorAll('select[aria-label^="采用方式"]:disabled')).toHaveLength(2)
+})
+
+async function mergeMaterial(batch: CharacterProposalBatch) {
+  await renderMaterial(batch)
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label^="同名角色"]')!
+  await act(async () => {
+    group.value = 'merge'
+    group.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+it('合并后保留第二段命中的已有角色和其他人指向合并角色的关系', async () => {
+  const batch = materialBatch('新港')
+  batch.items[1].resolution = { status: 'resolved', characterId: 'heroine' }
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:2', relationships: [{ targetName: '周岚', relation: '旧识' }] })
+  await mergeMaterial(batch)
+  expect(latest.selections[0]).toEqual({ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' })
+  expect(latest.relationships).toEqual([{ sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '旧识' }])
+})
+
+it('合并后多个匹配留给作者核对，不直接映射到首段角色', async () => {
+  const batch = materialBatch('新港')
+  batch.items[0].resolution = { status: 'resolved', characterId: 'other' }
+  batch.items[1].resolution = { status: 'unresolved', candidateIds: ['heroine'] }
+  await mergeMaterial(batch)
+  expect(latest.selections[0].action).toBe('keep-unresolved')
+  expect(host.textContent).toContain('已有匹配角色：林岚')
+})
+
+it('合并后新可用的入向关系默认勾选，不改变作者取消的无关关系', async () => {
+  const batch = materialBatch('新港')
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:1', relationships: [
+    { targetName: '周岚', relation: '友人' }, { targetName: '林岚', relation: '旧识' },
+  ] })
+  await renderMaterial(batch)
+  await act(async () => relationBox().click())
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label^="同名角色"]')!
+  await act(async () => {
+    group.value = 'merge'
+    group.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.relationships.filter(edge => edge.sourceSelectionKey === 'shen')).toEqual([
+    { sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '友人' },
+  ])
+})
+
+async function changeMaterialMode(mode: 'merge' | 'separate') {
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label^="同名角色"]')!
+  await act(async () => {
+    group.value = mode
+    group.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+it('入向关系被明确取消后，反复分开合并不会重新采用，作者可以再次勾选', async () => {
+  const batch = materialBatch('新港')
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:2', relationships: [{ targetName: '周岚', relation: '旧识' }] })
+  await mergeMaterial(batch)
+  const box = () => [...host.querySelectorAll('label')].find(label => label.textContent?.includes('沈砚 → 周岚：旧识'))!.querySelector('input')!
+  const incoming = () => adoptedRelationships(batch, latest).filter(edge => edge.sourceSelectionKey === 'shen')
+  expect(box().checked).toBe(true)
+  await act(async () => box().click())
+  for (let i = 0; i < 2; i++) {
+    await changeMaterialMode('separate')
+    expect(incoming()).toEqual([])
+    await changeMaterialMode('merge')
+    expect(box().checked).toBe(false)
+    expect(incoming()).toEqual([])
+  }
+  await act(async () => box().click())
+  await changeMaterialMode('separate')
+  await changeMaterialMode('merge')
+  expect(box().checked).toBe(true)
+  expect(incoming()).toEqual([{ sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '旧识' }])
+})
+
+it('合并后取消只来自第二段的关系，分开时仍保持取消', async () => {
+  const batch = materialBatch('新港')
+  batch.items[0].relationships = []
+  await mergeMaterial(batch)
+  const box = () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  await act(async () => box().click())
+  await changeMaterialMode('separate')
+  expect(box().checked).toBe(false)
+  expect(adoptedRelationships(batch, latest)).toEqual([])
+  await act(async () => box().click())
+  await changeMaterialMode('merge')
+  expect(box().checked).toBe(true)
+})
+
+it('取消的合并关系覆盖各段原始记录，再次分开后只采用作者勾回的那一条', async () => {
+  const batch = materialBatch('旧港')
+  await renderMaterial(batch)
+  const boxes = () => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
+  await act(async () => boxes()[0].click())
+  await changeMaterialMode('separate')
+  expect(boxes().map(box => box.checked)).toEqual([false, false])
+  await act(async () => boxes()[1].click())
+  await changeMaterialMode('merge')
+  expect(boxes()[0].checked).toBe(false)
+  await changeMaterialMode('separate')
+  expect(boxes().map(box => box.checked)).toEqual([false, true])
+  expect(adoptedRelationships(batch, latest)).toEqual([{ sourceSelectionKey: 'slot-1', targetCharacterId: 'heroine', relation: '朋友' }])
+})
+
+it('同名决定之前按段显示原有角色和候选匹配', async () => {
+  const batch = materialBatch('旧港')
+  batch.items[0].resolution = { status: 'resolved', characterId: 'heroine' }
+  batch.items[1].resolution = { status: 'ambiguous', candidateIds: ['heroine', 'other'] }
+  latest = createCharacterProposalChoices(batch, [...identities, { characterId: 'other', name: '小岚' }])
+  await act(async () => root.render(<MaterialHost batch={batch} />))
+  const passages = host.querySelectorAll('details[open] > div')
+  expect(passages).toHaveLength(2)
+  expect(passages[0].textContent).toContain('已对应角色：林岚')
+  expect(passages[0].textContent).not.toContain('小岚')
+  expect(passages[1].textContent).toContain('可能对应：林岚、小岚')
+  expect(host.querySelector('select[aria-label^="采用方式"]')).toBeNull()
+})
+
+it('首段姓名或关系对象带首尾空白时，默认合并后仍能解析入向与出向关系', async () => {
+  const batch = materialBatch('旧港')
+  batch.items[0].fields = { ...batch.items[0].fields, name: '周岚 ' }
+  batch.items[0].relationships = [{ targetName: '林岚 ', relation: '朋友' }]
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:2', relationships: [{ targetName: '周岚', relation: '旧识' }] })
+  await renderMaterial(batch)
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group?.value).toBe('merge')
+  expect(adoptedRelationships(batch, latest)).toEqual([
+    { sourceSelectionKey: 'slot-0', targetCharacterId: 'heroine', relation: '朋友' },
+    { sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '旧识' },
+  ])
+  await changeMaterialMode('separate')
+  expect(adoptedRelationships(batch, latest).filter(edge => edge.sourceSelectionKey === 'shen')).toEqual([])
+})
+
+it('在合并与分开之间往返切换时，分别保留各模式下的采用方式和字段编辑草稿', async () => {
+  await mergeMaterial(materialBatch('新港'))
+  const mergedInput = () => host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：slot-0"]')!
+  const mergedSelect = () => host.querySelector<HTMLSelectElement>('select[aria-label="采用方式：周岚 · slot-0"]')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(mergedInput(), '合并精修背景')
+    mergedInput().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    mergedSelect().value = 'map:heroine'
+    mergedSelect().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-0', fields: { background: '合并精修背景' } }])
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' }])
+
+  await changeMaterialMode('separate')
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create'])
+  expect(latest.edits).toEqual([])
+  const secondInput = () => host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：slot-1"]')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(secondInput(), '第二段独立背景')
+    secondInput().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-1', fields: { background: '第二段独立背景' } }])
+
+  await changeMaterialMode('merge')
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' }])
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-0', fields: { background: '合并精修背景' } }])
+  expect(mergedInput().value).toBe('合并精修背景')
+
+  await changeMaterialMode('separate')
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create'])
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-1', fields: { background: '第二段独立背景' } }])
+  expect(secondInput().value).toBe('第二段独立背景')
+})
+
+it('分别保留时先将第二段再将第一段关联到同一角色，往返切换后保持选择先后顺序', async () => {
+  await renderMaterial(materialBatch('新港'))
+  await changeMaterialMode('separate')
+  const selectFor = (key: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="采用方式：周岚 · ${key}"]`)!
+  await act(async () => {
+    selectFor('slot-1').value = 'map:heroine'
+    selectFor('slot-1').dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await act(async () => {
+    selectFor('slot-0').value = 'map:heroine'
+    selectFor('slot-0').dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.selections).toEqual([
+    { selectionKey: 'slot-1', action: 'map', characterId: 'heroine' },
+    { selectionKey: 'slot-0', action: 'map', characterId: 'heroine' },
+  ])
+  await changeMaterialMode('merge')
+  await changeMaterialMode('separate')
+  expect(latest.selections).toEqual([
+    { selectionKey: 'slot-1', action: 'map', characterId: 'heroine' },
+    { selectionKey: 'slot-0', action: 'map', characterId: 'heroine' },
+  ])
+})
 
 function Host() {
   const [choices, setChoices] = useState(() => createCharacterProposalChoices(architectureBatch, identities))

@@ -51,23 +51,23 @@ import {
 import { extractDocxText } from '../services/docx-extraction-service'
 import { selectStyleSampleChaptersReport } from '../../src/shared/style-sample-selection'
 
-const RE_CN_CHAPTER = /^第[一二三四五六七八九十百千零\d]+章[\s：:·—-]*(.*)/
-
-const RE_EN_CHAPTER = /^Chapter\s+(\d+)[\s：:·—-]*(.*)/i
-
-const RE_MD_HEADING = /^#{1,3}\s+(?:第[一二三四五六七八九十百千零\d]+章|Chapter\s+\d+)[\s：:·—-]*(.*)/i
-
-const CHAPTER_PATTERNS = [RE_CN_CHAPTER, RE_EN_CHAPTER, RE_MD_HEADING]
-
-const RE_CN_CHAPTER_PREFIX = /^第[一二三四五六七八九十百千零\d]+章/
-
-const RE_EN_CHAPTER_HEADING = /^Chapter\s+\d+(?!\d)(?!\s*[,;])/i
+import { CHAPTER_MARKER, findChapterMarker, parseChapterOrdinal } from '../../src/shared/chapter-ordinal'
+import { manuscriptSections, composeManuscript, type ManuscriptPage } from '../services/manuscript-sections'
 
 const RE_CN_LEADING_PROSE_PUNCT = /^(?:[，；]|。(?!。*$))/
 
 const RE_CN_PROSE_BODY_START = /^[\p{L}\p{N}\p{Pe}\p{Pf}]/u
 
 const RE_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
+
+const RE_PROLOGUE_NAME = /(?<!\S)(?:序章|序言|楔子|引子|前言|prologue)/iu
+const RE_TITLE_SEPARATOR = /^[\s:：·、.－–—_｜《【「“"（(-]/u
+const RE_SOURCE_SEPARATOR = /[_.－–—、·：:]|-(?=prologue\b|chapter\s+[0-9０-９])|(?<![a-z])-|-(?![a-z])/iu
+const RE_SOURCE_FRAME = /《[^《》]+》|【[^【】]+】|（[^（）]+）|\[[^[\]]+\]|\([^()]+\)/gu
+const RE_CN_MODIFIER = /^\s*的/u
+const RE_SOURCE_MARKER = new RegExp(CHAPTER_MARKER.source + '|' + RE_PROLOGUE_NAME.source, 'giu')
+const RE_ZERO = /^[零〇0０]+$/u
+const RE_MARKDOWN_PREFIX = /^#{1,6}\s+/u
 
 const IMPORT_GRANT_TTL_MS = 5 * 60 * 1000
 
@@ -106,6 +106,8 @@ function tooLargeForRemainingTotal(error: unknown, remainingBytes: number): unkn
 type SelectionCopy = { key: MessageKey; params?: NoteParams }
 
 const FIXED_SELECTION_COPY: Record<string, SelectionCopy['key']> = {
+  AUTHOR_MANUSCRIPT_PROLOGUE: 'error.authorManuscriptPrologue',
+  AUTHOR_MANUSCRIPT_CHAPTER_TOO_LARGE: 'error.authorManuscriptChapterTooLarge',
   EPUB_DRM_UNSUPPORTED: 'error.epubDrmUnsupported',
   EPUB_EXPANSION_LIMIT: 'error.epubExpansionLimit',
   EPUB_INVALID_ARCHIVE: 'error.epubInvalidArchive',
@@ -139,64 +141,103 @@ function importSelectionFailure(error: unknown, limits: ImportResourceLimits): W
   return { code: 'IMPORT_SOURCE_SELECTION_FAILED' }
 }
 
-function chineseNumToArabic(str: string): number {
-  const map: Record<string, number> = {
-    '零': 0, '一': 1, '二': 2, '三': 3, '四': 4,
-    '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
-    '十': 10, '百': 100, '千': 1000,
-  }
-
-  const n = parseInt(str)
-  if (!isNaN(n)) return n
-
-  let result = 0
-  let current = 0
-  for (const ch of str) {
-    const val = map[ch]
-    if (val === undefined) continue
-    if (val >= 10) {
-      if (current === 0) current = 1
-      current *= val
-      result += current
-      current = 0
-    } else {
-      current = val
-    }
-  }
-  return result + current
+function referenceChapterNumber(label: string): number | undefined {
+  const number = findChapterMarker(label)?.number
+  return number && Number.isSafeInteger(number) ? number : undefined
 }
 
-function extractChapterNumber(line: string): number {
-  const cnMatch = line.match(/第([一二三四五六七八九十百千零\d]+)章/)
-  if (cnMatch) return chineseNumToArabic(cnMatch[1])
+function markerNumber(marker: RegExpExecArray): number {
+  return parseChapterOrdinal(marker[1] ?? marker[2]) ?? NaN
+}
 
-  const enMatch = line.match(/Chapter\s+(\d+)/i)
-  if (enMatch) return parseInt(enMatch[1])
+function* sourceSegments(label: string) {
+  let offset = 0
+  for (const frame of label.matchAll(RE_SOURCE_FRAME)) {
+    yield label.slice(offset, frame.index)
+    offset = frame.index + frame[0].length
+  }
+  yield label.slice(offset)
+  for (const frame of label.matchAll(RE_SOURCE_FRAME)) {
+    if (!RE_CN_MODIFIER.test(label.slice(frame.index + frame[0].length))) yield frame[0].slice(1, -1)
+  }
+}
 
-  return 0
+interface SourceMarker {
+  number: number
+  prefix: string
+  requiresSeries: boolean
+}
+
+function* sourceMarkers(title: string, source: 'filename' | 'page'): Generator<SourceMarker, void> {
+  const raw = title.trim()
+  const label = raw.replace(/^[0-9０-９]+[\s_.－–—、·：:-]+/u, '')
+  for (const segment of sourceSegments(RE_ZERO.test(label) ? raw : label)) {
+    if (RE_ZERO.test(segment.trim())) yield { number: 0, prefix: '', requiresSeries: false }
+    for (const part of segment.split(RE_SOURCE_SEPARATOR)) {
+      const text = part.trim()
+      for (const marker of text.matchAll(RE_SOURCE_MARKER)) {
+        const suffix = text.slice(marker.index + marker[0].length)
+        if (marker[1] && suffix.startsWith('的')) continue
+        const named = !marker[1] && !marker[2]
+        if (named && suffix && (suffix.startsWith('-') || !RE_TITLE_SEPARATOR.test(suffix))) continue
+        const number = named ? 0 : markerNumber(marker)
+        const english = marker[2] !== undefined || /^prologue/iu.test(marker[0])
+        const requiresSeries = marker.index > 0 && (english
+          ? source === 'page' || number === 0 || !Number.isSafeInteger(number)
+          : number === 0 && RE_CN_MODIFIER.test(suffix))
+        yield { number, prefix: text.slice(0, marker.index), requiresSeries }
+      }
+    }
+  }
+}
+
+function authorSourceNumbers(titles: string[], source: 'filename' | 'page'): Array<number | undefined> {
+  const seen = new Set<string>()
+  const repeated = new Set<string>()
+  const choices = titles.map(title => {
+    const markers = sourceMarkers(title, source)
+    const entry = markers.next()
+    const first = entry.done ? undefined : entry.value
+    const prefix = first?.prefix.trimEnd().toLowerCase()
+    if (prefix) {
+      if (seen.has(prefix)) repeated.add(prefix)
+      seen.add(prefix)
+    }
+    return { first, prefix, markers }
+  })
+  return choices.map(({ first, prefix, markers }) => {
+    if (!first?.requiresSeries || (prefix && repeated.has(prefix))) return first?.number
+    for (const marker of markers) {
+      if (!marker.requiresSeries) return marker.number
+    }
+    return undefined
+  })
+}
+
+function hasBody(lines: string[], start: number, end: number): boolean {
+  for (let index = start; index < end; index++) {
+    if (lines[index].trim()) return true
+  }
+  return false
 }
 
 function isChapterHeading(line: string): boolean {
   const trimmed = line.trim()
-  if (RE_MD_HEADING.test(trimmed) || RE_EN_CHAPTER_HEADING.test(trimmed)) return true
-  const cnMatch = RE_CN_CHAPTER_PREFIX.exec(trimmed)
-  if (!cnMatch) return false
-  const rest = trimmed.slice(cnMatch[0].length)
+  const label = trimmed.replace(RE_MARKDOWN_PREFIX, '')
+  const marker = findChapterMarker(label)
+  if (!marker || marker.index !== 0) return false
+  if (trimmed !== label) return true
+  const rest = label.slice(marker.end)
+  if (!label.startsWith('第')) return !/^\s*[,;]/u.test(rest)
   if (RE_CN_LEADING_PROSE_PUNCT.test(rest)) return false
   return !(RE_CN_PROSE_BODY_START.test(rest) && RE_CN_PROSE_PERIOD_END.test(rest))
 }
 
 function extractTitle(line: string): string {
   const trimmed = line.trim()
-  for (const re of CHAPTER_PATTERNS) {
-    const match = trimmed.match(re)
-    if (match) {
-      const title = match[match.length - 1]?.trim()
-      if (title) return title
-      return trimmed
-    }
-  }
-  return trimmed
+  const label = trimmed.replace(RE_MARKDOWN_PREFIX, '')
+  const marker = findChapterMarker(label)
+  return marker?.index === 0 ? label.slice(marker.end).replace(/^[\s：:·—-]+/u, '') || trimmed : trimmed
 }
 
 interface ParsedChapter {
@@ -218,64 +259,65 @@ function sourceMediaType(displayName: string): string {
   return extension === '.md' ? 'text/markdown' : 'text/plain'
 }
 
-function splitSingleFileContent(content: string, maxChapters: number): ParsedChapter[] {
-  const lines = content.split('\n')
+interface ChapterHeading {
+  index: number
+  title: string
+  number?: number
+}
+
+function* referenceTextHeadings(lines: string[]): Generator<ChapterHeading> {
+  for (const [index, line] of lines.entries()) {
+    if (isChapterHeading(line)) {
+      yield { index, title: extractTitle(line), number: referenceChapterNumber(line) }
+    }
+  }
+}
+
+function splitSingleFileContent(
+  lines: string[],
+  maxChapters: number,
+  first: ChapterHeading,
+  headings: Iterable<ChapterHeading>,
+): ParsedChapter[] {
   const chapters: ParsedChapter[] = []
-  let currentChapter: { headerLine: string; lines: string[] } | null = null
+  let current = first
   let autoNumber = 0
 
-  const appendChapter = (chapter: ParsedChapter) => {
-    if (chapters.length >= maxChapters) {
-      throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
-    }
-    chapters.push(chapter)
-  }
-
-  for (const line of lines) {
-    if (isChapterHeading(line)) {
-      if (currentChapter) {
-        autoNumber++
-        const num = extractChapterNumber(currentChapter.headerLine) || autoNumber
-        const text = currentChapter.lines.join('\n').trim()
-        if (text.length > 0) {
-          appendChapter({
-            number: num,
-            title: extractTitle(currentChapter.headerLine),
-            content: text,
-            wordCount: countDraftUnits(text),
-          })
-        }
-      }
-      currentChapter = { headerLine: line, lines: [] }
-    } else if (currentChapter) {
-      currentChapter.lines.push(line)
-    } else {
-      if (!currentChapter) {
-        currentChapter = { headerLine: line, lines: [] }
-      }
-    }
-  }
-
-  if (currentChapter) {
+  const finishChapter = (end: number) => {
     autoNumber++
-    const num = extractChapterNumber(currentChapter.headerLine) || autoNumber
-    const text = currentChapter.lines.join('\n').trim()
-    if (text.length > 0) {
-      appendChapter({
-        number: num,
-        title: extractTitle(currentChapter.headerLine),
-        content: text,
-        wordCount: countDraftUnits(text),
-      })
-    }
+    if (!hasBody(lines, current.index + 1, end)) return
+    if (chapters.length >= maxChapters) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+    const preamble = !chapters.length && first.index ? lines.slice(0, first.index).join('\n') + '\n' : ''
+    const text = (preamble + lines.slice(current.index + 1, end).join('\n')).trim()
+    chapters.push({
+      number: current.number ?? autoNumber,
+      title: current.title,
+      content: text,
+      wordCount: countDraftUnits(text),
+    })
   }
 
+  for (const heading of headings) {
+    finishChapter(heading.index)
+    current = heading
+  }
+  finishChapter(lines.length)
   return chapters
 }
 
-function hasChapterHeadings(content: string): boolean {
+function parseSourceChapters(
+  content: string,
+  title: string,
+  maxChapters: number,
+  pageNumber?: number,
+): ParsedChapter[] {
   const lines = content.split('\n')
-  return lines.some(line => isChapterHeading(line))
+  const headings = referenceTextHeadings(lines)
+  const first = headings.next()
+  if (!first.done) return splitSingleFileContent(lines, maxChapters, first.value, headings)
+  if (maxChapters <= 0) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+  const number = pageNumber ?? referenceChapterNumber(title) ?? 1
+  return [{ number, title, content, wordCount: countDraftUnits(content) }]
 }
 
 export function registerImportController(
@@ -365,7 +407,7 @@ export function registerImportController(
       let selectedBytes = 0
       const selected = result.filePaths.map(filePath => {
         const identity = selectedFileIdentity(fileIdentity, filePath)
-        const selectedSize = statSync(identity.canonicalLocation).size
+        const { size: selectedSize, mtimeMs, ino } = statSync(identity.canonicalLocation)
         if (!Number.isSafeInteger(selectedSize) || selectedSize < 0) {
           throw new Error('IMPORT_SOURCE_SIZE_INVALID')
         }
@@ -373,7 +415,7 @@ export function registerImportController(
           throw new Error('IMPORT_SOURCE_BYTES_EXCEEDED')
         }
         selectedBytes += selectedSize
-        return { filePath, identity, displayName: path.basename(filePath), selectedSize }
+        return { filePath, identity, displayName: path.basename(filePath), selectedSize, mtimeMs, ino }
       }).sort((left, right) => left.displayName.localeCompare(right.displayName, 'zh-CN', { numeric: true }))
       const encodedIdentities = ImportSourceIdentityRepository.encodeSources(
         selected.map(source => source.identity),
@@ -418,6 +460,7 @@ export function registerImportController(
       const parsingRun = parsingContext?.parsingRun
       responseLocale = parsingRun?.locale ?? responseLocale
 
+      const authorPages: ManuscriptPage[] | undefined = purpose === 'author-manuscript' ? [] : undefined
       let chapterCount = parsingRun?.completedChapters ?? 0
       const sources: Array<{
         locationAliasDigest: string
@@ -445,6 +488,9 @@ export function registerImportController(
       }
 
       const inspectedChapters: Array<ParsedChapter & { sourceIndex: number; sourceChapterNumber: number }> = []
+      const sourceNumbers = purpose === 'author-manuscript'
+        ? authorSourceNumbers(selected.map(({ displayName }) => path.parse(displayName).name), 'filename')
+        : []
       let emptySourceFound = false
       let titleOnlySourceFound = false
       for (let sourceIndex = 0; sourceIndex < selected.length; sourceIndex++) {
@@ -477,6 +523,12 @@ export function registerImportController(
           let parsed: ParsedChapter[]
           let contentBytes: number
           let content = ''
+          if (authorPages && !source.selectedSize) {
+            return {
+              success: false, displayName: sourceFileName, locale: responseLocale,
+              failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.authorManuscriptEmptyFile') },
+            }
+          }
           if (isEpub) {
             const archive = await fileSystem.readBytes(capability, remainingBytes)
             assertFrozenProject()
@@ -484,28 +536,33 @@ export function registerImportController(
               maxEntries: EPUB_MAX_ARCHIVE_ENTRIES,
               maxEntryBytes: Math.min(EPUB_MAX_ENTRY_BYTES, remainingBytes),
               maxExtractedBytes: Math.min(EPUB_MAX_EXTRACTED_BYTES, remainingBytes),
-            })
+            }, Boolean(authorPages))
             contentBytes = reserveSourceBytes(extracted.map(chapter => chapter.content).join(''))
-            parsed = extracted.flatMap((chapter, index) => {
-              if (hasChapterHeadings(chapter.content)) {
-                return splitSingleFileContent(
-                  chapter.content,
-                  limits.maxChapters - chapterCount,
-                )
+            const pageNumbers = purpose === 'author-manuscript'
+              ? authorSourceNumbers(extracted.map(page => page.titleFromPath ? '' : page.title), 'page')
+              : []
+            const documentNumbers = authorPages ? authorSourceNumbers(extracted.map(page => page.documentTitle ?? ''), 'page') : []
+            parsed = []
+            for (const [index, chapter] of extracted.entries()) {
+              if (authorPages) {
+                authorPages.push({ ...chapter, sourceIndex, page: index + 1, number: pageNumbers[index] ?? documentNumbers[index] })
+                continue
               }
-              return [{
-                number: index + 1,
-                title: chapter.title,
-                content: chapter.content,
-                wordCount: countDraftUnits(chapter.content),
-              }]
-            })
+              parsed.push(...parseSourceChapters(
+                chapter.content, chapter.title, limits.maxChapters - chapterCount - parsed.length, index + 1,
+              ))
+            }
           } else {
             content = await fileSystem.readText(capability, remainingBytes)
             assertFrozenProject()
             contentBytes = reserveSourceBytes(content)
-            content = content.trim()
-            if (!content) {
+            if (!content.trim()) {
+              if (authorPages) {
+                return {
+                  success: false, displayName: sourceFileName, locale: responseLocale,
+                  failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.authorManuscriptBlankFile') },
+                }
+              }
               emptySourceFound = true
               if (parsingRun && opaqueSourceId) {
                 assertFrozenProject()
@@ -515,14 +572,13 @@ export function registerImportController(
               }
               continue
             }
-            parsed = hasChapterHeadings(content)
-              ? splitSingleFileContent(content, limits.maxChapters - chapterCount)
-              : [{
-                  number: extractChapterNumber(path.basename(sourceFileName, path.extname(sourceFileName))) || 1,
-                  title: path.basename(sourceFileName, path.extname(sourceFileName)),
-                  content,
-                  wordCount: countDraftUnits(content),
-                }]
+            const title = path.basename(sourceFileName, path.extname(sourceFileName))
+            if (authorPages) {
+              authorPages.push({ sourceIndex, content, title, number: sourceNumbers[sourceIndex] })
+              parsed = []
+            } else {
+              parsed = parseSourceChapters(content.trim(), title, limits.maxChapters - chapterCount)
+            }
           }
           sources.push({
             ...encoded,
@@ -530,6 +586,7 @@ export function registerImportController(
             mediaType: sourceMediaType(sourceFileName),
             size: contentBytes,
           })
+          if (authorPages) continue
           if (parsed.length === 0) {
             titleOnlySourceFound = true
             if (parsingRun && opaqueSourceId) {
@@ -541,11 +598,12 @@ export function registerImportController(
             continue
           }
           appendChapters(parsed)
+          const physicalOrder = purpose === 'reference' && parsed.some((ch, i) => i && ch.number <= parsed[i - 1].number)
           const usedLocalNumbers = new Set<number>()
           let nextLocalNumber = 1
           const firstInspectedChapter = inspectedChapters.length
           for (const chapter of parsed) {
-            let sourceChapterNumber = chapter.number
+            let sourceChapterNumber = physicalOrder ? usedLocalNumbers.size + 1 : chapter.number
             if (!Number.isSafeInteger(sourceChapterNumber) || sourceChapterNumber < 1 || usedLocalNumbers.has(sourceChapterNumber)) {
               while (usedLocalNumbers.has(nextLocalNumber)) nextLocalNumber++
               sourceChapterNumber = nextLocalNumber
@@ -635,22 +693,51 @@ export function registerImportController(
         return { success: true, preparation }
       }
 
+      if (authorPages) {
+        const sections = manuscriptSections(authorPages, !frozenProject)
+        const legacyChoices = frozenProject ? [] : sections
+          .filter(({ choice }) => choice.kind === 'front')
+          .map(({ choice }) => ({ id: choice.id, action: 'keep' as const }))
+        const { chapters, choices } = composeManuscript(sections, legacyChoices, { prependToFirst: !frozenProject })
+        if (chapters.length > limits.maxChapters) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+        if (!frozenProject) {
+          if (sections.some(({ choice }) => choice.problem === 'limit')) throw new Error('AUTHOR_MANUSCRIPT_CHAPTER_TOO_LARGE')
+          for (const choice of choices) {
+            if (choice.kind === 'zero') throw new Error('AUTHOR_MANUSCRIPT_PROLOGUE')
+            if (choice.problem === 'limit') throw new Error('AUTHOR_MANUSCRIPT_CHAPTER_TOO_LARGE')
+            if (choice.problem === 'duplicate') throw new Error('AUTHOR_MANUSCRIPT_DUPLICATE_CHAPTER:' + choice.number)
+          }
+          if (choices.some(choice => choice.problem === 'invalid') || sections.some(({ choice }) => choice.problem === 'invalid')) {
+            return { success: false, failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.authorManuscriptChapterInvalid') } }
+          }
+          if (!chapters.length || choices.some(choice => choice.problem === 'empty')) {
+            return { success: false, failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.importSelectionTitleOnly') } }
+          }
+        }
+        return {
+          success: true,
+          inspection: inspectionStore.create({
+            webContentsId: event.sender.id, purpose, sources, chapters,
+            author: frozenProject ? {
+              sections, session: frozenProject.session, saved: new Map(), maxChapters: limits.maxChapters,
+              sourcesCurrent: () => selected.every(source => {
+                try {
+                  const now = statSync(source.identity.canonicalLocation, { throwIfNoEntry: false })
+                  return now?.size === source.selectedSize && now.mtimeMs === source.mtimeMs && now.ino === source.ino
+                } catch {
+                  return false
+                }
+              }),
+            } : undefined,
+          }),
+        }
+      }
       const numbered = inspectedChapters.map((ch, idx) => ({
         ...ch,
-        number: purpose === 'author-manuscript' ? ch.number : idx + 1,
+        number: idx + 1,
         contentFingerprint: sha256(ch.content),
         contentSize: Buffer.byteLength(ch.content, 'utf8'),
       }))
-      if (purpose === 'author-manuscript') {
-        const seen = new Set<number>()
-        for (const chapter of numbered) {
-          if (!Number.isSafeInteger(chapter.number) || chapter.number < 1 || seen.has(chapter.number)) {
-            throw new Error(`AUTHOR_MANUSCRIPT_DUPLICATE_CHAPTER:${chapter.number}`)
-          }
-          seen.add(chapter.number)
-        }
-      }
-
       return {
         success: true,
         inspection: inspectionStore.create({ webContentsId: event.sender.id, purpose, sources, chapters: numbered }),
@@ -722,8 +809,11 @@ export function registerImportController(
         }
       }
       const MAX_STYLE_SAMPLE_CHARS = 12_000
-      if (hasChapterHeadings(trimmed)) {
-        const chapters = splitSingleFileContent(trimmed, limits.maxChapters)
+      const lines = trimmed.split('\n')
+      const headings = referenceTextHeadings(lines)
+      const first = headings.next()
+      if (!first.done) {
+        const chapters = splitSingleFileContent(lines, limits.maxChapters, first.value, headings)
         if (chapters.length === 0) {
           return {
             success: false,

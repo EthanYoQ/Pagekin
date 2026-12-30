@@ -5,6 +5,7 @@ import type { GenerationBudgetReceipt } from '../../repositories/generation-run-
 import { createModelExecutionLeaseReceipt } from '../model-execution-lease'
 import { batchRootBudget, buildMainGenerationPlan, characterRosterBudget, MAIN_GENERATION_POLICY, newMainGenerationPolicy } from '../main-generation-plan'
 import { CREATIVE_STRATEGIES } from '../../../src/shared/reasoning-types'
+import { draftShortOutlinePrompt, draftShortOutlineTask } from '../../../src/shared/draft-short-outline'
 import type { BeginGenerationRequest } from '../../../src/shared/generation-owner-contract'
 import { settleProviderUsage } from '../generation-run-service'
 
@@ -33,6 +34,21 @@ describe('new physical root liability', () => {
   const profiles = [model(), model({ modelName: 'o3', maxTokens: 65536 }),
     model({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com', modelName: 'deepseek-v4-flash', maxTokens: 65536 }),
     gemini(), silicon(), unknown(), numeric(), numeric(4_000_000)]
+  it.each(profiles)('结构化短细纲不收紧共用或未知额度 $modelName %#', profile => {
+    const prompt = draftShortOutlinePrompt('zh-CN', {
+      materials: '上一章已到港。', architecture: '', guidance: '', facts: '', chapter: '{}', authorItems: '查明去向', secrets: '',
+    })
+    const planning = draftShortOutlineTask('zh-CN', prompt)
+    const budget = { ...ledger(), policy: newMainGenerationPolicy(selection, profile).budget }
+    const ordinary = plan(profile, { ...task, reasoningStage: 'planning', messages: planning.messages }, budget)
+    const outline = plan(profile, planning, budget)
+    expect(outline.options.maxTokens).toBe(ordinary.options.maxTokens)
+    expect(outline.options.reasoning).toEqual(ordinary.options.reasoning)
+    expect(outline.requestedOutputTokens).toBe(ordinary.requestedOutputTokens)
+    expect(outline.reservedTokens).toBe(ordinary.reservedTokens)
+    expect(outline.reasoningUpperBoundTokens).toBe(ordinary.reasoningUpperBoundTokens)
+    expect(plan(profile, { ...task, reasoningStage: 'drafting' }, budget).options.maxTokens).toBe(ordinary.options.maxTokens)
+  })
   it.each(profiles)('covers every stage and strategy reservation for $modelName at $baseUrl', profile => {
     const policy = newMainGenerationPolicy(selection, profile)
     const receipt = createModelExecutionLeaseReceipt(profile, { leaseId: 'matrix', createdAt: 1, expiresAt: 1000 })

@@ -74,7 +74,16 @@
 
 - `defaultFileIdentity`：原文件身份仅留在主进程内存，项目持久化只接收加盐 HMAC。（原文：Raw identities never leave main-process memory; project storage only receives a salted HMAC.）
 - `selectedFileIdentity`：解析所选文件的路径在安全文件层之前，系统拒绝时 Node 只给错误号。
-- 在第一个章节标题之前的内容 → 创建前言/序章
+- 作者原稿只存正整数章号。导入新作品和当前作品都在目标作品的会话中选稿。原稿和候选边界保留在主进程的限时检查中。渲染端只拿到来源序号、页码、行号、节选、操作和完整的章号清单。复核时只接受这次检查提供的选项，不能指定新的正文或删改范围。
+- 第 0 章、序章、引子、楔子等需要作者指定去向。可以把原题和正文放在本次实际新增的第 1 章开头，或先单独确认为创作资料。原稿只有明确序章、只从后面的章节追加，或已有第 1 章且合并后与定稿不一致时，只能转存。续导同一母稿时，若原前文与第 1 章组合后能通过现有定稿判重，作者也可选择核对已有前文。第 1 章只作为重复项，不重复写入或覆盖。序章不占章号，续写、反推和导出仍按正文章号处理。独立序章作为可编辑章节留待另案。
+- 转存沿用创作资料的同名冲突处理，保留同名旧文，重试复用同文。回读副本全文一致且索引就绪后才允许继续。从 EPUB 转存的片段以纯文本 .txt 命名。转存成功后资料可从知识库取回，不随正文导出。后续取消或正式章节提交失败不会撤销已经确认的资料。
+- 有书头、可疑大纲或分隔线时，作者核对实际范围。保留原文和跳过由作者选择。分章使用原稿中的位置。把疑似标题改回正文时，保留缩进、空行和换行符。成对围栏内的示例和引用不作章界。未闭合的围栏符不影响其后的章界。真正重号、空章、非法标号或缺章需要先解决，不能重排成从 1 开始的连续正号。
+- 无号原稿中的卷首疑句和明确章节旁的无号独立文件可由作者确认作为正文或转存。真正的空文件和只有空白的原稿须明确提示文件名，整组重新选择，不允许跳过后错用其他来源的内容。
+- 卷首不作为正章有正文的证据。所有正章都只有标题时，保留各自的核对项。首行标题改回正文后，按原位拼到下一处确认的章界，沿用后者的章名与章号。原稿跨页时，作者可将下一页内容接到独立章名页，也可指定跳过目录的正文起点。重新选起点或既有定稿发生变化后，原来无法继续执行的并入决定回到待选，章节预览按撤回后的原文重新计算。
+- 每次核对产生新的确认凭据，原凭据不再有效。准备时复核同一窗口、作品会话、检查和决定，仍按权威定稿及清单指纹核验。写入正章沿用提交事务和效果收据。既有持久运行从已冻结的来源和章节恢复，不重切已完成来源。
+- 作者原稿、参考书和独立样章共用数字解析。读入全角数字、逐位中文数字、带单位的中文数字，保留明确的原正号。参考书和样章按来源阅读顺序取样。原章号逆序或重复时，参考书源内定位使用阅读次序，避免排序后标题与原文错位。
+- EPUB 解包时区分文档标题与包内文件名。同页多处同级章标题按阅读顺序核对，排版缩进和纯图片页不计作正文。没有标题时，文件名只供展示，不用它推断章号或同书前缀。正文也无章界时按阅读顺序编号。来源标记只用于本次解析，不进入定稿或恢复记录。
+- 文件名与明确的 EPUB 页标题优先采用框外标号，框内和框外按相同规则取最早成立的章号，后续副题不能覆盖主号。同批文件或同一本 EPUB 只比较主号之前的前缀，忽略排序号和大小写。不能将去掉排序号后余下的单个数字当成零章。“雨城 第12章 的士司机”取 12。前缀和零号后的“的”可能表示说明文字，需要同书前缀佐证。没有系列证据时，带英文前缀的文本文件名仍采用独立的 Chapter 正整数标号，EPUB 沿用页序。孤立的英文说明短语中提到序章或零号不构成拒绝整份原稿的依据。
 - `hasChapterHeadings`：如果内容中没有匹配到任何章节标题，则整文件视为一章
 - 选择、限量读取和检查合为一次主进程操作，对外只给检查令牌及安全展示信息。（原文：Selection, bounded reading, and inspection are one main-process operation. The renderer receives only the final inspection token and safe display facts.）
 - 重选按来源身份续接未完成运行，解析文案及失败均沿用持久化运行的语言。（原文：An ordinary selection may discover an unfinished run by source identity even when the renderer supplied a fresh run id and a changed UI locale. From this point onward, the durable run owns user-facing parsing copy as well as persisted failures.）
@@ -278,3 +287,18 @@
 - 新建的「拆解参考书供借鉴或查阅」运行冻结 `referenceIsolated = true`，在 `ImportRunRepository.commitEffectReceipt` 中以 `mode: 'reference-isolated'` 封存收据，不写入 `project_core`、`characters`、`character_identity_proposals` 或 `blueprints`，其宏观与蓝图提示词同步与本书设定及混合知识库隔离；重启失败隔离运行时延续已提交的隔离收据，并支持随 `db:import-run-restart` 传入新模块选项；详见 `docs/adr/0069-decoupled-import-intents-and-reference-isolation.md`。
 - 「只学文风与写法」运行（`styleOnly = true`）仅执行 `style → refresh → completed`，仅对 `writingStyle` 单字段采用 `fill-empty`；参考书来源去重按已完成模块覆盖集与隔离模式判定，避免单模块完成后阻塞后续未执行模块。
 - 样章选择由「前 3 后 2」统一升级为五分位采样（`selectStyleSampleChapters` / `selectStyleSampleChaptersWithEndpoints`），并新增只读收据列表通道 `db:import-run-list-effect-receipts`、准备期模块调整通道 `db:import-run-configure-options`、在现有 `db:project-core-update` 上支持可选 `expected` 原子条件更新参数及主进程样章文件读取通道 `dialog:select-style-sample-file`（返回完整 `sampleTexts` 数组）。
+
+## 2026-12-30 有界前文子集续导判重边界（#1583，Decision — Bounded Opening Subset Reconciliation）
+
+第 1 章之前存在多个独立待处理前文片段（`K`）时，系统在 `electron/controllers/db-controller.ts` 采用有界候选搜索恢复历史合并关系：
+
+- 当 `K <= 6` 时，检查全部非空子集（最多 63 组候选）。
+- 当 `K > 6` 时，仅检查全集、当前明确选择的合并集合及每个独立单段。
+- 未能通过既有判重机制（`FinalizedDraftImportRepository.preview`）确认的组合，不授予自动合并资格（fail-closed）。
+- 不保证自动恢复超过 6 段前文中的任意历史选择组合。
+- 禁止通过无界子集枚举扩大覆盖范围。
+- 禁止控制器绕过既有判重接口直接读取定稿正文以推断历史选择。
+
+**ACCEPTED_RISK**：超过搜索边界（`K > 6`）的部分历史跳选组合可能出现重复识别假阴性，导致作者需要手动处理冲突、转存或跳过。接受该便利性损失，以维持既有定稿保护及候选搜索成本的可控性。
+
+**Reopen Criteria**：仅当出现可复现的真实用户受阻案例、既有定稿保护失效，或产品明确要求持久化恢复任意历史导入选择时，重新评估该决策。

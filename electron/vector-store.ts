@@ -1,4 +1,4 @@
-import { ignoreFailureSync } from '../src/shared/ignore-failure'
+import { ignoreFailure, ignoreFailureSync } from '../src/shared/ignore-failure'
 import { assertKnowledgeSourceIdle, withKnowledgeSourceGate } from './services/knowledge-source-gate'
 import { knowledgeFailureCode } from './services/knowledge-base-failure'
 import { queueKnowledgeTidy, tidyKnowledgeTables, type KnowledgeTables } from './services/knowledge-tidy'
@@ -1116,7 +1116,7 @@ async function pruneSupersededDocuments(
       }
     } finally { chunks.close() }
     const removed: string[] = []
-    for (const id of oldIds) if (await removeDocumentInternal(projectPath, id)) removed.push(id)
+    for (const id of oldIds) if (await removeDocumentsInternal(projectPath, [id])) removed.push(id)
     return removed
   } finally { docsTable.close() }
 }
@@ -1335,6 +1335,34 @@ function retireUnwritableSpace(projectPath: string, unwritable: readonly string[
   return registry
 }
 
+export async function restoreFinalChapterChunks(
+  projectPath: string, docId: string, fileName: string, chunks: string[],
+  chapter: { chapterNumber: number; chapterTitle: string }, commitCopy: () => void,
+): Promise<void> {
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), async () => {
+    const db = await getConnection(projectPath)
+    const before = await db.tableNames()
+    const targets = [DOCS_TABLE_NAME, TABLE_NAME]
+    try {
+      await changeTablesOrRestore(db, targets.filter(name => before.includes(name)), async () => {
+        const result = await addChunksInternal(projectPath, docId, fileName, chunks, undefined, KNOWLEDGE_COPY_MARKER + docId,
+          { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter' })
+        if (!result.success) throw new Error(result.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED')
+        commitCopy()
+      })
+    } catch (error) {
+      const candidates = targets.filter(name => !before.includes(name))
+      if (candidates.length) {
+        const after = await ignoreFailure('回退定稿检索时读取新表失败', () => db.tableNames())
+        for (const name of candidates) {
+          if (after?.includes(name)) await ignoreFailure(`回退定稿检索时删除新表 ${name} 失败`, () => db.dropTable(name))
+        }
+      }
+      throw error
+    }
+  })
+}
+
 export async function replaceDocumentChunks(projectPath: string, docId: string, chunks: string[], copy: KnowledgeCopy): Promise<{ success: boolean; chunkCount: number; error?: string }> {
   const projectStorageRoot = getProjectDataRoot(projectPath)
   return withKnowledgeSourceGate(projectStorageRoot, async () => {
@@ -1403,20 +1431,26 @@ export async function documentChunksToFill(projectPath: string, docId: string, e
 }
 
 export async function removeDocument(projectPath: string, docId: string): Promise<boolean> {
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => removeDocumentInternal(projectPath, docId))
+  return removeDocuments(projectPath, [docId])
 }
 
-async function removeDocumentInternal(projectPath: string, docId: string): Promise<boolean> {
+export async function removeDocuments(projectPath: string, ids: string[]): Promise<boolean> {
+  if (!ids.length) return true
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => removeDocumentsInternal(projectPath, ids))
+}
+
+async function removeDocumentsInternal(projectPath: string, ids: string[]): Promise<boolean> {
   try {
     const db = await getConnection(projectPath)
     const registry = await loadOrRegisterLegacyRegistry(projectPath, db, await db.tableNames())
     const tableNames = await db.tableNames()
     const known = new Set([TABLE_NAME, DOCS_TABLE_NAME, ...registry.spaces.map(space => space.tableName)])
     const targets = tableNames.filter(name => known.has(name) || name.startsWith(EMBEDDING_TABLE_PREFIX))
-    const escapedId = docId.replace(/'/g, "''")
+    const values = ids.map(id => `'${id.replace(/'/g, "''")}'`).join(', ')
+    const condition = ids.length === 1 ? `= ${values}` : `IN (${values})`
     await changeTablesOrRestore(db, targets, async tables => {
       for (const [index, table] of tables.entries()) {
-        const filter = targets[index] === DOCS_TABLE_NAME ? `id = '${escapedId}'` : `\`docId\` = '${escapedId}'`
+        const filter = targets[index] === DOCS_TABLE_NAME ? `id ${condition}` : `\`docId\` ${condition}`
         await table.delete(filter)
         if (await table.countRows(filter) > 0) throw new Error('KNOWLEDGE_DOCUMENT_ROWS_REMAIN')
       }
@@ -1425,8 +1459,10 @@ async function removeDocumentInternal(projectPath: string, docId: string): Promi
     console.error('[AI Novel VectorStore] 删除失败:', error)
     return false
   }
-  try { fs.rmSync(knowledgeCopyPath(getProjectDataRoot(projectPath), docId), { force: true }) }
-  catch (error) { console.warn('[AI Novel VectorStore] 资料已删除，副本文件没删掉:', error) }
+  for (const id of ids) {
+    try { fs.rmSync(knowledgeCopyPath(getProjectDataRoot(projectPath), id), { force: true }) }
+    catch (error) { console.warn('[AI Novel VectorStore] 资料已删除，副本文件没删掉:', error) }
+  }
   return true
 }
 

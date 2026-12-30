@@ -10,8 +10,9 @@ import {
   CommitPlanningMaterialCharactersCommand,
   ExtractPlanningMaterialCharactersCommand as RuntimeCommand,
 } from '../planning-material.command'
-import { useFakeModelStream } from './workflow-generation-runtime.fixture'
+import { fakeRuntimeDependencies, useFakeModelStream } from './workflow-generation-runtime.fixture'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
+import { copyLocale } from '../../../../i18n/core'
 
 class ExtractPlanningMaterialCharactersCommand extends RuntimeCommand {
   constructor(...args: ConstructorParameters<typeof RuntimeCommand>) {
@@ -447,7 +448,7 @@ describe('planning material character extraction', () => {
 
     expect(failure).toBeInstanceOf(Error)
     expect((failure as Error).message).toBe(
-      'Character-card extraction failed.',
+      "Character-card extraction failed. The model's output could not be read.",
     )
     expect((failure as Error).message).not.toContain('PRIVATE_INVALID_OUTPUT')
     expect((failure as Error).message).not.toContain('PRIVATE_PROSE')
@@ -486,7 +487,7 @@ describe('planning material character extraction', () => {
     ])
 
     await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow(
-      '角色卡提取失败。',
+      '角色卡提取失败：模型返回的内容格式不对',
     )
     expect(invoke).not.toHaveBeenCalledWith(
       'db:character-roster-commit',
@@ -556,6 +557,8 @@ describe('planning material character extraction', () => {
   it.each([
     ['missing characterCards', { sourceId: '1:1' }],
     ['non-array characterCards', { sourceId: '1:1', characterCards: {} }],
+    ['missing role', { sourceId: '1:1', characterCards: [{ name: '林晓', background: '守夜人' }] }],
+    ['alias outside the material schema', { sourceId: '1:1', characterCards: [{ name: '林晓', role: 'protagonist', aliases: ['小晓'] }] }],
     ['invalid card member', { sourceId: '1:1', characterCards: [null] }],
     ['invalid optional field', { sourceId: '1:1', characterCards: [{ name: '林晓', role: 'protagonist', age: 18 }] }],
     ['invalid relationship member', { sourceId: '1:1', characterCards: [{ name: '林晓', role: 'protagonist', relationships: [{ target: '周岚' }] }] }],
@@ -570,11 +573,192 @@ describe('planning material character extraction', () => {
     await expect(new ExtractPlanningMaterialCharactersCommand([
       { fileName: '人物设定.md', text: '林晓是十八岁的主角，认识周岚。' },
     ]).execute({ step: {}, context, callbacks })).rejects.toThrow(
-      '角色卡提取失败。',
+      '角色卡提取失败：模型返回的内容格式不对',
     )
 
     expect(generateStream).toHaveBeenCalledOnce()
     expect(context.data).not.toHaveProperty('planningMaterialCharacterCandidates')
+  })
+
+  it.each([
+    ['zh-CN', '角色卡提取失败：内容太长写不下。请到设置调大最大输出，或换个模型。'],
+    ['en-US', 'Character-card extraction failed. Too long for the model. In Settings, raise its max output or use another model.'],
+    ['ja-JP', 'キャラクターカードを抽出できませんでした。長すぎて書ききれません。設定で最大出力を増やすか、別のモデルを使ってください。'],
+  ] as const)('单片截断时用 %s 说明原因，保留资料且不提交候选', async (locale, message) => {
+    const complete = vi.fn(async () => ({ content: 'PRIVATE_PARTIAL_REPLY', finishReason: 'length' as const }))
+    const materials = [{ fileName: '资料.md', text: 'PRIVATE_MATERIAL' }]
+    const command = new RuntimeCommand(materials, proposalRuntimeFixture(fakeRuntimeDependencies(complete)))
+
+    await expect(command.execute({
+      step: {}, context: { ...context, uiLocale: copyLocale(locale), interfaceLocale: shown(locale) }, callbacks,
+    })).rejects.toMatchObject({ message })
+
+    expect(complete).toHaveBeenCalledOnce()
+    expect(materials[0].text).toBe('PRIVATE_MATERIAL')
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterCandidates')
+  })
+
+  it.each([
+    ['zh-CN', '角色卡提取失败：生成超过了时限，请重试。', 'AI 模型连接失败'],
+    ['en-US', 'Character-card extraction failed. Generation ran past its time limit. Try again.', 'The connection to the AI model failed.'],
+    ['ja-JP', 'キャラクターカードを抽出できませんでした。生成の制限時間を超えました。もう一度お試しください。', 'AIモデルとの接続に失敗しました。'],
+  ] as const)('按回执用 %s 区分超时和断连，不显示诊断或原文', async (locale, timeout, network) => {
+    for (const signal of [{ httpStatus: 408 }, { causeCode: 'UND_ERR_CONNECT_TIMEOUT' }, { causeCode: 'UND_ERR_SOCKET' }]) {
+      const complete = vi.fn(async () => ({ content: 'PRIVATE_REPLY', finishReason: 'error' as const }))
+      const base = fakeRuntimeDependencies(complete)
+      const command = new RuntimeCommand([{ fileName: '资料.md', text: 'PRIVATE_SOURCE' }], proposalRuntimeFixture({
+        async createRuntime(options, main) {
+          const runtime = await base.createRuntime(options, main)
+          return { ...runtime, execute: operation => runtime.execute(({ session }) => operation({ session: {
+            ...session,
+            async complete(task, opts) {
+              const outcome = await session.complete(task, opts)
+              outcome.receipt.failureCode = signal.httpStatus ? 'GENERATION_PROVIDER_FAILED' : 'NETWORK_ERROR'
+              outcome.receipt.diagnostics = { startedAt: 0, elapsedMs: 2, firstResponseMs: null, lastResponseMs: null, lastOutputMs: null,
+                phase: 'request', endReason: 'failed', visibleEvents: 0, reasoningEvents: 0, ...signal }
+              return outcome
+            },
+          } })) }
+        },
+      }))
+      const error = await command.execute({
+        step: {}, context: { ...context, uiLocale: copyLocale(locale), interfaceLocale: shown(locale) }, callbacks,
+      }).then(() => null, reason => reason as Error)
+      expect(error?.message).toContain(signal.causeCode === 'UND_ERR_SOCKET' ? network : timeout)
+      expect(error?.message).not.toMatch(/PRIVATE|UND_ERR/)
+      expect(complete).toHaveBeenCalledOnce()
+      expect(context.data).not.toHaveProperty('characterProposalBatch')
+    }
+  })
+
+  it.each([
+    ['zh-CN', '已达到请求次数或时长上限，本次没有可确认的角色卡。'],
+    ['en-US', 'The request or time limit was reached. There are no character cards to confirm for this run.'],
+    ['ja-JP', 'リクエスト回数または時間の上限に達しました。今回確認できるキャラクターカードはありません。'],
+  ] as const)('预算耗尽时用 %s 说明没有可确认的角色卡', async (locale, reason) => {
+    const complete = vi.fn(async () => { throw new Error('ROOT_BUDGET_EXHAUSTED') })
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], proposalRuntimeFixture({
+      async createRuntime() {
+        return { execute: operation => operation({ session: { complete } }), close: async () => {} }
+      },
+    }))
+    await expect(command.execute({
+      step: {}, context: { ...context, uiLocale: copyLocale(locale), interfaceLocale: shown(locale) }, callbacks,
+    })).rejects.toThrow(reason)
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
+  })
+
+  it('主动取消后到达的连接异常不显示重试建议，也不启动下一片', async () => {
+    const complete = vi.fn(async () => {
+      context.cancelled = true
+      throw new Error('NETWORK_ERROR')
+    })
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。'.repeat(6000) }], proposalRuntimeFixture({
+      async createRuntime() {
+        return { execute: operation => operation({ session: { complete } }), close: async () => {} }
+      },
+    }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('工作流已取消')
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+  })
+
+  it.each(['error', 'length', 'stop'] as const)('取消后到达的 %s 回执不报错也不保留未审批结果', async finishReason => {
+    const complete = vi.fn(async () => ({ finishReason, content: finishReason === 'stop'
+      ? JSON.stringify({ results: [{ sourceId: '1:1', characterCards: [{ name: '林晓', role: 'supporting' }] }] }) : '未完' }))
+    const base = fakeRuntimeDependencies(complete)
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], proposalRuntimeFixture({
+      async createRuntime(options, main) {
+        const runtime = await base.createRuntime(options, main)
+        return { ...runtime, execute: operation => runtime.execute(({ session }) => operation({ session: {
+          ...session,
+          async complete(task, opts) {
+            const outcome = await session.complete(task, opts)
+            if (finishReason === 'error') {
+              outcome.receipt.failureCode = 'NETWORK_ERROR'
+              outcome.receipt.diagnostics = { startedAt: 0, elapsedMs: 1, firstResponseMs: null, lastResponseMs: null,
+                lastOutputMs: null, phase: 'request', endReason: 'failed', visibleEvents: 0, reasoningEvents: 0, httpStatus: 408 }
+            }
+            context.cancelled = true
+            return outcome
+          },
+        } })) }
+      },
+    }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('工作流已取消')
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
+  })
+
+  it('首批成功后触及请求上限，明确没有可确认的卡片，不提交半批资料', async () => {
+    const complete = vi.fn(async () => ({ finishReason: 'stop' as const, content: JSON.stringify({
+      results: ['1:1', '2:1'].map(sourceId => ({ sourceId, characterCards: [{ name: '林晓', role: 'supporting' }] })),
+    }) }))
+    const base = fakeRuntimeDependencies(complete)
+    const command = new RuntimeCommand(['甲', '乙', '丙'].map(fileName => ({ fileName, text: '林晓守塔。' })),
+      proposalRuntimeFixture({
+        async createRuntime(options, main) {
+          const runtime = await base.createRuntime(options, main)
+          return { ...runtime, execute: operation => runtime.execute(({ session }) => operation({ session: {
+            ...session,
+            async complete(task, opts) {
+              if (complete.mock.calls.length) throw new Error('ROOT_BUDGET_EXHAUSTED')
+              return session.complete(task, opts)
+            },
+          } })) }
+        },
+      }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('本次没有可确认的角色卡')
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
+  })
+
+  it('提取触及真实预算上限时，后来的取消不掩盖失败', async () => {
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], proposalRuntimeFixture({
+      async createRuntime() {
+        return { execute: operation => operation({ session: { complete: async () => {
+          context.cancelled = true
+          throw new Error('ROOT_BUDGET_EXHAUSTED')
+        } } }), close: async () => {} }
+      },
+    }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('已达到请求次数或时长上限')
+  })
+
+  it('整批截断后首片成功、次片仍截断，不提交部分候选', async () => {
+    const truncated = { content: 'PRIVATE_PARTIAL_REPLY', finishReason: 'length' as const }
+    const complete = vi.fn()
+      .mockResolvedValueOnce(truncated)
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ results: [{ sourceId: '1:1', characterCards: [{ name: '林晓', role: 'supporting' }] }] }),
+        finishReason: 'stop',
+      })
+      .mockResolvedValueOnce(truncated)
+    const command = new RuntimeCommand([
+      { fileName: '甲.md', text: '林晓守塔。' },
+      { fileName: '乙.md', text: '周岚访客。' },
+    ], proposalRuntimeFixture(fakeRuntimeDependencies(complete)))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('内容太长写不下')
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
+  })
+
+  it('只有已登记错误码时显示对应说明，不透出原始诊断', async () => {
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], {
+      async createRuntime() {
+        const complete = async () => { throw Object.assign(new Error('private storage details'), { code: 'GENERATION_STORAGE_FAILED' }) }
+        return { execute: operation => operation({ session: { complete } }), close: async () => {} }
+      },
+    })
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toMatchObject({
+      message: '角色卡提取失败：生成的内容没存下来，请检查磁盘空间和文件夹权限再试。',
+    })
   })
 
   it('runs the 16-call minimum boundary and includes the final material chunk', async () => {

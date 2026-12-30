@@ -15,7 +15,10 @@ import { authorOwned, note } from '../../../shared/failure'
 import { sanitizeDraftText, splitDraftReply, composeDraftVisibleContinuation, DRAFT_CONDENSE_PURPOSE, DRAFT_VISIBLE_TEXT_VERSION, isDraftVisibleTextVersion, type DraftVisibleTextVersion } from '../../../shared/draft-visible-text'
 import { DRAFT_RECONCILE_PURPOSE, draftReconciliationBlock } from '../../../shared/draft-reconciliation'
 import { DEFAULT_MATERIAL_ADMISSION } from '../../../shared/generation-owner-contract'
-import { DRAFT_SHORT_OUTLINE_PURPOSE, DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlinePrompt, draftShortOutlineBlock, draftShortOutlineTask } from '../../../shared/draft-short-outline'
+import {
+  DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineReservedBytes, draftShortOutlinePrompt, draftShortOutlineBlock,
+  draftShortOutlineTask, draftShortOutlineOverrides, legacyDraftShortOutlineBlock, legacyDraftShortOutlinePrompt, renderDraftShortOutlineBlock, savedDraftShortOutlineBlock,
+} from '../../../shared/draft-short-outline'
 import { isWorkflowCancellation, WorkflowCancelledError } from '../workflow-cancellation'
 export { sanitizeDraftText } from '../../../shared/draft-visible-text'
 import { blueprintCastMentionTexts } from '../../../shared/character-context-selection'
@@ -410,29 +413,13 @@ function recoveryFailureCode(error: unknown): string {
 
 type DraftCandidate = { text: string; finishReason: 'stop' | 'length' }
 
-function draftTooShortError(
-  context: CommandExecuteParams['context'],
-  units: number,
-  targetUnits: number,
-): Error {
-  return authorError(context.interfaceLocale, { note: workflowWritingLanguage(context) === 'en-US'
-    ? note(
-      '只写了 {units}/{targetUnits} 词，没有保存。请到设置调大最大输出或换模型。',
-      'Only {units} of {targetUnits} words were written, so nothing was saved. In Settings, raise the max output or change the model.',
-      '{targetUnits}語のうち{units}語しか書けず、保存していません。設定で最大出力を増やすか、モデルを替えてください。', { units, targetUnits })
-    : note(
-      '只写了 {units}/{targetUnits} 字，没有保存。请到设置调大最大输出或换模型。',
-      'Only {units} of {targetUnits} characters were written, so nothing was saved. In Settings, raise the max output or change the model.',
-      '{targetUnits}字のうち{units}字しか書けず、保存していません。設定で最大出力を増やすか、モデルを替えてください。', { units, targetUnits }) })
-}
-
-function chapterLengthContractText(writingLanguage: WritingLanguage, targetUnits: number): string {
+function chapterLengthContractText(writingLanguage: WritingLanguage, targetUnits: number, legacy = false): string {
   const { minimum, maximum } = draftTargetUnitRange(targetUnits)
   const aimLow = Math.round(targetUnits * 0.85)
   return promptLanguageText(
     writingLanguage,
-    `【本章篇幅合同】\n目标 ${targetUnits} 字（按汉字计，不含标点）；请写到约 ${aimLow}–${targetUnits} 字。${maximum} 字是参考上限，超出时只提示并保留完整正文；少于 ${minimum} 字会被退回。篇幅紧张时，压缩描写与过渡、减少场景数量，而不是删掉必需事件；本章蓝图中的全部作者任务和必需事件都要落实，不得删除、改写或截断，也不要为凑字数增加无关内容。`,
-    `[Chapter length contract]\nTarget: ${targetUnits} words (counted as words, excluding punctuation); aim for about ${aimLow}-${targetUnits} words. ${maximum} words is a reference maximum; longer complete drafts are kept with a notice. Drafts under ${minimum} words are rejected. When space is tight, compress description and transitions and use fewer scenes rather than dropping required events; realize every author task and required event in the chapter blueprint without deleting, rewriting, or truncating them, and do not add unrelated content to fill space.`,
+    `【本章篇幅合同】\n目标 ${targetUnits} 字（按汉字计，不含标点）；请写到约 ${aimLow}–${targetUnits} 字。${maximum} 字是参考上限，超出时只提示并保留完整正文；${legacy ? `少于 ${minimum} 字会被退回。` : `若预计不足 ${minimum} 字，请在原有场景内补足细节，结尾后不再续写。`}篇幅紧张时，压缩描写与过渡、减少场景数量，而不是删掉必需事件；本章蓝图中的全部作者任务和必需事件都要落实，不得删除、改写或截断，也不要为凑字数增加无关内容。`,
+    `[Chapter length contract]\nTarget: ${targetUnits} words (counted as words, excluding punctuation); aim for about ${aimLow}-${targetUnits} words. ${maximum} words is a reference maximum; longer complete drafts are kept with a notice. ${legacy ? `Drafts under ${minimum} words are rejected.` : `If the draft would fall below ${minimum} words, develop existing scenes without writing past the ending.`} When space is tight, compress description and transitions and use fewer scenes rather than dropping required events; realize every author task and required event in the chapter blueprint without deleting, rewriting, or truncating them, and do not add unrelated content to fill space.`,
   )
 }
 
@@ -679,6 +666,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       }
     }
     const castMentionTexts = blueprintCastMentionTexts(this.chapterInfo)
+    const legacyLength = Boolean(this.resumeHandle && !earlyRecovery?.authorInputs.some(item => item.id === 'draft:length-guidance'))
+    const outputOverrides = draftShortOutlineOverrides()
     const prepareFromCurrentRoster = async () => {
       const characterMaterial = await readCharacterProfiles(
         expectedProjectPath,
@@ -694,13 +683,14 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       const authorInputs = [{ id: 'draft:chapter-info', text: JSON.stringify(writerChapterInfo) },
         { id: 'draft:author-config', text: JSON.stringify(novelConfig) },
         { id: 'draft:target-units', text: String(targetChars) },
+        ...(legacyLength ? [] : [{ id: 'draft:length-guidance', text: '2' }]),
         ...(Object.keys(characterMaterial.timeline).length ? [{ id: CHARACTER_TIMELINE_INPUT_ID, text: JSON.stringify(characterMaterial.timeline) }] : [])]
       const lookingUp = !this.resumeHandle
       if (lookingUp) callbacks.setActivityText?.(selectCopy(context.interfaceLocale, '正在查资料', 'Looking up reference material', '資料を調べています'))
       const prepared = lookingUp
         ? await ipc.invokeWithProjectSession(projectSession, 'generation:prepare-draft-context', {
           chapterNumber: this.chapterInfo.chapterNumber, modelId: context.generationModelId!,
-          promptKeys: [templateKey], skillStages: ['drafting'], authorInputs, query: writingKnowledgeQuery(this.chapterInfo),
+          promptKeys: [templateKey], skillStages: ['drafting'], authorInputs, outputOverrides, query: writingKnowledgeQuery(this.chapterInfo),
           selectedDraftIds: [...new Set(this.selectedCandidateDrafts.filter(item => item.chapterNumber < this.chapterInfo.chapterNumber).map(item => item.draftId))],
           characterRosterRevision: characterMaterial.rosterRevision,
           ...(this.batchId ? { batchId: this.batchId } : {}),
@@ -788,6 +778,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       Object.entries(novelConfig).filter(([key]) => !promptOnlyConfigKeys.has(key)),
     )
     const novelConfigFactsJson = JSON.stringify(novelConfigFacts, null, 2)
+    const outlineFacts = JSON.stringify({ ...novelConfigFacts, wordsPerChapter: undefined }, null, 2)
     if (knowledgeQueryHint) {
       callbacks.log(uiText(
         `  追加用户检索关键词：${knowledgeQueryHint}`,
@@ -795,7 +786,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       ))
     }
     const knowledgeReferences = knowledgeMaterials(knowledgeSnapshot, writingLanguage)
-    const chapterLengthContract = chapterLengthContractText(writingLanguage, targetChars)
+    const chapterLengthContract = chapterLengthContractText(writingLanguage, targetChars, legacyLength)
     const promptBuilder = new ChapterPromptBuilder(template, writingLanguage)
       .withArchitecture(architecture)
       .withGlobalGuidance(mergedGuidance)
@@ -896,16 +887,24 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       .join('\n\n')
     const withSkill = (content: string) => injectWritingSkillIntoTask({ purpose: 'chapter-draft', output: 'visible-text',
       messages: [{ role: 'user', content }] }, context, 'drafting').task.messages[0]!.content
+    const { chapterNumber, title, role, purpose, characters } = writerChapterInfo
+    const composeOutlinePrompt = (materials: string, format?: 'bullets' | 'slots') => draftShortOutlinePrompt(writingLanguage, {
+      materials, architecture, guidance: mergedGuidance, facts: outlineFacts,
+      chapter: JSON.stringify({ chapterNumber, title, role, purpose, characters }),
+      authorItems: chapterExecutionContract.authorItems, secrets: epistemicSecrets.combinedText,
+    }, format)
+    const legacyOutlineHash = (prompt: string) => hashAuthorText(withSkill(legacyDraftShortOutlinePrompt(writingLanguage, prompt)))
     const utf8Units = (text: string) => new TextEncoder().encode(text).length
+    const draftUnits = utf8Units(withSkill(composeInitialPrompt('', ''))) + utf8Units(systemRole)
+      + draftShortOutlineReservedBytes(writingLanguage)
+    const fixedUnits = Math.max(draftUnits, utf8Units(composeOutlinePrompt('', earlyRecovery && !earlyRecovery.draftShortOutline?.structured ? 'slots' : undefined)))
     let chapterMaterials: ChapterMaterialAssembly
     try {
-      chapterMaterials = await assembleChapterMaterials({
+      const assemble = (nonMaterialUnits: number) => assembleChapterMaterials({
         identity: { projectId: projectSession.projectId, epoch: projectSession.leaseId },
         writingLanguage,
         admission: prepared ? { kind: 'fresh', budget: prepared.materialBudget } : earlyRecovery?.materialAdmission ?? DEFAULT_MATERIAL_ADMISSION,
-        nonMaterialUnits: utf8Units(withSkill(composeInitialPrompt('', ''))) + utf8Units(systemRole)
-          + utf8Units(draftShortOutlineBlock(writingLanguage, '字'.repeat(DRAFT_SHORT_OUTLINE_UNITS)))
-          - characterMaterial.timelineUnits,
+        nonMaterialUnits: nonMaterialUnits - characterMaterial.timelineUnits,
         authorProjectFacts: authoredConfigFacts,
         characterProfiles: characterMaterial.text,
         futurePlans: futureBlueprintsStr,
@@ -921,6 +920,16 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           ...this.chapterInfo.characters,
         ],
       })
+      if (earlyRecovery && !earlyRecovery.draftShortOutline?.structured && draftUnits < fixedUnits) {
+        chapterMaterials = await assemble(draftUnits)
+        const frozen = earlyRecovery.draftShortOutline
+        if (frozen && frozen.promptHash !== await legacyOutlineHash(composeInitialPrompt(chapterMaterials.text, ''))) {
+          const bulletUnits = Math.max(draftUnits, utf8Units(composeOutlinePrompt('', 'bullets')))
+          if (draftUnits < bulletUnits) chapterMaterials = await assemble(bulletUnits)
+          if (bulletUnits < fixedUnits && frozen.promptHash !== await hashAuthorText(composeOutlinePrompt(chapterMaterials.text, 'bullets')))
+            chapterMaterials = await assemble(fixedUnits)
+        }
+      } else chapterMaterials = await assemble(fixedUnits)
     } catch (error) {
       if (!(error instanceof ChapterMaterialCapacityError)) throw error
       const blocked = error.decision.decision === 'capacity-conflict'
@@ -970,9 +979,10 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       ))
     }
     const prompt = composeInitialPrompt(chapterMaterials.text, '')
-    const outlinePrompt = draftShortOutlinePrompt(writingLanguage, prompt)
+    const outlinePrompt = composeOutlinePrompt(chapterMaterials.text)
+    const shortOutlinePromptHash = await hashAuthorText(outlinePrompt)
     const materialDecision = { ...chapterMaterials.decision, promptHash: await hashAuthorText(withSkill(prompt)),
-      ...(!this.resumeHandle ? { shortOutlinePromptHash: await hashAuthorText(withSkill(outlinePrompt)) } : {}) }
+      ...(!this.resumeHandle ? { shortOutlinePromptHash } : {}) }
     const previousEnding = chapterMaterials.previousEnding
 
     callbacks.log(uiText(
@@ -1038,6 +1048,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           ...(prepared ? { preparationId: prepared.preparationId } : {}),
           ...(this.batchId ? { batchId: this.batchId } : {}),
           promptKeys: [templateKey], skillStages: ['drafting'], output: 'visible-text',
+          outputOverrides,
           selectedDraftIds: [...new Set(selectedCandidateDrafts.map(item => item.draftId))],
           selectedFinalizedDraftIds: [...new Set(chapterMaterials.consumedFinalizedSources.map(item => item.draftId))],
           selectedBlueprintChapterNumbers: Array.from({ length: 6 }, (_, index) => this.chapterInfo.chapterNumber + index),
@@ -1056,7 +1067,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           if (this.resumeHandle && !mainOwned) throw new Error('GENERATION_DRAFT_LEGACY_RESUME_REFUSED')
           let reconciliationArtifactIds = new Set([...(recovery?.draftReconciliation?.artifactIds ?? []), ...(recovery?.draftShortOutline?.artifactIds ?? [])])
           const retryOutline = recovery?.draftShortOutline?.retry?.kind === 'available'
-          const outlinedOnly = !!recovery?.draftShortOutline?.completedOutput && !recovery.composition
+          const outlinedOnly = (recovery?.draftShortOutline?.skipped || !!recovery?.draftShortOutline?.completedOutput) && !recovery.composition
             && recovery.attemptedPurposes.every(purpose => purpose === DRAFT_SHORT_OUTLINE_PURPOSE)
           const reconciledOnly = !!recovery && !recovery.composition && recovery.draftSave.kind === 'absent' && recovery.attemptedPurposes.length > 0
             && recovery.attemptedPurposes.every(purpose => purpose === DRAFT_RECONCILE_PURPOSE)
@@ -1112,7 +1123,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
             acknowledgedPreview = receipt.text
             acknowledgedReplaced = receipt.replacedReplies ?? []
           }
-          const draftingSession = injectWritingSkillIntoSession(keepReceiptFailuresOnCancel(session, context), context, 'drafting')
+          const planningSession = keepReceiptFailuresOnCancel(session, context)
+          const draftingSession = injectWritingSkillIntoSession(planningSession, context, 'drafting')
           if (context.writingSkills?.drafting) {
             callbacks.log(uiText(
               `本次 drafting 阶段使用已冻结写作 Skill：${context.writingSkills.drafting.name}`,
@@ -1124,21 +1136,28 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           let outlined: GenerationOutcome | undefined
           if (!recovery) {
             callbacks.log(uiText('生成短细纲...', 'Generating a short chapter outline...'))
-            outlined = await draftingSession.complete(draftShortOutlineTask(writingLanguage, outlinePrompt), { signal: cancellation.signal })
+            outlined = await planningSession.complete(draftShortOutlineTask(writingLanguage, outlinePrompt), { signal: cancellation.signal })
             logDraftAttempt(callbacks, context, { zhCN: '短细纲', enUS: 'Short outline' }, outlined.receipt)
             if (isRootBudgetExhaustedFailure(outlined.receipt.failureCode)) throw new Error(outlined.receipt.failureCode)
             if (outlined.status === 'completed' && outlined.finishReason === 'stop' && outlined.content.trim()) {
               shortOutline = keptContent(outlined, DRAFT_SHORT_OUTLINE_PURPOSE)
-            } else if (mainOwned) {
-              recovery = await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: context.mainGenerationRunHandle! })
-              if (recovery.draftSave.kind === 'changed') throw new Error('GENERATION_DRAFT_RECEIPT_INVALID')
             }
           }
-          if (recovery?.draftShortOutline?.retry?.kind === 'available') {
+          const frozenOutline = recovery?.draftShortOutline
+          const structuredOutline = !recovery || frozenOutline?.structured
+          if (frozenOutline?.structured && frozenOutline.promptHash !== shortOutlinePromptHash)
+            throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
+          const legacyOutline = frozenOutline && !structuredOutline && frozenOutline.promptHash !== shortOutlinePromptHash
+            && frozenOutline.promptHash !== await hashAuthorText(composeOutlinePrompt(chapterMaterials.text, 'slots'))
+            && frozenOutline.promptHash !== await hashAuthorText(composeOutlinePrompt(chapterMaterials.text, 'bullets'))
+          if (legacyOutline && (shortOutline || frozenOutline.retry?.kind === 'available')
+            && frozenOutline.promptHash !== await legacyOutlineHash(prompt))
+            throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
+          if (frozenOutline?.retry?.kind === 'available') {
             this.assertNotCancelled(context)
             callbacks.log(uiText('重新生成短细纲...', 'Retrying the short chapter outline...'))
             const retried = await ipc.invokeWithProjectSession(projectSession, 'generation:retry-draft-short-outline', {
-              handle: context.mainGenerationRunHandle!, failedAttemptId: recovery.draftShortOutline.retry.failedAttemptId,
+              handle: context.mainGenerationRunHandle!, failedAttemptId: frozenOutline.retry.failedAttemptId,
             })
             outlined = retried.outcome
             logDraftAttempt(callbacks, context, { zhCN: '短细纲', enUS: 'Short outline' }, outlined.receipt)
@@ -1148,13 +1167,16 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
               recovery = await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: context.mainGenerationRunHandle! })
               if (recovery.draftSave.kind === 'changed') throw new Error('GENERATION_DRAFT_RECEIPT_INVALID')
               shortOutline = recovery.draftShortOutline?.completedOutput ?? ''
-              if (shortOutline !== keptContent(outlined, DRAFT_SHORT_OUTLINE_PURPOSE)
+              if (recovery.draftShortOutline?.promptHash !== frozenOutline.promptHash
+                || shortOutline !== keptContent(outlined, DRAFT_SHORT_OUTLINE_PURPOSE)
                 || !recovery.draftShortOutline?.artifactIds.includes(outlined.receipt.visibleArtifact.artifactId))
                 throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
               reconciliationArtifactIds = new Set([...(recovery.draftReconciliation?.artifactIds ?? []), ...recovery.draftShortOutline.artifactIds])
             }
           }
-          if (outlined && (outlined.status !== 'completed' || outlined.finishReason !== 'stop' || !outlined.content.trim())) {
+          const skipPlan = outlined && structuredOutline && !outlined.receipt.failureCode
+            && (outlined.finishReason === 'length' || outlined.finishReason === 'stop' && !outlined.content.trim())
+          if (outlined && !skipPlan && (outlined.receipt.failureCode || outlined.status !== 'completed' || outlined.finishReason !== 'stop' || !outlined.content.trim())) {
             if (!outlined.receipt.failureCode) this.assertNotCancelled(context)
             const network = networkFailureNote(outlined.receipt)
             if (network) throw authorError(context.interfaceLocale, { note: network })
@@ -1165,19 +1187,27 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
                 ? note('短细纲生成失败：模型未返回可见内容。正文尚未开始。', 'The short chapter outline failed: the model returned no visible content. Drafting has not started.', 'モデルの応答に表示できる内容がなく、章の短いアウトラインを生成できませんでした。本文の執筆はまだ始まっていません。')
                 : note('短细纲生成失败：模型未正常完成输出。正文尚未开始。', 'The short chapter outline failed: the model did not complete the output normally. Drafting has not started.', 'モデルの出力が正常に終了せず、章の短いアウトラインを生成できませんでした。本文の執筆はまだ始まっていません。') })
           }
-          if (recovery?.draftShortOutline && !shortOutline) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
+          if (frozenOutline && !frozenOutline.skipped && !shortOutline) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_FAILED')
+          const originalDraftTask = frozenOutline?.initialDraftTask
+          const originalPrompt = originalDraftTask?.messages.find(message => message.role === 'user')?.content
+          const savedBlock = originalPrompt && !legacyOutline && !structuredOutline
+            ? savedDraftShortOutlineBlock(writingLanguage, originalPrompt, shortOutline, frozenOutline?.legacyCompletedOutput) : null
+          const outlineBlock = structuredOutline ? draftShortOutlineBlock(writingLanguage, shortOutline)
+            : savedBlock ?? (shortOutline ? legacyDraftShortOutlineBlock(writingLanguage, shortOutline) : '')
           const reconciliationBlock = [recordedReconciliation ? draftReconciliationBlock(writingLanguage, recordedReconciliation) : '',
-            shortOutline ? draftShortOutlineBlock(writingLanguage, shortOutline) : ''].filter(Boolean).join('\n\n')
-          const initialPrompt = shortOutline ? `${prompt}\n\n${draftShortOutlineBlock(writingLanguage, shortOutline)}`
+            outlineBlock].filter(Boolean).join('\n\n')
+          const initialPrompt = outlineBlock ? `${prompt}\n\n${outlineBlock}`
             : composeInitialPrompt(chapterMaterials.text, reconciliationBlock)
-          const originalDraftTask = recovery?.draftShortOutline?.initialDraftTask
-          if (recovery?.draftShortOutline && (recovery.draftShortOutline.promptHash !== await hashAuthorText(withSkill(outlinePrompt))
-            || recovery.attemptedPurposes.includes('chapter-draft') && !originalDraftTask
-            || originalDraftTask && (originalDraftTask.messages.find(message => message.role === 'user')?.content !== withSkill(initialPrompt)
-              || originalDraftTask.messages.find(message => message.role === 'system')?.content !== systemRole)))
+          if (recovery?.draftShortOutline && recovery.attemptedPurposes.includes('chapter-draft') && !originalDraftTask)
             throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
-          planning = false
+          if (originalDraftTask) {
+            if (originalDraftTask.messages.find(message => message.role === 'system')?.content !== systemRole
+              || originalPrompt !== withSkill(initialPrompt) && !(legacyOutline && (recovery?.composition || retryFailedBatch)
+                && originalPrompt === withSkill(`${prompt}\n\n${renderDraftShortOutlineBlock(writingLanguage, frozenOutline.legacyCompletedOutput ?? shortOutline)}`)))
+              throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_IDENTITY_CHANGED')
+          }
           this.assertNotCancelled(context)
+          planning = false
           callbacks.setProgress(10)
           const preview = createDraftStreamPreview(
             callbacks.replaceText,
@@ -1305,10 +1335,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       }
       showReplaced(acknowledgedReplaced)
       this.assertNotCancelled(context)
-      if (!alreadySaved) {
-        const units = countDraftUnits(cleanDraftText)
-        const range = draftTargetUnitRange(targetChars)
-        if (units < range.minimum) throw draftTooShortError(context, units, targetChars)
+      if (!alreadySaved && !countDraftUnits(cleanDraftText)) {
+        throw authorError(context.interfaceLocale, { note: note('没有生成有效正文，未保存草稿。', 'No usable prose was generated. No draft was saved.', '有効な本文が生成されず、草稿を保存しませんでした。') })
       }
       if (!alreadySaved && hasSubstantialPreviousChapterReuse(previousEnding, cleanDraftText, writingLanguage)) {
         throw authorError(context.interfaceLocale, { note: note('开头重复了上一章结尾，没有保存。请重新生成。', 'The opening repeats the last chapter’s ending, so it was not saved. Generate it again.', '冒頭が前章の結末の繰り返しだったため、保存していません。もう一度生成してください。') })
@@ -1458,8 +1486,12 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     context.data.mergedGuidance = mergedGuidance
     context.data.shortSummary = ''
 
+    const units = countDraftUnits(cleanDraftText), { minimum, maximum } = draftTargetUnitRange(targetChars)
     await ignoreFailure('draft list refresh failed after saving', async () => {
       const { useDraftStore } = await import('../../../stores/draft-store')
+      if (units < minimum && sameProjectSessionContext(projectSession, projectSessionContextFromProject(useProjectStore.getState().currentProject))) {
+        useDraftStore.getState().setShortDraftTarget(id, targetChars)
+      }
       await useDraftStore.getState().loadAllDrafts(expectedProjectPath, projectSession)
     })
 
@@ -1481,7 +1513,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       })
     })
 
-    const units = countDraftUnits(cleanDraftText), { maximum } = draftTargetUnitRange(targetChars)
     const unit = DRAFT_UNIT_NAMES[workflowWritingLanguage(context)]
     callbacks.log(uiText(
       `草稿已自动入库保存为版本 v${nextVersion}（${units} ${unit.zh}）`,
@@ -1503,9 +1534,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     if (rounds >= MAX_AUTO_CONTINUE_ROUNDS) return false
     const currentChars = countDraftUnits(currentText)
     if (currentChars > draftTargetUnitRange(targetChars).maximum) return false
-    if (finishReason === 'stop') {
-      return currentChars < draftTargetUnitRange(targetChars).minimum
-    }
     return finishReason === 'length'
   }
 
@@ -1729,10 +1757,6 @@ ${visibleDraft}`,
         ) } : {}),
       })
     }
-
-    const lowerBound = draftTargetUnitRange(params.targetChars).minimum
-    const draftUnits = countDraftUnits(draft)
-    if (draftUnits < lowerBound) throw draftTooShortError(params.context, draftUnits, params.targetChars)
 
     return { text: draft, finishReason: lastFinishReason }
   }

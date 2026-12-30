@@ -19,11 +19,13 @@ vi.mock('electron', async () => {
 })
 
 import { closeProjectDatabase, getProjectDb } from '../../database'
+import { storedZip } from '../../services/__tests__/epub-test-fixture'
 import { openCanonicalProjectFixture as initProjectDatabase } from '../../../test/helpers/canonical-project-fixture'
 import { projectAccess } from '../../services/project-access'
 import { ExternalFileGrantService } from '../../services/external-file-grant-service'
 import { ImportInspectionStore } from '../../services/import-inspection-store'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
+import { FinalizedDraftImportRepository } from '../../repositories/finalized-draft-import-repository'
 import type { WindowsSafeFileSystem } from '../../security/windows-safe-file-system'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
 import { registerImportController } from '../import-controller'
@@ -83,6 +85,177 @@ afterEach(() => {
 })
 
 describe('current-project import parsing persistence', () => {
+  const compact = ['第一章风起', '甲。', '第二章起火了！', '乙。', '第三章云涌', '丙。']
+  const chaptersInStorm = [[1, '风起', '甲。'], [2, '起火了！', '乙。'], [3, '云涌', '丙。']] as const
+  it.each([
+    ['紧凑.txt', compact, chaptersInStorm],
+    ['紧凑.epub', compact, chaptersInStorm],
+    ['引用前言.txt', ['第1章 甲', '第 0 章 明明还在这里', '前言：往昔的雨。'],
+      [[1, '甲', '第 0 章 明明还在这里\n前言：往昔的雨。']]],
+    ['引用前言.epub', ['第1章 甲', '第 0 章 明明还在这里', 'Prologue was the first word.'],
+      [[1, '甲', '第 0 章 明明还在这里\n\nPrologue was the first word.']]],
+    ['前言台词.txt', ['第一章风起', '甲。', '第二章起火了！', '乙。', '前言：往昔的雨。', '第三章云涌', '丙。'],
+      [[1, '风起', '甲。'], [2, '起火了！', '乙。\n前言：往昔的雨。'], [3, '云涌', '丙。']]],
+    ['插话.md', ['书名', '第一章风起', '甲。', '第 5 章 明明还在这里', '第二章云涌', '乙。'],
+      [[1, '风起', '书名\n甲。\n第 5 章 明明还在这里'], [2, '云涌', '乙。']]],
+    ['首句.txt', ['第1章 再见。', '甲。'], [[1, '再见。', '甲。']]],
+    ['书名后.txt', ['《雨城》', '第1章 再见。', '甲。'], [[1, '再见。', '《雨城》\n甲。']]],
+    ['中间句.txt', ['第1章 晨曦', '甲。', '第2章 再见。', '乙。', '第3章 日落', '丙。'],
+      [[1, '晨曦', '甲。'], [2, '再见。', '乙。'], [3, '日落', '丙。']]],
+    ['相邻章间的引用.txt', ['第1章 归', '甲。', '第2章 见', '乙。', '第3章 再见。', '丙。', 'Chapter 4 The End.', '丁。',
+      '第5章 风', '戊。', '第 9 章 明明还在这里', '第 10 章 也是如此', '第6章 雨', '己。'],
+      [[1, '归', '甲。'], [2, '见', '乙。'], [3, '再见。', '丙。'], [4, 'The End.', '丁。'],
+        [5, '风', '戊。\n第 9 章 明明还在这里\n第 10 章 也是如此'], [6, '雨', '己。']]],
+    ['明确空章.txt', ['第5章 风', '戊。', '第9章 明明还在这里', '第10章 也是如此', '第6章 雨', '己。'],
+      [[5, '风', '戊。\n第9章 明明还在这里\n第10章 也是如此'], [6, '雨', '己。']]],
+    ['两端连续.txt', ['第1章 归', '甲。', '第2章 见', '乙。', '第3章 再见。', '丙。', 'Chapter 4 The End.', '丁。',
+      '第5章 风', '戊。', '第 9 章 明明还在这里', '第6章 雨', '己。'],
+      [[1, '归', '甲。'], [2, '见', '乙。'], [3, '再见。', '丙。'], [4, 'The End.', '丁。'],
+        [5, '风', '戊。\n第 9 章 明明还在这里'], [6, '雨', '己。']]],
+    ['失踪.md', ['## 第1章 失踪', '甲。', '## 第2章 的士司机', '乙。', '## 第3章 目击者', '丙。'], [[1, '失踪', '甲。'], [2, '的士司机', '乙。'], [3, '目击者', '丙。']]],
+    ['出发.txt', ['第1章 出发', '甲。', '第2章 的士司机', '乙。'], [[1, '出发', '甲。'], [2, '的士司机', '乙。']]],
+    ['空章.txt', ['第1章 风起', '甲。', '第2章刮风了！', '第3章 日落', '乙。'], [[1, '风起', '甲。\n第2章刮风了！'], [3, '日落', '乙。']]],
+    ['引用.txt', ['第1章 风起', '甲。', '第2章 是她唯一没写完的章节。', '第3章 日落', '乙。'], [[1, '风起', '甲。\n第2章 是她唯一没写完的章节。'], [3, '日落', '乙。']]],
+    ['连句.txt', ['第1章 风起', '甲。', '第2章 是她唯一没写完的章节。', '乙。', '第3章 已经被撕掉了。', '丙。', '第4章 日落', '丁。'],
+      [[1, '风起', '甲。\n第2章 是她唯一没写完的章节。\n乙。\n第3章 已经被撕掉了。\n丙。'], [4, '日落', '丁。']]],
+    ['连续引用.txt', ['Chapter 1 Morning', 'Rain.', 'Chapter 2 was missing.', 'She thought.', 'Chapter 3 was gone too.', 'She left.', 'Chapter 4 Night', 'Dark.'],
+      [[1, 'Morning', 'Rain.\nChapter 2 was missing.\nShe thought.\nChapter 3 was gone too.\nShe left.'], [4, 'Night', 'Dark.']]],
+  ] as const)('定稿只保存有正文的章节，预览章号、标题和正文逐章一致（%s）', async (name, lines, expected) => {
+    const file = path.join(parent, name)
+    const original = name.endsWith('.epub') ? storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': '<package><manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p"/></spine></package>',
+      'p.xhtml': '<html><head><title>雨</title></head><body><p>' + lines.join('</p><p>') + '</p></body></html>',
+    }) : Buffer.from(lines.join('\n'))
+    fs.writeFileSync(file, original)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const inspections = new ImportInspectionStore()
+    registerImportController(nodeTestSecureFileSystem, undefined, {}, new ExternalFileGrantService(), inspections, secret)
+    const result = await mocks.handlers.get('dialog:select-novel-files')!(
+      { sender: { id: 54, once: vi.fn() } }, 'author-manuscript',
+    ) as { inspection: { inspectionId: string } }
+    expect(result).toMatchObject({ success: true, inspection: {
+      preview: expected.map(([number, title]) => ({ number, title })),
+    } })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 54)
+    FinalizedDraftImportRepository.commit(projectRoot, {
+      operationId: 'chapter-directory',
+      chapters: chapters.map(({ number, title, content, wordCount }) => ({ chapterNumber: number, title, content, wordCount })),
+    })
+    const rows = getProjectDb()!.prepare('SELECT CAST(body AS BLOB) AS body FROM contents JOIN drafts ON drafts.content_id = contents.id ORDER BY chapter_number').all()
+    expect(rows).toEqual(expected.map(([, , body]) => ({ body: Buffer.from(body) })))
+    expect(fs.readFileSync(file)).toEqual(original)
+  })
+
+  it.each([
+    ['原稿.txt', '第1章 晨曦\n', '甲。\n第0章 ，他没有回头。\n乙。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '甲。\n第1章 ；她合上了书。\n乙。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '甲。\n第1章 。她合上了书。\n乙。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '她打开目录。\n第2章 是她唯一没写完的章节。\n她想了想。\n第3章 已经被撕掉了。\n她放下书。', 1],
+    ['原稿.txt', 'Chapter 1 Daybreak\n', 'She opened the book.\nChapter 2 was missing.\nShe thought a moment.\nChapter 3 was gone too.\nShe closed the book.', 1],
+    ['第1章 排练.txt', '', '她翻开了剧本。\n前言：往昔的雨。\n她皱眉。', 1],
+    ['第1章 排练.txt', '', '她翻开剧本。\n序章——不对，这是终章！\n她皱眉。', 1],
+    ['排练.txt', '', '序章——不对，这是终章！\n他抬起头。', 1],
+    ['Chapter 1 Rehearsal.txt', '', 'She opened the file.\nPrologue: a night of rain.\nShe frowned.', 1],
+    ['第12章 的士司机.txt', '', '乘客下车。', 12],
+    ['Rain City Chapter 12_final.txt', '', 'Daybreak.', 12],
+    ['[Rain City Chapter 12].txt', '', 'Daybreak.', 12],
+    ['[Rain City Chapter 3rd].txt', '', 'Daybreak.', 1],
+    ['[A note on Chapter 0].txt', '', 'Daybreak.', 1],
+    ['Rain City Chapter 0_final.txt', '', 'Daybreak.', 1],
+    ['《Rain City Chapter 12》 第3章 日出.txt', '', '天亮了。', 3],
+    ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？', 1],
+    ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 0 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '次日。\n第2章 是她唯一没写完的章节。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '次日。\n第2章 是她唯一没写完的章节。\n她关上电脑。', 1],
+    ['原稿.txt', 'Chapter 1 Dawn\n', 'She closed the notebook.\nChapter 2 was the only part she had never finished.', 1],
+    ['原稿.txt', 'Chapter 1 Dawn\n', 'She closed the notebook.\nChapter 2 was the only part she had never finished.\nShe left.', 1],
+    ['原稿.md', '', '# 第0章的秘密\n白。', 1],
+    ['原稿.md', '', '# 第12章的秘密\n白。', 1],
+    ['原稿.md', '', '# Chapter 0th\nBook.', 1],
+    ['原稿.md', '', '# Chapter 1st Anniversary\nBook.', 1],
+    ['Rain City Chapter 12 (draft).txt', '', 'Daybreak.', 12],
+    ['【作者】Book Chapter 12.txt', '', 'Daybreak.', 12],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 1 章 是她唯一没写完的章节。\n她关上电脑。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第2章到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第2章到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 0 章到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n\n第 2 章 到底去哪儿了？\n\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n第 0 章 到底去哪儿了？', 1],
+    ['原稿.txt', '第1章 失踪\n', '她翻遍了整本书。\n\n第 0 章到底去哪儿了？\n\n她又翻了一遍。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她看着目录。\n\n第 1 章 是她唯一没写完的章节！\n\n她关上电脑。', 1],
+    ['原稿.txt', '第1章 失踪\n', '她看着目录。\n第 1 章 是她唯一没写完的章节！', 1],
+    ['原稿.txt', '第1章 排练\n', '两人轮流念起自己的台词。\n序章——不对，这是终章！\n他们相视而笑。', 1],
+    ['第1章.txt', '', '她看着目录。\n第 1 章 是她唯一没写完的章节！\n她关上电脑。', 1],
+    ['第12章.txt', '', '她看着目录。\n第 2 章 是她唯一没写完的章节！\n她关上电脑。', 12],
+    ['第1章.txt', '', '她翻遍了整本书。\n第 2 章 到底去哪儿了？\n她又翻了一遍。', 1],
+    ['A Note On Chapter 0.txt', '', 'The paper discusses narrative technique.', 1],
+    ['A note on Chapter 12.txt', '', 'Before dawn.', 12],
+    ['MyBook Chapter 3.txt', '', '正文', 3],
+    ['mybook chapter 3.txt', '', '正文', 3],
+    ['Rain City Chapter 3.txt', '', '正文', 3],
+    ['MyBook Chapter 3.txt', '第1章 失踪\n', '她看着目录。\n第2章到底去哪儿了？\n她关上电脑。', 1],
+    ['故事.md', '# 第1章 失踪\n', '第 2 章 到底去哪儿了？\n她看向窗外。', 1],
+    ['故事.md', '# 第1章 失踪\n\n', '第 0 章 到底去哪儿了？\n她看向窗外。', 1],
+    ['原稿.txt', '', '她翻遍了整本书。\n第0章到底去哪儿了？\n她又翻了一遍。', 1],
+    ['原稿.txt', '', '她翻遍了整本书。\n第2章到底去哪儿了？\n她又翻了一遍。', 1],
+  ] as const)('作者原稿定稿保留提到章号的整段正文（%s，%s，%s）', async (name, heading, body, number) => {
+    const file = path.join(parent, name)
+    const original = Buffer.from(heading + body)
+    fs.writeFileSync(file, original)
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const inspections = new ImportInspectionStore()
+    registerImportController(nodeTestSecureFileSystem, undefined, {}, new ExternalFileGrantService(), inspections, secret)
+    const result = await mocks.handlers.get('dialog:select-novel-files')!(
+      { sender: { id: 54, once: vi.fn() } }, 'author-manuscript',
+    ) as { inspection: { inspectionId: string } }
+    expect(result).toMatchObject({ success: true, inspection: {
+      preview: [{ number }], totalWords: countDraftUnits(body),
+    } })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 54)
+    FinalizedDraftImportRepository.commit(projectRoot, {
+      operationId: 'chapter-reference',
+      chapters: chapters.map(({ number, title, content, wordCount }) => ({ chapterNumber: number, title, content, wordCount })),
+    })
+    const rows = getProjectDb()!.prepare(`
+      SELECT d.chapter_number, d.status, CAST(c.body AS BLOB) AS body
+      FROM drafts d JOIN contents c ON c.id = d.content_id
+    `).all()
+    expect(rows).toEqual([{ chapter_number: number, status: 'finalized', body: Buffer.from(body) }])
+    expect(fs.readFileSync(file)).toEqual(original)
+  })
+
+  it.each(['en-US', 'ja-JP'] as const)('作者多文件选稿遇到序章时等待作者核对，不留下部分导入（%s）', async locale => {
+    const first = path.join(parent, 'a.txt')
+    const second = path.join(parent, 'b.txt')
+    fs.writeFileSync(first, 'Chapter 1\nDaybreak.')
+    fs.writeFileSync(second, 'Prologue\nBefore dawn.')
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [first, second] })
+    const grants = new ExternalFileGrantService()
+    const inspections = new ImportInspectionStore()
+    registerImportController(nodeTestSecureFileSystem, undefined, {}, grants, inspections, secret)
+
+    const result = await mocks.handlers.get('dialog:select-novel-files')!(
+      { sender: { id: 54, once: vi.fn() } },
+      { runId: 'author-zero', purpose: 'author-manuscript', locale, expectedProjectPath: projectRoot },
+      session,
+    ) as { inspection: { inspectionId: string } }
+    expect(result).toMatchObject({ success: true, inspection: { chapterCount: 1, sourceCount: 2 } })
+    const inspection = inspections.peek(result.inspection.inspectionId, 54)
+    expect(inspection.author?.sections).toContainEqual(expect.objectContaining({
+      choice: expect.objectContaining({ kind: 'zero', actions: ['append', 'material'], selected: undefined }),
+      source: 'Prologue\nBefore dawn.',
+    }))
+    expect(inspection.chapters.map(chapter => chapter.content)).toEqual(['Daybreak.'])
+    expect(importRows()).toEqual({ runs: [], sources: [] })
+    expect(grants.activeCount()).toBe(0)
+  })
+
   it.each([
     {
       kind: 'source count', locale: 'zh-CN', limits: { maxSourceFiles: 1 },

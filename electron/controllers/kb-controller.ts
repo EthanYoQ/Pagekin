@@ -11,7 +11,7 @@ import { modelProtocolTraits, type EmbeddingProtocol } from '../../src/shared/mo
 import { embeddingBaseUrlFor } from '../llm/openai-responses-provider'
 import type { EmbeddingModel } from '../../src/shared/embedding-options'
 import { resolveRerankConfig, type RerankConfig } from '../../src/shared/rerank-config'
-import { knowledgeDocumentRole } from '../../src/shared/knowledge-document-role'
+import { canClearPlanningMaterial, knowledgeDocumentRole } from '../../src/shared/knowledge-document-role'
 import type { PlanningReplacement } from '../../src/shared/planning-import'
 import { isRerankFailure } from '../../src/shared/knowledge-ranking'
 import { rankPassages, rerankRecallCount } from '../rerank'
@@ -152,6 +152,27 @@ function requireProjectPath(expectedProjectPath: string): string {
   return expectedProjectPath
 }
 
+export async function savePlanningMaterial(
+  text: string,
+  fileName: string,
+  projectPath: string,
+  replaces: readonly PlanningReplacement[],
+  signal?: AbortSignal,
+  assertActive = () => { requireProjectPath(projectPath) },
+) {
+  const embConfig = getEmbeddingConfig()
+  return knowledgeBaseLoader.run(kb => kb.importPlanningMaterial(
+    text,
+    fileName,
+    projectPath,
+    embConfig?.protocol ?? 'openai',
+    embConfig?.model ?? UNCONFIGURED_EMBEDDING_MODEL,
+    FinalizationRepository.knowledgeDocumentChapters(),
+    replaces,
+    { assertActive, signal, configured: getEmbeddingConfig },
+  ))
+}
+
 type KnowledgeBaseHandler<Args extends unknown[] = unknown[]> = (
   event: IpcMainInvokeEvent,
   ...args: Args
@@ -221,19 +242,7 @@ export function registerKBController() {
 
   registerKnowledgeBaseHandler('kb:import-planning-text', async (_event, text: string, fileName: string, expectedProjectPath: string, replaces: readonly PlanningReplacement[] = [], importId?: string) => {
     const projectPath = requireProjectPath(expectedProjectPath)
-    const embConfig = getEmbeddingConfig()
-    const protocol = embConfig?.protocol ?? 'openai'
-    const model = embConfig?.model ?? UNCONFIGURED_EMBEDDING_MODEL
-    return cancellablePlanningImport(importId, signal => knowledgeBaseLoader.run((kb) => kb.importPlanningMaterial(
-      text,
-      fileName,
-      projectPath,
-      protocol,
-      model,
-      FinalizationRepository.knowledgeDocumentChapters(),
-      replaces,
-      { assertActive: () => requireProjectPath(projectPath), signal, configured: getEmbeddingConfig },
-    )))
+    return cancellablePlanningImport(importId, signal => savePlanningMaterial(text, fileName, projectPath, replaces, signal))
   })
 
   registerKnowledgeBaseHandler('kb:cancel-planning-import', (_event, expectedProjectPath: string, importId: string) => {
@@ -329,7 +338,8 @@ export function registerKBController() {
       return documents.map(document => {
         const role = knowledgeDocumentRole(document, chapters)
         const finalizedChapter = chapters.get(document.id)
-        return { ...document, role, ...(finalizedChapter === undefined ? {} : { finalizedChapter }) }
+        const protectedMaterial = role === 'author-material' && !canClearPlanningMaterial(document, chapters)
+        return { ...document, role, ...(protectedMaterial ? { protectedMaterial } : {}), ...(finalizedChapter === undefined ? {} : { finalizedChapter }) }
       })
     })
   })
@@ -356,10 +366,26 @@ export function registerKBController() {
     })
   })
 
-  registerKnowledgeBaseHandler('kb:clear-all', async (_event, expectedProjectPath: string) => {
+  registerKnowledgeBaseHandler('kb:missing-final-chapters', async (_event, expectedProjectPath: string, draftId?: number) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    return knowledgeBaseLoader.run(kb => kb.missingFinalChapters(projectPath, () => requireProjectPath(projectPath), draftId))
+  })
+
+  registerKnowledgeBaseHandler('kb:read-protected-final-copy', async (_event, draftId: number, expectedProjectPath: string) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    return knowledgeBaseLoader.run(kb => kb.readProtectedFinalCopy(projectPath, draftId, () => requireProjectPath(projectPath)))
+  })
+
+  registerKnowledgeBaseHandler('kb:restore-final-chapters', async (_event, expectedProjectPath: string, draftIds: number[]) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    const model = getEmbeddingConfig()?.model ?? UNCONFIGURED_EMBEDDING_MODEL
+    return knowledgeBaseLoader.run(kb => kb.restoreFinalChapters(projectPath, draftIds, model, () => requireProjectPath(projectPath)))
+  })
+
+  registerKnowledgeBaseHandler('kb:clear-all', async (_event, expectedProjectPath: string, confirmedIds: string[]) => {
     const projectPath = requireProjectPath(expectedProjectPath)
     return knowledgeBaseLoader.run(async (kb) => {
-      const success = await kb.clearKnowledgeBase(projectPath)
+      const success = await kb.clearPlanningMaterials(projectPath, confirmedIds, () => requireProjectPath(projectPath))
       return success ? { success: true } : { success: false, error: 'KNOWLEDGE_BASE_CLEAR_FAILED' }
     })
   })

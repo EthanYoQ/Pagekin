@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   projectCoreCommitSynopsis: vi.fn(),
   projectClearGeneratedData: vi.fn(() => ({ cleared: [] })),
   blueprintGetAll: vi.fn(() => []),
+  blueprintCount: vi.fn(() => 2),
   blueprintUpsert: vi.fn(),
   blueprintUpsertMany: vi.fn(),
   blueprintCommitRange: vi.fn(),
@@ -143,6 +144,7 @@ vi.mock('../../repositories/character-roster-repository', () => ({
 vi.mock('../../repositories/blueprint-repository', () => ({
   BlueprintRepository: {
     getAll: mocks.blueprintGetAll,
+    count: mocks.blueprintCount,
     upsert: mocks.blueprintUpsert,
     upsertMany: mocks.blueprintUpsertMany,
     commitRange: mocks.blueprintCommitRange,
@@ -1019,6 +1021,8 @@ describe('database controller project context guard', () => {
     )
     await expect(handler('db:blueprint-get-all')({}, 'C:/projects/A'))
       .rejects.toThrow('PROJECT_CONTEXT_CHANGED')
+    await expect(handler('db:blueprint-count')({}, 'C:/projects/A'))
+      .rejects.toThrow('PROJECT_CONTEXT_CHANGED')
     const blueprintUpsert = await handler('db:blueprint-upsert')(
       {},
       blueprint(),
@@ -1041,6 +1045,7 @@ describe('database controller project context guard', () => {
     expect(mocks.characterGetAll).not.toHaveBeenCalled()
     expect(mocks.authorRosterCommit).not.toHaveBeenCalled()
     expect(mocks.blueprintGetAll).not.toHaveBeenCalled()
+    expect(mocks.blueprintCount).not.toHaveBeenCalled()
     expect(mocks.blueprintUpsert).not.toHaveBeenCalled()
     expect(mocks.blueprintDelete).not.toHaveBeenCalled()
     expect(mocks.blueprintClearAll).not.toHaveBeenCalled()
@@ -1058,6 +1063,8 @@ describe('database controller project context guard', () => {
       'C:/projects/A',
     )).toMatchObject({ success: true })
     await expect(handler('db:blueprint-get-all')({}, 'C:/projects/A')).resolves.toEqual([])
+    await expect(handler('db:blueprint-count')({}, 'C:/projects/A')).resolves.toBe(2)
+    expect(mocks.blueprintCount).toHaveBeenCalledWith()
     expect(await handler('db:blueprint-upsert')(
       {},
       blueprint(),

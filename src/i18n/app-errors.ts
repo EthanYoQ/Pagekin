@@ -1,5 +1,6 @@
 import { localize, messages, translate, type MessageKey } from './core'
 import type { ErrorDisplayLocale, InterfaceLocale, Locale } from './types'
+import type { PlotOutlineFailure } from '../shared/plot-outline-contract'
 import type { DamagedReviewCycle } from '../shared/damaged-review-cycle'
 import {
   AuthorError, AuthorNote, authorOwned, catalogKeyNote, codeOf, failureCode, failureOf, note, PROMPT_FILE_NAME,
@@ -178,6 +179,9 @@ const ERROR_KEYS = {
   EXTERNAL_FILE_GRANT_FAILED: 'error.externalGrantFailed',
   EXTERNAL_FILE_READ_FAILED: 'error.externalFileUnreadable',
   IMPORT_SOURCE_SELECTION_FAILED: 'error.externalFileUnreadable',
+  SECURE_FS_ALREADY_EXISTS: 'error.exportTargetExists',
+  SECURE_FS_CREATE_UNSUPPORTED: 'error.exportCreateUnsupported',
+  SECURE_FS_CREATE_BLOCKED: 'error.exportCreateBlocked',
   SECURE_FS_TARGET_IN_USE: 'error.fileTargetInUse',
   GENERATION_REQUEST_FAILED: 'error.generationRequestFailed',
   GENERATION_PROJECT_SESSION_STALE: 'error.generationProjectSessionStale',
@@ -771,6 +775,12 @@ function codeText(locale: ErrorDisplayLocale, code: string): string | undefined 
 export function failureKey(failure: Failure): MessageKey | undefined {
   if (failure.note) return failure.note.key as MessageKey | undefined
   return isKnownCode(failure.code) ? ERROR_KEYS[failure.code] : undefined
+}
+
+export function plotOutlineFailureKey(details: PlotOutlineFailure, hasChapters: boolean): MessageKey | undefined {
+  if (hasChapters && details.failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED') return 'error.plotOutlineContextLengthExceeded'
+  if (details.failureCode) return failureKey({ code: details.failureCode })
+  return details.httpStatus === 429 ? 'error.plotOutlineRateLimited' : undefined
 }
 
 function explains(failure: Failure): boolean {

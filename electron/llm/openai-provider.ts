@@ -197,7 +197,7 @@ export class OpenAIProvider implements ILLMProvider {
     const transport = new StreamTransportDiagnostics(opts.onDiagnostics)
     let fullText = ''
     const visible = new VisibleStreamFilter(opts.onFinalStart)
-    const reasoning = (chunk: string) => { transport.output('reasoningEvents'); opts.onReasoning?.(chunk) }
+    const reasoning = (chunk: string) => { transport.output('reasoningEvents', chunk); opts.onReasoning?.(chunk) }
     const inBandReasoning = new InBandReasoningStream(reasoning)
     let usage: TokenUsage | undefined
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
@@ -331,7 +331,7 @@ export class OpenAIProvider implements ILLMProvider {
         if (opts.visibleOnly) {
           if (typeof delta.content === 'string') {
             const chunk = visible.push(delta.content)
-            if (chunk) { transport.output('visibleEvents'); opts.onChunk(chunk) }
+            if (chunk) { transport.output('visibleEvents', chunk); opts.onChunk(chunk) }
           }
           return
         }
@@ -352,7 +352,7 @@ export class OpenAIProvider implements ILLMProvider {
           emitChunk += delta.content
         }
         if (emitChunk) {
-          if (delta.content) transport.output('visibleEvents')
+          if (delta.content) transport.output('visibleEvents', delta.content as string)
           fullText += emitChunk
           opts.onChunk(emitChunk)
         }

@@ -20,6 +20,9 @@ export class EpubExtractionError extends Error {
 
 export interface EpubChapter {
   title: string
+  titleFromPath?: true
+  documentTitle?: string
+  headings?: Array<{ title: string; level: number }>
   content: string
 }
 
@@ -164,20 +167,114 @@ function assertSupportedEncryption(
   }
 }
 
-function htmlToText(html: string): string {
-  return decodeEntities(html
-    .replace(/<!--[\s\S]*?-->/gu, '')
-    .replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/giu, '')
-    .replace(/<br\s*\/?>/giu, '\n')
-    .replace(/<\/?(?:address|article|aside|blockquote|div|h[1-6]|header|li|main|nav|ol|p|pre|section|table|tr|ul)\b[^>]*>/giu, '\n\n')
-    .replace(/<[^>]+>/gu, ''))
+const BLOCK_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'div',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'header', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'tr', 'ul',
+])
+const CLOSE_SCRIPT = /<\/script(?=[\s>])/giu
+const CLOSE_STYLE = /<\/style(?=[\s>])/giu
+
+function findTagEndQuoteAware(html: string, start: number): number {
+  let quote = ''
+  for (let i = start; i < html.length; i++) {
+    const char = html[i]
+    if (quote) {
+      if (char === quote) quote = ''
+    } else if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === '>') {
+      return i
+    }
+  }
+  return -1
+}
+
+function tagNameAt(html: string, start: number, end: number): string {
+  let cursor = start + 1
+  if (html[cursor] === '/') cursor++
+  const begin = cursor
+  while (cursor < end && /[A-Za-z0-9-]/u.test(html[cursor])) cursor++
+  return html.slice(begin, cursor).toLowerCase()
+}
+
+function skipIgnoredMarkup(html: string, index: number): number | undefined {
+  if (html.startsWith('<!--', index)) {
+    const close = html.indexOf('-->', index + 4)
+    return close === -1 ? html.length : close + 3
+  }
+  if (html[index + 1] === '/') return undefined
+  const end = findTagEndQuoteAware(html, index + 1)
+  if (end === -1) return undefined
+  const tag = tagNameAt(html, index, end)
+  if (tag !== 'script' && tag !== 'style') return undefined
+  if (html.slice(index, end).trimEnd().endsWith('/')) return end + 1
+  const pattern = tag === 'script' ? CLOSE_SCRIPT : CLOSE_STYLE
+  pattern.lastIndex = end + 1
+  const match = pattern.exec(html)
+  if (!match) return html.length
+  const closeEnd = html.indexOf('>', match.index + match[0].length)
+  return closeEnd === -1 ? html.length : closeEnd + 1
+}
+
+function visibleMarkup(html: string): string {
+  const parts: string[] = []
+  let cursor = 0
+  while (cursor < html.length) {
+    const open = html.indexOf('<', cursor)
+    if (open === -1) {
+      parts.push(html.slice(cursor))
+      break
+    }
+    const skipped = skipIgnoredMarkup(html, open)
+    if (skipped === undefined) {
+      parts.push(html.slice(cursor, open + 1))
+      cursor = open + 1
+    } else {
+      if (open > cursor) parts.push(html.slice(cursor, open))
+      cursor = skipped
+    }
+  }
+  return parts.join('')
+}
+
+function stripHtmlTags(html: string): string {
+  const parts: string[] = []
+  let cursor = 0
+  while (cursor < html.length) {
+    const open = html.indexOf('<', cursor)
+    if (open === -1) {
+      parts.push(html.slice(cursor))
+      break
+    }
+    if (open > cursor) parts.push(html.slice(cursor, open))
+    const skipped = skipIgnoredMarkup(html, open)
+    if (skipped !== undefined) {
+      cursor = skipped
+      continue
+    }
+    const end = findTagEndQuoteAware(html, open + 1)
+    if (end === -1) {
+      parts.push(html.slice(open))
+      break
+    }
+    const tag = tagNameAt(html, open, end)
+    if (tag === 'br' && html[open + 1] !== '/') parts.push('\n')
+    else if (BLOCK_TAGS.has(tag)) parts.push('\n\n')
+    cursor = end + 1
+  }
+  return parts.join('')
+}
+
+function htmlToText(html: string, preserveIndent = false): string {
+  return decodeEntities(stripHtmlTags(html))
     .replace(/\r\n?/gu, '\n')
     .split('\n')
-    .map(line => line.replace(/[\t ]+/gu, ' ').trim())
+    .map(line => preserveIndent ? line.replace(/^[\t ]+$/u, '') : line.replace(/[\t ]+/gu, ' ').trim())
     .filter((line, index, lines) => line || (index > 0 && lines[index - 1]))
     .join('\n')
     .replace(/\n{3,}/gu, '\n\n')
-    .trim()
+    .replace(preserveIndent ? /^\n+|\n+$/gu : /^\s+|\s+$/gu, '')
 }
 
 function extractBody(document: string): string {
@@ -185,10 +282,11 @@ function extractBody(document: string): string {
     ?? document
 }
 
-function extractDocumentTitle(document: string, fallback: string): string {
-  const heading = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/iu.exec(document)?.[1]
+function extractDocumentTitle(document: string) {
+  const headings = Array.from(document.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu),
+    match => ({ title: htmlToText(match[2], true).trim(), level: Number(match[1]) })).filter(heading => heading.title)
   const title = /<(?:[\w-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?title>/iu.exec(document)?.[1]
-  return htmlToText(heading ?? title ?? '') || fallback
+  return { documentTitle: htmlToText(title ?? ''), headings }
 }
 
 function openArchive(buffer: Buffer): Promise<yauzl.ZipFile> {
@@ -286,6 +384,7 @@ async function readEntry(
 export async function extractEpubChapters(
   archive: Buffer,
   overrides: Partial<EpubExtractionLimits> = {},
+  author = false,
 ): Promise<EpubChapter[]> {
   const limits = { ...DEFAULT_LIMITS, ...overrides }
   if (!Buffer.isBuffer(archive) || archive.length === 0) invalidArchive()
@@ -334,13 +433,14 @@ export async function extractEpubChapters(
       const documentPath = resolveManifestArchivePath(packageDirectory, item.href)
       const documentEntry = entries.get(documentPath)
       if (!documentEntry) invalidArchive()
-      const document = await readEntry(zip, documentEntry, limits, consumed)
-      const body = htmlToText(extractBody(document))
-      if (!body) continue
-      chapters.push({
-        title: extractDocumentTitle(document, path.posix.basename(documentPath, path.posix.extname(documentPath))),
-        content: body,
-      })
+      const document = visibleMarkup(await readEntry(zip, documentEntry, limits, consumed))
+      const body = htmlToText(extractBody(document), author)
+      if (!body.trim()) continue
+      const titles = extractDocumentTitle(document)
+      const title = titles.headings[0]?.title || titles.documentTitle
+      chapters.push(title
+        ? { title, content: body, ...(author && titles) }
+        : { title: path.posix.parse(documentPath).name, titleFromPath: true, content: body })
     }
     if (chapters.length === 0) invalidArchive()
     return chapters

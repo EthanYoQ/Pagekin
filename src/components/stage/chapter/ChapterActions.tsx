@@ -11,7 +11,7 @@ import { pluralEn } from '../../../shared/plural-en'
 import { globalEventBus } from '../../../shared/event-bus'
 import { displayedErrorMessage, resultFailure, authorErrorOr, catalogNote } from '../../../i18n/app-errors'
 import { routeStageModel } from '../../../shared/model-stage-routing'
-import { countDraftUnits, hasDraftUnits } from '../../../shared/draft-units'
+import { countDraftUnits, draftTargetUnitRange, hasDraftUnits } from '../../../shared/draft-units'
 import { isGenerationModel, preferredGenerationModelId } from '../../../services/chapter-write-launch'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { useEditorStore, type EditorTab } from '../../../stores/editor-store'
@@ -201,7 +201,7 @@ function planReviewedActions(input: {
   }
 }
 
-export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, title, blueprintTitle, draft, facts, review, focus, annotation, onLocateQuote, switching, whileSwitching }: {
+export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, title, blueprintTitle, draft, facts, review, focus, annotation, onLocateQuote, onCollapsePreview, previewActionRef, switching, whileSwitching }: {
   sheetSlot: HTMLDivElement | null
   tab: EditorTab
   stage: ChapterStage
@@ -214,6 +214,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   focus: boolean
   annotation: AnnotationRevision | null
   onLocateQuote: LocateQuote | undefined
+  onCollapsePreview?: () => void
+  previewActionRef?: (bar: HTMLElement | null) => void
   switching: boolean
   whileSwitching: (run: () => Promise<void>) => Promise<void>
 }) {
@@ -370,6 +372,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const openReopenDraft = useDraftStore(s => stage === 'final' ? s.draftsByChapter[chapterNumber]?.find(isOpenReopenDraft) : undefined)
   const olderDraft = useDraftStore(s => editable && !reopening && (s.draftsByChapter[chapterNumber]?.some(candidate => candidate.id !== meta.id && candidate.status === 'finalized') ?? false))
   const isBlankDraft = !hasDraftUnits(tab.content ?? '')
+  const shortTarget = useDraftStore(s => s.shortDraftTargets[meta.id])
+  const shortUnits = shortTarget && stage === 'draft' && !isBlankDraft ? countDraftUnits(tab.content ?? '') : 0
   const finalizeLocked = !draft.canFinalize || olderDraft || switching || isBlankDraft
   const retitle = useChapterRetitle({ chapterNumber, projectKey, body: tab.content ?? '', draft })
   const recoveryPending = useHasRecoveryCandidate(chapterNumber, projectKey)
@@ -395,6 +399,9 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const finalizeHint = olderDraft ? text('先以这一稿重新打开本章', 'Reopen the chapter with this draft first', '先にこの原稿で章を開き直してください。') : null
 
   const { mergeData, openPendingRevision } = draft
+  useLayoutEffect(() => {
+    if (sheetOpen || busy || mergeData || ask === 'refine' || ask === 'finalize') onCollapsePreview?.()
+  }, [sheetOpen, busy, mergeData, ask, onCollapsePreview])
   const openRevision = useCallback((revision: RevisionMeta) => {
     setOpened(revision)
     void openPendingRevision(revision)
@@ -599,6 +606,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       : followUpState ? followUpStateCopy(followUpState, text)
         : text('修稿已合并，可以定稿', 'The revision is merged and ready to finalize', '改稿をマージしました。定稿できます。')
 
+  const useEditHint = stage === 'draft' && !lockHint && !isBlankDraft
   const bar = (() => {
     switch (stage) {
       case 'draft':
@@ -612,7 +620,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
               <p className="stage-ch-options-foot">{text('只用于这一次审稿', 'Applies to this review only', '今回のレビューにのみ適用されます。')}</p>
             </SplitAction>
             {more}
-            <span className="stage-ch-hint">{lockHint ?? (isBlankDraft
+            <span ref={useEditHint ? previewActionRef : undefined} className="stage-ch-hint">{lockHint ?? (isBlankDraft
               ? text('写下正文后可审稿', 'Write text to enable review', '本文を書くとレビューできます')
               : text(`可以直接改正文，${commandLabel('s')} 保存`, `Edit the text directly; ${commandLabel('s')} saves`, `本文を直接編集し、${commandLabel('s')}で保存できます。`))}</span>
           </>
@@ -738,8 +746,30 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
 
   return (
     <>
-      {!draft.mergeData && <div className="stage-ch-actions stage-ch-actions-sticky">{bar}</div>}
+      {!draft.mergeData && <div ref={useEditHint ? undefined : previewActionRef} className="stage-ch-actions stage-ch-actions-sticky">{bar}</div>}
       <div className="stage-ch-notices">
+        {!draft.mergeData && !busy && shortUnits > 0 && shortUnits < draftTargetUnitRange(shortTarget).minimum && (
+          <Notice
+            title={text(
+              `草稿共 ${draftUnits.amount(shortUnits)}，目标 ${draftUnits.amount(shortTarget)}`,
+              `Draft length: ${draftUnits.amount(shortUnits)}. Target: ${draftUnits.amount(shortTarget)}.`,
+              `草稿は${draftUnits.amount(shortUnits)}、目標は${draftUnits.amount(shortTarget)}`,
+            )}
+            actions={(
+              <>
+                <Button size="sm" variant="secondary" onClick={() => useDraftStore.getState().setShortDraftTarget(meta.id)}>{text('采用此稿', 'Keep this draft', 'この草稿を採用')}</Button>
+                <Button size="sm" variant="secondary" disabled={reviseLocked} onClick={() => {
+                  setRefinePrompt(text(
+                    `请扩充已有场景中的动作、对话和细节，尽量接近 ${draftUnits.amount(shortTarget)}。保留原有结尾，不在结尾后续写。`,
+                    `Develop the action, dialogue, and details within existing scenes toward ${draftUnits.amount(shortTarget)}. Keep the original ending and add nothing after it.`,
+                    `既存の場面の行動、会話、描写を膨らませて、${draftUnits.amount(shortTarget)}に近づけてください。元の結末を保ち、その先は書かないでください。`,
+                  ))
+                  setAsk('refine')
+                }}>{text('扩充场景…', 'Expand scenes…', '場面を膨らませる…')}</Button>
+              </>
+            )}
+          />
+        )}
         {!draft.mergeData && !sheetOpen && canRetryRecheck && checklist.recheckMessage?.kind === 'error' && (
           <Notice tone="danger" title={checklist.recheckMessage.text} />
         )}
