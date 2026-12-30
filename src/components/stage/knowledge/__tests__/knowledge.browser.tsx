@@ -162,8 +162,52 @@ function wordCollector() {
 }
 
 describe('当前作品的检索索引', () => {
+  const emptyIndex = { embeddingConfigured: true, canRebuild: false, totalChunks: 0, vectorlessCount: 0, activeVectorDimension: 0 }
+  const refresh = (resource: 'all' | 'fileTree' | 'drafts', projectSession = session) =>
+    globalEventBus.emit('REFRESH_RESOURCE', { resources: [resource], projectPath: projectSession.projectPath, projectSession })
+
+  it('设置页停留时响应当前作品的资料导入，合并在途刷新，关闭后停止监听', async () => {
+    invoke.mockResolvedValueOnce(emptyIndex)
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    expect(document.body.textContent).toContain('当前作品还没有可建立索引的内容')
+    await act(async () => {
+      refresh('all', { ...session, leaseId: '上次打开' })
+      refresh('drafts')
+    })
+    expect(invoke).toHaveBeenCalledTimes(1)
+
+    let finish!: () => void
+    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(emptyIndex) }))
+    await act(async () => refresh('all'))
+    expect(invoke).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      refresh('fileTree')
+      refresh('fileTree')
+    })
+    expect(invoke).toHaveBeenCalledTimes(2)
+    await act(async () => finish())
+    expect(button('检查并重建向量索引')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('当前作品还没有可建立索引的内容')
+    await act(async () => root!.render(null))
+    await act(async () => refresh('all'))
+    expect(invoke).toHaveBeenCalledTimes(3)
+  })
+
+  it('切换作品后，旧作品延迟返回的索引状态不能覆盖新作品', async () => {
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    let finish!: () => void
+    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(emptyIndex) }))
+    await act(async () => refresh('fileTree'))
+    expect(invoke).toHaveBeenCalledTimes(2)
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) }))
+    await act(async () => finish())
+    expect(button('检查并重建向量索引')).toBeTruthy()
+  })
+
   it.each([true, false])('空书按检索模型启用状态给出说明，已启用 %s', async embeddingConfigured => {
-    invoke.mockResolvedValue({ embeddingConfigured, canRebuild: false, totalChunks: 0, vectorlessCount: 0, activeVectorDimension: 0 })
+    invoke.mockResolvedValue({ ...emptyIndex, embeddingConfigured })
     await act(async () => root!.render(<KnowledgeIndexSection />))
     const section = document.querySelector('section')!
     expect(section.textContent).toContain(embeddingConfigured ? '当前作品还没有可建立索引的内容' : '配置并启用检索模型')

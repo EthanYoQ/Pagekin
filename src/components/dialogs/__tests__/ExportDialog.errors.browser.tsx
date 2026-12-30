@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 
+import '../../../index.css'
 import { exportNovel } from '../../../services/export-service'
 import type { ProjectData } from '../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
@@ -143,9 +144,12 @@ describe('导出格式', () => {
     expect(options).toHaveLength(3)
     for (const option of options) await expect.element(option).toBeDisabled()
     await expect.element(page.getByRole('checkbox')).toBeDisabled()
+    const labels = [options[1], page.getByRole('checkbox')].map(option => option.element().closest('label')!)
+    for (const label of labels) expect(getComputedStyle(label).cursor).not.toBe('pointer')
     await act(async () => finish())
     for (const option of options) await expect.element(option).toBeEnabled()
     await expect.element(page.getByRole('checkbox')).toBeEnabled()
+    for (const label of labels) expect(getComputedStyle(label).cursor).toBe('pointer')
   })
 })
 
