@@ -22,21 +22,21 @@ function visibleLimit() {
   let mode: 'start' | 'json' | 'string' | 'plain' = 'start'
   let prefix = ''
   let key = false
-  let keyLength = 0
+  let framing = 0
   let escape = ''
   let high = false
 
   function add(code: number) {
-    if (!(high && code >= 0xdc00 && code <= 0xdfff)) {
-      if (key) keyLength++
-      else count++
-    }
+    if (!(high && code >= 0xdc00 && code <= 0xdfff)) count++
     high = code >= 0xd800 && code <= 0xdbff
   }
 
   return (chunk: string) => {
     for (let i = 0; i < chunk.length; i++) {
       const char = chunk[i]!
+      if (mode !== 'plain' && (mode !== 'string' || !escape && char === '"')) {
+        if (++framing > DRAFT_SHORT_OUTLINE_LIMIT) return true
+      }
       if (mode === 'string') {
         if (escape) {
           escape += char
@@ -46,6 +46,7 @@ function visibleLimit() {
         } else if (char === '\\') escape = char
         else if (char === '"') {
           mode = 'json'
+          if (key && count <= 'items'.length) count = 0
           key = false
           high = false
         } else add(char.charCodeAt(0))
@@ -62,7 +63,7 @@ function visibleLimit() {
         mode = 'plain'
         add(char.charCodeAt(0))
       }
-      if (count > DRAFT_SHORT_OUTLINE_LIMIT || keyLength > DRAFT_SHORT_OUTLINE_LIMIT) return true
+      if (count > DRAFT_SHORT_OUTLINE_LIMIT) return true
     }
     return false
   }

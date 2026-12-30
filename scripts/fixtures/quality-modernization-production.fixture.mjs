@@ -178,7 +178,9 @@ function draftPromptIncludesCommittedBlueprint(userPrompt, chapterInfo, purpose)
   if (!outline) return Object.keys(tasks).every(matches)
   const items = Object.entries(tasks).filter(([key]) => chapterInfo[key].trim())
     .map(([key, label]) => `- ${label}: ${chapterInfo[key]}`).join('\n')
-  return Object.keys(sent).length === fields.length && userPrompt.startsWith(`\n\n${items}\n\n`, end)
+  if (Object.keys(sent).length !== fields.length) return false
+  if (!items) return !Object.values(tasks).some(label => userPrompt.startsWith(`\n\n- ${label}: `, end))
+  return userPrompt.startsWith(`\n\n${items}\n\n`, end)
 }
 const syntheticDraftUnitsGoal = (plan, caseId, purpose, targetUnits, maximum) => {
   if (!plan || plan.caseId !== caseId) return targetUnits

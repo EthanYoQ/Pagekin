@@ -147,11 +147,11 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
   await LLMFactory.getProvider(model).generateStream(model, task.messages.map(message => ({ ...message })), {
     ...plan.options, conversationId, signal: limit ? AbortSignal.any([options.signal, limit.controller.signal]) : options.signal, visibleOnly: true,
     onChunk: text => {
-      options.onVisible({ kind: 'delta', text })
       if (limit?.exceeded(text)) {
         limit.controller.abort()
         limit.controller.signal.throwIfAborted()
       }
+      options.onVisible({ kind: 'delta', text })
     },
     onReasoning: options.onReasoning,
     ...(splitsReply(task.purpose) ? { onFinalStart: (offset: number) => {
