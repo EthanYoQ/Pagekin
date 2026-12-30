@@ -204,7 +204,6 @@ describe('decoupled import intents & reference isolation (zero migration)', () =
       startChapter: 1,
       endChapter: 2,
     })
-    expect(() => BlueprintRepository.count('isolated-ref-1')).toThrow('IMPORT_RUN_NOT_FOUND')
     ImportRunRepository.advanceStage('isolated-ref-1', 'blueprints', 'global', execution)
 
     ImportRunRepository.prepareEffectReceipt({

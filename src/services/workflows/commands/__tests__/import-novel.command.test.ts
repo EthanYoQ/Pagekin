@@ -1578,7 +1578,7 @@ describe('M02 text-import proposal receipts', () => {
       expect(context.data.importGlobalInferenceCandidate).toBe(JSON.stringify(validInference()))
     },
   )
-  it.each(['', '旧前提'])('原稿反推发布实际保存的设定与生成前的架构状态，原前提为 %s', async premise => {
+  it.each(['', '旧前提'])('原稿反推发布设定，不触发作者手改提醒，原前提为 %s', async premise => {
     arrange()
     const context = createContext()
     const slot = { runId: 'author-run', stage: 'global', batchId: 'done' }
@@ -1595,9 +1595,7 @@ describe('M02 text-import proposal receipts', () => {
         ...proposalReceipt(request), mode: 'fill-empty', suggestions: [],
       }), true).execute({ step: {}, context, callbacks })
       expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(validInference().novelConfig.coreOutline)
-      expect(saved).toHaveBeenCalledExactlyOnceWith({
-        projectSession: context.projectSession, sourceImport: { runId: slot.runId, hadArchitecture: Boolean(premise) },
-      })
+      expect(saved).not.toHaveBeenCalled()
     } finally {
       off()
     }

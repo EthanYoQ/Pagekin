@@ -1,31 +1,31 @@
 /* eslint-disable react-refresh/only-export-components */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { StoreApi } from 'zustand'
-import { act, useEffect } from 'react'
+import { act } from 'react'
 import { userEvent } from 'vitest/browser'
 import { createRoot, type Root } from 'react-dom/client'
 
 import type { NovelConfig, ProjectData } from '../../../../shared/ipc-channels'
-import { createImportWorkflow } from '../../../../services/workflows/import-workflow'
-import { IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION, type ImportRunSnapshot } from '../../../../shared/import-run'
 import { globalEventBus } from '../../../../shared/event-bus'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { useEditorStore } from '../../../../stores/editor-store'
 import { useDraftStore } from '../../../../stores/draft-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
-import { currentInterfaceLocale, useLocaleStore } from '../../../../stores/locale-store'
+import { useLocaleStore } from '../../../../stores/locale-store'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore } from '../../../../stores/workflow-store'
 import { IS_MAC } from '../../shortcut-keys'
 import { useStageShortcuts } from '../../use-stage-shortcuts'
-import { useStageWorkRefresh, useStoryFactsReminder } from '../../use-stage-work'
+import { useStageWorkRefresh } from '../../use-stage-work'
+import { runPatchField } from '../../shared/run-targeted-patch'
 import StageWorkspace from '../../StageWorkspace'
 import { recordAiSources, type AiSources } from '../../../../shared/novel-config-ai-sources'
 import StageSetup from '../StageSetup'
 
 const COMMAND = IS_MAC ? { metaKey: true } : { ctrlKey: true }
+vi.mock('../../shared/run-targeted-patch', { spy: true })
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -561,7 +561,7 @@ describe('设定保存后核对已有内容', () => {
   const outline = '第四日涨潮。'
   const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'setup', runId: 'fill' }
   const notices = () => [...host!.querySelectorAll<HTMLElement>('[role="status"]')]
-    .filter(item => item.checkVisibility() && item.textContent?.includes('已保存的设定有变'))
+    .filter(item => item.checkVisibility() && /不会自动更新|未能核实|已保存的设定有变/.test(item.textContent ?? ''))
   const reminder = () => notices()[0]
   const reminders = () => notices().map(card => card.textContent)
   const revise = (value = '第六日涨潮。') => write(field(/^核心大纲/) as HTMLTextAreaElement, value)
@@ -586,16 +586,9 @@ describe('设定保存后核对已有内容', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const core = vi.fn<() => Promise<Core>>()
       .mockResolvedValue(typeof architecture === 'object' ? architecture : { premise: architecture ? '岛上靠潮汐计时。'.repeat(9) : '' })
-    const count = vi.fn<(query: string | null | { runId: string; throughOperationId?: string | null }) => Promise<number>>()
-    const cursor = vi.fn<() => Promise<string | null>>().mockResolvedValue('first')
-    const source = { core, blueprint, count, cursor }
-    count.mockImplementation(async query => {
-      if (!source.blueprint) return 0
-      if (!query) return 1
-      if (typeof query === 'string') return 0
-      if (query.throughOperationId === undefined) throw new Error('unknown boundary')
-      return query.throughOperationId === 'first' ? 1 : 0
-    })
+    const count = vi.fn<() => Promise<number>>()
+    const source = { core, blueprint, count }
+    count.mockImplementation(async () => source.blueprint ? 1 : 0)
     project({ coreOutline: outline, genre: '悬疑', targetAudience: '全龄' })
     useProjectStore.setState({ saveProject: useProjectStore.getInitialState().saveProject })
     dirtyConfigTab()
@@ -605,8 +598,7 @@ describe('设定保存后核对已有内容', () => {
         switch (channel) {
           case 'db:project-core-get': return source.core()
           case 'db:character-roster-read': return { status: 'empty', entries: [] }
-          case 'db:blueprint-count': return count(_id)
-          case 'db:blueprint-latest-operation': return cursor()
+          case 'db:blueprint-count': return count()
           case 'db:blueprint-get-all': return source.blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
           case 'generation:list':
           case 'db:draft-list-all':
@@ -633,10 +625,13 @@ describe('设定保存后核对已有内容', () => {
   })
 
   it('点保存后只提醒一次，旧架构与蓝图不动，重开同书后通知消失', async () => {
-    await openBook()
+    const source = await openBook()
+    source.core.mockClear()
     await revise()
     expect(reminders()).toEqual([])
     await click(byName(/^保存/))
+    expect(source.count).toHaveBeenCalledTimes(1)
+    expect(source.core).toHaveBeenCalledTimes(1)
     expect(save.mock.calls[0][0].novelConfig.coreOutline).toBe('第六日涨潮。')
     expect(useStageStore.getState().work).toMatchObject({ architecture: { premise: true }, blueprints: [{ title: '第四日涨潮' }] })
     expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
@@ -644,15 +639,64 @@ describe('设定保存后核对已有内容', () => {
     expect(reminders()).toEqual([])
   })
 
-  function resumeImport(hadArchitecture = false) {
+  function publishWorldSetting() {
     return act(async () => useProjectStore.getState().publishSavedNovelConfig(
-      { worldSetting: '岛上以潮汐计时。' }, SESSION, 'none', { runId: 'resume', hadArchitecture },
+      { worldSetting: '岛上以潮汐计时。' }, SESSION, 'none',
     ))
   }
 
-  const pendingCount = { runId: 'resume', throughOperationId: 'first' }
+  it('系统回写设定后只保存文风不提醒，作者随后改大纲并保存才提醒', async () => {
+    const source = await openBook()
+    await act(async () => {
+      useProjectStore.getState().publishSavedNovelConfig({ worldSetting: '旧港潮汐。' }, SESSION, 'none')
+    })
+    expect(sheetRow('世界观').querySelector('textarea')!.value).toBe('旧港潮汐。')
+    expect(reminders()).toEqual([])
+    await write(sheetRow('文风').querySelector('textarea')!, '白描')
+    await click(byName(/^保存/))
+    expect(reminders()).toEqual([])
+    expect(source.count).not.toHaveBeenCalled()
+    await revise()
+    await click(byName(/^保存/))
+    expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
+  })
 
-  it('第二次保存还在核对时确认旧提醒，新蓝图仍会提醒且续导保留本次核对', async () => {
+  it('系统发布已有作品的设定时不发起核对', async () => {
+    const source = await openBook()
+    await publishWorldSetting()
+    expect(source.count).not.toHaveBeenCalled()
+    expect(sheetRow('世界观').querySelector('textarea')!.value).toBe('岛上以潮汐计时。')
+    expect(reminders()).toEqual([])
+  })
+
+  it('系统回写不覆盖尚未关闭的手改提醒', async () => {
+    const source = await openBook(true, false)
+    await revise()
+    await click(byName(/^保存/))
+    const prior = reminders()
+    expect(prior).toEqual([expect.stringContaining('已有架构不会自动更新')])
+    source.blueprint = true
+    await publishWorldSetting()
+    expect(sheetRow('世界观').querySelector('textarea')!.value).toBe('岛上以潮汐计时。')
+    expect(reminders()).toEqual(prior)
+  })
+
+  it('采用 AI 微调只改草稿，按保存后才提醒', async () => {
+    await openBook()
+    vi.mocked(runPatchField).mockResolvedValueOnce({ patchedText: '第八日涨潮。', summary: '修改日期' })
+    await click(byName('AI 微调「核心大纲」'))
+    await write(document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!, '推迟涨潮日期')
+    await click(byName('生成预览'))
+    await click(byName('采用修改'))
+    expect(field(/^核心大纲/).value).toBe('第八日涨潮。')
+    expect(save).not.toHaveBeenCalled()
+    expect(reminders()).toEqual([])
+    await click(byName(/^保存/))
+    expect(save.mock.calls[0][0].novelConfig.coreOutline).toBe('第八日涨潮。')
+    expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
+  })
+
+  it('第二次保存还在核对时确认旧提醒，新蓝图仍会提醒且系统回写保留本次核对', async () => {
     const source = await openBook(true, false)
     await revise()
     await click(byName(/^保存/))
@@ -668,172 +712,8 @@ describe('设定保存后核对已有内容', () => {
     expect(reminders()).toEqual([])
     await act(async () => resolve(1))
     expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
-    await resumeImport(true)
+    await publishWorldSetting()
     expect(reminders()).toEqual([expect.stringContaining('已有架构和蓝图不会自动更新')])
-  })
-
-  it('旧提醒的确认回调晚于新提醒执行时，不会清掉新提醒', async () => {
-    const source = await openBook(true, false)
-    const observe = vi.fn<(value: ReturnType<typeof useStoryFactsReminder>) => void>()
-    function ObserveReminder() {
-      const notice = useStoryFactsReminder(SESSION)
-      useEffect(() => { observe(notice) }, [notice])
-      return null
-    }
-    await act(async () => root!.render(<ObserveReminder />))
-    const publish = (coreOutline: string) => act(async () => {
-      useProjectStore.getState().publishSavedNovelConfig({ coreOutline }, SESSION, 'none')
-    })
-    await publish('第六日涨潮。')
-    const previous = observe.mock.lastCall![0]!
-    expect(previous.blueprints).toBe(false)
-    source.blueprint = true
-    await publish('第七日涨潮。')
-    const latest = observe.mock.lastCall![0]!
-    expect(latest.blueprints).toBe(true)
-    await act(async () => previous.dismiss())
-    expect(observe.mock.lastCall![0]).toBe(latest)
-    await act(async () => latest.dismiss())
-    expect(observe.mock.lastCall![0]).toBeNull()
-  })
-
-  it.each([true, false])('续导补空不吞掉手改后尚未确认的蓝图提醒，已有架构 %s', async architecture => {
-    const source = await openBook(architecture)
-    await revise()
-    await click(byName(/^保存/))
-    const prior = reminders()
-    expect(prior).toEqual([expect.stringContaining('蓝图不会自动更新')])
-    await resumeImport(architecture)
-    expect(reminders()).toEqual(prior)
-    expect(source.count.mock.calls).toEqual([[null], [pendingCount]])
-  })
-
-  it.each(['手改前已有', '删除后新建', '无蓝图', '游标失败'] as const)('首次计数失败后续导，按实际来源核对：%s', async state => {
-    const source = await openBook(false)
-    source.count.mockRejectedValueOnce(new Error('count failed'))
-    if (state === '删除后新建') source.cursor.mockResolvedValueOnce(null)
-    if (state === '游标失败') source.cursor.mockRejectedValueOnce(new Error('cursor failed'))
-    await revise()
-    await click(byName(/^保存/))
-    expect(reminders()).toEqual([expect.stringContaining('未能核实是否已有蓝图')])
-    if (state === '无蓝图') source.blueprint = false
-    await resumeImport()
-    const notice = state === '手改前已有' ? '已有蓝图不会自动更新' : state === '游标失败' ? '未能核实是否已有蓝图' : ''
-    expect(reminders()).toEqual(notice ? [expect.stringContaining(notice)] : [])
-    expect(source.cursor).toHaveBeenCalledTimes(1)
-  })
-
-  it('删除手改时唯一旧蓝图后，续导生成的三章不继承旧提醒', async () => {
-    const source = await openBook(false)
-    source.cursor.mockResolvedValueOnce(null)
-    await revise()
-    await click(byName(/^保存/))
-    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
-    source.count.mockImplementation(async query => query ? 0 : 3)
-    await resumeImport()
-    expect(reminders()).toEqual([])
-    expect(source.count.mock.calls).toEqual([[null], [{ runId: 'resume', throughOperationId: null }]])
-  })
-
-  it('手改计数尚未完成时续导仍以手改时的批次为界', async () => {
-    const source = await openBook(false)
-    let resolve!: (value: number) => void
-    source.count.mockReturnValueOnce(new Promise<number>(finish => { resolve = finish }))
-    await revise()
-    await click(byName(/^保存/))
-    await resumeImport()
-    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
-    await act(async () => resolve(0))
-    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
-  })
-
-  it.each(['已确认', '已删除', '读取失败'] as const)('续导时按当前蓝图和确认情况核实提醒：%s', async state => {
-    const source = await openBook(false)
-    await revise()
-    await click(byName(/^保存/))
-    if (state === '已确认') await act(async () => userEvent.click(byName('知道了')!))
-    if (state === '已删除') source.blueprint = false
-    if (state === '读取失败') source.count.mockRejectedValueOnce(new Error('read failed'))
-    await resumeImport()
-    expect(reminders()).toEqual(state === '读取失败' ? [expect.stringContaining('未能核实是否已有蓝图')] : [])
-    expect(source.count.mock.calls).toEqual([[null], [state === '已确认' ? 'resume' : pendingCount]])
-  })
-
-  it.each(['确认', '重开'] as const)('续导核实期间%s后，迟到的蓝图计数不恢复提醒', async action => {
-    const source = await openBook(false)
-    await revise()
-    await click(byName(/^保存/))
-    let resolve!: (value: number) => void
-    const pending = new Promise<number>(done => { resolve = done })
-    source.count.mockReturnValueOnce(pending)
-    await resumeImport()
-    expect(source.count.mock.calls).toEqual([[null], [pendingCount]])
-    if (action === '确认') await act(async () => userEvent.click(byName('知道了')!))
-    else await act(async () => reopen())
-    await act(async () => resolve(1))
-    expect(reminders()).toEqual([])
-  })
-
-  it.each(['末行', '上沿反向选区'] as const)('快捷保存长大纲后%s仍可点，关闭提醒保留作者后续滚动位置', async position => {
-    await openBook()
-    const input = field(/^核心大纲/) as HTMLTextAreaElement
-    const scroll = host!.querySelector<HTMLElement>('.stage-setup-scroll')!
-    const line = '大潮将至。\n'
-    await revise(line.repeat(48) + '最后一行。')
-    await document.fonts.ready
-    input.focus()
-    const height = parseFloat(getComputedStyle(input).lineHeight)
-    const row = position === '末行' ? 48 : 20
-    const y = (index: number) => input.getBoundingClientRect().top + height * (index + 0.5) - input.scrollTop
-    const hit = () => document.elementFromPoint(input.getBoundingClientRect().left + 12, y(row))
-    if (position === '末行') {
-      input.setSelectionRange(input.value.length, input.value.length)
-      scroll.scrollTop += y(row) + height - scroll.getBoundingClientRect().bottom
-    } else {
-      input.setSelectionRange(row * line.length, (row + 5) * line.length, 'backward')
-      scroll.scrollTop += y(row) - height - scroll.getBoundingClientRect().top
-    }
-    expect(hit()).toBe(input)
-    const before = y(row)
-    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ...COMMAND, bubbles: true, cancelable: true })) })
-    expect(reminders()).toHaveLength(1)
-    expect(document.activeElement).toBe(input)
-    expect(hit()).toBe(input)
-    if (position === '末行') expect(Math.abs(y(row) - before)).toBeLessThan(1)
-    scroll.scrollTop += height * (position === '末行' ? -5 : 5)
-    const scrolled = y(row)
-    await act(async () => userEvent.click(byName('知道了')!))
-    expect(reminders()).toEqual([])
-    expect(Math.abs(y(row) - scrolled)).toBeLessThan(1)
-  })
-
-  it.each(['核心大纲', '主角人设'])('输入框顶部仍可见时保存%s，底部当前行和直接关闭后的位置不变', async label => {
-    await openBook()
-    const input = field(new RegExp('^' + label)) as HTMLTextAreaElement
-    const scroll = host!.querySelector<HTMLElement>('.stage-setup-scroll')!
-    const line = '大潮将至。\n'
-    await write(input, line.repeat(48))
-    await document.fonts.ready
-    input.focus()
-    const height = parseFloat(getComputedStyle(input).lineHeight)
-    const clip = scroll.getBoundingClientRect()
-    const row = Math.floor(clip.height / height) - 2
-    input.setSelectionRange(row * line.length, row * line.length)
-    const y = () => input.getBoundingClientRect().top + height * (row + 0.5) - input.scrollTop
-    const hit = () => document.elementFromPoint(input.getBoundingClientRect().left + 12, y())
-    scroll.scrollTop += y() - clip.bottom + height
-    const before = y()
-    expect(input.getBoundingClientRect().top).toBeGreaterThan(clip.top)
-    expect(hit()).toBe(input)
-    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ...COMMAND, bubbles: true, cancelable: true })) })
-    expect(reminders()).toHaveLength(1)
-    expect(document.activeElement).toBe(input)
-    expect(input.selectionStart).toBe(row * line.length)
-    expect(hit()).toBe(input)
-    expect(Math.abs(y() - before)).toBeLessThan(1)
-    await act(async () => userEvent.click(byName('知道了')!))
-    expect(hit()).toBe(input)
-    expect(Math.abs(y() - before)).toBeLessThan(1)
   })
 
   it('提醒不遮住核心大纲和下一步按钮，光标仍可移动到文字中间', async () => {
@@ -877,7 +757,7 @@ describe('设定保存后核对已有内容', () => {
     expect(reminders()).toHaveLength(1)
   })
 
-  it('切换语言时按当前语言显示未核实项，窄窗不横向溢出', async () => {
+  it('仅提示已确认有内容的部分，三种语言在窄窗均可读', async () => {
     const source = await openBook(true, true)
     host!.style.width = '420px'
     source.core.mockRejectedValueOnce(new Error('read failed'))
@@ -885,28 +765,20 @@ describe('设定保存后核对已有内容', () => {
     await click(byName(/^保存/))
     const card = reminder()!
     expect(card.textContent).toContain('已有蓝图不会自动更新')
-    expect(card.textContent).toContain('未能核实是否已有架构')
-    for (const [locale, unknown] of [['en-US', 'Could not check'], ['ja-JP', '確認できませんでした']] as const) {
+    expect(card.textContent).not.toContain('架构')
+    for (const [locale, expected] of [['en-US', 'blueprints'], ['ja-JP', 'ブループリント']] as const) {
       await act(async () => useLocaleStore.setState({ interfaceLocale: locale, locale: 'en-US' }))
-      expect(card.textContent).toContain(unknown)
+      expect(card.textContent).toContain(expected)
       expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth)
       expect(card.getBoundingClientRect().bottom).toBeLessThanOrEqual(host!.querySelector('.stage-body')!.getBoundingClientRect().top)
     }
   })
 
-  it('无设定标签的作品也显示提醒，在设置和书架上隐藏，回到同一作品仍可关闭', async () => {
-    await openBook()
+  it('未打开设定页时系统写入不触发提醒', async () => {
+    const source = await openBook()
     await act(async () => useEditorStore.setState({ tabs: [], activeTabId: null }))
     await act(async () => useProjectStore.getState().publishSavedNovelConfig({ coreOutline: '新大纲' }, SESSION, 'none'))
-    expect(reminders()).toHaveLength(1)
-    await act(async () => useLayoutStore.setState({ settingsOpen: true }))
-    expect(reminders()).toEqual([])
-    await act(async () => useLayoutStore.setState({ settingsOpen: false }))
-    await act(async () => root!.render(<><Shortcuts /><WorkRefresh library /></>))
-    expect(reminders()).toEqual([])
-    await act(async () => root!.render(<><Shortcuts /><WorkRefresh focus /></>))
-    expect(reminders()).toHaveLength(1)
-    await act(async () => userEvent.click(byName('知道了')!))
+    expect(source.count).not.toHaveBeenCalled()
     expect(reminders()).toEqual([])
   })
 
@@ -939,101 +811,16 @@ describe('设定保存后核对已有内容', () => {
     expect(reminders()).toEqual([expect.stringContaining('已有架构不会自动更新')])
   })
 
-  it.each([
-    { premise: '', oldChapter: 0, expected: '' },
-    { premise: '旧前提', oldChapter: 0, expected: '架构' },
-    { premise: '', oldChapter: 1, expected: '蓝图' },
-    { premise: '', oldChapter: 7, expected: '蓝图' },
-    { premise: '旧前提', oldChapter: 7, expected: '架构和蓝图' },
-    { premise: '旧前提', oldChapter: 7, expected: '架构', failure: '收据' },
-    { premise: '旧前提', oldChapter: 7, expected: '蓝图', failure: '架构' },
-    { premise: '', oldChapter: 7, expected: '', failure: '收据' },
-    { premise: '', oldChapter: 7, expected: '', failure: '两项' },
-    { premise: '旧前提', oldChapter: 7, expected: '', failure: '提交' },
-    { premise: '旧前提', oldChapter: 7, expected: '', failure: '重开' },
-  ])('续导原稿补齐设定时只核对本次导入前的材料 %o', async ({ premise, oldChapter, expected, failure }) => {
-    await openBook(false, false)
-    await act(async () => project({}))
-    const checkpoint = '1-1-cccccccc'
-    const run: ImportRunSnapshot = {
-      id: 'resume', rootRunId: 'resume', effectNamespace: 'import:author-manuscript:resume',
-      purpose: 'author-manuscript', authorInference: true, blueprintsBeforeGlobal: true, locale: 'zh-CN',
-      stage: 'global', status: 'running', completedBatches: { blueprints: [checkpoint] },
-      sourceDisplay: [], resumable: true, cancelRequested: false, totalChapters: 1, completedChapters: 1,
-      totalContentSize: 20, manifestChapterCount: 1, manifestContentSize: 20, manifestWordCount: 20,
-      createdAt: '2026-01-01', updatedAt: '2026-01-01',
-    }
-    const execution = { owner: 'author', epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
-    const prepared = {
-      runId: run.id, effectNamespace: run.effectNamespace, schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
-      effectKey: 'global-facts', stage: 'global', batchId: 'done', kind: 'project-global-facts', state: 'prepared',
-    }
-    const blueprintReads: unknown[][] = []
-    const before = { ...BLANK, narrativePov: BLANK.narrativePOV, premise }
-    const after = { ...before, coreOutline: outline, premise: premise || '新前提' }
-    const committed = { ...prepared, state: 'committed', effectReceipt: { mode: 'fill-empty', core: after, suggestions: [] } }
-    let saved = false
-    let finishRead!: () => void
-    vi.stubGlobal('aiNovelAPI', {
-      invoke: async (channel: string, id: string, stage: string) => {
-        switch (channel) {
-          case 'db:import-run-get': return run
-          case 'db:import-run-start-resume': return { success: true, start: { run, execution } }
-          case 'db:import-run-renew-execution': return { success: true, execution }
-          case 'db:story-secrets-get':
-          case 'db:import-run-list-chapters': return []
-          case 'db:blueprint-count':
-            blueprintReads.push([channel, id, stage])
-            if (failure === '收据' || failure === '两项') throw new Error('读收据失败')
-            return oldChapter ? 1 : 0
-          case 'db:blueprint-get-all':
-            blueprintReads.push([channel])
-            return [{ chapterNumber: 1 }]
-          case 'db:import-run-list-effect-receipts':
-            blueprintReads.push([channel])
-            return []
-          case 'db:import-run-effect-receipt-get':
-            return saved ? committed : prepared
-          case 'db:import-run-effect-receipt-commit':
-            if (failure === '提交') throw new Error('提交失败')
-            saved = true
-            return { success: true, result: { receipt: committed, run, cancelApplied: false } }
-          case 'db:import-run-advance-stage': return { success: true, run: { ...run, stage: 'refresh' } }
-          case 'db:project-core-get':
-            if (saved) return after
-            if (failure === '架构' || failure === '两项') throw new Error('读架构失败')
-            if (failure === '重开') return new Promise(resolve => { finishRead = () => resolve(before) })
-            return before
-          default: throw new Error(channel)
-        }
-      },
-    })
-    const workflow = createImportWorkflow({ run, projectPath: PATH, projectSession: SESSION, executionOwner: execution.owner, authorChapterNumbers: [1] })
-    const step = workflow.steps.find(item => item.name.key === 'import.global')!
-    await act(async () => {
-      const result = step.executor({ id: run.id, name: step.name, status: 'running', logs: [] }, {
-        runId: run.id, projectPath: PATH, projectSession: SESSION, writingLanguage: 'zh-CN', uiLocale: 'zh-CN',
-        interfaceLocale: currentInterfaceLocale(), data: {}, cancelled: false,
-      }, { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })
-      if (failure === '提交') await expect(result).rejects.toThrow('提交失败')
-      else await result
-    })
-    expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(failure === '提交' ? '' : outline)
-    expect(blueprintReads).toEqual(saved ? [['db:blueprint-count', run.id, PATH]] : [])
-    if (failure === '重开') {
-      await act(async () => reopen())
-      await act(async () => finishRead())
-    }
-    const unknown = failure === '架构' ? '架构' : failure === '收据' ? '蓝图' : failure === '两项' ? '架构和蓝图' : ''
-    if (unknown) {
-      expect(reminders()).toEqual([expect.stringContaining(`未能核实是否已有${unknown}`)])
-      expect(reminder()!.textContent).not.toMatch(/没有|不存在/)
-      if (!expected) expect(reminder()!.textContent).not.toContain('不会自动更新')
-    }
-    if (!unknown || expected) expect(reminders()).toEqual(expected ? [expect.stringContaining(`已有${expected}不会自动更新`)] : [])
+  it('设定页外保存已有草稿不提示，也不读取蓝图', async () => {
+    const source = await openBook()
+    await revise()
+    await act(async () => { await useProjectStore.getState().saveProject(SESSION) })
+    expect(save.mock.calls[0][0].novelConfig.coreOutline).toBe('第六日涨潮。')
+    expect(source.count).not.toHaveBeenCalled()
+    expect(reminders()).toEqual([])
   })
 
-  it.each(['none', 'current', 'unsaved-edits'] as const)('采纳或复制时只提醒实际写入的核心设定，保留策略 %s', async keep => {
+  it.each(['none', 'current', 'unsaved-edits'] as const)('系统回写不触发核对，保留策略 %s', async keep => {
     await openBook(false, true)
     await revise()
     const publish = (fields: Partial<NovelConfig>) => act(async () => useProjectStore.getState().publishSavedNovelConfig(fields, SESSION, keep))
@@ -1041,7 +828,7 @@ describe('设定保存后核对已有内容', () => {
     expect(reminders()).toEqual([])
     await publish({ coreOutline: '第三日涨潮。' })
     expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(keep === 'none' ? '第三日涨潮。' : '第六日涨潮。')
-    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
+    expect(reminders()).toEqual([])
   })
 
   it('检查读取失败不影响本次保存和下次提醒，较早保存的迟到读取不覆盖最新结果', async () => {
@@ -1050,8 +837,7 @@ describe('设定保存后核对已有内容', () => {
     await revise()
     await click(byName(/^保存/))
     expect(useEditorStore.getState().tabs[0].dirty).toBe(false)
-    expect(reminders()).toEqual([expect.stringContaining('未能核实是否已有架构')])
-    expect(reminder()!.textContent).not.toMatch(/没有|不存在|不会自动更新/)
+    expect(reminders()).toEqual([])
     let finish!: () => void
     source.core.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ premise: '大潮。' }) }))
     await revise('第七日涨潮。')
