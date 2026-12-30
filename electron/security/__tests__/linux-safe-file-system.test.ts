@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import * as fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,7 +17,7 @@ vi.mock('node:fs/promises', async importOriginal => {
     disk.beforeChange()
     return call(...args)
   }
-  return { ...actual, open: watched(actual.open), link: watched(actual.link), rename: watched(actual.rename), unlink: watched(actual.unlink), rm: watched(actual.rm) }
+  return { ...actual, open: vi.fn(watched(actual.open)), link: vi.fn(watched(actual.link)), rename: watched(actual.rename), unlink: watched(actual.unlink), rm: watched(actual.rm) }
 })
 
 describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
@@ -98,6 +99,64 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     fs.writeFileSync(path.join(root, 'long.txt'), 'x'.repeat(1024), 'utf8')
     await expect(system().readText(capability('long.txt'), 10)).rejects.toThrow(/^SECURE_FS_FILE_TOO_LARGE$/)
     expect(await system().readText(capability('long.txt'), 2048)).toHaveLength(1024)
+  })
+
+  it('导出只新建，目标符号链接和原文都保留，文件名可用满 255 字节', async () => {
+    const name = '书'.repeat(84) + '.md'
+    const target = path.join(root, name)
+    const output = capability(name)
+    fs.symlinkSync('secret.txt', target)
+    await expect(system().writeTextAtomically(output, '新稿', undefined, 'create'))
+      .rejects.toThrow('SECURE_FS_ALREADY_EXISTS')
+    expect(fs.readlinkSync(target)).toBe('secret.txt')
+    expect(fs.readFileSync(target, 'utf8')).toBe('secret')
+    fs.unlinkSync(target)
+    await system().writeTextAtomically(output, '新稿', undefined, 'create')
+    expect(fs.readFileSync(target, 'utf8')).toBe('新稿')
+    expect(fs.statSync(target).nlink).toBe(1)
+  })
+
+  it.each(['create', 'replace'] as const)('%s 暂存时父目录不可用仍报路径错误', async mode => {
+    for (const parent of ['missing', 'secret.txt']) {
+      await expect(system().writeTextAtomically(capability(`${parent}/book.txt`), '新稿', undefined, mode))
+        .rejects.toThrow('SECURE_FS_NOT_FOUND')
+    }
+    expect(fs.readFileSync(path.join(root, 'secret.txt'), 'utf8')).toBe('secret')
+  })
+
+  it('临时文件名冲突不当成目标同名，也不删除已有的临时文件', async () => {
+    vi.mocked(fsp.open).mockImplementationOnce(async file => {
+      fs.writeFileSync(file, '其他任务')
+      return fs.promises.open(file, 'wx')
+    })
+    await expect(system().writeTextAtomically(capability('book.txt'), '新稿', undefined, 'create'))
+      .rejects.toThrow('SECURE_FS_WRITE_FAILED')
+    const temporary = listTemporaryDirectory(root).find(entry => entry.name.startsWith('.pagekin-'))
+    expect(fs.readFileSync(path.join(root, temporary!.name), 'utf8')).toBe('其他任务')
+    expect(fs.existsSync(path.join(root, 'book.txt'))).toBe(false)
+  })
+
+  it.each([
+    ['EOPNOTSUPP', 'SECURE_FS_CREATE_UNSUPPORTED'],
+    ['ENOTSUP', 'SECURE_FS_CREATE_UNSUPPORTED'],
+    ['EPERM', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EACCES', 'SECURE_FS_WRITE_FAILED'],
+  ])('导出新建遇到 %s 时区分不支持和权限不足，清理临时文件', async (code, expected) => {
+    vi.mocked(fsp.link).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, 'create'))
+      .rejects.toThrow(expected)
+    expect(fs.existsSync(path.join(root, '灯塔.txt'))).toBe(false)
+    expect(listTemporaryDirectory(root).some(entry => entry.name.startsWith('.pagekin-'))).toBe(false)
+  })
+
+  it('导出链接已提交后清理失败，保留新文件并报结果未知', async () => {
+    const target = path.join(root, '灯塔.txt')
+    disk.beforeChange = () => {
+      if (fs.existsSync(target)) throw new Error('清理失败')
+    }
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, 'create'))
+      .rejects.toMatchObject({ commitState: 'unknown' })
+    expect(fs.readFileSync(target, 'utf8')).toBe('新稿')
   })
 
   it('rename 不覆盖已存在的目标', async () => {

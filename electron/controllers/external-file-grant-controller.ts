@@ -48,6 +48,9 @@ const GRANT_FAILURES: Readonly<Record<string, GrantFailure>> = {
   SECURE_FS_INVALID_PATH: INVALID_PATH,
   SECURE_FS_NOT_FOUND: INVALID_PATH,
   SECURE_FS_UNSUPPORTED_PLATFORM: UNAVAILABLE,
+  SECURE_FS_ALREADY_EXISTS: ['SECURE_FS_ALREADY_EXISTS', 'error.exportTargetExists'],
+  SECURE_FS_CREATE_UNSUPPORTED: ['SECURE_FS_CREATE_UNSUPPORTED', 'error.exportCreateUnsupported'],
+  SECURE_FS_CREATE_BLOCKED: ['SECURE_FS_CREATE_BLOCKED', 'error.exportCreateBlocked'],
   SECURE_FS_TARGET_IN_USE: ['SECURE_FS_TARGET_IN_USE', 'error.exportTargetInUse'],
 }
 
@@ -142,7 +145,7 @@ export function registerExternalFileGrantController(
         await fileSystem.writeTextAtomically(target, content, () => {
           resolveGrantPath(grants, event, grantId, 'write', relativePath, false)
           resolveGrantPath(grants, event, grantId, 'create', relativePath, false)
-        })
+        }, target.scope === 'directory' ? 'create' : 'replace')
         return { success: true }
       } catch (error) {
         return {

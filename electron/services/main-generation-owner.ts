@@ -10,14 +10,15 @@ import { isGenerationModel } from '../../src/shared/model-stage-routing'
 import { planningRecoverable } from '../../src/shared/planning-recovery'
 import { editorCanContinue, reviewCanResume } from '../../src/shared/recovery-actions'
 import { isDraftVisibleTextVersion, splitDraftReply, splitsReply } from '../../src/shared/draft-visible-text'
-import { generationOutputContract, tightenMaterialBudget, type GenerationAuthorInput } from '../../src/shared/generation-owner-contract'
+import { generationOutputContract, generationOutputFor, tightenMaterialBudget, type GenerationAuthorInput } from '../../src/shared/generation-owner-contract'
 import type { MainGenerationExecuteReceipt, MainGenerationRunHandle, MainGenerationRunSummary, MainGenerationRunView, MainGenerationSnapshot } from '../../src/services/generation/generation-runtime'
 import type { ModelProfile, ModelExecutionLeaseReceipt, LLMFinishReason } from '../../src/shared/ipc-channels'
 import type { CreativeStrategy } from '../../src/shared/reasoning-types'
 import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, type GenerationFailureCode } from '../../src/shared/generation-contract'
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
 import { DRAFT_RECONCILE_PURPOSE, stripDraftReconciliationBlock, withoutDraftReconciliationArtifacts } from '../../src/shared/draft-reconciliation'
-import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
+import { createOutlineStreamLimit } from './draft-outline-stream'
+import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, legacyDraftShortOutlineBlock, isDraftShortOutlinePlan, legacyDraftShortOutlinePrompt, renderDraftShortOutlineBlock, savedDraftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
 import { GenerationRunRepository, UNSEALED_ROOT, textHash, type DurableGenerationRun, type RunBinding, type GenerationExecutionReceipt } from '../repositories/generation-run-repository'
 import { candidateRunIds, runIndexOf } from '../repositories/generation-run-index'
 import { isLedgerUnreadable } from '../repositories/generation-ledger-admission'
@@ -71,7 +72,7 @@ import { readPortableRuntimeFreeze } from './portable-runtime-freeze'
 import { readLegacyRosterSource, adoptLegacyCards } from './legacy-roster-source'
 import { buildLegacyRosterJsonRepairTask, buildLegacyRosterReplacementTask, parseLegacyRosterJson } from '../../src/shared/legacy-roster-generation-pure'
 import { finalizedChapters, graphGenerationOperations, validateGraphGenerationInput, readGraphGenerationContext } from './graph-generation-source'
-import { PLOT_OUTLINE_RECOVERY_FAILURE_CODES, planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
+import { plotOutlineFailureDetails, planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineFailure, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
 import { ProjectCoreRepository, type ProjectCoreSynopsisExpected, type ProjectCoreSynopsisCommitRequest } from '../repositories/project-core-repository'
 const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const graphOperations = graphGenerationOperations
@@ -141,11 +142,22 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
   let failureCode: string | null = null
   let rejected = false
   let windowTokens: number | null = null
+  const limit = task.purpose === DRAFT_SHORT_OUTLINE_PURPOSE && task.output === 'structured-data'
+    ? { controller: new AbortController(), ...createOutlineStreamLimit() } : undefined
   await LLMFactory.getProvider(model).generateStream(model, task.messages.map(message => ({ ...message })), {
-    ...plan.options, conversationId, signal: options.signal, visibleOnly: true,
-    onChunk: text => options.onVisible({ kind: 'delta', text }),
+    ...plan.options, conversationId, signal: limit ? AbortSignal.any([options.signal, limit.controller.signal]) : options.signal, visibleOnly: true,
+    onChunk: text => {
+      if (limit?.exceeded(text)) {
+        limit.controller.abort()
+        limit.controller.signal.throwIfAborted()
+      }
+      options.onVisible({ kind: 'delta', text })
+    },
     onReasoning: options.onReasoning,
-    ...(splitsReply(task.purpose) ? { onFinalStart: options.onFinalStart } : {}),
+    ...(splitsReply(task.purpose) ? { onFinalStart: (offset: number) => {
+      limit?.onFinalStart(offset)
+      options.onFinalStart?.(offset)
+    } } : {}),
     onDiagnostics: options.onDiagnostics,
     onUsageEvidence: value => {
       evidence = value
@@ -159,6 +171,10 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
       else failureCode = providerStreamFailureCode(error)
     },
   })
+  if (limit?.controller.signal.aborted && !options.signal.aborted) {
+    failureCode = null
+    finishReason = 'length'
+  }
   if (rejected) throw new Error(REASONING_REJECTED)
   if (failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED' && windowTokens !== null) throw new ProviderContextLengthError(windowTokens)
   if (failureCode || finishReason === null) throw new Error(failureCode ?? 'GENERATION_PROVIDER_FAILED')
@@ -305,13 +321,79 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const attempts = runAttempts(run.runId).filter(attempt => attempt.status !== 'cancelled-before-dispatch')
     const outlines = attempts.filter(attempt => attempt.purpose === DRAFT_SHORT_OUTLINE_PURPOSE)
     const receipts = outlines.map(attempt => repository.receipt(attempt.attemptId))
-    const completed = receipts.find(receipt => !receipt.failureCode && receipt.result?.finishReason === 'stop' && receipt.artifact?.text.trim())
+    const structured = generationOutputFor(run.binding.sourceManifest.outputContract, DRAFT_SHORT_OUTLINE_PURPOSE) === 'structured-data'
+    const finished = receipts.filter(receipt => ['settled', 'unknown'].includes(receipt.attempt.status)
+      && !receipt.failureCode && !receipt.unsavedTail && receipt.artifact)
+    const completed = finished.find(receipt => receipt.result?.finishReason === 'stop' && receipt.artifact?.text.trim())
     const firstDraft = attempts.find(attempt => attempt.purpose === 'chapter-draft')
     const usage = firstDraft ? deps.database.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(firstDraft.attemptId) as string : null
-    const initialDraftTask = usage ? JSON.parse(usage).replayTask as GenerationTask | undefined : undefined
+    const saved = usage ? JSON.parse(usage) as { replayTask?: GenerationTask; requestHash?: string } : null
+    const initialDraftTask = saved?.replayTask
+    const { modelLeaseRevision, policyHash } = run.binding.fingerprint
+    if (initialDraftTask && textHash(JSON.stringify([initialDraftTask, modelLeaseRevision, policyHash])) !== saved.requestHash)
+      throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
+    const output = completed?.artifact && splitDraftReply(completed.artifact, DRAFT_SHORT_OUTLINE_PURPOSE)
+    const skipped = structured && finished.some(receipt => receipt.result?.finishReason === 'length'
+      || receipt.result?.finishReason === 'stop' && !isDraftShortOutlinePlan(output?.kept ?? ''))
     return { artifactIds: receipts.flatMap(receipt => receipt.artifact ? [receipt.artifact.artifactId] : []),
-      completedOutput: completed?.artifact ? splitDraftReply(completed.artifact, DRAFT_SHORT_OUTLINE_PURPOSE).kept : null, promptHash: decision.shortOutlinePromptHash, retry: shortOutlineRetry(run),
+      completedOutput: skipped ? null : output?.kept ?? null, promptHash: decision.shortOutlinePromptHash,
+      ...(structured ? { structured: true, skipped } : {}), retry: structured ? { kind: 'unavailable' } : shortOutlineRetry(run),
+      ...(initialDraftTask && output?.legacyKept ? { legacyCompletedOutput: output.legacyKept } : {}),
       ...(initialDraftTask ? { initialDraftTask } : {}) }
+  }
+  const persistedOutlineBlock = (task: GenerationTask, outline: NonNullable<GenerationRecoveryContext['draftShortOutline']>,
+    promptHash: string, use: 'replay' | 'retry' | 'continue') => {
+    const users = task.messages.filter(message => message.role === 'user')
+    if (users.length !== 1) return null
+    const prompt = users[0]!.content
+    if (outline.skipped) return textHash(prompt) === promptHash ? '' : null
+    if (!outline.completedOutput) return null
+    const skill = task.promptBudget?.sections.find(section => section.sectionName === 'writing-skill')
+    const prefix = skill ? skill.finalText + '\n\n' : ''
+    if (!prompt.startsWith(prefix)) return null
+    for (const language of ['zh-CN', 'en-US'] as const) {
+      const block = outline.structured ? draftShortOutlineBlock(language, outline.completedOutput)
+        : savedDraftShortOutlineBlock(language, prompt, outline.completedOutput, outline.legacyCompletedOutput, use === 'retry' ? 'retry' : 'restore')
+      const suffix = '\n\n' + (block ?? renderDraftShortOutlineBlock(language, outline.legacyCompletedOutput ?? outline.completedOutput))
+      if (!prompt.endsWith(suffix)) continue
+      const base = prompt.slice(0, -suffix.length)
+      if (textHash(base) !== promptHash) return null
+      if (use !== 'replay' && textHash(prefix + legacyDraftShortOutlinePrompt(language, base.slice(prefix.length))) === outline.promptHash)
+        return legacyDraftShortOutlineBlock(language, outline.completedOutput)
+      return block
+    }
+    return null
+  }
+  const legacyBatchRetryTask = (run: DurableGenerationRun, outline: NonNullable<GenerationRecoveryContext['draftShortOutline']>, nonce: string) => {
+    const original = outline.initialDraftTask
+    if (!original || !outline.completedOutput || !run.binding.sourceManifest.batchId) return null
+    const drafts = runAttempts(run.runId).filter(item => item.status !== 'cancelled-before-dispatch' && item.purpose === 'chapter-draft')
+    const existing = drafts.findIndex(item => item.invocationNonce === nonce)
+    if (existing < 0 && (repository.readVisibleComposition(run.runId) || draftEffects.readCommit(run.runId))) return null
+    const previous = existing < 0 ? drafts : drafts.slice(0, existing)
+    if (!previous.length || previous.some(item => {
+      const receipt = volatileReceipts.get(item.attemptId) ?? repository.receipt(item.attemptId)
+      return receipt.unsavedTail || !receipt.artifact || receipt.artifact.text.trim() || receipt.result?.finishReason != null
+        || receipt.failureCode !== 'NETWORK_ERROR' && receipt.failureCode !== 'GENERATION_PROVIDER_FAILED'
+    })) return null
+    const expected = structuredClone(original)
+    const users = expected.messages.filter(message => message.role === 'user')
+    if (users.length !== 1) return null
+    const user = users[0]!
+    const skill = expected.promptBudget?.sections.find(section => section.sectionName === 'writing-skill')
+    const prefix = skill ? skill.finalText + '\n\n' : ''
+    const bytes = () => new TextEncoder().encode(expected.messages.map(message => message.content).join('')).byteLength
+    if (!user.content.startsWith(prefix) || expected.promptBudget && (!skill || expected.promptBudget.limitUtf8Bytes !== bytes())) return null
+    for (const language of ['zh-CN', 'en-US'] as const) {
+      const suffix = '\n\n' + renderDraftShortOutlineBlock(language, outline.legacyCompletedOutput ?? outline.completedOutput)
+      if (!user.content.endsWith(suffix)) continue
+      const base = user.content.slice(prefix.length, -suffix.length)
+      if (textHash(prefix + legacyDraftShortOutlinePrompt(language, base)) !== outline.promptHash) return null
+      user.content = prefix + base + '\n\n' + legacyDraftShortOutlineBlock(language, outline.completedOutput)
+      if (expected.promptBudget) expected.promptBudget.limitUtf8Bytes = bytes()
+      return expected
+    }
+    return null
   }
   const snapshotOf = (receipt: GenerationExecutionReceipt, visiblePurpose?: { purpose: string }): MainGenerationSnapshot | null => {
     const artifact = receipt.artifact
@@ -484,7 +566,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const draftPreparation = (request: PrepareDraftContextRequest, knowledgeSnapshot?: GenerationKnowledgeSnapshotV2): { binding: RunBinding; model: ModelProfile } => {
     assertCurrent()
     if (!request || !isKnowledgeQuery(request.query) || knowledgeSnapshot && !isDeepStrictEqual(request.query, knowledgeSnapshot.query)
-      || Object.keys(request).some(key => !['chapterNumber', 'modelId', 'promptKeys', 'skillStages', 'authorInputs', 'query', 'selectedDraftIds', 'batchId', 'characterRosterRevision', 'contextWindowRetryOf'].includes(key))) throw new Error('GENERATION_DRAFT_PREPARATION_INVALID')
+      || Object.keys(request).some(key => !['chapterNumber', 'modelId', 'promptKeys', 'skillStages', 'authorInputs', 'query', 'selectedDraftIds', 'batchId', 'characterRosterRevision', 'contextWindowRetryOf', 'outputOverrides'].includes(key))) throw new Error('GENERATION_DRAFT_PREPARATION_INVALID')
     if (request.characterRosterRevision !== undefined
       && request.characterRosterRevision !== deps.database.prepare("SELECT revision FROM character_roster_meta WHERE id='main'").pluck().get()) throw new Error('GENERATION_DRAFT_PREPARATION_CHANGED')
     const model = deps.loadModel(request.modelId)
@@ -492,7 +574,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const receipt = safeGenerationModelReceipt(createModelExecutionLeaseReceipt(model, { leaseId: 'read-only-evidence', createdAt: 0, expiresAt: 0 }))
     const selection = { operation: 'chapter-draft', uiActionNonce: 'prepare-only', modelId: request.modelId, chapterNumber: request.chapterNumber,
       selectedDraftIds: request.selectedDraftIds, selectedFinalizedDraftIds: [], selectedBlueprintChapterNumbers: Array.from({ length: 6 }, (_, index) => request.chapterNumber + index),
-      promptKeys: request.promptKeys, skillStages: request.skillStages, authorInputs: request.authorInputs, output: 'visible-text' as const,
+      promptKeys: request.promptKeys, skillStages: request.skillStages, authorInputs: request.authorInputs, output: 'visible-text' as const, outputOverrides: request.outputOverrides,
       ...(request.batchId ? { batchId: request.batchId } : {}), ...(knowledgeSnapshot ? { knowledgeSnapshot: structuredClone(knowledgeSnapshot) } : {}) }
     const policy = request.batchId ? rootPolicy(draftEffects.readBatch(request.batchId, deps.projectId).rootHandle.rootActionId)
       : newMainGenerationPolicy(selection, model)
@@ -710,14 +792,23 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           if (userPrompt === null || textHash(userPrompt) !== materialDecision.shortOutlinePromptHash)
             throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
         } else {
-          if (!outline.completedOutput) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_REQUIRED')
+          if (!outline.completedOutput && !outline.skipped) throw new Error('GENERATION_DRAFT_SHORT_OUTLINE_REQUIRED')
           const original = outline.initialDraftTask
+          const persisted = original && persistedOutlineBlock(original, outline, materialDecision.promptHash,
+            task.purpose !== 'chapter-draft' ? 'continue'
+              : prior.find(attempt => attempt.purpose === 'chapter-draft')?.invocationNonce === request.invocationNonce ? 'replay' : 'retry')
+          if (original && persisted === null) throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
           if (task.purpose === 'chapter-draft') {
-            const stripped = userPrompt === null ? null : stripDraftShortOutlineBlock(userPrompt, outline.completedOutput)
-            if (stripped === null || textHash(stripped) !== materialDecision.promptHash
-              || original && !isDeepStrictEqual(original, task)) throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
-          } else if (!original || !['chapter-draft-continuation', 'chapter-draft-no-progress-recovery', 'chapter-draft-condense'].includes(task.purpose)
-            || !task.messages.some(message => message.role === 'user' && ['zh-CN', 'en-US'].some(language => message.content.includes(draftShortOutlineBlock(language as 'zh-CN' | 'en-US', outline.completedOutput!))))
+            const stripped = outline.skipped ? userPrompt
+              : !original && userPrompt !== null && outline.completedOutput ? stripDraftShortOutlineBlock(userPrompt, outline.completedOutput,
+                outline.structured ? draftShortOutlineBlock : legacyDraftShortOutlineBlock) : null
+            const matches = original
+              ? (outline.skipped || userPrompt?.endsWith('\n\n' + persisted)) && (isDeepStrictEqual(original, task)
+                || isDeepStrictEqual(legacyBatchRetryTask(run, outline, request.invocationNonce), task))
+              : stripped !== null && textHash(stripped) === materialDecision.promptHash
+            if (!matches) throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
+          } else if (!original || persisted == null || !['chapter-draft-continuation', 'chapter-draft-no-progress-recovery', 'chapter-draft-condense'].includes(task.purpose)
+            || !task.messages.some(message => message.role === 'user' && (outline.skipped || message.content.includes(persisted)))
             || !isDeepStrictEqual(task.messages.filter(message => message.role === 'system'), original.messages.filter(message => message.role === 'system')))
             throw new Error('GENERATION_MATERIAL_PROMPT_MISMATCH')
         }
@@ -736,9 +827,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         reconciliationInjected = userPrompt !== null && textHash(userPrompt) !== materialDecision.promptHash
       }
     }
-    const contract = run.binding.sourceManifest.outputContract
-    const composite = contract as { primary?: string; overrides?: { purpose: string; output: string }[] }
-    const expectedOutput = typeof contract === 'string' ? contract : composite.overrides?.find(item => item.purpose === task.purpose)?.output ?? composite.primary
+    const expectedOutput = generationOutputFor(run.binding.sourceManifest.outputContract, task.purpose)
     if (task.output !== expectedOutput) throw new Error('GENERATION_OUTPUT_CONTRACT_CHANGED')
     const requestHash = textHash(JSON.stringify([task, run.binding.fingerprint.modelLeaseRevision, run.binding.fingerprint.policyHash]))
     const key = JSON.stringify([run.runId, request.invocationNonce])
@@ -1032,7 +1121,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
     const { receipts, candidates } = readRunOutputs(run)
     const latest = candidates.reverse().find(candidate => currentAttempts.includes(candidate.attemptId))
-    const failure: Pick<PlotOutlineRecovery, 'failureCode' | 'httpStatus'> = {}
+    let failure: PlotOutlineFailure = {}
     let draft = plotOutlineRecoveryDraft(outline)
     let writeState: PlotOutlineRecovery['writeState'] = { kind: 'blocked', reason: 'source-changed' }
     ignoreFailureSync(`Failed to check outline write access for run ${run.runId}, keeping frozen proposal read-only`, () => {
@@ -1049,9 +1138,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const attemptId = currentAttempts.at(-1)
         if (busy || !attemptId || run.status === 'cancelled' || cursor.kind !== 'stopped' || cursor.reason !== 'unknown-completion') return
         const receipt = receipts.find(item => item.attempt.attemptId === attemptId)
-        const code = PLOT_OUTLINE_RECOVERY_FAILURE_CODES.find(value => value === receipt?.failureCode)
-        if (code) failure.failureCode = code
-        if (code === 'GENERATION_PROVIDER_NO_BALANCE' && receipt?.diagnostics?.httpStatus === 402) failure.httpStatus = 402
+        failure = plotOutlineFailureDetails(receipt?.failureCode, receipt?.diagnostics?.httpStatus)
       }
     })
     return { sourceHandle: handleOf(run), leaseEpoch: deps.epoch, draft, rejectedReply: latest?.text.trim() || null, inFormalOutline: plotOutlineBatchInFormalOutline(outline),
@@ -1306,7 +1393,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const recovery = readContext(handle)
         if (!recovery.composition && repository.budget(handle.rootActionId).root.status === 'cancelled'
           && view.budgetDiagnostics?.at(-1)?.failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED') return
-        if (recovery.composition || recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available'
+        const outlineOnly = recovery.attemptedPurposes.every(purpose => purpose === DRAFT_SHORT_OUTLINE_PURPOSE)
+          && (recovery.draftShortOutline?.skipped || recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available')
+        if (recovery.composition || outlineOnly
           || withoutDraftReconciliationArtifacts([...view.artifacts, ...(view.candidates ?? [])], recovery).some(hasText)
           || view.unsavedTails?.some(hasText)) list.drafts.push({ view, recovery })
       },

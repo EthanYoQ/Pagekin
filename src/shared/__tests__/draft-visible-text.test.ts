@@ -45,6 +45,12 @@ describe('一次回复里哪些文字算草稿', () => {
     expect(splitDraftReply(short, purpose)).toEqual({ kept: short.text })
     expect(splitDraftReply(enough, purpose)).toEqual({ kept: '定'.repeat(minimum), replaced: '先写的一遍。' })
   })
+  it('无效的短细纲重写不和前文拼接，原全文只用于核对旧任务', () => {
+    const value = reply('- 放弃搜查', '继续搜查')
+    expect(splitDraftReply(value, 'chapter-draft-short-outline')).toEqual({ kept: '继续搜查', replaced: '- 放弃搜查', legacyKept: value.text })
+    expect(splitDraftReply(value, 'chapter-draft')).toEqual({ kept: value.text })
+    expect(splitDraftReply(value, 'chapter-draft-short-outline', 'draft-visible-v2')).toEqual({ kept: value.text })
+  })
   it('审稿报告不拆', () => {
     const value = reply('先写的一遍。', '定'.repeat(400))
     expect(splitDraftReply(value, 'review-chapter')).toEqual({ kept: value.text })

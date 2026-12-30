@@ -17,12 +17,14 @@ describe('服务商超长报错里的真实窗口', () => {
 
   it.each([
     ['Gemini 不带上限的旧形状', 'The input token count (1200000) exceeds the maximum number of tokens'],
+    ['仅有明确错误码', '{"error":{"code":"context_length_exceeded","message":"This model has a maximum context length of 4096 tokens."}}'],
     ['窗口写成 0', "This model's maximum context length is 0 tokens"],
   ])('超长但读不出可用窗口：%s', (_name, body) => {
     expect(parseProviderContextLength(body)).toEqual({ exceeded: true, windowTokens: null })
   })
 
   it.each([
+    ['消息里提到错误码', '{"error":{"message":"context_length_exceeded"}}'],
     ['模型名错误', '{"error":{"message":"Invalid model name"}}'],
     ['限流里带数字', 'Rate limit reached: limit 1048576 tokens per minute'],
     ['空正文', ''],

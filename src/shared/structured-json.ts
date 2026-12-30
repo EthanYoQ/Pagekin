@@ -1,4 +1,4 @@
-function unwrapCodeFence(text: string): string {
+export function unwrapCodeFence(text: string): string {
   const trimmed = text.trim()
   const open = /^```(?:json)?/iu.exec(trimmed)
   if (!open || trimmed.length < open[0].length + 3 || !trimmed.endsWith('```')) return trimmed
