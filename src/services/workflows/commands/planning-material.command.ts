@@ -118,9 +118,14 @@ export class ExtractPlanningMaterialCharactersCommand extends BaseWorkflowComman
     if (!extraction.ok) {
       if (extraction.failure.terminal) throw extraction.failure.terminal
       console.warn('[planning-material] 角色卡提取失败：', extraction.failure.code, extraction.failure.reason)
+      const reason = extraction.failure.failure
       throw authorError(context.interfaceLocale, titledFailure(
         note('角色卡提取失败。', 'Character-card extraction failed.', 'キャラクターカードを抽出できませんでした。'),
-        extraction.failure.failure,
+        reason.code === 'ROOT_BUDGET_EXHAUSTED' ? { ...reason, note: note(
+          '已达到请求次数或时长上限，本次没有可确认的角色卡。',
+          'The request or time limit was reached. There are no character cards to confirm for this run.',
+          'リクエスト回数または時間の上限に達しました。今回確認できるキャラクターカードはありません。',
+        ) } : reason,
       ))
     }
 

@@ -16,13 +16,22 @@ export interface GenerationTransportDiagnostics {
   reasoningEvents: number
 }
 
+const timeoutCodes = new Set(['UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ETIMEDOUT'])
+const timeoutNames = new Set(['TimeoutError', 'BodyTimeoutError', 'HeadersTimeoutError', 'ConnectTimeoutError'])
+
+export function transportTimedOut(diagnostics: Partial<GenerationTransportDiagnostics> | undefined): boolean {
+  if (!diagnostics || diagnostics.endReason === 'cancelled' || diagnostics.endReason === 'completed') return false
+  return diagnostics.httpStatus === 408 || timeoutCodes.has(diagnostics.errorCode ?? '')
+    || timeoutCodes.has(diagnostics.causeCode ?? '') || timeoutNames.has(diagnostics.errorName ?? '')
+}
+
 export function safeTransportError(error: unknown): Pick<GenerationTransportDiagnostics, 'errorName' | 'errorCode' | 'causeCode'> {
-  const codes = new Set(['UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET',
-    'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ABORT_ERR', 'ERR_STREAM_PREMATURE_CLOSE'])
+  const codes = new Set([...timeoutCodes, 'UND_ERR_SOCKET',
+    'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ABORT_ERR', 'ERR_STREAM_PREMATURE_CLOSE'])
   const record = error && typeof error === 'object' ? error as Record<string, unknown> : {}
   const cause = record.cause && typeof record.cause === 'object' ? record.cause as Record<string, unknown> : {}
   return {
-    ...(['Error', 'TypeError', 'AbortError', 'TimeoutError', 'SocketError', 'BodyTimeoutError', 'HeadersTimeoutError', 'ConnectTimeoutError'].includes(String(record.name)) ? { errorName: String(record.name) } : {}),
+    ...(['Error', 'TypeError', 'AbortError', 'SocketError', ...timeoutNames].includes(String(record.name)) ? { errorName: String(record.name) } : {}),
     ...(typeof record.code === 'string' && codes.has(record.code) ? { errorCode: record.code } : {}),
     ...(typeof cause.code === 'string' && codes.has(cause.code) ? { causeCode: cause.code } : {}),
   }

@@ -404,6 +404,8 @@ function StepOutput({ content, live, stepKey, stepStatus, text }: { content: str
       summary = jsonInfo.count > 0 && !failedStep
         ? text(`已生成 ${jsonInfo.count} 章蓝图`, `Generated ${jsonInfo.count} chapter ${pluralEn(jsonInfo.count, 'blueprint')}`, `${jsonInfo.count}章分のブループリントを生成しました`)
         : text('没有生成可用的蓝图', 'No usable blueprints were generated', '使えるブループリントを生成できませんでした')
+    } else if (failedStep && stepKey === 'planning.generate-character-candidates') {
+      summary = text('以下是模型返回的原始内容', 'Raw content returned by the model', 'モデルが返した元の内容です')
     } else if (failedStep) {
       summary = stepKey === 'import.blueprints'
         ? text('没有生成可用的蓝图', 'No usable blueprints were generated', '使えるブループリントを生成できませんでした')

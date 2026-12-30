@@ -14,7 +14,7 @@ import { generationOutputContract, tightenMaterialBudget, type GenerationAuthorI
 import type { MainGenerationExecuteReceipt, MainGenerationRunHandle, MainGenerationRunSummary, MainGenerationRunView, MainGenerationSnapshot } from '../../src/services/generation/generation-runtime'
 import type { ModelProfile, ModelExecutionLeaseReceipt, LLMFinishReason } from '../../src/shared/ipc-channels'
 import type { CreativeStrategy } from '../../src/shared/reasoning-types'
-import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, type GenerationFailureCode } from '../../src/shared/generation-contract'
+import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, transportTimedOut, type GenerationFailureCode } from '../../src/shared/generation-contract'
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
 import { DRAFT_RECONCILE_PURPOSE, stripDraftReconciliationBlock, withoutDraftReconciliationArtifacts } from '../../src/shared/draft-reconciliation'
 import { DRAFT_SHORT_OUTLINE_PURPOSE, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../../src/shared/draft-short-outline'
@@ -131,6 +131,7 @@ const PROVIDER_FAILURE_GENERATION_CODES: Readonly<Record<ProviderFailureCode, Ge
 export function providerStreamFailureCode(error: string): GenerationFailureCode {
   if (Object.hasOwn(PROVIDER_FAILURE_GENERATION_CODES, error)) return PROVIDER_FAILURE_GENERATION_CODES[error as ProviderFailureCode]
   return error === 'LLM_STREAM_NETWORK_FAILED' || error === 'LLM_STREAM_UNREADABLE' || error === 'LLM_STREAM_INCOMPLETE'
+    || transportTimedOut({ errorCode: error, errorName: error })
     || /fetch failed|failed to fetch|network|ECONNRESET|ETIMEDOUT/iu.test(error)
     ? 'NETWORK_ERROR' : 'GENERATION_PROVIDER_FAILED'
 }

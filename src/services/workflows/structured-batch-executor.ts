@@ -7,7 +7,7 @@ import {
   type GenerationSession,
   type GenerationTask,
 } from '../generation/generation-harness'
-import type { TerminalProviderFailureCode } from '../../shared/generation-contract'
+import { transportTimedOut, type TerminalProviderFailureCode } from '../../shared/generation-contract'
 import { structuredContractDiagnostic } from '../../shared/structured-contract-diagnostic'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { errorCodeOf, isRegisteredErrorCode } from '../../i18n/app-errors'
@@ -194,10 +194,15 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
       super(failure.code)
     }
   }
-  const receiptStop = (receipt: GenerationAttemptReceipt): ExecutionFailure | undefined => {
+  const receiptStop = (receipt: GenerationAttemptReceipt, detail?: string): StructuredBatchFailure | undefined => {
     const code = receipt.failureCode
-    if (code === 'ROOT_BUDGET_EXHAUSTED') return new ExecutionFailure({ code: 'deadline', reason: 'deadline', failure: { code } })
-    if (code === 'GENERATION_STORAGE_FAILED') return new ExecutionFailure({ code: 'generation_failed', reason: 'server_error', failure: { code } })
+    if (code === 'ROOT_BUDGET_EXHAUSTED') return { code: 'deadline', reason: 'deadline', failure: { code, note: DEADLINE } }
+    if (code === 'GENERATION_STORAGE_FAILED') return { code: 'generation_failed', reason: 'server_error', failure: { code } }
+    if (!detail) return undefined
+    if ((!code || code === 'NETWORK_ERROR' || code === 'GENERATION_PROVIDER_FAILED') && transportTimedOut(receipt.diagnostics)) {
+      return { detail, code: 'deadline', reason: 'deadline', failure: { note: DEADLINE } }
+    }
+    if (code === 'NETWORK_ERROR') return { detail, code: 'generation_failed', reason: 'server_error', failure: { code } }
     return undefined
   }
 
@@ -374,8 +379,8 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
           return
         }
         if (outcome.status === 'incomplete') {
-          const stop = receiptStop(outcome.receipt)
-          if (stop) throw stop
+          const stop = receiptStop(outcome.receipt, outcome.finishReason === 'error' ? 'finishReason=error' : undefined)
+          if (stop) throw new ExecutionFailure(stop)
           if (outcome.finishReason !== 'length') {
             const reason: StructuredGenerationFailureReason = outcome.finishReason === 'content_filter'
               ? 'safety'
@@ -445,8 +450,8 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               })
             }
             if (repaired.status === 'incomplete') {
-              const stop = receiptStop(repaired.receipt)
-              if (stop) throw stop
+              const stop = receiptStop(repaired.receipt, repaired.finishReason === 'error' ? 'syntaxRepair finishReason=error' : undefined)
+              if (stop) throw new ExecutionFailure(stop)
               if (repaired.finishReason === 'length') {
                 if (items.length > 1) {
                   const midpoint = Math.floor(items.length / 2)
@@ -636,8 +641,8 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         return { ok: true, items: validated, receipt }
       } catch (error) {
         if (error instanceof PromptBudgetExceededError) throw error
-        if (!(error instanceof ExecutionFailure) && error instanceof Error && error.message.includes('ROOT_BUDGET_EXHAUSTED')) {
-          const failure: Failure = { code: 'ROOT_BUDGET_EXHAUSTED', note: note('本任务预算已用完；已完成的完整项目保留，剩余范围尚未发送。', 'The task budget is exhausted. Completed items are preserved; the remaining scope was not sent.', '今回の生成は上限に達しました。完成した項目は残っており、残りの範囲はまだ送信していません。') }
+        if (!(error instanceof ExecutionFailure) && failureOf(error)?.code === 'ROOT_BUDGET_EXHAUSTED') {
+          const failure: Failure = { code: 'ROOT_BUDGET_EXHAUSTED', note: note('本次生成已达到请求次数或时长上限。', 'This run reached its request or time limit.', '今回の生成はリクエスト回数または時間の上限に達しました。') }
           return { ok: false, validatedItems: validated, failure: { code: 'limit_exceeded', reason: 'root_budget', failure }, receipt }
         }
         let failure: StructuredBatchFailure
@@ -653,7 +658,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
           } else if (error.code === 'DEADLINE_EXHAUSTED') {
             failure = { code: 'deadline', reason: 'deadline', failure: { note: DEADLINE }, detail: error.code }
           } else {
-            failure = { code: 'generation_failed', reason: 'server_error', failure: { note: GENERATION_FAILED }, detail: error.code }
+            failure = receiptStop(error.receipt, error.code) ?? { code: 'generation_failed', reason: 'server_error', failure: { note: GENERATION_FAILED }, detail: error.code }
           }
         } else if (error instanceof GenerationHarnessError) {
           if (error.code === 'ATTEMPT_BUDGET_EXHAUSTED') {
