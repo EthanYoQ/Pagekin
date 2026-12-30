@@ -175,11 +175,26 @@ const BLOCK_TAGS = new Set([
 const CLOSE_SCRIPT = /<\/script(?=[\s>])/giu
 const CLOSE_STYLE = /<\/style(?=[\s>])/giu
 
+function findTagEndQuoteAware(html: string, start: number): number {
+  let quote = ''
+  for (let i = start; i < html.length; i++) {
+    const char = html[i]
+    if (quote) {
+      if (char === quote) quote = ''
+    } else if (char === '"' || char === "'") {
+      quote = char
+    } else if (char === '>') {
+      return i
+    }
+  }
+  return -1
+}
+
 function tagNameAt(html: string, start: number, end: number): string {
   let cursor = start + 1
   if (html[cursor] === '/') cursor++
   const begin = cursor
-  while (cursor < end && /[A-Za-z0-9]/u.test(html[cursor])) cursor++
+  while (cursor < end && /[A-Za-z0-9-]/u.test(html[cursor])) cursor++
   return html.slice(begin, cursor).toLowerCase()
 }
 
@@ -189,7 +204,7 @@ function skipIgnoredMarkup(html: string, index: number): number | undefined {
     return close === -1 ? html.length : close + 3
   }
   if (html[index + 1] === '/') return undefined
-  const end = html.indexOf('>', index + 1)
+  const end = findTagEndQuoteAware(html, index + 1)
   if (end === -1) return undefined
   const tag = tagNameAt(html, index, end)
   if (tag !== 'script' && tag !== 'style') return undefined
@@ -238,7 +253,7 @@ function stripHtmlTags(html: string): string {
       cursor = skipped
       continue
     }
-    const end = html.indexOf('>', open + 1)
+    const end = findTagEndQuoteAware(html, open + 1)
     if (end === -1) {
       parts.push(html.slice(open))
       break

@@ -287,3 +287,18 @@
 - 新建的「拆解参考书供借鉴或查阅」运行冻结 `referenceIsolated = true`，在 `ImportRunRepository.commitEffectReceipt` 中以 `mode: 'reference-isolated'` 封存收据，不写入 `project_core`、`characters`、`character_identity_proposals` 或 `blueprints`，其宏观与蓝图提示词同步与本书设定及混合知识库隔离；重启失败隔离运行时延续已提交的隔离收据，并支持随 `db:import-run-restart` 传入新模块选项；详见 `docs/adr/0069-decoupled-import-intents-and-reference-isolation.md`。
 - 「只学文风与写法」运行（`styleOnly = true`）仅执行 `style → refresh → completed`，仅对 `writingStyle` 单字段采用 `fill-empty`；参考书来源去重按已完成模块覆盖集与隔离模式判定，避免单模块完成后阻塞后续未执行模块。
 - 样章选择由「前 3 后 2」统一升级为五分位采样（`selectStyleSampleChapters` / `selectStyleSampleChaptersWithEndpoints`），并新增只读收据列表通道 `db:import-run-list-effect-receipts`、准备期模块调整通道 `db:import-run-configure-options`、在现有 `db:project-core-update` 上支持可选 `expected` 原子条件更新参数及主进程样章文件读取通道 `dialog:select-style-sample-file`（返回完整 `sampleTexts` 数组）。
+
+## 2026-12-30 有界前文子集续导判重边界（#1583，Decision — Bounded Opening Subset Reconciliation）
+
+第 1 章之前存在多个独立待处理前文片段（`K`）时，系统在 `electron/controllers/db-controller.ts` 采用有界候选搜索恢复历史合并关系：
+
+- 当 `K <= 6` 时，检查全部非空子集（最多 63 组候选）。
+- 当 `K > 6` 时，仅检查全集、当前明确选择的合并集合及每个独立单段。
+- 未能通过既有判重机制（`FinalizedDraftImportRepository.preview`）确认的组合，不授予自动合并资格（fail-closed）。
+- 不保证自动恢复超过 6 段前文中的任意历史选择组合。
+- 禁止通过无界子集枚举扩大覆盖范围。
+- 禁止控制器绕过既有判重接口直接读取定稿正文以推断历史选择。
+
+**ACCEPTED_RISK**：超过搜索边界（`K > 6`）的部分历史跳选组合可能出现重复识别假阴性，导致作者需要手动处理冲突、转存或跳过。接受该便利性损失，以维持既有定稿保护及候选搜索成本的可控性。
+
+**Reopen Criteria**：仅当出现可复现的真实用户受阻案例、既有定稿保护失效，或产品明确要求持久化恢复任意历史导入选择时，重新评估该决策。
