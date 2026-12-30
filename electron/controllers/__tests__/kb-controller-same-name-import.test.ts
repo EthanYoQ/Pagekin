@@ -45,7 +45,7 @@ import { stopKnowledgeTidy } from '../../services/knowledge-tidy'
 import { leaveCopyUnindexed } from '../../../test/helpers/unindexed-knowledge-copy'
 import { getProjectDataRoot } from '../../services/project-data-locator'
 import { removeDirectoryWithWindowsRetry } from '../../utils/remove-directory'
-import { addChunks, closeConnection, getConnection, readKnowledgeCopy, removeDocument, writeKnowledgeCopy, readPortableKnowledgeSnapshot, restorePortableKnowledgeSnapshot } from '../../vector-store'
+import { addChunks, closeConnection, getConnection, getDocumentIntegrity, readKnowledgeCopy, removeDocument, writeKnowledgeCopy, readPortableKnowledgeSnapshot, restorePortableKnowledgeSnapshot } from '../../vector-store'
 import { registerKBController } from '../kb-controller'
 
 const roots: string[] = []
@@ -484,4 +484,121 @@ it('恢复写入中同章重定稿，撤回刚写的检索但保留原有副本'
     expect(await library()).toEqual([])
     expect(readKnowledgeCopy(getProjectDataRoot(mocks.projectPath), 'old')).toEqual(copy)
   } finally { mocks.source.mockReset() }
+})
+
+function threeFinalChapters() {
+  const texts = ['雾钟从船上失落', '雾钟坠入海里', '雾钟深埋海底']
+  texts.forEach((_, i) => mocks.current.set('id' + (i + 1), i + 1))
+  mocks.source.mockImplementation((chapter, id) => mocks.current.get(id) === chapter
+    ? { contentSnapshot: texts[chapter - 1]!, targetFileName: '第' + chapter + '章 雾钟.txt' } : null)
+}
+
+it('同名同文的定稿仍按各自的文档 ID 恢复且不重复写入', async () => {
+  mocks.current.set('same1', 1)
+  mocks.current.set('same2', 2)
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [1])).toMatchObject({ success: true, restored: 1 })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([{ chapterNumber: 2, draftId: 2, status: 'recoverable' }])
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2])).toMatchObject({ success: true, restored: 1 })
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2])).toMatchObject({ success: true, restored: 0 })
+  for (const docId of mocks.current.keys()) {
+    expect(await getDocumentIntegrity(mocks.projectPath, docId)).toMatchObject({ docId, complete: true, chunkCount: 1 })
+    expect(readKnowledgeCopy(getProjectDataRoot(mocks.projectPath), docId)?.content).toBe('雾钟坠入海里')
+  }
+})
+
+it('首章检索写入失败仍补回后两章，重试只补首章', async () => {
+  threeFinalChapters()
+  const db = await getConnection(mocks.projectPath)
+  vi.spyOn(db, 'createTable').mockRejectedValueOnce(new Error('KNOWLEDGE_BASE_UNWRITABLE'))
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toMatchObject({
+    success: false, restored: 2, error: 'KNOWLEDGE_BASE_UNWRITABLE',
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([{ chapterNumber: 1, draftId: 1, status: 'recoverable' }])
+  expect(readKnowledgeCopy(getProjectDataRoot(mocks.projectPath), 'id1')).toBeNull()
+  const hits = await call<{ docId: string; text: string }[]>('kb:search', '雾钟', 5, mocks.projectPath)
+  expect(hits.map(({ docId, text }) => [docId, text]).sort()).toEqual([['id2', '雾钟坠入海里'], ['id3', '雾钟深埋海底']])
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toMatchObject({ success: true, restored: 1 })
+  expect(await library()).toHaveLength(3)
+})
+
+it('复用一致的旧副本并修复过时标记，恢复的检索可命中', async () => {
+  const root = getProjectDataRoot(mocks.projectPath)
+  mocks.current.set('old', 3)
+  writeKnowledgeCopy(root, 'old', { content: '雾钟坠入海里', edited: false, indexedHash: '', indexDirty: true })
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [3])).toMatchObject({ success: true, restored: 1 })
+  expect(await call('kb:list-stale-documents', mocks.projectPath)).toEqual([])
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([expect.objectContaining({ docId: 'old' })])
+  expect(readKnowledgeCopy(root, 'old')).toMatchObject({ content: '雾钟坠入海里', edited: false, indexDirty: false })
+})
+
+it.each([false, true])('检索写入期间重定稿且删除始终失败时，旧稿仍不能被检索，已有资料 %s', async existing => {
+  if (existing) await importMaterial('保留原资料', '旧资料.txt')
+  const root = getProjectDataRoot(mocks.projectPath)
+  const content = '雾钟坠入海里'
+  const copy = { content, edited: false, indexedHash: createHash('sha256').update(content).digest('hex'), indexDirty: false }
+  writeKnowledgeCopy(root, 'old', copy)
+  mocks.current.set('old', 3)
+  const db = await getConnection(mocks.projectPath)
+  const create = db.createTable, open = db.openTable
+  const supersede = vi.fn(() => { mocks.current.clear() })
+  vi.spyOn(db, 'createTable').mockImplementation(async (...args) => {
+    const table = await Reflect.apply(create, db, args)
+    supersede()
+    return table
+  })
+  vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+    const table = await Reflect.apply(open, db, args)
+    vi.spyOn(table, 'delete').mockRejectedValue(new Error('EIO'))
+    const add = table.add
+    vi.spyOn(table, 'add').mockImplementation(async (...values) => {
+      const result = await Reflect.apply(add, table, values)
+      supersede()
+      return result
+    })
+    return table
+  })
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [3])).toMatchObject({ restored: 0 })
+  expect(supersede).toHaveBeenCalled()
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([])
+  expect(await library()).toEqual(existing ? [['author-material', '旧资料.txt', '保留原资料']] : [])
+  expect(readKnowledgeCopy(root, 'old')).toEqual(copy)
+})
+
+it('第二章副本落盘失败，保留第一章和旧副本并继续第三章', async () => {
+  const root = getProjectDataRoot(mocks.projectPath)
+  const copy = { content: '雾钟坠入海里', edited: false, indexedHash: '', indexDirty: true }
+  writeKnowledgeCopy(root, 'id2', copy)
+  threeFinalChapters()
+  const rename = fs.renameSync
+  const fail = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === copyFileOf('id2')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    rename(from, to)
+  })
+  try {
+    expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toMatchObject({
+      success: false, restored: 2, error: 'KNOWLEDGE_BASE_UNWRITABLE',
+    })
+  } finally { fail.mockRestore() }
+  expect(readKnowledgeCopy(root, 'id2')).toEqual(copy)
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([{ chapterNumber: 2, draftId: 2, status: 'recoverable' }])
+  const hits = await call<{ docId: string; text: string }[]>('kb:search', '雾钟', 5, mocks.projectPath)
+  expect(hits.map(({ docId, text }) => [docId, text]).sort()).toEqual([['id1', '雾钟从船上失落'], ['id3', '雾钟深埋海底']])
+})
+
+it('检索写入期间旧副本被手改，原样保留手改且不把旧稿放回检索', async () => {
+  const root = getProjectDataRoot(mocks.projectPath)
+  const edited = { content: '作者手动修改', edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('old', 3)
+  writeKnowledgeCopy(root, 'old', { ...edited, content: '雾钟坠入海里', edited: false })
+  const db = await getConnection(mocks.projectPath)
+  const create = db.createTable
+  vi.spyOn(db, 'createTable').mockImplementationOnce(async (...args) => {
+    const table = await Reflect.apply(create, db, args)
+    writeKnowledgeCopy(root, 'old', edited)
+    return table
+  })
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [3])).toMatchObject({ restored: 0 })
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([])
+  expect(await call('kb:read-protected-final-copy', 3, mocks.projectPath)).toBe(edited.content)
+  expect(readKnowledgeCopy(root, 'old')).toEqual(edited)
 })
