@@ -1,5 +1,6 @@
 import { CHARACTER_STATE_TEXT_FIELDS, type CharacterStateTextField } from './character-roster'
 import { parseKeyItemsDelta, type CharacterKeyItemDelta } from './character-key-items-merge'
+import { KEY_ITEM_NAME_RULE } from './key-item-name-rule'
 import { tryNormalizeCharacterRole, type CharacterRole } from './character-role'
 import { decideDerivedPatch, type CharacterFieldSnapshot, type DerivedSourceOrder } from './character-identity'
 import { isFinalizedSourceIdentity, type ProjectEpoch } from './source-ref'
@@ -342,7 +343,7 @@ export function parseFinalizedCharacterStateResponse(content: string, context: F
       if (typeof input.currentState[field] !== 'string') throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
       currentState[field] = input.currentState[field]
     }
-    const keyItemsDelta = parseKeyItemsDelta(input.keyItemsDelta)
+    const keyItemsDelta = parseKeyItemsDelta(input.keyItemsDelta, index)
     if ((!Object.keys(currentState).length && !keyItemsDelta) || Object.hasOwn(input.currentState, 'updatedAtChapter') && input.currentState.updatedAtChapter !== context.source.chapterNumber) {
       throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
     }
@@ -377,7 +378,7 @@ const RELATION_OUTPUT_CONTRACT = {
 } as const
 export function finalizedCharacterOutputContract(language: WritingLanguage): string {
   const key = language === 'en-US' ? 'en-US' : 'zh-CN'
-  return `${STATE_OUTPUT_CONTRACT[key]} ${RELATION_OUTPUT_CONTRACT[key]}`
+  return `${STATE_OUTPUT_CONTRACT[key]} ${KEY_ITEM_NAME_RULE[key]} ${RELATION_OUTPUT_CONTRACT[key]}`
 }
 
 export interface FinalizedContinuityProjection {

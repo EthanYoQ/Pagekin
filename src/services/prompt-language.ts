@@ -1,5 +1,6 @@
 import { CHAPTER_RETITLE_SUPPLEMENT_EN } from './chapter-retitle-rules'
 import { CHAPTER_TITLE_RULES_EN } from './chapter-title-rules'
+import { KEY_ITEM_NAME_RULE } from '../shared/key-item-name-rule'
 import { writingLanguageText, type WritingLanguage } from '../shared/writing-language'
 
 export interface PromptLanguageTemplate {
@@ -532,6 +533,7 @@ Keep every item concise and grounded in the manuscript.`,
 2. Also put important newly introduced characters in updates, excluding incidental figures with no continuing effect. Give only name, exactly as written in the manuscript and without characterId, so they stay proposals for the author to confirm. Only for newly introduced named characters not yet in existing records, you may include an optional newCharacterProfile (role, gender, age, appearance, personality, background; total text within 100 characters; use null for any field not stated in the chapter; never invent details; omit newCharacterProfile for existing characters).
 3. currentState may contain location, powerLevel, physicalState, mentalState, keyItems, and recentEvents. recentEvents is required; list the other fields only when they differ from the existing record.
 4. For inventory or key item changes, prefer returning keyItemsDelta on the update object as [{"op":"acquire|consume|update|remove","item":"item name","detail":"optional quantity or status"}] with only items changed in this chapter (use consume only for full depletion that removes the item; for partial consumption or remaining quantity changes, use update with the remaining quantity in detail); untouched prior items are preserved automatically, and currentState.keyItems may be omitted when keyItemsDelta is supplied.
+   ${KEY_ITEM_NAME_RULE['en-US']}
 5. Every update needs evidence.text: one sentence copied verbatim from this chapter that occurs there exactly once.
 
 recentEvents records this character's latest state at the end of the chapter, within 50 words. If a plan is corrected, withdrawn, or postponed, prioritize the last correction and current conditions over a prominent earlier event. Without a correction, retain the relevant event or still-pending plan. Do not describe a plan as executed or change another character's plan.
