@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
+import { resolveReasoningPolicy } from '../../../src/shared/reasoning-policy'
 import type {
   ReasoningAutoProbeEvent,
   ReasoningProbeResult,
@@ -424,11 +425,84 @@ describe('first use readiness', () => {
     }
   })
 
+  it.each(['medium', 'high', 'xhigh', 'max'] as const)('显式选择 %s 时，保存和顺序写作都不启动无法验证该档位的探测', async reasoningOverride => {
+    const probe = vi.fn(async (): Promise<ReasoningProbeResult> => ({ status: 'inconclusive', attempts: [] }))
+    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride }))
+    expect(gate.schedule(stored().id)).toEqual({ started: false })
+    for (let i = 0; i < 2; i++) {
+      expect(await ready()).toMatchObject({ kind: 'uncontrolled' })
+    }
+    expect(probe).not.toHaveBeenCalled()
+    expect(stored().reasoningAutoProbe).toBeUndefined()
+  })
+
+  it('手选关闭已有内置映射时沿用预设，未知端点仍需探测', async () => {
+    const probe = vi.fn(async (): Promise<ReasoningProbeResult> => ({ status: 'inconclusive', attempts: [] }))
+    const preset = modelProfile({ provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1',
+      modelName: 'Qwen/Qwen3.8-27B', reasoningOverride: 'off' })
+    const { ready, gate } = setup(probe, preset)
+    expect(gate.schedule(preset.id).started).toBe(false)
+    const applied = applyLearnedReasoning(preset, await ready())
+    expect(resolveReasoningPolicy({ model: applied })).toMatchObject({ effective: 'off', status: 'mapped' })
+    expect(probe).not.toHaveBeenCalled()
+    await setup(probe, modelProfile({ reasoningOverride: 'off' })).ready()
+    expect(probe).toHaveBeenCalledOnce()
+  })
+
+  it('等满首轮后探测失败，退避期后后台重试，顺序写作不再等待，刷新成功后使用新结果', async () => {
+    vi.useFakeTimers()
+    const first = deferred<ReasoningProbeResult>()
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise).mockReturnValueOnce(first.promise)
+    const { gate, ready, stored } = setup(probe)
+    try {
+      const writing = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await writing).toMatchObject({ kind: 'provisional' })
+      first.resolve({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ kind: 'uncontrolled' }))
+      expect(probe).toHaveBeenCalledTimes(2)
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      pending.resolve({ status: 'probed', attempts: [], mapping: LOW_MAPPING,
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor: resolveAutoProbeFingerprint(stored())! } })
+      await pending.promise
+      expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('同指纹的低档记录到期后先用旧值，后台刷新不阻塞写作', async () => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    model.reasoningAutoProbe = { version: 2, status: 'probed', mapping: LOW_MAPPING,
+      probedFor: resolveAutoProbeFingerprint(model)!, probedAt: '2020-01-01T00:00:00.000Z' }
+    const probe = vi.fn(() => new Promise<ReasoningProbeResult>(() => {}))
+    const { gate, ready } = setup(probe, model)
+    try {
+      const received = vi.fn()
+      void ready().then(result => received(resolveReasoningPolicy({ model: applyLearnedReasoning(model, result) })))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ effective: 'low' }))
+      expect(probe).toHaveBeenCalledOnce()
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
   it('同一探测只从首次等待起计时，重叠和后续调用不重开窗口', async () => {
     vi.useFakeTimers()
     const pending = deferred<ReasoningProbeResult>()
     const probe = vi.fn(() => pending.promise)
-    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride: 'max' }))
+    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride: 'low' }))
     try {
       gate.schedule(stored().id)
       await vi.advanceTimersByTimeAsync(10_000)
