@@ -83,7 +83,9 @@ afterEach(() => {
 
 describe('ProjectAccessService project session seam', () => {
   it.runIf(process.platform === 'win32')('设备名改写后能在 Windows 根路径上限创建并重开作品', () => {
-    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-'))
+    const cache = path.resolve('.runtime/.cache')
+    fs.mkdirSync(cache, { recursive: true })
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(cache, 'pk-')))
     temporaryRoots.push(parent)
     const title = 'CON.'.padEnd(85 - parent.length - 1, 'a')
     const access = new ProjectAccessService()
