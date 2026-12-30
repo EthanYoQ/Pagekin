@@ -245,6 +245,14 @@ describe('当前作品的检索索引', () => {
     expect(document.querySelector('.stage-set-row-desc')).toBeNull()
     expect(document.body.textContent).not.toContain('配置并启用检索模型')
     expect(document.querySelector('section button')).toBeNull()
+
+    await act(async () => refresh('fileTree'))
+    expect(button('检查并重建向量索引')).toBeTruthy()
+    invoke.mockRejectedValueOnce(new Error('EMBEDDING_SPACE_REGISTRY_INVALID'))
+    await act(async () => refresh('fileTree'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(document.querySelector('.stage-set-row-desc')).toBeNull()
+    expect(document.querySelector('section button')).toBeNull()
   })
 })
 

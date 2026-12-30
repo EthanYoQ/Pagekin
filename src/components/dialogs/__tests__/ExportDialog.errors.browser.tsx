@@ -158,14 +158,16 @@ describe('导出格式', () => {
   })
 
   it.each([
-    ['en-US', 'Export format', 'Merged Markdown', 'Chapter Markdown'],
-    ['ja-JP', '書き出し形式', 'Markdown（全章をまとめる）', 'Markdown（章ごと）'],
-  ] as const)('%s 界面下导出格式单选组与方向键切换使用对应语言', async (interfaceLocale: InterfaceLocale, groupLabel, firstLabel, secondLabel) => {
+    ['en-US', 'Export format', 'Merged Markdown', 'Combine the novel into one .md file', 'Chapter Markdown', 'Create one .md file per chapter'],
+    ['ja-JP', '書き出し形式', 'Markdown（全章をまとめる）', '全章を1つの.mdファイルにまとめます。', 'Markdown（章ごと）', '章ごとに個別の.mdファイルを作成します。'],
+  ] as const)('%s 界面下导出格式单选组、说明与方向键切换使用对应语言', async (interfaceLocale: InterfaceLocale, groupLabel, firstLabel, firstDesc, secondLabel, secondDesc) => {
     useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) })
     await renderDialog()
     const formats = page.getByRole('radiogroup', { name: groupLabel })
     const first = formats.getByRole('radio', { name: firstLabel })
     const second = formats.getByRole('radio', { name: secondLabel })
+    expect(document.getElementById(first.element().getAttribute('aria-describedby')!)?.textContent).toBe(firstDesc)
+    expect(document.getElementById(second.element().getAttribute('aria-describedby')!)?.textContent).toBe(secondDesc)
     await expect.element(first).toBeChecked()
     first.element().focus()
     await act(async () => userEvent.keyboard('{ArrowDown}'))

@@ -23,7 +23,9 @@ import { useLLMStore } from '../../../stores/llm-store'
 import { routeModelId } from '../../../services/model-routing'
 import {
   getKnowledgeRebuild,
+  isKnowledgeBackfillRunning,
   knowledgeRebuildRevision,
+  setKnowledgeBackfillRunning,
   showKnowledgeRebuild,
   useKnowledgeRebuild,
 } from '../../../stores/knowledge-rebuild-store'
@@ -71,7 +73,7 @@ export function useKnowledgeIndex() {
   const [statusError, setStatusError] = useState('')
   const [backfilling, setBackfilling] = useState(false)
   const statusReads = useRef(new LatestRequestGate())
-  const racedWithRebuild = useRef(false)
+  const sawRebuild = useRef(false)
   const refreshStatus = useRef<() => void>(() => {})
 
   const loadStatus = useCallback(async () => {
@@ -79,7 +81,6 @@ export function useKnowledgeIndex() {
     if (!projectSession) return
     const request = statusReads.current.begin()
     const progressRevision = knowledgeRebuildRevision(projectSession.projectPath)
-    racedWithRebuild.current = false
     const latest = () => statusReads.current.isLatest(request) && isProjectSessionCurrent(projectSession)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:get-vector-rebuild-status', projectSession.projectPath)
@@ -88,10 +89,13 @@ export function useKnowledgeIndex() {
       setStatus(next)
       setStatusError('')
       if (knowledgeRebuildRevision(projectSession.projectPath) === progressRevision) {
+        const hadProgress = getKnowledgeRebuild(projectSession.projectPath) !== undefined
+        sawRebuild.current = next.rebuilding !== undefined
         showKnowledgeRebuild(next.rebuilding ?? { projectPath: projectSession.projectPath, ended: true })
+        if (next.rebuilding !== undefined && !hadProgress) refreshStatus.current()
       } else if (getKnowledgeRebuild(projectSession.projectPath) !== undefined) {
-        racedWithRebuild.current = true
-      } else {
+        sawRebuild.current = true
+      } else if (!isKnowledgeBackfillRunning(projectSession)) {
         refreshStatus.current()
       }
     } catch (error) {
@@ -106,9 +110,9 @@ export function useKnowledgeIndex() {
   const models = useLLMStore(s => s.models)
   const embeddingModelId = useLLMStore(s => s.defaultEmbeddingModelId)
   const rebuilding = useKnowledgeRebuild()
-  const rebuildingFromStatus = status?.rebuilding !== undefined && rebuilding !== undefined
   useEffect(() => {
     const reads = statusReads.current
+    sawRebuild.current = Boolean(projectPath && getKnowledgeRebuild(projectPath) !== undefined)
     let reading = false
     let pending = false
     async function refresh() {
@@ -129,23 +133,29 @@ export function useKnowledgeIndex() {
     return () => {
       unsubscribe()
       pending = false
-      racedWithRebuild.current = false
+      sawRebuild.current = false
       refreshStatus.current = () => {}
       reads.begin()
     }
-  }, [loadStatus, projectPath, sessionLease, models, embeddingModelId, rebuildingFromStatus])
+  }, [loadStatus, projectPath, sessionLease, models, embeddingModelId])
 
   useEffect(() => {
-    if (rebuilding === undefined && !backfilling && racedWithRebuild.current) {
-      racedWithRebuild.current = false
+    if (rebuilding !== undefined) {
+      sawRebuild.current = true
+      return
+    }
+    if (!sawRebuild.current) return
+    sawRebuild.current = false
+    if (!isKnowledgeBackfillRunning(captureProjectSession(useProjectStore.getState().currentProject))) {
       refreshStatus.current()
     }
-  }, [rebuilding, backfilling])
+  }, [rebuilding])
 
   const backfill = useCallback(async () => {
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
     if (!projectSession) return
     const expectedProjectPath = projectSession.projectPath
+    setKnowledgeBackfillRunning(projectSession, true)
     setBackfilling(true)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:backfill-vectors', expectedProjectPath)
@@ -163,6 +173,7 @@ export function useKnowledgeIndex() {
       if (!isProjectSessionCurrent(projectSession)) return
       toast.error(appErrorMessage(currentInterfaceLocale(), error))
     } finally {
+      setKnowledgeBackfillRunning(projectSession, false)
       if (isProjectSessionCurrent(projectSession)) {
         setBackfilling(false)
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
@@ -171,7 +182,7 @@ export function useKnowledgeIndex() {
   }, [text])
 
   const reset = useCallback(() => {
-    racedWithRebuild.current = false
+    sawRebuild.current = false
     setStatus(null)
     setStatusError('')
     setBackfilling(false)
