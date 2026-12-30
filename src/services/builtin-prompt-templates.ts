@@ -1,4 +1,5 @@
 import type { Locale } from '../i18n/types'
+import { KEY_ITEM_NAME_RULE } from '../shared/key-item-name-rule'
 import { getPlanningMaterialExtractionTemplate } from '../shared/planning-material-prompts'
 import { resolveWritingLanguage, type WritingLanguage } from '../shared/writing-language'
 import { CHAPTER_RETITLE_SUPPLEMENT_ZH } from './chapter-retitle-rules'
@@ -1184,6 +1185,7 @@ severity 取值：error=严重的上述客观问题，强烈建议修复；warni
    - keyItems: 当前持有的关键道具/资源（字符串；优先在 update 同级用 \`keyItemsDelta\` 返回本章变化，未提及的前章物品由程序自动保留）
    - recentEvents: 本章结束时该角色的最新状态；有安排更正、撤回或推迟时优先保留最后更正及当前条件，不以显著旧事件替代；无更正则保留有关事件或待执行安排，不把计划写成已执行，也不替其他角色更改计划（字符串，50字以内）
 4. 当角色关键物品或资源有新增、耗尽、数量/状态变动或失去时，优先在 update 同级返回 \`keyItemsDelta\` 数组（每项为 \`{"op":"acquire|consume|update|remove","item":"物品名","detail":"可选数量或状态"}\`），仅列出本章变化项（\`consume\` 仅用于物品彻底耗尽并移除；仅消耗部分数量时改用 \`update\` 并在 \`detail\` 写明剩余数量）；返回 \`keyItemsDelta\` 时可省略 \`currentState.keyItems\`。
+   ${KEY_ITEM_NAME_RULE['zh-CN']}
 5. 每项都必须有 \`evidence.text\`：从本章正文逐字复制、只出现一次的一句原文。
 
 【输出格式（JSON）】

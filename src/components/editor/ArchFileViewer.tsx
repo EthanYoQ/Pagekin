@@ -179,11 +179,11 @@ function ArchFileViewerSession({
   const refreshRecovery = useCallback(async () => {
     const session = recoverySession.current
     const original = recoveryTab?.planningRecovery
-    if (!session || !original || !isProjectSessionCurrent(session)) return
+    if (!projectMatches || !session || !original || original.handle.projectId !== session.projectId || !isProjectSessionCurrent(session)) return
     const next = await ipc.invokeWithProjectSession(session, 'generation:read-context', { handle: original.handle })
     if (isProjectSessionCurrent(session)) { recoveryRef.current = next; setRecovery(next) }
     return next
-  }, [recoveryTab?.planningRecovery])
+  }, [projectMatches, recoveryTab?.planningRecovery])
   useEffect(() => {
     if (!hasRecovery) return
     void refreshRecovery().catch(error => setRecoveryError(appErrorMessage(currentInterfaceLocale(), error)))
@@ -629,9 +629,9 @@ function ArchFileViewerSession({
         notices={<>
           {editable && annotationRevisionBannerNode}
           {visibleBlockedMessage && <Notice tone="warn" title={visibleBlockedMessage} />}
-          <Notice tone={view.notice.tone} title={view.notice.title}>
+          {projectMatches && <Notice tone={view.notice.tone} title={view.notice.title}>
             {view.notice.lines.map(line => <p key={line}>{line}</p>)}
-          </Notice>
+          </Notice>}
         </>}
         error={recoveryError}
         original={recovery.plotOutlineRecovery?.rejectedReply ?? recoveryTab?.originalContent}
