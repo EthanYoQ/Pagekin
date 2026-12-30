@@ -3623,7 +3623,7 @@ ${headingPrefix}第3章：潮门
         if (start === 'resume' && finish === 'cancelled') expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:cancel')).toHaveLength(1)
       },
     )
-    it.each(['before-prose', 'before-budget', 'after-prose', 'frozen-fallback', 'frozen-plan', 'legacy', 'legacy-budget', 'legacy-before-skill', 'legacy-prose', 'legacy-rewrite', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
+    it.each(['before-prose', 'before-budget', 'after-prose', 'frozen-fallback', 'frozen-plan', 'frozen-rewrite', 'legacy', 'legacy-budget', 'legacy-before-skill', 'legacy-prose', 'legacy-rewrite', 'changed-hash', 'changed-prompt', 'missing-task'] as const)('resumes with the original outline and prompt identity: %s', async state => {
       const hash = (text: string) => createHash('sha256').update(text).digest('hex')
       const planningRuntime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
       const previous = state.endsWith('-budget') ? budgetBoundary : undefined
@@ -3635,8 +3635,9 @@ ${headingPrefix}第3章：潮门
       const base = stripDraftShortOutlineBlock(initialTask.messages[1]!.content, plan, legacyDraftShortOutlineBlock)!
       const savedPlan = state === 'frozen-fallback' ? '- 核对“东门”“西门”两处入口。'
         : state === 'frozen-plan' ? '- 她说“走！”他说“好！”' : plan
+      const combined = '- 已完成上章。\n' + savedPlan
       const savedBlock = state === 'frozen-fallback' ? legacyDraftShortOutlineBlock('zh-CN', '整章'.repeat(500))
-        : renderDraftShortOutlineBlock('zh-CN', savedPlan)
+        : renderDraftShortOutlineBlock('zh-CN', state === 'frozen-rewrite' ? combined : savedPlan)
       if (state.startsWith('frozen-')) initialTask.messages[1]!.content = base + '\n\n' + savedBlock
       if (previous) expect(base.includes(previous.knowledgeResults[0]!.text)).toBe(state === 'legacy-budget')
       const legacyProse = '夜灯熄了。窗下传来三声渔鼓。'.repeat(100)
@@ -3672,7 +3673,7 @@ ${headingPrefix}第3章：潮门
           lastCompositionFinishReason: before ? null : 'length',
           attemptedPurposes: before ? ['chapter-draft-short-outline'] : ['chapter-draft-short-outline', 'chapter-draft'],
           draftShortOutline: { artifactIds: ['outline'], completedOutput: state === 'legacy-prose' ? legacyProse : savedPlan, promptHash,
-            ...(state === 'legacy-rewrite' ? { legacyCompletedOutput: raw } : {}),
+            ...(state === 'legacy-rewrite' ? { legacyCompletedOutput: raw } : state === 'frozen-rewrite' ? { legacyCompletedOutput: combined } : {}),
             ...(!before && state !== 'missing-task' ? { initialDraftTask: initialTask } : {}) } }
         if (channel === 'generation:execute') {
           const task = (args[0] as { task: GenerationTask }).task
@@ -3710,12 +3711,13 @@ ${headingPrefix}第3章：潮门
     it.each([
       ['存储写入失败', 'GENERATION_STORAGE_FAILED'],
       ['被取消截断', undefined],
+      ['刚好到达上限', undefined],
     ] as const)('作者取消时短细纲%s：真实失败照常记失败，取消造成的中止才记取消', async (_label, failureCode) => {
       const runtime = fakeOutcomes(outcome('正文'.repeat(250), 'stop'))
       const f = setup({ runtime, wordsTarget: 500 })
       runtime.outline.mockImplementation(async () => {
         f.context.cancelled = true
-        const result = outcome('未完成的计划', 'error')
+        const result = outcome('未完成的计划', _label === '刚好到达上限' ? 'length' : 'error')
         if (failureCode) result.receipt.failureCode = failureCode
         return result
       })

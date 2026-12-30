@@ -34,7 +34,7 @@ describe('new physical root liability', () => {
   const profiles = [model(), model({ modelName: 'o3', maxTokens: 65536 }),
     model({ provider: 'deepseek', baseUrl: 'https://api.deepseek.com', modelName: 'deepseek-v4-flash', maxTokens: 65536 }),
     gemini(), silicon(), unknown(), numeric(), numeric(4_000_000)]
-  it.each(profiles.slice(1))('结构化短细纲不收紧共用或未知额度 $modelName %#', profile => {
+  it.each(profiles)('结构化短细纲不收紧共用或未知额度 $modelName %#', profile => {
     const prompt = draftShortOutlinePrompt('zh-CN', {
       materials: '上一章已到港。', architecture: '', guidance: '', facts: '', chapter: '{}', authorItems: '查明去向', secrets: '',
     })

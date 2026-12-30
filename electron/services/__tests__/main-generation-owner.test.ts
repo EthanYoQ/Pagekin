@@ -1258,7 +1258,7 @@ describe('automatic short outline binding', () => {
     coverage: { required: 1, included: 1, complete: true }, included: [{ sourceId: 'author:required', revision: 1, contentHash: 'a'.repeat(64), category: 'author' as const, required: true, units: 1 }], omitted: [] }
   const outlineTask = { purpose: DRAFT_SHORT_OUTLINE_PURPOSE, output: 'visible-text' as const, messages: [{ role: 'user' as const, content: outlinePrompt }] }
   const draftTask = (content: string) => ({ ...task, messages: [{ role: 'user' as const, content }] })
-  it.each(['短答', '行内推理', '满额', '越界', '整篇正文', '空答', '截断'] as const)('结构化短细纲原生分片只限制可见要点，重开后不重发：%s', async scenario => {
+  it.each(['短答', '行内推理', '满额', '围栏', '重写同片', '重写分片', '越界', '错误字段', '错误类型', '超长键名', '额外字段', '整篇正文', '空答', '截断'] as const)('结构化短细纲原生分片只限制可见要点，重开后不重发：%s', async scenario => {
     const reasoning: string[] = []
     const f = fixture(undefined, false, event => reasoning.push(event.text))
     Object.assign(f.model, { provider: 'custom', baseUrl: 'http://localhost:8000/v1', modelName: 'hand-entered', capabilities: null })
@@ -1271,16 +1271,24 @@ describe('automatic short outline binding', () => {
     const count = scenario === '短答' || scenario === '行内推理' ? 1 : 1499
     const parts = scenario === '空答' ? [] : ['{"items":["', '\\u706f'.repeat(count), '\\ud8', '3c\\udf', '27']
     const ended = scenario === '越界' ? ['\\u706f', '不得再读取'] : []
-    const reply = scenario === '整篇正文'
-      ? ['晚'.repeat(1501), '不得再读取' + '风'.repeat(2601)]
+    const over = ['晚'.repeat(1501), '不得再读取']
+    const reply = scenario === '错误字段' ? ['{"body":"', ...over]
+      : scenario === '错误类型' ? ['{"items":"', ...over]
+      : scenario === '超长键名' ? ['{"', ...over]
+      : scenario === '额外字段' ? ['{"items":["灯"],"body":"', ...over]
+      : scenario === '整篇正文' ? over
+      : scenario === '围栏' ? ['```js', 'on\n', ...parts, '"]}\n```']
       : [...parts, ...ended, ...(parts.length ? ['"]}'] : [])]
+    const prefix = scenario.startsWith('重写') ? '前'.repeat(1000) : ''
+    const chunks = scenario === '重写同片' ? [prefix + '</think>' + reply[0]!, ...reply.slice(1)]
+      : scenario === '重写分片' ? [prefix, '</thi', 'nk>' + reply[0]!, ...reply.slice(1)] : reply
     const read: string[] = []
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
       const plan = JSON.parse(String(init.body)).messages[0].content === prompt
       const thinking = scenario === '行内推理'
         ? [{ content: '<thi' }, { content: 'nk>' + thought }, { content: '</think>' }]
         : [{ reasoning_content: thought }]
-      const deltas = plan ? [...thinking, ...reply.map(content => ({ content }))] : [{ content: prose }]
+      const deltas = plan ? [...thinking, ...chunks.map(content => ({ content }))] : [{ content: prose }]
       const frames = deltas.map(delta => ({ choices: [{ delta, finish_reason: null }] }))
       const finish = { choices: [{ delta: {}, finish_reason: plan && scenario === '截断' ? 'length' : 'stop' }] }
       const events = [...frames, finish].map(frame => JSON.stringify(frame)).concat('[DONE]')
@@ -1301,10 +1309,10 @@ describe('automatic short outline binding', () => {
     expect(first.outcome.content).not.toContain('推理过程')
     expect(() => f.owner.composeVisible(handle, [first.outcome.receipt.visibleArtifact.artifactId], undefined, DRAFT_VISIBLE_TEXT_VERSION))
       .toThrow('GENERATION_COMPOSITION_SOURCE_INVALID')
-    const accepted = scenario === '短答' || scenario === '行内推理' || scenario === '满额'
+    const accepted = scenario === '短答' || scenario === '行内推理' || scenario === '满额' || scenario === '围栏' || !!prefix
     if (accepted) {
       expect(reasoning.join('')).toBe(thought)
-      expect(first.outcome.content).toBe(reply.join(''))
+      expect(first.outcome.content).toBe(prefix + reply.join(''))
     }
     const block = draftShortOutlineBlock('zh-CN', accepted ? reply.join('') : '格式异常')
     if (accepted) expect(block).toContain('灯'.repeat(count) + '🌧')
@@ -1319,6 +1327,36 @@ describe('automatic short outline binding', () => {
     expect(draft.outcome.content).toBe(prose)
     expect(draft.run.ledger?.physicalRequests).toBe(2)
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+  it.each(['{"items":["读信"]}', '无效规划'])('结构化短细纲之后首稿失败且没有正文时不留下空恢复卡 %s', async reply => {
+    const f = fixture(async (request, options) => {
+      if ((request as { task: GenerationTask }).task.purpose !== DRAFT_SHORT_OUTLINE_PURPOSE) throw new Error('GENERATION_PROVIDER_FAILED')
+      options.onVisible({ kind: 'delta', text: reply })
+      return { finishReason: 'stop', usage: null }
+    })
+    const { handle } = f.owner.begin({ ...f.begin, outputOverrides: draftShortOutlineOverrides(), materialDecision: decision })
+    await f.owner.execute({ handle, invocationNonce: 'outline', task: draftShortOutlineTask('zh-CN', outlinePrompt) })
+    expect(f.owner.listRecovery().drafts).toHaveLength(1)
+    const block = draftShortOutlineBlock('zh-CN', reply)
+    const failed = await f.owner.execute({ handle, invocationNonce: 'draft', task: draftTask(block ? base + '\n\n' + block : base) })
+    expect(failed.outcome.receipt.failureCode).toBe('GENERATION_PROVIDER_FAILED')
+    expect(f.reopen().listRecovery().drafts).toHaveLength(0)
+  })
+  it('结构化短细纲流中取消不能当成超限回退', async () => {
+    let started!: () => void
+    const reading = new Promise<void>(resolve => { started = resolve })
+    const f = fixture(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: '{"items":["灯' })
+      started()
+      return new Promise<never>((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }))
+    })
+    const { handle } = f.owner.begin({ ...f.begin, outputOverrides: draftShortOutlineOverrides(), materialDecision: decision })
+    const pending = f.owner.execute({ handle, invocationNonce: 'outline', task: draftShortOutlineTask('zh-CN', outlinePrompt) })
+    await reading
+    f.owner.cancel(handle)
+    expect((await pending).outcome.status).toBe('incomplete')
+    expect(f.owner.readContext(handle).draftShortOutline).toMatchObject({ skipped: false, completedOutput: null })
+    expect(f.reopen().listRecovery().drafts).toHaveLength(0)
   })
   it('结构化短细纲保留 HTTP 400 服务错误，不能按空答继续正文', async () => {
     const f = fixture()
@@ -1582,14 +1620,18 @@ describe('automatic short outline binding', () => {
   })
   it.each([
     ['保留', 'chapter-draft-continuation'],
+    ['合并旧答', 'chapter-draft-continuation'],
     ['回退', 'chapter-draft-continuation'],
     ['保留', 'chapter-draft-no-progress-recovery'],
     ['回退', 'chapter-draft-condense'],
     ['篡改哈希', 'chapter-draft-continuation'],
   ] as const)('隔离规划首稿重新打开后只按已落盘的短细纲块恢复：%s %s', async (state, purpose) => {
+    const prefix = state === '合并旧答' ? '- 已完成上章。\n' : ''
     const plan = '- 核对“东门”“西门”两处入口。'
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (request, options) => {
-      options.onVisible({ kind: 'delta', text: (request as { task: GenerationTask }).task.purpose === DRAFT_SHORT_OUTLINE_PURPOSE ? plan : '正文。' })
+      const planning = (request as { task: GenerationTask }).task.purpose === DRAFT_SHORT_OUTLINE_PURPOSE
+      if (planning && prefix) options.onFinalStart!(prefix.length)
+      options.onVisible({ kind: 'delta', text: planning ? prefix + plan : '正文。' })
       return { finishReason: 'stop', usage: null }
     })
     const f = fixture(dispatch)
@@ -1597,7 +1639,7 @@ describe('automatic short outline binding', () => {
     await f.owner.execute({ handle, invocationNonce: 'outline', task: outlineTask })
     const initial = draftTask(base + '\n\n' + legacyDraftShortOutlineBlock('zh-CN', plan))
     const first = await f.owner.execute({ handle, invocationNonce: 'draft', task: initial })
-    const block = state === '保留' ? renderDraftShortOutlineBlock('zh-CN', plan) : legacyDraftShortOutlineBlock('zh-CN', '整章'.repeat(500))
+    const block = state === '保留' || prefix ? renderDraftShortOutlineBlock('zh-CN', prefix + plan) : legacyDraftShortOutlineBlock('zh-CN', '整章'.repeat(500))
     const saved = draftTask(base + '\n\n' + block)
     const { modelLeaseRevision, policyHash } = new GenerationRunRepository(() => f.db).get(handle.runId).binding.fingerprint
     const hash = textHash(JSON.stringify([saved, modelLeaseRevision, policyHash]))
