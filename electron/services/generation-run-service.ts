@@ -196,16 +196,11 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 timer = setInterval(flush, 1000);
                 const { maxActiveElapsedMs } = receipt.budget.policy;
                 const remaining = Math.max(0, maxActiveElapsedMs - deps.repository.budget(run.rootActionId).activeElapsedMs);
-                let lastProgress: number | undefined;
-                const checkDeadline = () => {
-                    if (controller.signal.aborted) return;
-                    if (lastProgress !== undefined) {
-                        const idleRemaining = maxActiveElapsedMs - (performance.now() - lastProgress);
-                        if (idleRemaining > 0) {
-                            deadline = setTimeout(checkDeadline, Math.ceil(idleRemaining));
-                            return;
-                        }
-                    }
+                let deadlineAt = performance.now() + remaining;
+                let hasProgress = false;
+                const expireIfOverdue = (fromTimer = false): boolean => {
+                    if (controller.signal.aborted) return true;
+                    if (!(fromTimer && !hasProgress) && performance.now() < deadlineAt) return false;
                     timedOut = true;
                     try { deps.repository.block(run.rootActionId, 'ROOT_BUDGET_EXHAUSTED'); }
                     catch {
@@ -213,25 +208,33 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         failedRoots.add(run.rootActionId);
                     }
                     controller.abort(GENERATION_STOPPED);
+                    return true;
+                };
+                const checkDeadline = () => {
+                    if (expireIfOverdue(true)) return;
+                    deadline = setTimeout(checkDeadline, Math.ceil(deadlineAt - performance.now()));
                 };
                 deadline = setTimeout(checkDeadline, remaining);
                 const cancelled = new Promise<never>((_resolve, reject) => { const abort = () => reject(new Error('GENERATION_CANCELLED')); controller.signal.addEventListener('abort', abort, { once: true }); removeAbortListener = () => controller.signal.removeEventListener('abort', abort); });
                 if (request.trackPreAnswerTime) preAnswerStarted = performance.now();
                 const provider = deps.dispatch(request.providerRequest, { signal: controller.signal, onDiagnostics: value => {
-                        if (terminal || storageFailed || controller.signal.aborted) return;
+                        if (terminal || storageFailed || expireIfOverdue()) return;
                         diagnostics = { ...value };
                         diagnosticsAt = performance.now();
                         notify();
                     }, onReasoning: chunk => {
-                        if (terminal || storageFailed || controller.signal.aborted || !chunk) return;
-                        if (chunk.trim()) lastProgress = performance.now();
+                        if (terminal || storageFailed || expireIfOverdue() || !chunk) return;
+                        if (chunk.trim()) {
+                            hasProgress = true;
+                            deadlineAt = performance.now() + maxActiveElapsedMs;
+                        }
                         ignoreFailureSync(`Failed to notify reasoning listener for run ${run.runId}`, () =>
                             deps.onReasoning?.({ runId: run.runId, rootActionId: run.rootActionId, attemptId, text: chunk }));
                     }, onFinalStart: offset => {
-                        if (terminal || storageFailed || controller.signal.aborted) return;
+                        if (terminal || storageFailed || expireIfOverdue()) return;
                         finalStart ??= offset;
                     }, onVisible: event => {
-                        if (terminal || storageFailed || controller.signal.aborted)
+                        if (terminal || storageFailed || expireIfOverdue())
                             return;
                         if (event.eventId) {
                             const prior = events.get(event.eventId), current = JSON.stringify(event);
@@ -256,7 +259,8 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             return;
                         }
                         if (next.slice(text.length).trim()) {
-                            lastProgress = performance.now();
+                            hasProgress = true;
+                            deadlineAt = performance.now() + maxActiveElapsedMs;
                             recordPreAnswerTime();
                         }
                         text = next;
@@ -265,6 +269,8 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                             flush();
                     } });
                 const result = await Promise.race([provider, cancelled]);
+                removeAbortListener();
+                expireIfOverdue();
                 recordPreAnswerTime();
                 if (controller.signal.aborted)
                     throw new Error('GENERATION_CANCELLED');

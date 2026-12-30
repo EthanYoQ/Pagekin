@@ -303,6 +303,42 @@ it.each(['取消', '断连'])('根时长耗尽后仍在推理的请求保留真�
     expect(f.repository.budget(run.rootActionId).attempts).toHaveLength(1);
 });
 
+it.each(['首帧迟到', '续帧迟到', '完成迟到'] as const)('事件循环延迟超过截止时间后「%s」不能恢复已超时的请求', async kind => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const f = fixture();
+    let stream!: Parameters<import('../generation-run-service').GenerationRunServiceDependencies['dispatch']>[1];
+    let finish!: (value: import('../generation-run-service').GenerationDispatchResult) => void;
+    const service = createGenerationRunService({ repository: f.repository, dispatch: async (_request, options) => {
+        stream = options;
+        return new Promise(resolve => { finish = resolve; });
+    } });
+    const limit = f.open.budget.maxActiveElapsedMs;
+    f.setNow(0);
+    const run = service.open(f.open);
+    const operation = service.execute(f.request(run.runId));
+    if (kind === '续帧迟到') {
+        now = limit - 1000;
+        f.setNow(now);
+        vi.advanceTimersByTime(limit - 1000);
+        stream.onReasoning?.('前期进展');
+        now = limit;
+        f.setNow(now);
+        vi.advanceTimersByTime(1000);
+        now = limit * 2 - 1000;
+        f.setNow(now);
+    } else {
+        now = limit;
+        f.setNow(now);
+    }
+    if (kind === '完成迟到') finish({ usage, finishReason: 'stop' });
+    else stream.onReasoning?.('迟到进展');
+    const receipt = await operation;
+    expect(receipt.failureCode).toBe('ROOT_BUDGET_EXHAUSTED');
+    expect(f.repository.budget(run.rootActionId).blockedCode).toBe('ROOT_BUDGET_EXHAUSTED');
+});
+
 it('never redirects an old repository into a newly active project database', () => {
     const f = fixture(), other = new Database(':memory:'); handles.push(other); other.exec(M01_GENERATION_SQL);
     let active = f.db;

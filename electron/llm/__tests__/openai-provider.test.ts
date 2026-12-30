@@ -116,6 +116,31 @@ it.each(['开头', '新线索'])('静默后单独一帧思考「%s」恢复进�
   expect(snapshots.filter(value => value.elapsedMs === 24000).at(-1)).toMatchObject({ lastOutputMs: 24000, reasoningEvents: 2 })
 })
 
+it('静默期间纯空白思考与正文分片保留原文但不恢复输出进度', async () => {
+  let clock = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  const snapshots: GenerationTransportDiagnostics[] = []
+  let reasoning = '', visible = ''
+  const frame = (delta: Record<string, string>) => 'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n'
+  const reader = sseReader(frame({ reasoning_content: '开头' }), frame({ reasoning_content: '  \n' }),
+    frame({ content: ' \t' }), frame({ content: '正文' }), 'data: [DONE]\n\n')
+  const read = reader.read.getMockImplementation()!
+  reader.read.mockImplementation(() => {
+    clock += 8000
+    return read()
+  })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, body: { getReader: () => reader } }))
+  await new OpenAIProvider().generateStream(novelAIModel, [], { temperature: 0, maxTokens: 512,
+    signal: new AbortController().signal, visibleOnly: true, onChunk: chunk => { visible += chunk },
+    onDone: vi.fn(), onError: vi.fn(), onReasoning: chunk => { reasoning += chunk },
+    onDiagnostics: value => snapshots.push(value) })
+  expect(reasoning).toBe('开头  \n')
+  expect(visible).toBe(' \t正文')
+  expect(snapshots.filter(value => value.elapsedMs === 16000).at(-1)).toMatchObject({ lastResponseMs: 16000, lastOutputMs: 8000, reasoningEvents: 1, visibleEvents: 0 })
+  expect(snapshots.filter(value => value.elapsedMs === 24000).at(-1)).toMatchObject({ lastResponseMs: 24000, lastOutputMs: 8000, reasoningEvents: 1, visibleEvents: 0 })
+  expect(snapshots.filter(value => value.elapsedMs === 32000).at(-1)).toMatchObject({ lastOutputMs: 32000, reasoningEvents: 1, visibleEvents: 1 })
+})
+
 it.each([false, true])('classifies AbortError from the actual caller signal (aborted=%s)', async aborted => {
   const controller = new AbortController(), snapshots: GenerationTransportDiagnostics[] = []
   const onError = vi.fn(), onDone = vi.fn()

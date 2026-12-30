@@ -66,7 +66,8 @@ export class StreamTransportDiagnostics {
     return result
   }
 
-  output(kind: 'visibleEvents' | 'reasoningEvents'): void {
+  output(kind: 'visibleEvents' | 'reasoningEvents', text: string): void {
+    if (!text.trim()) return
     const previousOutput = this.value.lastOutputMs
     this.value[kind]++
     this.value.lastOutputMs = this.elapsed()
