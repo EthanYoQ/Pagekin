@@ -1463,6 +1463,7 @@ export interface ImportChannels {
     args: [request?: ImportPurpose | ImportNovelFileSelectionRequest, projectSession?: ProjectSessionContext]
     return: {
       success: boolean
+      displayName?: string
       inspection?: ImportInspectionSummary
       preparation?: ImportRunPreparationResult
       failure?: Failure

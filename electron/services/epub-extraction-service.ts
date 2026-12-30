@@ -167,10 +167,14 @@ function assertSupportedEncryption(
   }
 }
 
-function htmlToText(html: string, preserveIndent = false): string {
-  return decodeEntities(html
+function visibleMarkup(html: string): string {
+  return html
     .replace(/<!--[\s\S]*?-->/gu, '')
     .replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/giu, '')
+}
+
+function htmlToText(html: string, preserveIndent = false): string {
+  return decodeEntities(html
     .replace(/<br\s*\/?>/giu, '\n')
     .replace(/<\/?(?:address|article|aside|blockquote|div|h[1-6]|header|li|main|nav|ol|p|pre|section|table|tr|ul)\b[^>]*>/giu, '\n\n')
     .replace(/<[^>]+>/gu, ''))
@@ -339,7 +343,7 @@ export async function extractEpubChapters(
       const documentPath = resolveManifestArchivePath(packageDirectory, item.href)
       const documentEntry = entries.get(documentPath)
       if (!documentEntry) invalidArchive()
-      const document = await readEntry(zip, documentEntry, limits, consumed)
+      const document = visibleMarkup(await readEntry(zip, documentEntry, limits, consumed))
       const body = htmlToText(extractBody(document), author)
       if (!body.trim()) continue
       const titles = extractDocumentTitle(document)

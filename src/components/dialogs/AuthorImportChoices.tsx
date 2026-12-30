@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { LocalizedText } from '../../i18n/core'
 import type { AuthorImportChoice, AuthorImportAction } from '../../shared/author-manuscript-import'
@@ -10,12 +10,16 @@ interface AuthorImportChoicesProps {
   sourceNames: string[]
   disabled: boolean
   previewLoading: boolean
+  existingFirst: boolean
   materialError: number | null
   onChange: (choice: AuthorImportChoice, action?: AuthorImportAction) => void
   onSave: (id: number) => void
 }
 
-function actionLabel(choice: AuthorImportChoice, action: AuthorImportAction, text: LocalizedText) {
+function actionLabel(choice: AuthorImportChoice, action: AuthorImportAction, text: LocalizedText, existingFirst: boolean) {
+  if (existingFirst && !choice.number && (action === 'append' || (choice.kind === 'front' && action === 'keep'))) {
+    return text('与第 1 章已有前文核对，不重复写入', 'Match the opening already in Chapter 1 without writing it again', '第1章の既存の冒頭と照合し、重複して書き込まない')
+  }
   switch (action) {
     case 'append':
       return text('并入第 1 章开头', 'Add to the start of Chapter 1', '第1章の冒頭に加える')
@@ -48,14 +52,16 @@ function problemLabel(problem: AuthorImportChoice['problem'], text: LocalizedTex
   }
 }
 
-export function AuthorImportChoices({ choices, sourceNames, disabled, previewLoading, onChange, onSave, materialError }: AuthorImportChoicesProps) {
+export function AuthorImportChoices({ choices, sourceNames, disabled, previewLoading, existingFirst, onChange, onSave, materialError }: AuthorImportChoicesProps) {
   const text = useLocaleStore(state => state.text)
   const group = useId()
-  if (!choices.length) return null
   const isPassage = (choice: AuthorImportChoice) => choice.kind === 'front' || choice.kind === 'zero'
   const corrections = choices.filter(choice => !isPassage(choice))
   const passages = choices.filter(isPassage)
-  const showCorrections = corrections.some(choice => choice.requiresDecision || choice.problem || (choice.kind === 'heading' && !choice.selected))
+  const showCorrections = corrections.some(choice => choice.requiresDecision || choice.problem
+    || choice.kind === 'separator' || (choice.kind === 'heading' && choice.selected !== 'split'))
+  const [expanded, setExpanded] = useState(showCorrections)
+  if (!choices.length) return null
   const renderChoice = (choice: AuthorImportChoice) => {
     const { id, sourceIndex, line, endLine, page, excerpt, selected, savedName, problem } = choice
     const lines = line === endLine ? line : `${line}–${endLine}`
@@ -78,7 +84,7 @@ export function AuthorImportChoices({ choices, sourceNames, disabled, previewLoa
                 checked={selected === action}
                 onChange={event => onChange(choice, event.target.checked ? action : undefined)}
               />
-              {actionLabel(choice, action, text)}
+              {actionLabel(choice, action, text, existingFirst)}
             </label>
           ))}
           {selected === 'material' && !savedName && (
@@ -94,7 +100,7 @@ export function AuthorImportChoices({ choices, sourceNames, disabled, previewLoa
         )}
         {materialError === id && !savedName && (
           <span className="import-field-error" role="alert">
-            {text('未确认转存成功，请重试', 'Could not confirm the save. Try again.', '保存を確認できません。もう一度お試しください')}
+            {text('未确认转存成功。请到「知识库」的「创作资料」核对，或重试', 'Save not confirmed. Check Knowledge base → Planning material or retry.', '保存を確認できません。「ナレッジベース」の「創作資料」で確認するか、もう一度お試しください')}
           </span>
         )}
       </fieldset>
@@ -114,7 +120,7 @@ export function AuthorImportChoices({ choices, sourceNames, disabled, previewLoa
       )}
       {passages.map(renderChoice)}
       {corrections.length > 0 && (
-        <details className="import-corrections" open={showCorrections}>
+        <details className="import-corrections" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
           <summary>
             <ChevronRight size={14} aria-hidden />
             {text(`核对分章（${corrections.length} 处）`, `Check chapter breaks (${corrections.length})`, `章の区切りを確認（${corrections.length}か所）`)}

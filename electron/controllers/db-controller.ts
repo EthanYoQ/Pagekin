@@ -448,27 +448,37 @@ export function registerDatabaseController() {
       'author-manuscript',
     )
     const { author } = inspection
-    if (author) projectAccess.assertCurrentSession(author.session)
-    const composed = author && composeManuscript(author.sections, decisions, { maxChapters: author.maxChapters })
-    const chapters = composed?.chapters ?? inspection.chapters
-    const preview = FinalizedDraftImportRepository.preview(chapters.map(chapter => ({
+    const compare = (chapters: typeof inspection.chapters) => FinalizedDraftImportRepository.preview(chapters.map(chapter => ({
       chapterNumber: chapter.number,
       title: chapter.title,
       content: chapter.content,
       wordCount: chapter.wordCount,
     })), Boolean(author))
-    if (!author || !composed) return preview
-    const { choices, materials } = composed
-    for (const choice of choices) {
-      if (!choice.number && !preview.newChapterNumbers.includes(1) && (choice.kind === 'zero' || choice.kind === 'front')) {
-        choice.actions = choice.actions.filter(action => action !== 'append' && action !== 'keep')
-        if (choice.selected && !choice.actions.includes(choice.selected)) {
-          choice.selected = undefined
-          choice.requiresDecision = true
+    if (!author) return compare(inspection.chapters)
+    projectAccess.assertCurrentSession(author.session)
+    const project = (changes = decisions) => {
+      const result = composeManuscript(author.sections, changes, { maxChapters: author.maxChapters })
+      return { ...result, preview: compare(result.chapters) }
+    }
+    let projected = project()
+    const openings = projected.choices.filter(choice => !choice.number && (choice.kind === 'zero' || choice.kind === 'front'))
+    if (openings.length && !projected.preview.newChapterNumbers.includes(1)) {
+      const ids = new Set(openings.map(choice => choice.id))
+      const remaining = (decisions ?? []).filter(item => !ids.has(item.id) || (item.action !== 'append' && item.action !== 'keep'))
+      const attached = remaining.length !== (decisions?.length ?? 0)
+      const combined = openings.map(choice => ({ id: choice.id, action: choice.kind === 'zero' ? 'append' as const : 'keep' as const }))
+      const matches = (attached && projected.preview.duplicateChapterNumbers.includes(1))
+        || (projected.preview.conflictChapterNumbers.includes(1)
+          && project([...(decisions ?? []).filter(item => !ids.has(item.id)), ...combined]).preview.duplicateChapterNumbers.includes(1))
+      if (!matches) {
+        if (attached) projected = project(remaining)
+        for (const choice of projected.choices) {
+          if (ids.has(choice.id)) choice.actions = choice.actions.filter(action => action !== 'append' && action !== 'keep')
         }
       }
-      choice.savedName = author.saved.get(choice.id)?.fileName
     }
+    const { preview, choices, materials, chapters } = projected
+    for (const choice of choices) choice.savedName = author.saved.get(choice.id)?.fileName
     const requiresDecision = choices.some(choice => choice.requiresDecision || choice.problem)
     const token = randomUUID()
     author.selection = {

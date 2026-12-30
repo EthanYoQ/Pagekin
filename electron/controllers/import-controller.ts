@@ -62,11 +62,11 @@ const RE_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
 
 const RE_PROLOGUE_NAME = /(?<!\S)(?:序章|序言|楔子|引子|前言|prologue)/iu
 const RE_TITLE_SEPARATOR = /^[\s:：·、.－–—_｜《【「“"（(-]/u
-const RE_SOURCE_SEPARATOR = /[_.－–—、·：:]|-(?=prologue\b|chapter\s+\d)|(?<![a-z])-|-(?![a-z])/iu
+const RE_SOURCE_SEPARATOR = /[_.－–—、·：:]|-(?=prologue\b|chapter\s+[0-9０-９])|(?<![a-z])-|-(?![a-z])/iu
 const RE_SOURCE_FRAME = /《[^《》]+》|【[^【】]+】|（[^（）]+）|\[[^[\]]+\]|\([^()]+\)/gu
 const RE_CN_MODIFIER = /^\s*的/u
 const RE_SOURCE_MARKER = new RegExp(CHAPTER_MARKER.source + '|' + RE_PROLOGUE_NAME.source, 'giu')
-const RE_ZERO = /^[零〇0]+$/u
+const RE_ZERO = /^[零〇0０]+$/u
 const RE_MARKDOWN_PREFIX = /^#{1,6}\s+/u
 
 const IMPORT_GRANT_TTL_MS = 5 * 60 * 1000
@@ -170,7 +170,7 @@ interface SourceMarker {
 
 function* sourceMarkers(title: string, source: 'filename' | 'page'): Generator<SourceMarker, void> {
   const raw = title.trim()
-  const label = raw.replace(/^\d+[\s_.－–—、·：:-]+/u, '')
+  const label = raw.replace(/^[0-9０-９]+[\s_.－–—、·：:-]+/u, '')
   for (const segment of sourceSegments(RE_ZERO.test(label) ? raw : label)) {
     if (RE_ZERO.test(segment.trim())) yield { number: 0, prefix: '', requiresSeries: false }
     for (const part of segment.split(RE_SOURCE_SEPARATOR)) {
@@ -523,6 +523,12 @@ export function registerImportController(
           let parsed: ParsedChapter[]
           let contentBytes: number
           let content = ''
+          if (authorPages && !source.selectedSize) {
+            return {
+              success: false, displayName: sourceFileName, locale: responseLocale,
+              failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.authorManuscriptEmptyFile') },
+            }
+          }
           if (isEpub) {
             const archive = await fileSystem.readBytes(capability, remainingBytes)
             assertFrozenProject()
@@ -551,6 +557,12 @@ export function registerImportController(
             assertFrozenProject()
             contentBytes = reserveSourceBytes(content)
             if (!content.trim()) {
+              if (authorPages) {
+                return {
+                  success: false, displayName: sourceFileName, locale: responseLocale,
+                  failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.authorManuscriptBlankFile') },
+                }
+              }
               emptySourceFound = true
               if (parsingRun && opaqueSourceId) {
                 assertFrozenProject()
@@ -695,7 +707,10 @@ export function registerImportController(
             if (choice.problem === 'limit') throw new Error('AUTHOR_MANUSCRIPT_CHAPTER_TOO_LARGE')
             if (choice.problem === 'duplicate') throw new Error('AUTHOR_MANUSCRIPT_DUPLICATE_CHAPTER:' + choice.number)
           }
-          if (!chapters.length) {
+          if (choices.some(choice => choice.problem === 'invalid')) {
+            return { success: false, failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.authorManuscriptChapterInvalid') } }
+          }
+          if (!chapters.length || choices.some(choice => choice.problem === 'empty')) {
             return { success: false, failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.importSelectionTitleOnly') } }
           }
         }
@@ -706,8 +721,12 @@ export function registerImportController(
             author: frozenProject ? {
               sections, session: frozenProject.session, saved: new Map(), maxChapters: limits.maxChapters,
               sourcesCurrent: () => selected.every(source => {
-                const now = statSync(source.identity.canonicalLocation, { throwIfNoEntry: false })
-                return now?.size === source.selectedSize && now.mtimeMs === source.mtimeMs && now.ino === source.ino
+                try {
+                  const now = statSync(source.identity.canonicalLocation, { throwIfNoEntry: false })
+                  return now?.size === source.selectedSize && now.mtimeMs === source.mtimeMs && now.ino === source.ino
+                } catch {
+                  return false
+                }
               }),
             } : undefined,
           }),

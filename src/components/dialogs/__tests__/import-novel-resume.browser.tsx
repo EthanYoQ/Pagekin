@@ -738,6 +738,52 @@ describe('current-project reference import', () => {
     })
   })
 
+  it('空白原稿的提示只包含选中文件名和处理办法', async () => {
+    const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel !== 'dialog:select-novel-files') return answer(channel, ...args)
+      return { success: false, displayName: '空白章.txt', failure: {
+        code: 'IMPORT_SOURCE_SELECTION_FAILED', note: { key: 'error.authorManuscriptBlankFile' },
+      } }
+    })
+    await enterStep2('import-purpose-author')
+    await act(async () => page.getByTestId('import-source-choose').click())
+    expect(document.body.textContent).toContain('空白章.txt')
+    expect(document.body.textContent).toContain('重新选择')
+    expect(invoke.mock.calls.some(([channel]) => channel === 'db:import-run-author-preview')).toBe(false)
+  })
+
+  it('改回空章后核对区仍保持展开并可立即恢复分章', async () => {
+    const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel !== 'db:import-run-author-preview') return answer(channel, ...args)
+      const selected = (args[2] as { action: string }[] | undefined)?.[0]?.action ?? 'split'
+      return {
+        ...authorPreview, selectionToken: 'preview', requiresDecision: selected === 'split',
+        choices: [{ id: 2, sourceIndex: 0, line: 4, endLine: 4, excerpt: '第2章 问句', kind: 'heading',
+          actions: ['keep', 'split'], selected, problem: selected === 'split' ? 'empty' : undefined }],
+      }
+    })
+    await enterStep2('import-purpose-author')
+    await act(async () => page.getByTestId('import-source-choose').click())
+    const radio = page.getByRole('radio', { name: '改回正文' })
+    await act(async () => radio.click())
+    expect(document.querySelector('details')?.open).toBe(true)
+    expect(document.activeElement).toBe(radio.element())
+    await act(async () => page.getByRole('radio', { name: '确认分章' }).click())
+    expect(document.body.textContent).toContain('本章没有正文')
+  })
+
+  it.each(['heading', 'separator'] as const)('保留正文的疑句或分隔线展开供核对（%s）', async kind => {
+    authorPreview.choices = [{
+      id: 1, sourceIndex: 0, line: 4, endLine: 4, excerpt: kind === 'heading' ? '第2章 怎么了？' : '---',
+      kind, actions: kind === 'heading' ? ['split', 'keep'] : ['keep', 'skip'], selected: 'keep',
+    }]
+    await enterStep2('import-purpose-author')
+    await act(async () => page.getByTestId('import-source-choose').click())
+    expect(document.querySelector('details')?.open).toBe(true)
+  })
+
   it('只能转存的序章无默认去向，先说明取回和导出范围，失败重试成功后再允许确认正文', async () => {
     const answer = invoke.getMockImplementation() as (channel: string, ...args: unknown[]) => Promise<unknown>
     let saves = 0
@@ -769,6 +815,7 @@ describe('current-project reference import', () => {
     await act(async () => save.click())
     await expect.element(submit).toBeDisabled()
     expect(document.body.textContent).toContain('重试')
+    expect(document.querySelector('.import-field-error')?.textContent).toContain('知识库')
     await act(async () => save.click())
     expect(invoke.mock.calls.filter(([channel]) => channel === 'db:import-run-save-material').at(-1)?.[1]).toEqual({
       inspectionId: 'inspection-1', selectionToken: 'save-1', id: 5,

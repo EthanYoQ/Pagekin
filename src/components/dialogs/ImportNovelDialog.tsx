@@ -701,7 +701,11 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         )
         setSplitDone(true)
       } else {
-        setSplitError(failureText(errorLocaleForRun(result.locale ?? runLocale, currentInterfaceLocale()), titledFallback(note('拆章失败', 'Could not split chapters.', '章の分割に失敗しました。'), resultFailure(result))))
+        const message = failureText(
+          errorLocaleForRun(result.locale ?? runLocale, currentInterfaceLocale()),
+          titledFallback(note('拆章失败', 'Could not split chapters.', '章の分割に失敗しました。'), resultFailure(result)),
+        )
+        setSplitError(result.displayName ? result.displayName + ' · ' + message : message)
       }
     } catch (e) {
       if (selectionSeqRef.current !== seq) return
@@ -1539,7 +1543,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
 
           {inspection && manuscript?.choices && (
             <AuthorImportChoices
+              key={inspection.inspectionId}
               choices={manuscript.choices}
+              existingFirst={!manuscript.newChapterNumbers.includes(1)}
               sourceNames={inspection.sourceDisplayNames}
               disabled={savingMaterial || importing || splitting}
               previewLoading={authorPreviewLoading}

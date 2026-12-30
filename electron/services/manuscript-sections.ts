@@ -41,29 +41,41 @@ const lineBreak = /\r\n|\r|\n/gu
 const sentenceEnd = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u
 const prologue = /^(?:序章|序言|楔子|引子|前言|prologue)(?:$|[\s:：·、.－–—_｜《【「“"（(-])/iu
 
+function closedFences(content: string) {
+  const fences = new Map<number, number>()
+  let open: { delimiter: string; offset: number } | undefined
+  for (const match of content.matchAll(/^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu)) {
+    const [, delimiter, suffix] = match
+    if (!open) {
+      if (!suffix.includes(delimiter)) open = { delimiter, offset: match.index }
+    } else if (delimiter.startsWith(open.delimiter) && !suffix.trim()) {
+      fences.set(open.offset, match.index + match[0].length)
+      open = undefined
+    }
+  }
+  return fences
+}
+
 function* boundaries(page: ManuscriptPage) {
-  let fence = ''
+  const fences = closedFences(page.content)
+  let consumed = 0
   let numbered = false
   let line = 0
   let headingIndex = 0
   for (const match of page.content.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     line++
+    consumed = fences.get(match.index) ?? consumed
+    if (match.index < consumed) continue
     const label = match[0].trim()
     if (!label) continue
-    const delimiter = /^(~{3,}|\x60{3,})/u.exec(label)?.[1]
-    if (fence) {
-      if (delimiter?.startsWith(fence) && delimiter === label) fence = ''
-      continue
-    }
-    if (delimiter) {
-      fence = delimiter
-      continue
-    }
     const heading = page.headings?.[headingIndex]
-    const visible = heading?.title === label
-    if (visible) headingIndex++
+    const visible = heading && (heading.title === label || (heading.title.startsWith(label + '\n') && page.content.startsWith(heading.title, match.index)))
+    if (visible) {
+      headingIndex++
+      consumed = match.index + heading.title.length
+    }
     const level = visible ? heading.level : /^(#{1,6})\s+/u.exec(label)?.[1].length ?? 0
-    const text = visible ? label : label.slice(level).trimStart()
+    const text = visible ? heading.title.replace(/\n+/gu, ' ') : label.slice(level).trimStart()
     const marker = CHAPTER_MARKER.exec(text)
     if (marker?.index === 0 && text[marker[0].length] === '的') continue
     const number = marker?.index === 0
@@ -74,7 +86,9 @@ function* boundaries(page: ManuscriptPage) {
     if (number > 0) numbered = true
     const title = marker?.index === 0 ? text.slice(marker[0].length).replace(/^[\s：:·—-]+/u, '') || text : text
     const offset = match.index
-    const after = offset + match[0].length
+    const after = visible && heading.title.includes('\n')
+      ? consumed + (page.content[consumed] === '\n' ? 1 : 0)
+      : offset + match[0].length
     const gap = /^(?:\r\n|\n|\r)/u.exec(page.content.slice(after))?.[0] ?? ''
     const suffix = marker?.index === 0 ? text.slice(marker[0].length) : ''
     const weak = !visible && !level && /^\s*[\p{L}\p{N}]/u.test(suffix) && sentenceEnd.test(text)
@@ -117,6 +131,10 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
       title,
     }
     const lead = headings[0]
+    const uncertainOpening = !legacy && lead && lead.number === 0 && !lead.level && page.number === undefined
+      && headings.length === 1 && (lead.weak || /^prologue(?:\s+\p{L}|-\p{L})/iu.test(lead.title)
+        || (/^(?:序章|序言|楔子|引子|前言)(?:\s+|[-－—–])/u.test(lead.title) && (lead.offset > 0 || sentenceEnd.test(lead.title))))
+    if (uncertainOpening) headings.length = 0
     if (lead && !lead.level && lead.number === 0 && page.number !== 0
       && headings.slice(1).every(h => !content.slice(h.body).trim())
       && ((lead.offset && lead.weak) || (prologue.test(lead.title)
@@ -143,11 +161,12 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
       chapterCount++
       const number = page.number ?? fallback.number
       const invalid = !Number.isSafeInteger(number)
-      const ambiguous = unmarked && !page.titleFromPath && prologue.test(title)
+      const ambiguous = uncertainOpening || (unmarked && ((!page.titleFromPath && prologue.test(title)) || (!legacy && numbered && !page.page)))
+      const continuation = page.page && page.page > 1 && unmarked && !page.headings?.length
       const choice: AuthorImportChoice = {
         ...position, id: ++id, line: 1, endLine: lines(content), number: invalid ? undefined : number,
         excerpt: excerpt(ambiguous && page.page ? title + '\n' + content : content),
-        kind: ambiguous ? 'front' : 'heading', actions: ambiguous ? ['keep', 'material'] : invalid ? ['split', 'keep'] : ['split'],
+        kind: ambiguous ? 'front' : 'heading', actions: ambiguous ? ['keep', 'material'] : invalid || continuation ? ['split', 'keep'] : ['split'],
         selected: ambiguous ? undefined : 'split',
       }
       if (invalid) choice.problem = Number.isNaN(number) ? 'invalid' : 'limit'
@@ -205,6 +224,7 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
             actions: ['keep', 'skip'], selected: 'keep', excerpt: separator[0],
           }
         }
+        if (empty && page.page) withFront.add(sourceIndex)
         withChapter.add(sourceIndex)
         if (!suggestedKeep) previous = h
         if (!suggestedKeep || embedded) chapterCount++
@@ -243,6 +263,7 @@ export function composeManuscript(
     separator: section.separator && select(section.separator),
   }))
   if (selected.size) throw new Error('IMPORT_INSPECTION_INVALID')
+  const restored = new Set(decisions.filter(item => item.action === 'keep').map(item => item.id))
   const starts = new Map<number, number>()
   for (const { start, choice } of entries) {
     if (!start?.selected) continue
@@ -257,7 +278,7 @@ export function composeManuscript(
     current = undefined
     const { sourceIndex, number } = choice
     let content = parts.join('')
-    if (beforeHeading && !currentSeparator) content = content.replace(choice.page ? /\n\n$/u : /(?:\r\n|\n|\r)$/u, '')
+    if (beforeHeading && !currentSeparator) content = content.replace(/(?:\r\n|\r|\n){1,2}$/u, '')
     if (!number || !Number.isSafeInteger(number) || title.length > 500) choice.problem ??= 'limit'
     else if (!content.trim()) choice.problem = 'empty'
     else if (seen.has(number)) choice.problem = 'duplicate'
@@ -272,7 +293,12 @@ export function composeManuscript(
   }
   for (const { choice, title, source, body, separator, prefix, fallback } of entries) {
     const same = current && current.choice.sourceIndex === choice.sourceIndex && current.choice.page === choice.page
-    if (!same) finish(false)
+    if (!same && current) {
+      const joined = current.choice.kind === 'heading' && choice.kind === 'heading'
+        && (restored.has(choice.id) || (current.restored && restored.has(current.choice.id)))
+      if (!joined) finish(false)
+      else if (current.parts.some(Boolean) && !/[\r\n]$/u.test(current.parts.at(-1) ?? '')) current.parts.push('\n')
+    }
     if (choice.kind !== 'heading' && !(choice.number && choice.selected === 'keep')) {
       finish(true)
       choice.requiresDecision = !choice.selected

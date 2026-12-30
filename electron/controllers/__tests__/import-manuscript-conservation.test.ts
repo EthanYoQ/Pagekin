@@ -138,8 +138,7 @@ async function revise(inspectionId: string, decisions?: AuthorImportDecision[], 
   return { preview, prepare, inspectionId }
 }
 
-async function commitAuthor(inspection?: Awaited<ReturnType<typeof inspectAuthor>>) {
-  const runId = 'first'
+async function commitAuthor(inspection?: Awaited<ReturnType<typeof inspectAuthor>>, runId = 'first') {
   const { preview, prepare } = inspection ?? await inspectAuthor(runId)
   expect(preview.classification).toBe('ready')
   expect(await prepare()).toMatchObject({ success: true, preparation: { classification: 'new' } })
@@ -808,5 +807,157 @@ describe('边界选择和资料回执', () => {
       await stopKnowledgeTidy(projectRoot)
       closeConnection(projectRoot)
     }
+  })
+})
+
+describe('原稿续导与可逆核对', () => {
+  it.each(['序章\n旧案。', '书名\n    前记。'])('续导同一母稿只复用与定稿完全一致的前文（%s）', async prefix => {
+    const source = prefix + '\n第1章 初见\n雪停了。'
+    choose('原稿.txt', source)
+    const first = await inspectAuthor()
+    const front = first.preview.choices![0]
+    const decision = { id: front.id, action: front.kind === 'zero' ? 'append' : 'keep' } as const
+    await commitAuthor(await revise(first.inspectionId, [decision]))
+    const originals = drafts()
+    const file = path.join(parent, '原稿.txt')
+    const update = (text: string) => {
+      const data = Buffer.from(text + '\n第2章 离别\n他走了。')
+      fs.writeFileSync(file, data)
+      sources.set(file, data)
+    }
+    update(source.replace('雪停了', '雪未停'))
+    const different = await inspectAuthor('changed')
+    expect(different.preview.choices![0].actions).not.toContain(decision.action)
+    expect(different.preview.classification).toBe('conflict')
+    expect((await different.prepare()).success).toBe(false)
+    expect(drafts()).toEqual(originals)
+    importInspectionStore.revokeForWebContents(sender.id)
+    update(source)
+    const later = await inspectAuthor('next')
+    expect(later.preview.choices![0].actions).toContain(decision.action)
+    const same = await revise(later.inspectionId, [decision], 'next')
+    expect(same.preview).toMatchObject({ classification: 'ready', duplicateChapterNumbers: [1], newChapterNumbers: [2] })
+    await commitAuthor(same, 'next')
+    expect(drafts()).toEqual([...originals, { n: 2, status: 'finalized', body: Buffer.from('他走了。') }])
+  })
+
+  it('不可并入的旧决定撤回后，预览和待提交内容都恢复为原文', async () => {
+    choose('正章.txt', '第1章 初见\n雪停了。')
+    await commitAuthor()
+    choose('续稿.txt', '序章\n旧案。\n第1章 初见\n雪停了。\n第2章 离别\n他走了。')
+    const later = await inspectAuthor('next')
+    const id = later.preview.choices![0].id
+    const stale = await revise(later.inspectionId, [{ id, action: 'append' }], 'next')
+    expect(stale.preview.choices![0].selected).toBeUndefined()
+    expect(stale.preview.chapters).toEqual(later.preview.chapters)
+    expect(stale.preview.manifestFingerprint).toBe(later.preview.manifestFingerprint)
+    expect((await stale.prepare()).success).toBe(false)
+  })
+
+  it.each([
+    ['', 'error.authorManuscriptEmptyFile'],
+    ['  \n　\t\n', 'error.authorManuscriptBlankFile'],
+  ])('原稿存在空文件时明确指出文件并拒绝整组（%s）', async (content, key) => {
+    choose('00-空.txt', content)
+    choose('01-序章.txt', '序章\n旧案。\n第1章 归来\n正文。')
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [...sources.keys()] })
+    const result = await invoke('dialog:select-novel-files', {
+      runId: 'first', purpose: 'author-manuscript', locale: 'zh-CN', expectedProjectPath: projectRoot,
+    }, session)
+    expect(result).toMatchObject({ success: false, displayName: '00-空.txt', failure: { note: { key } } })
+    expect(result?.inspection).toBeUndefined()
+    expect(drafts()).toEqual([])
+    expect(getProjectDb()!.prepare('SELECT id FROM import_runs').all()).toEqual([])
+  })
+
+  it('附带无号稿不因排在最后而直接占下一章', async () => {
+    choose('第1章.txt', '正文。')
+    choose('人物设定.txt', '朋友甲。')
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [...sources.keys()] })
+    const { inspectionId, preview } = await inspectAuthor()
+    const notes = preview.choices!.find(choice => choice.excerpt === '朋友甲。')!
+    expect(notes.actions).toContain('material')
+    expect(preview.requiresDecision).toBe(true)
+    const selected = await revise(inspectionId, [{ id: notes.id, action: 'material' }])
+    expect(selected.preview.newChapterNumbers).toEqual([1])
+    expect((await selected.prepare()).success).toBe(false)
+  })
+
+  it.each(['Prologue was the first word', 'Prologue-like openings rarely work.', '序章——不对，这是终章！', '楔子——那块不起眼的木片，卡住了整扇铁门。', '第0章到底去哪儿了？', '她将一句话断成两行。\n序章 和尾声之间'])('无号原稿首句可以逐字作为首章（%s）', async line => {
+    const content = line + '\n她抬起头。'
+    choose('草稿.txt', content)
+    const { inspectionId, preview } = await inspectAuthor()
+    if (line.startsWith('Prologue')) expect(preview.choices?.some(c => c.kind === 'zero')).toBe(false)
+    const decisions = preview.choices!.filter(c => c.requiresDecision).map(c => ({ id: c.id, action: 'keep' as const }))
+    await commitAuthor(await revise(inspectionId, decisions))
+    expect(drafts()[0]).toMatchObject({ body: Buffer.from(content) })
+  })
+
+  it.each(['~~~', '~~~回忆~~~', '\x60\x60\x60code\x60\x60\x60'])('未配对的围栏符不吞后文（%s）', async line => {
+    const first = '场景一。\n' + line + '\n旧事。'
+    choose('新书.txt', '第1章 归来\n' + first + '\n第2章 暗潮\n天亮了。')
+    await commitAuthor()
+    expect(drafts()).toMatchObject([{ body: Buffer.from(first) }, { body: Buffer.from('天亮了。') }])
+  })
+
+  it.each(['# 第十百章 误写\n正文2。', '# 第2章 乙'])('受控旧入口不吞有疑问的章节（%s）', async last => {
+    choose('旧稿.md', '# 第1章 归来\n正文1。\n' + last)
+    const result = await invoke('dialog:select-novel-files', 'author-manuscript')
+    expect(result?.success).toBe(false)
+    expect(drafts()).toEqual([])
+  })
+
+  it('EPUB 独立章名页和下页无标题正文可连成同一章', async () => {
+    choose('分隔.epub', epub('<body><h1>第1章 初灯</h1></body>', '<body><p>　　甲。</p></body>'))
+    const { inspectionId, preview } = await inspectAuthor()
+    const page = preview.choices!.find(choice => choice.page === 2 && choice.kind === 'heading')
+    const decisions = page?.actions.includes('keep') ? [{ id: page.id, action: 'keep' as const }] : []
+    const joined = await revise(inspectionId, decisions)
+    expect(joined.preview.chapters).toMatchObject([{ number: 1, title: '初灯' }])
+    await commitAuthor(joined)
+    expect(drafts()[0]).toMatchObject({ body: Buffer.from('　　甲。') })
+  })
+
+  it('跨页误分可改回正文，不用空标题创建重号章节', async () => {
+    choose('过页.epub', epub('<body><h1>第1章 本章摘录</h1></body>', '<body><h1>第1章 初灯</h1><p>甲。</p></body>'))
+    const { inspectionId, preview } = await inspectAuthor()
+    const revised = await revise(inspectionId, [{ id: preview.choices![0].id, action: 'keep' }])
+    expect(revised.preview.chapters).toMatchObject([{ number: 1, title: '初灯' }])
+    await commitAuthor(revised)
+    expect(drafts()[0]).toMatchObject({ body: Buffer.from('第1章 本章摘录\n甲。') })
+  })
+
+  it('无页首标题的目录允许指定后页为起点', async () => {
+    choose('目录.epub', epub('<body><p><a href="#a">第1章 初灯</a></p><p><a href="#b">第2章 归港</a></p></body>',
+      '<body><h1>第1章 初灯</h1><p>甲。</p></body>', '<body><h1>第2章 归港</h1><p>乙。</p></body>'))
+    const { inspectionId, preview } = await inspectAuthor()
+    const start = preview.choices!.find(c => c.page === 2 && c.kind === 'start')!
+    expect(start).toBeDefined()
+    await commitAuthor(await revise(inspectionId, [{ id: start.id, action: 'start' }]))
+    expect(drafts()).toMatchObject([{ body: Buffer.from('甲。') }, { body: Buffer.from('乙。') }])
+  })
+
+  it.each([
+    ['<head><title>第1章</title></head><body><!-- <h1>旧标题</h1> --><h1>暗潮</h1><p>正文。</p></body>', '暗潮'],
+    ['<head><!-- <title>第0章</title> --><title>第1章</title></head><body><h1>实际章</h1><p>正文。</p></body>', '实际章'],
+    ['<body><h1>第1章<br/>风起</h1><p>正文。</p></body>', '风起'],
+  ])('EPUB 空注释和多行标题不混进正文（%s）', async (body, title) => {
+    choose('原稿.epub', epub(body))
+    const preview = await commitAuthor()
+    expect(preview.chapters).toMatchObject([{ number: 1, title }])
+    expect(drafts()).toMatchObject([{ body: Buffer.from('正文。') }])
+  })
+
+  it.each(['０.txt', 'Book-Chapter ０.txt'])('全角零章文件名遵循半角口径（%s）', async name => {
+    choose(name, '旧案。')
+    const { preview } = await inspectAuthor()
+    expect(preview.choices![0].kind).toBe('zero')
+    expect(preview.requiresDecision).toBe(true)
+  })
+
+  it('标准 Markdown 章间空行不加到第一章正文', async () => {
+    choose('标准.md', '# 第1章 初见\n\n原文1。\n\n# 第2章 别离\n\n原文2。')
+    await commitAuthor()
+    expect(drafts()).toMatchObject([{ body: Buffer.from('原文1。') }, { body: Buffer.from('原文2。') }])
   })
 })
