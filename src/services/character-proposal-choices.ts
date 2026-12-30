@@ -34,10 +34,11 @@ type Relation = ReturnType<typeof proposalRelations>[number]
 
 function originalRelationKeys(groups: MaterialCharacterGroup[], decisions: MaterialGroupDecision[] | undefined,
   { sourceSelectionKey, targetName, relation }: Relation) {
-  const key = (source: string) => JSON.stringify([source, targetName, relation])
+  const trimmedTarget = targetName?.trim()
+  const key = (source: string) => JSON.stringify([source, trimmedTarget, relation])
   const group = groups.find(item => item.selectionKey === sourceSelectionKey)
   if (!group || !decisions?.some(item => item.selectionKey === sourceSelectionKey && item.mode === 'merge')) return [key(sourceSelectionKey)]
-  return group.items.filter(item => item.relationships.some(edge => edge.targetName === targetName && edge.relation === relation))
+  return group.items.filter(item => item.relationships.some(edge => edge.targetName?.trim() === trimmedTarget && edge.relation === relation))
     .map(item => key(item.selectionKey))
 }
 

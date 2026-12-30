@@ -10,7 +10,7 @@ export interface MaterialCharacterGroup {
 function profile(item: CharacterProposalItem) {
   return JSON.stringify([
     Object.entries(item.fields).filter(([, value]) => value?.trim()).map(([key, value]) => [key, value.trim()]).sort(),
-    item.relationships.map(edge => [edge.targetName, edge.relation]).sort(),
+    item.relationships.map(edge => [edge.targetName?.trim(), edge.relation]).sort(),
   ])
 }
 
@@ -50,7 +50,7 @@ function mergedResolution(items: CharacterProposalItem[]): CharacterProposalItem
 }
 
 function mergedCandidate({ items }: MaterialCharacterGroup): CharacterProposalItem {
-  const fields: CharacterStaticFields = { ...items[0].fields }
+  const fields: CharacterStaticFields = { ...items[0].fields, name: items[0].fields.name.trim() }
   const values = new Map<string, Set<string>>()
   const relationships = new Map<string, CharacterProposalItem['relationships'][number]>()
   for (const item of items) {
@@ -60,7 +60,7 @@ function mergedCandidate({ items }: MaterialCharacterGroup): CharacterProposalIt
       variants.add(value.trim())
       values.set(key, variants)
     }
-    for (const edge of item.relationships) relationships.set(JSON.stringify([edge.targetName, edge.relation]), edge)
+    for (const edge of item.relationships) relationships.set(JSON.stringify([edge.targetName?.trim(), edge.relation]), edge)
   }
   for (const [key, variants] of values) Object.assign(fields, { [key]: [...variants].join('；') })
   return { ...items[0], fields, resolution: mergedResolution(items), relationships: [...relationships.values()] }

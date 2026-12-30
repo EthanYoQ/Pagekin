@@ -28,9 +28,10 @@ type Relationship = NonNullable<ApproveCharacterProposalRequest['relationships']
 function relationTarget(batch: CharacterProposalBatch, relation: CharacterProposalBatch['items'][number]['relationships'][number],
   identities: readonly Identity[], selections: ApproveCharacterProposalRequest['selections']): { targetSelectionKey: string } | { targetCharacterId: string } | undefined {
   if (relation.targetSelectionKey) return { targetSelectionKey: relation.targetSelectionKey }
-  const candidates = batch.items.filter(candidate => candidate.fields.name === relation.targetName)
+  const targetName = relation.targetName?.trim()
+  const candidates = batch.items.filter(candidate => candidate.fields.name.trim() === targetName)
   const mapped = new Set(selections.flatMap(selection => selection.action === 'map' && candidates.some(candidate => candidate.selectionKey === selection.selectionKey) ? [selection.characterId] : []))
-  const matches = identities.filter(identity => identity.name === relation.targetName && !mapped.has(identity.characterId))
+  const matches = identities.filter(identity => identity.name.trim() === targetName && !mapped.has(identity.characterId))
   if (candidates.length + matches.length !== 1) return undefined
   return candidates.length ? { targetSelectionKey: candidates[0].selectionKey } : { targetCharacterId: matches[0].characterId }
 }

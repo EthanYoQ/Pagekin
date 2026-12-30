@@ -211,6 +211,22 @@ it('同名决定之前按段显示原有角色和候选匹配', async () => {
   expect(host.querySelector('select[aria-label^="采用方式"]')).toBeNull()
 })
 
+it('首段姓名或关系对象带首尾空白时，默认合并后仍能解析入向与出向关系', async () => {
+  const batch = materialBatch('旧港')
+  batch.items[0].fields = { ...batch.items[0].fields, name: '周岚 ' }
+  batch.items[0].relationships = [{ targetName: '林岚 ', relation: '朋友' }]
+  batch.items.push({ ...architectureBatch.items[0], sourceId: '1:2', relationships: [{ targetName: '周岚', relation: '旧识' }] })
+  await renderMaterial(batch)
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group?.value).toBe('merge')
+  expect(adoptedRelationships(batch, latest)).toEqual([
+    { sourceSelectionKey: 'slot-0', targetCharacterId: 'heroine', relation: '朋友' },
+    { sourceSelectionKey: 'shen', targetSelectionKey: 'slot-0', relation: '旧识' },
+  ])
+  await changeMaterialMode('separate')
+  expect(adoptedRelationships(batch, latest).filter(edge => edge.sourceSelectionKey === 'shen')).toEqual([])
+})
+
 function Host() {
   const [choices, setChoices] = useState(() => createCharacterProposalChoices(architectureBatch, identities))
   return <CharacterProposalSelectionPanel batch={architectureBatch}
