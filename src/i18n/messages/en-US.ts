@@ -478,7 +478,7 @@ export const enUS = {
   'error.knowledgeDiskFull': 'The disk is full, so the knowledge base could not be written. Free up space, then try again.',
   'error.knowledgeUnwritable': 'Can’t write to the book folder. Check that it isn’t read-only and you have permission, or close sync tools, then try again.',
   'error.knowledgeOperationFailed': 'The knowledge base operation did not finish. Try again; if it keeps happening, please report this to us.',
-  'error.knowledgeClearFailed': 'The knowledge base was not cleared. Try again; if it keeps happening, please report this to us.',
+  'error.knowledgeClearFailed': 'Your manuscript and final chapters are unchanged. Try clearing the planning material again.',
   'error.knowledgeReferenceCheckFailed': 'This chapter was not imported; earlier ones are kept. Continue the import in Novel breakdown & imitation.',
   'error.modelSettingsFileDamaged': 'Not saved: models.json is damaged. Move it out of the app data folder, then add your models again.',
   'error.stageModelUnavailable': 'That model is no longer available, so the current one stays. Choose another.',

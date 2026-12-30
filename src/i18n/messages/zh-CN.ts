@@ -480,7 +480,7 @@ export const zhCN = {
   'error.knowledgeDiskFull': '磁盘空间不足，知识库写不进去。清理磁盘后再试一次。',
   'error.knowledgeUnwritable': '写不进作品文件夹。请检查是否只读、没权限，或关掉同步盘再试。',
   'error.knowledgeOperationFailed': '知识库操作没完成。请再试，还不行请反馈给我们。',
-  'error.knowledgeClearFailed': '知识库没能清空。请再试，还不行请反馈给我们。',
+  'error.knowledgeClearFailed': '正文和定稿未受影响。请重新清空创作资料。',
   'error.knowledgeReferenceCheckFailed': '这一章没导入，前面的都在。请到「小说拆解与仿写」继续导入。',
   'error.modelSettingsFileDamaged': '没保存，models.json 坏了。请到数据文件夹移走它。',
   'error.stageModelUnavailable': '这个模型不能用了，仍用原来的。请另选一个。',

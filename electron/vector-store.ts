@@ -1335,6 +1335,29 @@ function retireUnwritableSpace(projectPath: string, unwritable: readonly string[
   return registry
 }
 
+export async function restoreFinalChapterChunks(
+  projectPath: string, docId: string, fileName: string, chunks: string[],
+  chapter: { chapterNumber: number; chapterTitle: string }, commitCopy: () => void,
+): Promise<void> {
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), async () => {
+    const db = await getConnection(projectPath)
+    const before = await db.tableNames()
+    const targets = [DOCS_TABLE_NAME, TABLE_NAME]
+    try {
+      await changeTablesOrRestore(db, targets.filter(name => before.includes(name)), async () => {
+        const result = await addChunksInternal(projectPath, docId, fileName, chunks, undefined, KNOWLEDGE_COPY_MARKER + docId,
+          { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter' })
+        if (!result.success) throw new Error(result.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED')
+        commitCopy()
+      })
+    } catch (error) {
+      const after = await db.tableNames()
+      for (const name of targets) if (!before.includes(name) && after.includes(name)) await db.dropTable(name)
+      throw error
+    }
+  })
+}
+
 export async function replaceDocumentChunks(projectPath: string, docId: string, chunks: string[], copy: KnowledgeCopy): Promise<{ success: boolean; chunkCount: number; error?: string }> {
   const projectStorageRoot = getProjectDataRoot(projectPath)
   return withKnowledgeSourceGate(projectStorageRoot, async () => {
@@ -1406,12 +1429,12 @@ export async function removeDocument(projectPath: string, docId: string): Promis
   return removeDocuments(projectPath, [docId])
 }
 
-export async function removeDocuments(projectPath: string, ids: string[], options?: { keepCopies: boolean }): Promise<boolean> {
+export async function removeDocuments(projectPath: string, ids: string[]): Promise<boolean> {
   if (!ids.length) return true
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => removeDocumentsInternal(projectPath, ids, options?.keepCopies))
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => removeDocumentsInternal(projectPath, ids))
 }
 
-async function removeDocumentsInternal(projectPath: string, ids: string[], keepCopies = false): Promise<boolean> {
+async function removeDocumentsInternal(projectPath: string, ids: string[]): Promise<boolean> {
   try {
     const db = await getConnection(projectPath)
     const registry = await loadOrRegisterLegacyRegistry(projectPath, db, await db.tableNames())
@@ -1431,7 +1454,6 @@ async function removeDocumentsInternal(projectPath: string, ids: string[], keepC
     console.error('[AI Novel VectorStore] 删除失败:', error)
     return false
   }
-  if (keepCopies) return true
   for (const id of ids) {
     try { fs.rmSync(knowledgeCopyPath(getProjectDataRoot(projectPath), id), { force: true }) }
     catch (error) { console.warn('[AI Novel VectorStore] 资料已删除，副本文件没删掉:', error) }

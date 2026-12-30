@@ -25,6 +25,7 @@ import {
   documentChunksToFill,
   documentChunksWithoutVectors,
   replaceDocumentChunks,
+  restoreFinalChapterChunks,
   removeDocument as removeDocFromStore,
   removeDocuments,
   clearAll as clearKnowledgeStore,
@@ -401,10 +402,9 @@ async function writeImportedText(
   embedding: EmbeddingVectors | undefined,
   materialRole: KnowledgeMaterialRole,
   supersedes?: (document: DocumentInfo) => boolean,
-  docId: string = randomUUID(),
-  reuseCopy = false,
 ): Promise<KnowledgeImportResult> {
-  if (!reuseCopy) writeKnowledgeCopy(getProjectDataRoot(projectPath), docId, {
+  const docId = randomUUID()
+  writeKnowledgeCopy(getProjectDataRoot(projectPath), docId, {
     content: text, indexedHash: createHash('sha256').update(text).digest('hex'), edited: false, indexDirty: false,
   })
   const result = await addImportedChunks(projectPath, docId, fileName, chunks, embedding, `${KNOWLEDGE_COPY_MARKER}${docId}`,
@@ -458,6 +458,7 @@ export async function restoreFinalChapters(projectPath: string, draftIds: number
   return withImportGate(projectPath, { assertActive }, async () => {
     const missing = await missingFinalLinks(projectPath, assertActive)
     let restored = 0
+    let failure: string | undefined
     for (const link of missing) {
       const { draftId, documentId } = link
       if (!requested.has(draftId)) continue
@@ -466,19 +467,25 @@ export async function restoreFinalChapters(projectPath: string, draftIds: number
       if (state.status !== 'recoverable') continue
       if (!knowledgeStoreSupportsCommits(projectPath)) return { success: false, restored, error: 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED' }
       const { contentSnapshot, targetFileName } = state.source
-      const result = await writeImportedText(contentSnapshot, targetFileName, projectPath,
-        importedChunks(contentSnapshot, model), undefined, 'finalized-chapter', undefined, documentId, Boolean(state.copy))
-      if (!result.success) return { success: false, restored, error: result.error }
-      assertActive()
-      if (!FinalizationRepository.knowledgeSource(draftId, documentId)) {
-        if (!await removeDocuments(projectPath, [documentId], { keepCopies: Boolean(state.copy) })) {
-          return { success: false, restored, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
-        }
-        continue
+      try {
+        await restoreFinalChapterChunks(projectPath, documentId, targetFileName, importedChunks(contentSnapshot, model),
+          { chapterNumber: link.chapterNumber, chapterTitle: state.source.chapterTitle }, () => {
+            assertActive()
+            const current = finalCopyState(projectPath, link)
+            if (current.status !== 'recoverable' || current.source.contentSnapshot !== contentSnapshot)
+              throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+            if (current.copy && knowledgeCopyIndexed(current.copy)) return
+            writeKnowledgeCopy(getProjectDataRoot(projectPath), documentId, {
+              content: contentSnapshot, indexedHash: createHash('sha256').update(contentSnapshot).digest('hex'), edited: false, indexDirty: false,
+            })
+          })
+        restored += 1
+      } catch (error) {
+        assertActive()
+        failure ??= knowledgeFailureCode(error)
       }
-      restored += 1
     }
-    return { success: true, restored }
+    return failure ? { success: false, restored, error: failure } : { success: true, restored }
   })
 }
 

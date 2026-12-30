@@ -480,7 +480,7 @@ export const jaJP = {
   'error.knowledgeDiskFull': 'ディスクの空き容量が足りず、ナレッジベースに書き込めませんでした。空き容量を確保してから、もう一度お試しください。',
   'error.knowledgeUnwritable': '作品フォルダーに書き込めません。読み取り専用でないかと権限を確認するか、同期ツールを閉じてからお試しください。',
   'error.knowledgeOperationFailed': 'ナレッジベースの操作が完了しませんでした。もう一度試し、直らなければご報告ください。',
-  'error.knowledgeClearFailed': 'ナレッジベースを空にできませんでした。もう一度試し、直らなければご報告ください。',
+  'error.knowledgeClearFailed': '本文と定稿に影響はありません。もう一度、創作資料を消去してください。',
   'error.knowledgeReferenceCheckFailed': 'この章は取り込まれていません。前の章は残っています。「小説の分析と模倣」で取り込みを再開してください。',
   'error.modelSettingsFileDamaged': 'models.json が壊れているため、保存していません。データフォルダーから移動し、モデルを追加し直してください。',
   'error.stageModelUnavailable': 'そのモデルは使えなくなったため、今のモデルのままです。別のモデルを選んでください。',
