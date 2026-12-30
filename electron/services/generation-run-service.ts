@@ -182,6 +182,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             let deadline: ReturnType<typeof setTimeout> | undefined;
             let removeAbortListener = () => { };
             let timedOut = false;
+            let expireIfOverdue = () => false;
             try {
                 try {
                     deps.repository.markDispatched(attemptId);
@@ -197,8 +198,8 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 const { maxActiveElapsedMs } = receipt.budget.policy;
                 const remaining = Math.max(0, maxActiveElapsedMs - deps.repository.budget(run.rootActionId).activeElapsedMs);
                 let deadlineAt = performance.now() + remaining;
-                const expireIfOverdue = (): boolean => {
-                    if (controller.signal.aborted) return true;
+                expireIfOverdue = (): boolean => {
+                    if (storageFailed || controller.signal.aborted) return true;
                     if (performance.now() < deadlineAt) return false;
                     timedOut = true;
                     try { deps.repository.block(run.rootActionId, 'ROOT_BUDGET_EXHAUSTED'); }
@@ -209,6 +210,8 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     controller.abort(GENERATION_STOPPED);
                     return true;
                 };
+                if (expireIfOverdue())
+                    throw new Error('GENERATION_CANCELLED');
                 const checkDeadline = () => {
                     if (expireIfOverdue()) return;
                     deadline = setTimeout(checkDeadline, Math.ceil(deadlineAt - performance.now()));
@@ -275,6 +278,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             }
             catch (error) {
                 removeAbortListener();
+                expireIfOverdue();
                 recordPreAnswerTime();
                 if (diagnostics && !diagnostics.endReason) diagnostics = { ...diagnostics, ...safeTransportError(error),
                     elapsedMs: diagnostics.elapsedMs + Math.max(0, Math.round(performance.now() - diagnosticsAt)),

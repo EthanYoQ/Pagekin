@@ -303,16 +303,17 @@ it.each(['取消', '断连'])('根时长耗尽后仍在推理的请求保留真�
     expect(f.repository.budget(run.rootActionId).attempts).toHaveLength(1);
 });
 
-it.each(['首帧迟到', '续帧迟到', '完成迟到'] as const)('事件循环延迟超过截止时间后「%s」不能恢复已超时的请求', async kind => {
+it.each(['首帧迟到', '续帧迟到', '完成迟到', '报错迟到'] as const)('事件循环延迟超过截止时间后「%s」不能恢复已超时的请求', async kind => {
     vi.useFakeTimers();
     let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);
     const f = fixture();
     let stream!: Parameters<import('../generation-run-service').GenerationRunServiceDependencies['dispatch']>[1];
     let finish!: (value: import('../generation-run-service').GenerationDispatchResult) => void;
+    let rejectProvider!: (error: Error) => void;
     const service = createGenerationRunService({ repository: f.repository, dispatch: async (_request, options) => {
         stream = options;
-        return new Promise(resolve => { finish = resolve; });
+        return new Promise((resolve, reject) => { finish = resolve; rejectProvider = reject; });
     } });
     const limit = f.open.budget.maxActiveElapsedMs;
     f.setNow(0);
@@ -333,10 +334,33 @@ it.each(['首帧迟到', '续帧迟到', '完成迟到'] as const)('事件循环
         f.setNow(now);
     }
     if (kind === '完成迟到') finish({ usage, finishReason: 'stop' });
+    else if (kind === '报错迟到') rejectProvider(new Error('ECONNRESET'));
     else stream.onReasoning?.('迟到进展');
     const receipt = await operation;
     expect(receipt.failureCode).toBe('ROOT_BUDGET_EXHAUSTED');
     expect(f.repository.budget(run.rootActionId).blockedCode).toBe('ROOT_BUDGET_EXHAUSTED');
+});
+
+it('派发记账期间耗尽最后剩余时长时不调用提供方', async () => {
+    vi.useFakeTimers();
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const f = fixture();
+    const dispatch = vi.fn<import('../generation-run-service').GenerationRunServiceDependencies['dispatch']>();
+    const service = createGenerationRunService({ repository: f.repository, dispatch });
+    const limit = f.open.budget.maxActiveElapsedMs;
+    f.setNow(0);
+    const run = service.open(f.open);
+    const original = f.repository.markDispatched.bind(f.repository);
+    vi.spyOn(f.repository, 'markDispatched').mockImplementation(attemptId => {
+        original(attemptId);
+        now = limit;
+        f.setNow(limit);
+    });
+    const receipt = await service.execute(f.request(run.runId));
+    expect(receipt.failureCode).toBe('ROOT_BUDGET_EXHAUSTED');
+    expect(f.repository.budget(run.rootActionId).blockedCode).toBe('ROOT_BUDGET_EXHAUSTED');
+    expect(dispatch).not.toHaveBeenCalled();
 });
 
 it('初始截止定时器提前唤醒时按单调时钟补足剩余毫秒，不提前中止请求', async () => {
