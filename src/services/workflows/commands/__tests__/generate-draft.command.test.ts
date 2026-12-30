@@ -3331,6 +3331,20 @@ ${headingPrefix}第3章：潮门
   })
 
   describe('automatic short outline', () => {
+    it.each([1, 2])('第 %i 章规划不引用作品默认章长，正文与恢复仍按本章目标', async chapterNumber => {
+      const runtime = fakeOutcomes(outcome('潮'.repeat(900), 'stop'))
+      const f = setup({ runtime, chapterNumber, wordsPerChapter: 3210, wordsTarget: 900,
+        previousFinalizedContent: chapterNumber === 2 ? '上一章正文已完成。'.repeat(100) : undefined })
+      await f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })
+      const prompt = runtime.outline.mock.calls[0]![0].messages[0]!.content
+      expect(prompt).not.toContain('3210')
+      expect(prompt).toContain('"totalChapters": 10')
+      expect(runtime.complete.mock.calls[0]![0].messages.at(-1)!.content).toContain('900')
+      const { authorInputs, materialDecision } = runtime.createRuntime.mock.calls[0]![1]!.selection
+      expect(authorInputs).toContainEqual({ id: 'draft:target-units', text: '900' })
+      expect(materialDecision!.shortOutlinePromptHash).toBe(createHash('sha256').update(prompt).digest('hex'))
+    })
+
     const budgetBoundary = {
       customDraftTemplate: proseOnlyTemplate,
       chapterPurpose: '寻'.repeat(2900),

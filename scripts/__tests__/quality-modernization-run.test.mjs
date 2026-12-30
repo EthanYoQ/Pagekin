@@ -31,6 +31,7 @@ import { projectRecoveryCandidateSupplement, readVerifiedRecoveryCandidateSupple
 import Database from 'better-sqlite3'
 import { POST_UI_REVIEW_POLICY, reviewedDraftSelection, validateReviewedDraft, productionScenario, scenarioAuthorSetting } from '../quality-modernization-driver.mjs'
 import { countDraftUnits, draftTargetUnitRange } from '../../src/shared/draft-units'
+import { legacyDraftShortOutlinePrompt } from '../../src/shared/draft-short-outline'
 import { freezeChapterGoals } from '../../src/shared/chapter-goal-review'
 import { draftReconciliationBlock, parseDraftReconciliation } from '../../src/shared/draft-reconciliation'
 import { parseReviewGenerationResult, buildReviewGenerationReport } from '../../src/shared/review-generation-report'
@@ -3881,6 +3882,34 @@ function constructReviewSourceFixture() {
   return { text: sandbox.reviewSourceText(countDraftUnits, scene, chapter), reviewFix: sandbox.reviewFix,
     reviewRevisionFixtureVerdict: sandbox.reviewRevisionFixtureVerdict, chapter }
 }
+test.each([1, 2])('第 %i 章规划与正文只认本章蓝图和对应的作者任务', chapterNumber => {
+  const fixture = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/quality-modernization-production.fixture.mjs'), 'utf8')
+  const check = vm.runInNewContext(`(${fixture.slice(fixture.indexOf('function draftPromptIncludesCommittedBlueprint('),
+    fixture.indexOf('const syntheticDraftUnitsGoal'))})`)
+  const basic = { chapterNumber, title: '旧港', role: '转折', purpose: '查明原因', characters: ['冯林'] }
+  const expected = { ...basic, keyEvents: '收齐线索', suspenseHook: chapterNumber === 1 ? '灯亮' : '', userGuidance: '核对雨表\n保持沉默' }
+  const items = ['- 必需事件: 收齐线索', ...(chapterNumber === 1 ? ['- 章节钩子: 灯亮'] : []), '- 作者本章指导: 核对雨表\n保持沉默'].join('\n')
+  const material = `作者资料\n${JSON.stringify(expected)}\n${items}\n\n`
+  const outline = `【本章蓝图】\n${JSON.stringify(basic)}\n\n${items}\n\n只写短细纲。`
+  const draft = `${chapterNumber === 1 ? '【本章信息】' : '【本章写作方向与核心任务】'}\n${JSON.stringify(expected)}\n\n【后续章节大纲预告】`
+  const legacy = legacyDraftShortOutlinePrompt('zh-CN', material + draft)
+  assert.equal(check(legacy, expected, 'chapter-draft-short-outline'), true)
+  assert.equal(check(legacyDraftShortOutlinePrompt('zh-CN', material + draft.replace('收齐线索', '旧事件')),
+    expected, 'chapter-draft-short-outline'), false)
+  for (const [purpose, prompt, wrong] of [['chapter-draft-short-outline', outline, draft], ['chapter-draft', draft, outline]]) {
+    assert.equal(check(material + prompt, expected, purpose), true, purpose)
+    assert.equal(check(material + wrong, expected, purpose), false)
+    assert.equal(check(material + prompt + '\n' + prompt, expected, purpose), false)
+    for (const key of Object.keys(expected)) {
+      const changed = { ...expected, [key]: key === 'chapterNumber' ? String(chapterNumber) : '改动' }
+      assert.equal(check(material + prompt, changed, purpose), false, purpose + ':' + key)
+    }
+  }
+  for (const bad of [outline.replace(items, ''), outline.replace('必需事件', '章节钩子'), outline.replace('收齐线索', '收齐线索后离开')]) {
+    assert.equal(check(material + bad, expected, 'chapter-draft-short-outline'), false)
+  }
+})
+
 test('draft reads this arm committed blueprint into ChapterInfo before generation', () => {
   const fixture = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/quality-modernization-production.fixture.mjs'), 'utf8')
   const start = fixture.indexOf('function readCommittedDraftChapterInfo(')
