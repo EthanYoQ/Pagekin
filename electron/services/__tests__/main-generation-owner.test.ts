@@ -321,6 +321,65 @@ describe('chapter outline main authority', () => {
     expect(requests.map(item => item.purpose)).toEqual(['plot-outline:chapter:1:normal', 'plot-outline:chapter:1:compact'])
   })
 
+  it.each([
+    [1, 'GENERATION_PROVIDER_AUTH_FAILED', '', 401],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 402],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '候选片段', 200],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '', 429],
+    [2, 'GENERATION_PROVIDER_NO_BALANCE', '', undefined],
+  ] as const)('大纲第 %i 章因 %s 停止，重开后列表和编辑器都能读到原因（%s，状态 %s）', async (chapter, failureCode, partial, httpStatus) => {
+    const f = fixture(async (request, options) => {
+      if ((request as { task: GenerationTask }).task.purpose === plotOutlinePurpose(chapter, 'normal')) {
+        if (partial) options.onVisible({ kind: 'delta', text: partial })
+        if (httpStatus) options.onDiagnostics?.({ startedAt: 0, elapsedMs: 1, firstResponseMs: 1, lastResponseMs: 1,
+          lastOutputMs: null, phase: 'response', visibleEvents: partial ? 1 : 0, reasoningEvents: 0, httpStatus })
+        throw new Error(failureCode)
+      }
+      options.onVisible({ kind: 'delta', text: outlineEntry(1) })
+      return { finishReason: 'stop', usage: null }
+    })
+    const run = f.owner.begin(outlineSelection(f, 2))
+    if (chapter === 2) {
+      await f.owner.execute({ handle: run.handle, invocationNonce: 'first', task: outlineTask(run.plotOutline!) })
+      acceptOutline(f.owner, run.handle)
+    }
+    const result = await f.owner.execute({ handle: run.handle, invocationNonce: 'failed', task: outlineTask(f.owner.read(run.handle).plotOutline!) })
+    expect(result.outcome.receipt.failureCode).toBe(failureCode)
+    const owner = f.reopen()
+    const context = owner.readContext(run.handle)
+    expect(context.plotOutline!.cursor).toEqual({ kind: 'stopped', chapterNumber: chapter, reason: 'unknown-completion' })
+    expect(context.plotOutlineRecovery).toMatchObject({ failureCode, rejectedReply: partial || null, completeChapters: chapter === 2 ? [1] : [] })
+    const listed = owner.listRecovery().planning[0]?.plotOutlineRecovery
+    expect(listed).toMatchObject({ failureCode })
+    for (const recovery of [listed, context.plotOutlineRecovery]) {
+      if (httpStatus === 402) expect(recovery).toHaveProperty('httpStatus', 402)
+      else expect(recovery).not.toHaveProperty('httpStatus')
+    }
+    f.model.modelName = 'changed'
+    expect(owner.readContext(run.handle).plotOutlineRecovery).not.toHaveProperty('failureCode')
+    expect(owner.readContext(run.handle).plotOutlineRecovery).not.toHaveProperty('httpStatus')
+  })
+
+  it('大纲的短写请求失败只认本次回执，续写成功后不再提示旧错误', async () => {
+    let continued = false
+    const f = fixture(async (request, options) => {
+      if ((request as { task: GenerationTask }).task.purpose === plotOutlinePurpose(1, 'compact')) throw new Error('GENERATION_PROVIDER_NO_BALANCE')
+      options.onVisible({ kind: 'delta', text: outlineEntry(1) })
+      return { finishReason: continued ? 'stop' : 'length', usage: null }
+    })
+    const run = f.owner.begin(outlineSelection(f, 1))
+    await f.owner.execute({ handle: run.handle, invocationNonce: 'normal', task: outlineTask(run.plotOutline!) })
+    expect(f.owner.readContext(run.handle).plotOutlineRecovery).not.toHaveProperty('failureCode')
+    await f.owner.execute({ handle: run.handle, invocationNonce: 'compact', task: outlineTask(f.owner.read(run.handle).plotOutline!) })
+    expect(f.owner.readContext(run.handle).plotOutlineRecovery).toMatchObject({ failureCode: 'GENERATION_PROVIDER_NO_BALANCE' })
+    continued = true
+    const next = f.owner.restart(run.handle, { ...outlineSelection(f, 1), uiActionNonce: 'explicit-retry' })
+    await f.owner.execute({ handle: next.handle, invocationNonce: 'retry', task: outlineTask(next.plotOutline!) })
+    acceptOutline(f.owner, next.handle)
+    expect(f.owner.readContext(run.handle).plotOutlineRecovery).not.toHaveProperty('failureCode')
+    expect(f.owner.readContext(next.handle).plotOutlineRecovery).not.toHaveProperty('failureCode')
+  })
+
   it.each(['normal', 'compact'] as const)('keeps an unknown %s candidate and does not automatically resend it', async unknownKind => {
     const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (request, options) => {
       const kind = (request as { task: GenerationTask }).task.purpose.split(':').at(-1)
@@ -6028,6 +6087,21 @@ describe('reasoning readiness before dispatch', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(JSON.parse(String(fetch.mock.calls[0][1].body)).reasoning_effort).toBe('low')
     expect(f.model.reasoningMapping).toBeUndefined()
+  })
+
+  it('低档规划请求可在超过 6144 个思考字符后完成', async () => {
+    const fetch = syntheticStream()
+    const answer = outlineEntry(1)
+    const chunk = JSON.stringify({ choices: [{ delta: { reasoning_content: '思'.repeat(6330), content: answer }, finish_reason: 'stop' }] })
+    fetch.mockResolvedValueOnce(new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`))
+    const f = fixture(undefined, false, undefined, undefined, undefined, gate(async () => ({ kind: 'verified', mapping })))
+    const view = f.owner.begin(outlineSelection(f, 1))
+    const result = await f.owner.execute({ handle: view.handle, invocationNonce: 'long-planning', task: outlineTask(view.plotOutline!) })
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body)).reasoning_effort).toBe('low')
+    expect(result.outcome.status).toBe('completed')
+    expect(result.outcome.content).toBe(answer)
+    expect(f.db.prepare('SELECT success, error_message FROM llm_calls').all()).toEqual([{ success: 1, error_message: '' }])
+    expect(fetch).toHaveBeenCalledOnce()
   })
 
   it.each([

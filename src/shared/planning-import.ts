@@ -5,6 +5,12 @@ export interface PlanningReplacement {
   contentHash: string | null
 }
 
+export interface PlanningImportOutcome {
+  docId?: string
+  replaced?: string[]
+  contentUnchanged?: true
+}
+
 export interface PlanningImportConflict {
   materialIndex: number
   fileName: string

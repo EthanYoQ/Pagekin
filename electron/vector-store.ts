@@ -1544,23 +1544,24 @@ async function searchInternal(
     }
 
     const searchTerms = knowledgeTerms(textKnowledgeQuery(queryText))
-    if (!searchTerms.length && meaning.length) return meaning
     let words: SearchResult[] = []
-    let canonicalTable: lancedb.Table | undefined
-    try {
-      canonicalTable = await db.openTable(TABLE_NAME)
-      const corpusFilter = excludedCorpusFilter(excludedCorpusKinds)
-      const scope = corpusFilter && await tableSupportsField(canonicalTable, 'corpusKind') ? corpusFilter : ''
-      const [rankWords, totalRows] = await Promise.all([searchWords(canonicalTable, searchTerms, scope), canonicalTable.countRows(scope || undefined)])
-      words = (await currentCopyHits(projectStorageRoot, documents, {
-        topK, ranked: rankWords({ totalRows }),
-        documentId: ({ row }) => row.docId,
-        distinct: hits => firstOfEach(hits, ({ row }) => JSON.stringify([row.fileName, row.text])),
-      })).map(({ row }) => hit(row, 0.5))
-    } catch (error) {
-      console.warn('[AI Novel VectorStore] 纯文本检索失败:', error)
-    } finally {
-      canonicalTable?.close()
+    if (searchTerms.length) {
+      let canonicalTable: lancedb.Table | undefined
+      try {
+        canonicalTable = await db.openTable(TABLE_NAME)
+        const corpusFilter = excludedCorpusFilter(excludedCorpusKinds)
+        const scope = corpusFilter && await tableSupportsField(canonicalTable, 'corpusKind') ? corpusFilter : ''
+        const [rankWords, totalRows] = await Promise.all([searchWords(canonicalTable, searchTerms, scope), canonicalTable.countRows(scope || undefined)])
+        words = (await currentCopyHits(projectStorageRoot, documents, {
+          topK, ranked: rankWords({ totalRows }),
+          documentId: ({ row }) => row.docId,
+          distinct: hits => firstOfEach(hits, ({ row }) => JSON.stringify([row.fileName, row.text])),
+        })).map(({ row }) => hit(row, 0.5))
+      } catch (error) {
+        console.warn('[AI Novel VectorStore] 纯文本检索失败:', error)
+      } finally {
+        canonicalTable?.close()
+      }
     }
     return fuseRecall(meaning, words, row => JSON.stringify([row.fileName, row.text])).slice(0, topK)
   } catch (error) {

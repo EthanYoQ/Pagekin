@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createSecureFileCapability, createWindowsSafeFileSystem } from '../../security/windows-safe-file-system'
 import {
   PROJECT_MANIFEST_RELATIVE_PATH,
   ProjectAccessService,
@@ -81,6 +82,102 @@ afterEach(() => {
 })
 
 describe('ProjectAccessService project session seam', () => {
+  it('设备名改写后能在 Windows 预检边界创建并重开作品', () => {
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-')))
+    temporaryRoots.push(parent)
+    const title = 'CON.星'
+    const expectedLength = path.join(parent, title).length
+    const access = new ProjectAccessService({
+      platform: 'win32',
+      maxNativePathCharacters: 259 - 85 + expectedLength,
+    })
+    const project = access.createProject(parent, title)
+    expect(project.rootPath.length).toBe(expectedLength)
+    expect(() => access.createProject(parent, title + 'a')).toThrow(expect.objectContaining({
+      code: 'PROJECT_STORAGE_PATH_UNSUPPORTED', maxProjectRootLength: expectedLength,
+    }))
+    expect(access.probeExistingProject(project.rootPath)).toEqual(project)
+  })
+
+  it.runIf(process.platform === 'linux')('设备名占满 255 字节时仍能新建并读回项目清单', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-'))
+    temporaryRoots.push(parent)
+    const title = 'CON.' + '星'.repeat(81) + '𠮷𠮷'
+    const access = new ProjectAccessService()
+    const project = access.createProject(parent, title)
+    expect(Buffer.byteLength(path.basename(project.rootPath))).toBe(255)
+    expect(access.probeExistingProject(project.rootPath)).toEqual(project)
+  })
+
+  it('设备名与普通名落在同一目录时保留已有作品和相邻的旧作品', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const neighbor = access.createProject(parent, '_CON.星')
+    const project = access.createProject(parent, 'CON.星...')
+    expect(() => access.createProject(parent, '_ON.星')).toThrow('PROJECT_DIRECTORY_EXISTS')
+    expect(access.probeExistingProject(project.rootPath)).toEqual(project)
+    expect(access.probeExistingProject(neighbor.rootPath)).toEqual(neighbor)
+    expect(neighbor.projectId).not.toBe(project.projectId)
+  })
+
+  it.each([
+    ['星夜', '星夜\u3000...'],
+    ['星夜\u00a0...', '星夜'],
+    ['COM1.\u3000..', '_OM1'],
+  ])('先建 %s 后再建 %s 时拒绝第二次创建并保留第一部作品', (first, second) => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const original = access.createProject(parent, first)
+    expect(() => access.createProject(parent, second)).toThrow('PROJECT_DIRECTORY_EXISTS')
+    expect(access.probeExistingProject(original.rootPath)).toEqual(original)
+  })
+
+  it('标题生成的目录重名时保留原作品', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const created = access.createProject(parent, '星夜...')
+    expect(path.basename(created.rootPath)).toBe('星夜')
+    expect(() => access.createProject(parent, '星夜')).toThrow('PROJECT_DIRECTORY_EXISTS')
+    expect(access.probeExistingProject(created.rootPath)).toEqual(created)
+  })
+
+  it.each(['旧书...', '旧书\u3000'])('按选中的旧目录 %s 识别清单，即使同名的新目录已经存在', oldDirectory => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const oldBook = access.createProject(parent, '旧书')
+    const oldPath = path.join(parent, oldDirectory)
+    fs.renameSync(oldBook.rootPath, oldPath)
+    const newBook = access.createProject(parent, '旧书')
+    expect(access.probeExistingProject(oldPath)).toMatchObject({
+      projectId: oldBook.projectId, rootPath: fs.realpathSync.native(oldPath),
+    })
+    expect(access.probeExistingProject(newBook.rootPath)).toEqual(newBook)
+    for (const dotSegment of ['.', '..']) {
+      expect(() => access.createProject(parent, dotSegment)).toThrow('PROJECT_DIRECTORY_OUTSIDE_PARENT')
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('尾点旧目录的文件读取不会返回相邻作品的内容', async () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const oldPath = path.join(parent, '星夜...')
+    const newPath = path.join(parent, '星夜')
+    fs.mkdirSync(oldPath)
+    fs.mkdirSync(newPath)
+    fs.writeFileSync(path.join(oldPath, 'note.txt'), '旧书')
+    fs.writeFileSync(path.join(newPath, 'note.txt'), '新书')
+    const capability = createSecureFileCapability(oldPath, path.join(oldPath, 'note.txt'))
+    try {
+      expect(await createWindowsSafeFileSystem().readText(capability)).toBe('旧书')
+    } catch (error) {
+      expect(error).toMatchObject({ message: 'SECURE_FS_ROOT_CHANGED' })
+    }
+  })
+
   it('rejects a Windows project whose derived native storage path is unsafe before creating the project root', () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-storage-preflight-'))
     temporaryRoots.push(parent)

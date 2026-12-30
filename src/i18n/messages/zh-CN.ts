@@ -222,7 +222,7 @@ export const zhCN = {
   'error.generationProviderFailed': 'AI 模型出错了，请到「设置 → AI 模型」测试连接。',
   'error.generationProviderHttp': '模型报错 HTTP {status}，到「设置 → AI 模型」测试连接。',
   'error.generationProviderBusy': 'AI 模型报错（HTTP {status}），请过几分钟重试。',
-  'error.generationReasoningLimitExceeded': '回答前的思考超出安全上限，已保留完成的内容。',
+  'error.generationReasoningLimitExceeded': '本次生成因思考超限停止。可调低或关闭思考后重试。',
   'error.generationProviderAuthFailed': 'API Key 无效或没余额，请查「设置 → AI 模型」。',
   'error.generationNetworkFailed': 'AI 模型连接失败，请检查网络或「设置 → 网络代理」。',
   'error.generationUnreachable': '连不上 AI 模型，请检查网络或「设置 → 网络代理」。',

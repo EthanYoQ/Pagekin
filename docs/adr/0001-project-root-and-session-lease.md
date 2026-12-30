@@ -21,7 +21,7 @@
 ### `src/shared/project-session-context.ts`
 
 - `isProjectSessionContext`：冻结的项目会话在 IPC 与工作流状态间传输的运行时边界，授权仍归 ProjectAccess（原文：Runtime boundary for a frozen project session transported across IPC and workflow state. Authorization remains the responsibility of ProjectAccess.）
-- `projectPathKey`：Renderer 侧的 Windows 路径身份键。 这里刻意不访问文件系统：它只消除 UI 状态中大小写、分隔符、`.`/`..` 与尾部分隔符 带来的等价路径漂移。真正的符号链接/短路径/磁盘大小写规范化仍由主进程 ProjectAccess 的 canonical root 校验负责。
+- `projectPathKey` 供最近作品登记和界面状态比较路径。空路径和全空白路径没有键。其余路径保留目录名中的字面空白，含尾部全角空格或不换行空格的旧目录可与相邻作品分别登记、重开和移出书架。比较时仍统一大小写、分隔符、点段及尾部分隔符。符号链接、短路径和磁盘上的真实根由主进程 ProjectAccess 核验。最近作品仍保存原路径与项目 ID。旧版本已从书架移除的作品可通过目录选择器重新打开。
 - Windows 扩展长度路径与普通路径语义相同，去掉设备前缀后保留 UNC，权威 IO 规范化仍归主进程（原文：Windows extended-length paths are semantically the same project path for renderer-state comparison. Preserve regular UNC paths after removing the device prefix, while leaving the main process to perform authoritative IO canonicalisation.）
 - `protectedSegments`：UNC 共享根不能被词法 .. 越过（原文：A UNC share root is `\\server\\share`; do not let a lexical `..` escape it.）
 - `setActiveProjectSessionContext`：Renderer 唯一的当前会话登记处；写入时复制并冻结，避免异步任务借用后续会话。
@@ -266,6 +266,8 @@
 - `projectRoot`：已由 ProjectAccess 验证并 canonicalize 的项目根目录。
 
 ### `electron/services/project-access.ts`
+
+- 打开已有作品时按选定的目录识别项目，不按新建命名规则改写路径。Windows 下可以识别某些尾点旧目录的项目清单，但原生文件助手可能无法访问该根目录。有相邻同名目录时，根身份校验会阻止读写另一部作品。
 
 - `ProjectRootRequiredError`：所选目录缺少有效项目清单或可信旧版指纹。
 - `ProjectSessionStaleCode`：请求携带的会话已被换开或重开的作品取代；属于预期竞态，不是故障。 租约不符、声称的项目根不符、主进程当前数据库不符分开记码，便于反馈定位；界面按同一种情况说明。

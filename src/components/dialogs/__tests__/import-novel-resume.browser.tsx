@@ -1,8 +1,9 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 
+import '../../../index.css'
 import ImportNovelDialog from '../ImportNovelDialog'
 import RunSheet from '../../stage/run/RunSheet'
 import { useLocaleStore } from '../../../stores/locale-store'
@@ -1591,6 +1592,80 @@ describe('current-project reference import', () => {
 })
 
 describe('新外壳里的导入对话框', () => {
+  async function chooseReferenceSample(interfaceLocale: 'zh-CN' | 'en-US' | 'ja-JP', width: number, intent: 'import-intent-style-only' | 'import-purpose-reference') {
+    const { innerWidth, innerHeight } = window
+    onTestFinished(() => page.viewport(innerWidth, innerHeight))
+    await page.viewport(width, 800)
+    await act(async () => root.render(<div />))
+    useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
+    await act(async () => root.render(<div className="paper-ink" lang={interfaceLocale}><ImportNovelDialog open onClose={vi.fn()} /></div>))
+    await enterStep2(intent)
+    await act(async () => page.getByTestId('import-target-current').click())
+    await act(async () => page.getByTestId('import-source-choose').click())
+  }
+
+  async function expectReadableFooter() {
+    const note = page.getByTestId('reference-cost-estimate').element()
+    const footer = note.closest('.pi-dialog-foot')!
+    const buttons = [...footer.querySelectorAll('button')]
+    expect(buttons).toHaveLength(3)
+    await document.fonts.ready
+    expect(note.scrollWidth).toBeLessThanOrEqual(note.clientWidth)
+    expect(note.scrollHeight).toBeLessThanOrEqual(note.clientHeight)
+    expect(footer.scrollWidth).toBeLessThanOrEqual(footer.clientWidth)
+    const bounds = footer.getBoundingClientRect()
+    const rect = note.getBoundingClientRect()
+    for (const word of note.textContent!.matchAll(/[a-zA-Z]+/g)) {
+      const range = document.createRange()
+      range.setStart(note.firstChild!, word.index)
+      range.setEnd(note.firstChild!, word.index + word[0].length)
+      expect.soft(range.getClientRects().length, `${rect.width}px · ${word[0]}`).toBe(1)
+    }
+    for (const button of buttons) {
+      const box = button.getBoundingClientRect()
+      expect(box.left).toBeGreaterThanOrEqual(bounds.left)
+      expect(box.right).toBeLessThanOrEqual(bounds.right)
+      expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth)
+      expect(button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))).toBe(true)
+      expect(rect.right <= box.left || rect.left >= box.right || rect.bottom <= box.top || rect.top >= box.bottom).toBe(true)
+    }
+  }
+
+  it.each([
+    ['zh-CN', 1280, '预计调用模型 1 次 · 约 '],
+    ['en-US', 1440, 'Est. 1 model call · ~'],
+    ['ja-JP', 900, 'モデル呼び出し目安 1回 · 約'],
+  ] as const)('只学文风底栏显示完整调用次数和估算量，操作按钮不重叠（%s，%i）', async (interfaceLocale, width, prefix) => {
+    await chooseReferenceSample(interfaceLocale, width, 'import-intent-style-only')
+    const estimate = page.getByTestId('reference-cost-estimate')
+    const tokens = estimateStyleAnalysisTokens({ totalWords: 16, chapterCount: 1, writingLanguage: 'zh-CN' })
+    await expect.element(estimate).toHaveTextContent(prefix + formatKTokens(tokens))
+    await expectReadableFooter()
+  })
+
+  it('英文拆解多章参考书时，估算和仅索引说明不挤压操作按钮', async () => {
+    const chapterCount = 1200
+    preparation = {
+      classification: 'new',
+      run: importRun({ totalChapters: chapterCount, manifestChapterCount: chapterCount, manifestWordCount: 3600000 }),
+      newChapterNumbers: Array.from({ length: chapterCount }, (_, i) => i + 1),
+      duplicateChapterNumbers: [], conflictChapterNumbers: [],
+    }
+    await chooseReferenceSample('en-US', 1280, 'import-purpose-reference')
+    const estimate = page.getByTestId('reference-cost-estimate')
+    const start = page.getByRole('button', { name: 'Start breakdown (1200 chapters)' })
+    await expect.element(start).toBeEnabled()
+    await expect.element(estimate).toHaveTextContent(/Est\. 1 model call · ~/)
+    await expectReadableFooter()
+    await act(async () => page.getByText('Writing style & rhythm').click())
+    await act(async () => page.getByText('Reference lookup material').click())
+    await expect.element(estimate).toHaveTextContent('Index only, no generation model calls')
+    await expect.element(start).toBeEnabled()
+    await expectReadableFooter()
+    await page.viewport(480, 800)
+    await expectReadableFooter()
+  })
+
   it('同屏只有一个上墨的主按钮：步骤一三选一单选卡片，步骤二目标分段与可续导入次按钮', async () => {
     await act(async () => root.render(<div className="paper-ink"><ImportNovelDialog open onClose={vi.fn()} /></div>))
     expect([...document.querySelectorAll('[role="dialog"] .pi-btn--primary')].map(button => button.textContent)).toEqual(['下一步'])

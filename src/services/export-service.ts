@@ -1,4 +1,6 @@
 import { ipc } from './ipc-client'
+import { randomUUID } from '../utils/id'
+import { exportFileStem } from '../shared/project-file-name'
 import { type ActionName, requireIpcSuccess } from './ipc-result'
 import { useWorkflowStore } from '../stores/workflow-store'
 import { currentInterfaceLocale, useLocaleStore } from '../stores/locale-store'
@@ -17,7 +19,6 @@ import {
   sameProjectSessionContext,
 } from '../shared/project-session-context'
 import type { WritingLanguage } from '../shared/writing-language'
-import { randomUUID } from '../utils/id'
 import { pluralEn } from '../shared/plural-en'
 import { titleIsOwnChapterNumber } from '../shared/chapter-number-title'
 import { stripLeadingDuplicateChapterHeading } from '../shared/manuscript-heading-dedup'
@@ -223,6 +224,17 @@ function renderMarkdownChapter(
   return body ? `${heading}\n\n${body}` : heading
 }
 
+function exportOutputName(name: string, format: ExportFormat): string {
+  const { stem, renamedDevice } = exportFileStem(name)
+  const extension = { 'merged-md': '.md', 'split-md': '', txt: '.txt' }[format]
+  if (!renamedDevice && format !== 'split-md') return stem + extension
+  const suffix = `-${randomUUID()}${extension}`
+  if (!renamedDevice) return stem + suffix
+  const byteBudget = 255 - suffix.length
+  const { read } = new TextEncoder().encodeInto(stem, new Uint8Array(byteBudget))
+  return stem.slice(0, read) + suffix
+}
+
 export async function exportNovel(
   options: ExportOptions,
   project: ExportProjectSnapshot,
@@ -277,8 +289,7 @@ export async function exportNovel(
       `Found ${chapterContents.length} finalized ${pluralEn(chapterContents.length, 'chapter')}.`,
     ), uiLocale)
 
-    let outputPath = ''
-    const projectFileStem = exportFileStem(project.name)
+    const outputPath = exportOutputName(project.name, options.format)
 
     switch (options.format) {
       case 'merged-md': {
@@ -301,7 +312,6 @@ export async function exportNovel(
           content += ch.markdownContent + '\n\n---\n\n'
         }
 
-        outputPath = `${projectFileStem}.md`
         const authorityCurrent = await ipc.invokeWithProjectSession(
           projectSession,
           'db:draft-export-authority-current',
@@ -321,7 +331,6 @@ export async function exportNovel(
       }
 
       case 'split-md': {
-        const splitDir = `${projectFileStem}-${randomUUID()}`
         const authorityCurrent = await ipc.invokeWithProjectSession(
           projectSession,
           'db:draft-export-authority-current',
@@ -330,7 +339,7 @@ export async function exportNovel(
         )
         if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
         if (!authorityCurrent) return changedFinalizationResult(uiLocale)
-        const mkdirResult = await ipc.invoke('fs:grant-mkdir', options.grantId, splitDir)
+        const mkdirResult = await ipc.invoke('fs:grant-mkdir', options.grantId, outputPath)
         if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
         requireIpcSuccess(
           mkdirResult,
@@ -348,7 +357,7 @@ export async function exportNovel(
             return staleSplitExportResult(uiLocale, writtenSplitFiles)
           }
           if (!stillCurrent) return changedFinalizationResult(uiLocale, writtenSplitFiles)
-          activeWritePath = `${splitDir}/${ch.name}`
+          activeWritePath = `${outputPath}/${ch.name}`
           const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, activeWritePath, ch.markdownContent)
           requireExportWriteSuccess(writeResult, [
             `导出章节 chapter_${ch.chapterNumber}.md`, `export chapter chapter_${ch.chapterNumber}.md`, `chapter_${ch.chapterNumber}.md のエクスポート`,
@@ -360,7 +369,6 @@ export async function exportNovel(
           }
         }
 
-        outputPath = splitDir
         break
       }
 
@@ -379,7 +387,6 @@ export async function exportNovel(
           content += `${plainText}\n\n`
         }
 
-        outputPath = `${projectFileStem}.txt`
         const authorityCurrent = await ipc.invokeWithProjectSession(
           projectSession,
           'db:draft-export-authority-current',
@@ -435,16 +442,6 @@ export async function exportNovel(
     addLog('error', text(`导出失败: ${errorMessage}`, `Export failed: ${errorMessage}`), uiLocale)
     return { success: false, error: errorMessage }
   }
-}
-
-function exportFileStem(name: string): string {
-  const normalized = Array.from(name, (character) => (
-    character.charCodeAt(0) < 32 ? '_' : character
-  )).join('')
-    .replace(/[<>:"/\\|?*]/g, '_')
-    .replace(/[. ]+$/g, '')
-    .trim()
-  return normalized || 'novel'
 }
 
 function formatLabel(format: ExportFormat, locale: Locale): string {

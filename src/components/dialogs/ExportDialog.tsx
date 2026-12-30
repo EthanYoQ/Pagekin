@@ -36,6 +36,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
   const currentProject = useProjectStore(s => s.currentProject)
   const [format, setFormat] = useState<ExportFormat>('merged-md')
   const [includeOutline, setIncludeOutline] = useState(true)
+  const supportsOutline = format === 'merged-md'
   const [taskState, setTaskState] = useState<ExportTaskState | null>(null)
   const text = useLocaleStore(s => s.text)
   const activeTask = taskState && isProjectSessionCurrent(taskState.session) ? taskState : null
@@ -70,10 +71,15 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
     }
     if (!destination || !isProjectSessionCurrent(projectSession)) return
 
+    const options = {
+      format,
+      grantId: destination.grantId,
+      ...(supportsOutline && { includeOutline }),
+    }
     setTaskState({ session: projectSession, exporting: true, result: null })
     let res: Awaited<ReturnType<typeof exportNovel>>
     try {
-      res = await exportNovel({ format, grantId: destination.grantId, includeOutline }, projectSnapshot, projectSession)
+      res = await exportNovel(options, projectSnapshot, projectSession)
     } catch {
       if (!isProjectSessionCurrent(projectSession)) return
       setTaskState({
@@ -138,13 +144,15 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
             ))}
           </div>
 
-          <label className="flex items-center gap-2 text-xs cursor-pointer text-[var(--ink-2)]">
-            <input type="checkbox" checked={includeOutline} onChange={(e) => setIncludeOutline(e.target.checked)} />
-            {text('包含故事大纲', 'Include story outline', '物語のアウトラインを含める')}
-          </label>
+          {supportsOutline && (
+            <label className="flex items-center gap-2 text-xs cursor-pointer text-[var(--ink-2)]">
+              <input type="checkbox" checked={includeOutline} onChange={(e) => setIncludeOutline(e.target.checked)} />
+              {text('包含故事大纲', 'Include story outline', '物語のアウトラインを含める')}
+            </label>
+          )}
 
           {result && (
-            <div className={cn(
+            <div role={result.success ? 'status' : 'alert'} className={cn(
               'p-3 rounded-lg text-xs',
               result.success ? 'bg-green-500/10 text-[var(--ok)]' : 'bg-red-500/10 text-[var(--danger)]'
             )}>

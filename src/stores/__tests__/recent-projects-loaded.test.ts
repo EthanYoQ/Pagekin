@@ -14,6 +14,18 @@ beforeEach(() => {
 })
 
 describe('最近项目是否已读到', () => {
+  it.each([true, false])('读入后只移除选中的目录，移除旧书为 %s', async removeOld => {
+    const book = { name: '新书', path: 'C:\\books\\星', projectId: 'new' }
+    const oldBook = { name: '旧书', path: book.path + '\u00a0', projectId: 'old' }
+    invoke.mockResolvedValueOnce([book, oldBook, { ...oldBook, path: oldBook.path + '\\' }])
+    await useProjectStore.getState().loadRecentProjects()
+    expect(useProjectStore.getState().recentProjects).toEqual([book, oldBook])
+
+    invoke.mockResolvedValueOnce({ success: true })
+    await useProjectStore.getState().removeRecentProject(removeOld ? oldBook.path : book.path)
+    expect(useProjectStore.getState().recentProjects).toEqual([removeOld ? book : oldBook])
+  })
+
   it('读到列表（包括空列表）后才算读过', async () => {
     invoke.mockResolvedValueOnce([])
     expect(useProjectStore.getState().recentProjectsLoaded).toBe(false)

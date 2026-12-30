@@ -377,6 +377,9 @@ export function useEditorBubblePosition({
       const topInset = Math.max(0, stickyTopInset?.(view.dom) ?? 0)
       const visibleTop = viewRect.top + topInset
       const findPanelBottom = findPanel ? findPanel.dom.getBoundingClientRect().bottom : null
+      const panelBottom = topInset > 0
+        ? Math.max(visibleTop, view.dom.getBoundingClientRect().top, findPanelBottom ?? 0)
+        : findPanelBottom
       const domRange = offscreenMode === 'close' ? domSelectionRangeInView(view) : null
 
       if (!domRange) {
@@ -389,7 +392,7 @@ export function useEditorBubblePosition({
           viewRect,
           stickyTopInset: topInset,
           offscreenMode,
-          findPanelBottom,
+          findPanelBottom: panelBottom,
         })
         if (result.kind === 'close') {
           closeBubble()
@@ -412,7 +415,7 @@ export function useEditorBubblePosition({
         ready: true,
         pinned: false,
         parked: false,
-        beside: findPanelBottom === null ? undefined : { top: rect.top, bottom: rect.bottom, panelBottom: findPanelBottom },
+        beside: panelBottom === null ? undefined : { top: rect.top, bottom: rect.bottom, panelBottom },
       })
     }
 
@@ -447,6 +450,9 @@ export function useEditorBubblePosition({
   const bubbleVisible = bubbleOpen && Boolean(bubblePos.ready) && !bubblePos.parked
   const bubbleLeft = clampBubbleLeft(bubblePos.left, bubbleSize.width / 2)
   const bubbleTop = visibleBubbleTop(bubblePos, bubbleSize.height)
+  const previewMaxHeight = stickyTopInset && bubblePos.beside
+    ? `max(6lh, calc(100vh - ${Math.ceil(bubblePos.beside.panelBottom) + 2 * FIND_GAP}px))`
+    : undefined
   const bubbleInSight = bubbleVisible && bubblePos.inView
   const bubblePinned = bubbleVisible && Boolean(bubblePos.pinned)
 
@@ -460,6 +466,7 @@ export function useEditorBubblePosition({
     bubbleRef,
     bubbleLeft,
     bubbleTop,
+    previewMaxHeight,
     bubbleInSight,
     bubblePinned,
     anchorBatchRevision,

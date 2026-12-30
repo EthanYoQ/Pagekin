@@ -163,6 +163,28 @@ it('内容相同的同名资料不重复存，编过号的那份也认得出', a
   expect(await library()).toHaveLength(2)
 })
 
+it('只有复用同名资料或它的编号副本时才报告内容未变', async () => {
+  const first = await importMaterial('港口', '人物.txt')
+  const second = await importMaterial('旧城', '人物.txt')
+  const differentName = await importMaterial('港口', '地点.txt')
+  const replaced = await importMaterial('山里', '地点.txt', await asConfirmed(differentName.docId))
+  for (const added of [first, second, differentName, replaced]) {
+    expect(added.success).toBe(true)
+    expect(added).not.toHaveProperty('contentUnchanged', true)
+  }
+  expect(replaced.replaced).toEqual([differentName.docId])
+  expect(await importMaterial('港口', '人物.txt')).toMatchObject({ docId: first.docId, contentUnchanged: true })
+  expect(await importMaterial('旧城', '人物.txt')).toMatchObject({ docId: second.docId, contentUnchanged: true })
+})
+
+it('副本内容没变但检索过期时，报告内容未变并补上检索', async () => {
+  const first = await importMaterial('原文写着灯塔', '人物.txt')
+  leaveCopyUnindexed(mocks.projectPath, first.docId, '改成了钟楼')
+  const result = await importMaterial('改成了钟楼', '人物.txt')
+  expect(await call('kb:search', '钟楼', 5, mocks.projectPath)).toEqual([expect.objectContaining({ text: '改成了钟楼' })])
+  expect(result).toMatchObject({ success: true, docId: first.docId, contentUnchanged: true })
+})
+
 it('改过还没更新检索的资料，再导入相同内容后就能查到', async () => {
   const first = await importMaterial('原文写着灯塔', '人物.txt')
   leaveCopyUnindexed(mocks.projectPath, first.docId, '改成了钟楼')
