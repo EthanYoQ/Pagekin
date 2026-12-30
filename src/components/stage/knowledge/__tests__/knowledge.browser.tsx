@@ -161,6 +161,29 @@ function wordCollector() {
   return { snap: () => { pages.push(visibleWords()) }, all: () => [...pages, ...toasts].join('\n'), toasts }
 }
 
+describe('当前作品的检索索引', () => {
+  it.each([true, false])('空书按检索模型启用状态给出说明，已启用 %s', async embeddingConfigured => {
+    invoke.mockResolvedValue({ embeddingConfigured, canRebuild: false, totalChunks: 0, vectorlessCount: 0, activeVectorDimension: 0 })
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    const section = document.querySelector('section')!
+    expect(section.textContent).toContain(embeddingConfigured ? '当前作品还没有可建立索引的内容' : '配置并启用检索模型')
+    expect(section.querySelector('button')).toBeNull()
+  })
+
+  it('读取期间及读取失败时不提示配置模型', async () => {
+    let fail!: () => void
+    invoke.mockImplementation(() => new Promise((_, reject) => {
+      fail = () => reject(new Error('读取失败'))
+    }))
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    expect.soft(document.body.textContent).not.toContain('配置并启用检索模型')
+    await act(async () => fail())
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(document.body.textContent).not.toContain('配置并启用检索模型')
+    expect(document.querySelector('section button')).toBeNull()
+  })
+})
+
 describe('知识库', () => {
   for (const locale of ['zh-CN', 'en-US'] as Locale[]) {
     const say = (zh: string, en: string) => locale === 'zh-CN' ? zh : en

@@ -1,7 +1,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 
 import { exportNovel } from '../../../services/export-service'
 import type { ProjectData } from '../../../shared/ipc-channels'
@@ -85,6 +85,69 @@ function expectExport(options: Parameters<typeof exportNovel>[0]) {
   expect(Object.isFrozen(snapshot)).toBe(true)
   expect(Object.isFrozen(snapshot.novelConfig)).toBe(true)
 }
+
+describe('导出格式', () => {
+  it('重新打开时焦点落在上次选择的格式', async () => {
+    await renderDialog()
+    await act(async () => page.getByText('分章 Markdown').click())
+    await act(async () => root.render(<ExportDialog isOpen={false} onClose={vi.fn()} />))
+    await renderDialog()
+    const selected = page.getByRole('radio', { name: '分章 Markdown' })
+    await expect.element(selected).toBeChecked()
+    expect(selected.element()).toBe(document.activeElement)
+  })
+
+  it('Tab 只停一次，方向键切换格式，空格选中后按该格式导出', async () => {
+    mockSuccessfulExport()
+    await renderDialog()
+    const formats = page.getByRole('radiogroup', { name: '导出格式' })
+    expect(formats.query()).not.toBeNull()
+    const merged = formats.getByRole('radio', { name: '合并 Markdown' })
+    const split = formats.getByRole('radio', { name: '分章 Markdown' })
+    const txt = formats.getByRole('radio', { name: '纯文本 TXT' })
+    const outline = page.getByRole('checkbox')
+    await expect.element(merged).toBeChecked()
+    await act(async () => outline.click())
+    await userEvent.tab({ shift: true })
+    await expect.element(merged).toHaveFocus()
+    await userEvent.tab()
+    await expect.element(outline).toHaveFocus()
+    await userEvent.tab({ shift: true })
+    await act(async () => userEvent.keyboard('{ArrowDown}'))
+    await expect.element(split).toHaveFocus()
+    await expect.element(split).toBeChecked()
+    expect(outline.query()).toBeNull()
+    await act(async () => userEvent.keyboard('{ArrowRight}'))
+    await expect.element(txt).toHaveFocus()
+    await expect.element(txt).toBeChecked()
+    await act(async () => userEvent.keyboard('{ArrowRight}'))
+    await expect.element(merged).toHaveFocus()
+    await expect.element(outline).not.toBeChecked()
+    txt.element().focus()
+    await act(async () => userEvent.keyboard(' '))
+    await expect.element(txt).toBeChecked()
+    await userEvent.tab()
+    await expect.element(page.getByRole('button', { name: '选择目录并导出' })).toHaveFocus()
+    await act(async () => userEvent.keyboard('{Enter}'))
+    expectExport({ format: 'txt', grantId: 'export-grant' })
+  })
+
+  it('写出期间锁定格式和大纲，写完后恢复', async () => {
+    let finish!: () => void
+    vi.mocked(exportNovel).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ success: true, path: '书.md' })
+    }))
+    await renderDialog()
+    await act(async () => page.getByRole('button', { name: '选择目录并导出' }).click())
+    const options = page.getByRole('radio').all()
+    expect(options).toHaveLength(3)
+    for (const option of options) await expect.element(option).toBeDisabled()
+    await expect.element(page.getByRole('checkbox')).toBeDisabled()
+    await act(async () => finish())
+    for (const option of options) await expect.element(option).toBeEnabled()
+    await expect.element(page.getByRole('checkbox')).toBeEnabled()
+  })
+})
 
 describe('导出故事大纲', () => {
   it.each([
