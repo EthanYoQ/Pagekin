@@ -25,7 +25,7 @@ export function projectDirectoryName(name: string): string {
 }
 
 export function exportFileStem(name: string): { stem: string, renamedDevice: boolean } {
-  const stem = replaceInvalidCharacters(name).trim().replace(/[. ]+$/u, '') || 'novel'
+  const stem = replaceInvalidCharacters(name).replace(/[. ]+$/u, '').trim() || 'novel'
   const safeStem = protectWindowsDeviceName(stem)
   return { stem: safeStem, renamedDevice: safeStem !== stem }
 }
