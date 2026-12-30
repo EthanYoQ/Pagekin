@@ -10,6 +10,7 @@ import { setActiveProjectSessionContext } from '../../../../shared/project-sessi
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
+import { useWorkflowReasoningStore } from '../../../../stores/workflow-reasoning-store'
 import { useWorkflowStore, type StepCallbacks, type WorkflowRun } from '../../../../stores/workflow-store'
 import RunCapsule from '../../RunCapsule'
 import RunSheet from '../RunSheet'
@@ -22,7 +23,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [useProjectStore, useWorkflowStore, useStageStore, useLocaleStore].map(store => snapshot(store as StoreApi<unknown>))
+const restores = [useProjectStore, useWorkflowStore, useStageStore, useLocaleStore, useWorkflowReasoningStore].map(store => snapshot(store as StoreApi<unknown>))
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
@@ -136,7 +137,35 @@ describe('长任务百分比不动时说明在等什么（#631）', () => {
         callbacks.setGenerationActivity!({ operation: 'import-global-facts', diagnostics: diagnostics({ elapsedMs, lastResponseMs: elapsedMs, phase: 'stream' }) })
       })
     }
-    expect(notes()).toEqual(['正在等模型回复，已等 15 秒'])
+    expect(notes()).toEqual(['收到数据但还没有内容，已等 15 秒，可取消'])
+  })
+
+  it('请求发出后没有响应，明确提示仍可取消', async () => {
+    const callbacks = await start()
+    await report(() => callbacks.setGenerationActivity!({ operation: 'architecture', diagnostics: diagnostics() }))
+    await mount()
+    await advance(15_000)
+    expect(notes()).toEqual(['还没收到模型回复，已等 15 秒，可取消'])
+    expect(host!.querySelector('button[aria-label="取消「拆书」"]')).not.toBeNull()
+  })
+
+  it('思考暂停更新时只显示已收内容，再有进展才恢复思考中', async () => {
+    const callbacks = await start()
+    const runId = useWorkflowStore.getState().activeRuns[0].id
+    const update = (time: number) => report(() => {
+      useWorkflowReasoningStore.getState().append(runId, 'attempt', '推理片段')
+      callbacks.setGenerationActivity!({ operation: 'architecture', diagnostics: diagnostics({ phase: 'stream', reasoningEvents: 1, lastResponseMs: time, lastOutputMs: time }) })
+    })
+    const label = () => host!.querySelector('.run-thinking summary')?.textContent
+    await update(1)
+    await mount()
+    expect(label()).toBe('思考中')
+    await advance(15_000)
+    expect(notes()).toEqual(['暂时没有新内容，已等 15 秒，可取消'])
+    expect(label()).toBe('思考过程')
+    await update(16_000)
+    expect(notes()).toEqual([])
+    expect(label()).toBe('思考中')
   })
 
   it('请求已经结束、这一步还没完：不说在等模型', async () => {
