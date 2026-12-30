@@ -81,6 +81,31 @@ afterEach(async () => {
   for (const restore of restores) restore()
 })
 
+describe.each([
+  ['书房', LibraryUpdateCard],
+  ['设置', UpdateSettings],
+] as const)('%s 的 Windows 更新提示', (_entry, Card) => {
+  describe.each([
+    ['zh-CN', 'v1.2.3 已准备就绪', '更新已准备就绪', '书童将先关闭，安装成功后自动重开。请勿手动打开。'],
+    ['en-US', 'v1.2.3 is ready to install', 'Update ready to install', 'Pagekin closes for installation. On success, it reopens automatically. Do not open it manually.'],
+    ['ja-JP', 'v1.2.3の準備ができました', '更新の準備ができました', '書童はインストール前に終了し、成功後に自動で起動します。手動で起動しないでください。'],
+  ] as const)('已下载（%s）', (locale, versionTitle, genericTitle, guidance) => {
+    it.each([
+      ['有版本号', '1.2.3', versionTitle],
+      ['无版本号', undefined, genericTitle],
+    ] as const)('%s时说明关闭、安装和自动重开的顺序，提醒不要手动打开', async (_, availableVersion, title) => {
+      state = { ...DOWNLOADED, availableVersion }
+      useLocaleStore.setState({ interfaceLocale: locale, locale: locale === 'ja-JP' ? 'en-US' : locale })
+      await mount(<Card />)
+      const status = host!.querySelector<HTMLElement>('[role="status"]')
+      expect(status?.checkVisibility()).toBe(true)
+      expect(status?.innerText).toContain(title)
+      expect(status?.innerText).toContain(guidance)
+      expect(calls('update:quit-and-install')).toHaveLength(0)
+    })
+  })
+})
+
 describe('书房的更新提示', () => {
   it('有未保存修改时拦下重启，「返回保存」不安装', async () => {
     dirtyTab()
@@ -145,6 +170,13 @@ describe('书房的更新提示', () => {
     await click(button('下载更新'))
     await vi.waitFor(() => expect(calls('update:download')).toHaveLength(1))
     expect(calls('update:quit-and-install')).toHaveLength(0)
+  })
+
+  it('下载中显示进度，尚不能重启安装', async () => {
+    state = { ...DOWNLOADED, status: 'downloading', downloadProgress: { percent: 42, transferred: 42, total: 100, bytesPerSecond: 10 } }
+    await mount()
+    expect(host!.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('42')
+    expect(button('立即重启更新')).toBeUndefined()
   })
 
   it('macOS 上的新版本：打开固定的下载页，不在应用里下载', async () => {
