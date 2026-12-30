@@ -227,6 +227,44 @@ it('首段姓名或关系对象带首尾空白时，默认合并后仍能解析�
   expect(adoptedRelationships(batch, latest).filter(edge => edge.sourceSelectionKey === 'shen')).toEqual([])
 })
 
+it('在合并与分开之间往返切换时，分别保留各模式下的采用方式和字段编辑草稿', async () => {
+  await mergeMaterial(materialBatch('新港'))
+  const mergedInput = () => host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：slot-0"]')!
+  const mergedSelect = () => host.querySelector<HTMLSelectElement>('select[aria-label="采用方式：周岚 · slot-0"]')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(mergedInput(), '合并精修背景')
+    mergedInput().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    mergedSelect().value = 'map:heroine'
+    mergedSelect().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-0', fields: { background: '合并精修背景' } }])
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' }])
+
+  await changeMaterialMode('separate')
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create'])
+  expect(latest.edits).toEqual([])
+  const secondInput = () => host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：slot-1"]')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(secondInput(), '第二段独立背景')
+    secondInput().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-1', fields: { background: '第二段独立背景' } }])
+
+  await changeMaterialMode('merge')
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' }])
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-0', fields: { background: '合并精修背景' } }])
+  expect(mergedInput().value).toBe('合并精修背景')
+
+  await changeMaterialMode('separate')
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create'])
+  expect(latest.edits).toEqual([{ selectionKey: 'slot-1', fields: { background: '第二段独立背景' } }])
+  expect(secondInput().value).toBe('第二段独立背景')
+})
+
 function Host() {
   const [choices, setChoices] = useState(() => createCharacterProposalChoices(architectureBatch, identities))
   return <CharacterProposalSelectionPanel batch={architectureBatch}

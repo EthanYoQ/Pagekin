@@ -38,7 +38,10 @@ export function materialCharacterGroups(batch: CharacterProposalBatch): Material
 export function materialGroupsComplete(groups: MaterialCharacterGroup[], decisions: MaterialGroupDecision[] = []) {
   if (!Array.isArray(decisions) || groups.length !== decisions.length) return false
   const expected = new Set(groups.map(group => group.selectionKey))
-  return decisions.every(choice => choice && (choice.mode === 'merge' || choice.mode === 'separate') && expected.delete(choice.selectionKey))
+  return decisions.every(choice => Boolean(choice) && typeof choice === 'object' && !Array.isArray(choice)
+    && Object.keys(choice).every(key => key === 'selectionKey' || key === 'mode')
+    && (choice.mode === 'merge' || choice.mode === 'separate')
+    && typeof choice.selectionKey === 'string' && expected.delete(choice.selectionKey))
 }
 
 function mergedResolution(items: CharacterProposalItem[]): CharacterProposalItem['resolution'] {

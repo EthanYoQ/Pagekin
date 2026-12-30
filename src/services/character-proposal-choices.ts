@@ -3,6 +3,11 @@ import { adoptableRelationships, defaultCharacterProposalSelections, proposalRel
 import { materialApprovalView, materialCharacterGroups, type MaterialCharacterGroup } from '../shared/material-character-groups'
 import type { MaterialGroupDecision } from '../shared/character-proposal'
 
+interface MaterialGroupDraft {
+  selections: ApproveCharacterProposalRequest['selections']
+  edits: NonNullable<ApproveCharacterProposalRequest['edits']>
+}
+
 export interface CharacterProposalChoices {
   proposalBatchId: string
   revision: number
@@ -12,6 +17,7 @@ export interface CharacterProposalChoices {
   edits?: NonNullable<ApproveCharacterProposalRequest['edits']>
   materialGroups?: MaterialGroupDecision[]
   excludedRelationshipKeys?: string[]
+  groupDrafts?: Record<string, MaterialGroupDraft>
 }
 export function adoptedRelationships(batch: CharacterProposalBatch, choices: CharacterProposalChoices) {
   const view = materialApprovalView(batch, choices.materialGroups)
@@ -58,14 +64,29 @@ export function chooseRelationship(batch: CharacterProposalBatch, choices: Chara
 
 export function chooseMaterialGroup(batch: CharacterProposalBatch, choices: CharacterProposalChoices,
   group: MaterialCharacterGroup, mode: MaterialGroupDecision['mode']): CharacterProposalChoices {
+  const previousMode = choices.materialGroups?.find(item => item.selectionKey === group.selectionKey)?.mode
+  if (previousMode === mode) return choices
+  const members = new Set(group.items.map(item => item.selectionKey))
+  const draftKey = (value: MaterialGroupDecision['mode']) => `${group.selectionKey}:${value}`
+  const groupDrafts = previousMode ? { ...choices.groupDrafts, [draftKey(previousMode)]: {
+    selections: choices.selections.filter(item => members.has(item.selectionKey)),
+    edits: (choices.edits ?? []).filter(edit => members.has(edit.selectionKey)),
+  } } : choices.groupDrafts
+  const saved = groupDrafts?.[draftKey(mode)]
+  const validIds = new Set(choices.identities.map(item => item.characterId))
   const materialGroups = [...(choices.materialGroups ?? []).filter(item => item.selectionKey !== group.selectionKey),
     { selectionKey: group.selectionKey, mode }]
   const groups = materialCharacterGroups(batch)
   const view = materialApprovalView(batch, materialGroups, groups)
   const excluded = new Set(choices.excludedRelationshipKeys)
-  const members = new Set(group.items.map(item => item.selectionKey))
-  const selections = defaultCharacterProposalSelections(view).map(item => members.has(item.selectionKey)
-    ? item : choices.selections.find(selection => selection.selectionKey === item.selectionKey) ?? item)
+  const selections = defaultCharacterProposalSelections(view).map(item => {
+    if (!members.has(item.selectionKey)) return choices.selections.find(selection => selection.selectionKey === item.selectionKey) ?? item
+    const restored = saved?.selections.find(selection => selection.selectionKey === item.selectionKey)
+    return restored && (restored.action !== 'map' || validIds.has(restored.characterId)) ? restored : item
+  })
+  const activeMembers = new Set(selections.filter(item => members.has(item.selectionKey) && item.action !== 'keep-unresolved').map(item => item.selectionKey))
+  const edits = [...(choices.edits ?? []).filter(edit => !members.has(edit.selectionKey)),
+    ...(saved?.edits ?? []).filter(edit => activeMembers.has(edit.selectionKey))]
   const relationships = proposalRelations(view, choices.identities, selections).flatMap(relation => {
     const { edge, adoptable } = relation
     if (!edge || !adoptable) return []
@@ -74,5 +95,6 @@ export function chooseMaterialGroup(batch: CharacterProposalBatch, choices: Char
       || choices.relationships.some(value => sameRelationship(edge, value)) ? [edge] : []
   })
   return { ...choices, selections, materialGroups, relationships: adoptableRelationships(selections, relationships),
-    edits: choices.edits?.filter(edit => !members.has(edit.selectionKey)) }
+    edits: edits.length ? edits : choices.edits ? [] : undefined,
+    ...(groupDrafts ? { groupDrafts } : {}) }
 }

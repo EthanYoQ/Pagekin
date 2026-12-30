@@ -3043,6 +3043,10 @@ describe('durable character proposals from actual generation artifacts', () => {
     expect(service.identitySnapshot().characters).toHaveLength(0)
     const merge = { ...request, materialGroups: [{ selectionKey: selections[0].selectionKey, mode: 'merge' as const }], selections: selections.slice(0, 1) }
     expect(() => service.approve({ ...merge, selections })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    expect(() => service.approve({
+      ...merge,
+      materialGroups: [{ ...merge.materialGroups[0], excludedRelationshipKeys: ['x'] } as unknown as typeof merge.materialGroups[0]],
+    })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
     const result = service.approve(merge)
     expect(result.created).toHaveLength(1)
     expect(service.approve(merge)).toEqual(result)

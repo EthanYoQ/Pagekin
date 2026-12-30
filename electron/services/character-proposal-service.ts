@@ -379,10 +379,16 @@ export class CharacterProposalService {
     return this.db.transaction(() => {
       const { envelope, finalizedContext } = this.readEnvelopeWithContext(request.proposalBatchId)
       const batch = envelope.batch
+      if (request.materialGroups !== undefined && (!Array.isArray(request.materialGroups)
+        || request.materialGroups.some(choice => !choice || typeof choice !== 'object' || Array.isArray(choice)
+          || Object.keys(choice).some(key => key !== 'selectionKey' && key !== 'mode')
+          || typeof choice.selectionKey !== 'string' || !choice.selectionKey.trim()
+          || choice.mode !== 'merge' && choice.mode !== 'separate'))) throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+      const materialGroups = request.materialGroups?.map(({ selectionKey, mode }) => ({ selectionKey, mode }))
       const groups = materialCharacterGroups(batch)
-      if (batch.status === 'pending-approval' && !materialGroupsComplete(groups, request.materialGroups))
+      if (batch.status === 'pending-approval' && !materialGroupsComplete(groups, materialGroups))
         throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
-      const view = batch.status === 'pending-approval' ? materialApprovalView(batch, request.materialGroups, groups) : batch
+      const view = batch.status === 'pending-approval' ? materialApprovalView(batch, materialGroups, groups) : batch
       const byKey = new Map(view.items.map(item => [item.selectionKey, item]))
       if (request.edits !== undefined && (batch.source.kind !== 'generation' || batch.source.inputKind !== 'planning-material'
         || !Array.isArray(request.edits) || request.edits.length > batch.items.length)) throw new Error('CHARACTER_PROPOSAL_EDIT_INVALID')
@@ -400,7 +406,7 @@ export class CharacterProposalService {
         return { selectionKey: edit.selectionKey, fields: Object.fromEntries(fields.filter(key => key in edit.fields)
           .map(key => [key, edit.fields[key]])) as Partial<CharacterStaticFields> }
       }).sort((a, b) => a.selectionKey.localeCompare(b.selectionKey, 'en-US'))
-      const decision = edits ? { ...request, edits } : request
+      const decision = { ...request, ...(materialGroups ? { materialGroups } : {}), ...(edits ? { edits } : {}) }
       if (batch.source.kind === 'finalized-generation' && envelope.partialReceipts?.[request.operationId]) {
         const saved = envelope.partialReceipts[request.operationId]!
         if (!isDeepStrictEqual(saved.decision, decision)) throw new Error('CHARACTER_APPROVAL_NONCE_CONFLICT')
