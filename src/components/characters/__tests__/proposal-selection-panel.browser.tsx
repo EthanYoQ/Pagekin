@@ -265,6 +265,30 @@ it('在合并与分开之间往返切换时，分别保留各模式下的采用�
   expect(secondInput().value).toBe('第二段独立背景')
 })
 
+it('分别保留时先将第二段再将第一段关联到同一角色，往返切换后保持选择先后顺序', async () => {
+  await renderMaterial(materialBatch('新港'))
+  await changeMaterialMode('separate')
+  const selectFor = (key: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="采用方式：周岚 · ${key}"]`)!
+  await act(async () => {
+    selectFor('slot-1').value = 'map:heroine'
+    selectFor('slot-1').dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await act(async () => {
+    selectFor('slot-0').value = 'map:heroine'
+    selectFor('slot-0').dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.selections).toEqual([
+    { selectionKey: 'slot-1', action: 'map', characterId: 'heroine' },
+    { selectionKey: 'slot-0', action: 'map', characterId: 'heroine' },
+  ])
+  await changeMaterialMode('merge')
+  await changeMaterialMode('separate')
+  expect(latest.selections).toEqual([
+    { selectionKey: 'slot-1', action: 'map', characterId: 'heroine' },
+    { selectionKey: 'slot-0', action: 'map', characterId: 'heroine' },
+  ])
+})
+
 function Host() {
   const [choices, setChoices] = useState(() => createCharacterProposalChoices(architectureBatch, identities))
   return <CharacterProposalSelectionPanel batch={architectureBatch}

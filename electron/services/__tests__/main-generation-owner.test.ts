@@ -3064,6 +3064,28 @@ describe('durable character proposals from actual generation artifacts', () => {
     expect(f.owner.characterProposals.approve(request).created).toHaveLength(2)
     expect(f.owner.characterProposals.identitySnapshot().characters.map(c => c.fields.notes).sort()).toEqual(['来源1:1', '来源1:2'])
   })
+  it('分别保留并将两段候选按第二段优先的顺序关联到同一空字段角色时，落库保留第二段字段', async () => {
+    let existingId = ''
+    const f = await proposed(seed => seed.db.transaction(() => {
+      const seeded = commitCharacterIdentities(seed.db, { approval: { operationId: 'seed-empty-notes', expectedRevision: 0,
+        action: 'author-edit', source: { kind: 'author', source: { projectId: 'project', epoch: 'epoch-1', sourceId: 'author-roster',
+          revision: 0, contentHash: textHash('作者空备注角色') } } },
+        changes: [], creations: [{ selectionKey: 'seed', fields: { name: '林岚', role: 'supporting' } }],
+        retireIds: [], relationships: [], resolutions: [] }, () => true)
+      refreshCharacterIdentityProjection(seed.db)
+      existingId = seeded.created[0]!.characterId
+    }).immediate(), true)
+    const batch = f.owner.characterProposals.stage(f.source)
+    f.owner.characterProposals.approve({
+      proposalBatchId: batch.proposalBatchId, expectedRevision: batch.revision, operationId: 'split-map-order',
+      materialGroups: [{ selectionKey: batch.items[0].selectionKey, mode: 'separate' }],
+      selections: [
+        { selectionKey: batch.items[1]!.selectionKey, action: 'map', characterId: existingId },
+        { selectionKey: batch.items[0]!.selectionKey, action: 'map', characterId: existingId },
+      ],
+    })
+    expect(f.owner.characterProposals.identitySnapshot().characters[0]?.fields.notes).toBe('来源1:2')
+  })
   it('stages equal names separately and writes IDs only after an explicit decision', async () => {
     const f = await proposed(), batch = f.owner.characterProposals.stage(f.source)
     expect(batch.items).toHaveLength(2)

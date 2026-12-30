@@ -79,11 +79,25 @@ export function chooseMaterialGroup(batch: CharacterProposalBatch, choices: Char
   const groups = materialCharacterGroups(batch)
   const view = materialApprovalView(batch, materialGroups, groups)
   const excluded = new Set(choices.excludedRelationshipKeys)
-  const selections = defaultCharacterProposalSelections(view).map(item => {
-    if (!members.has(item.selectionKey)) return choices.selections.find(selection => selection.selectionKey === item.selectionKey) ?? item
-    const restored = saved?.selections.find(selection => selection.selectionKey === item.selectionKey)
-    return restored && (restored.action !== 'map' || validIds.has(restored.characterId)) ? restored : item
+  const defaults = new Map(defaultCharacterProposalSelections(view).map(item => [item.selectionKey, item]))
+  const restoredGroup = (saved?.selections ?? []).flatMap(selection => {
+    const fallback = defaults.get(selection.selectionKey)
+    if (!fallback) return []
+    return [selection.action !== 'map' || validIds.has(selection.characterId) ? selection : fallback]
   })
+  const restoredKeys = new Set(restoredGroup.map(item => item.selectionKey))
+  const groupSelections = [...restoredGroup, ...[...defaults.values()].filter(item => members.has(item.selectionKey) && !restoredKeys.has(item.selectionKey))]
+  let inserted = false
+  const selections = choices.selections.flatMap(item => {
+    if (!members.has(item.selectionKey)) return defaults.has(item.selectionKey) ? [item] : []
+    if (inserted) return []
+    inserted = true
+    return groupSelections
+  })
+  if (!inserted) selections.push(...groupSelections)
+  for (const item of defaults.values()) {
+    if (!members.has(item.selectionKey) && !selections.some(selection => selection.selectionKey === item.selectionKey)) selections.push(item)
+  }
   const activeMembers = new Set(selections.filter(item => members.has(item.selectionKey) && item.action !== 'keep-unresolved').map(item => item.selectionKey))
   const edits = [...(choices.edits ?? []).filter(edit => !members.has(edit.selectionKey)),
     ...(saved?.edits ?? []).filter(edit => activeMembers.has(edit.selectionKey))]
