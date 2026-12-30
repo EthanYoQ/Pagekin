@@ -45,29 +45,46 @@ export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: 
 
 const chineseLabel = /^(?:第\d+章[:：])?(?:本章原目标|原?目标|前驱|前章已完成(?:的事)?|时点与约束|行动(?:与结果)?|结果|约束|结尾(?:状态)?)[:：]/u
 const englishLabel = /^(?:(?:original )?goals?|predecessor|previous chapter|timing and constraints|actions?(?: and results)?|results?|constraints?|ending(?: state)?)[:：]/iu
+const listMark = /^(?:[-*]\s+|•\s*|\d+(?:\.(?!\d)|[)、])\s*)/u
 const quotedText = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\p{L})'[^']*'/gu
-const sentenceBreak = /[。！？!?]\s*(?=\S)|\.\s+(?=\S)/u
+const terminal = /[。！？!?.]$/u
 const initials = /\b[A-Za-z]\.(?:\s*[A-Za-z]\.)+|\b[A-Z]\.(?=\s+\p{Lu})/gu
-const possibleTitle = /\b\p{Lu}\p{Ll}*\.(?=\s+\p{Lu})/gu
+const nameLink = /\b\p{Lu}\p{Ll}+\.\s+\p{Lu}[\p{L}’'-]*/gu
 
-function hasProseStructure(item: string, marked: boolean): boolean {
-  const text = marked ? item.replace(initials, 'X') : item
+function fitsSentences(text: string, allowed: number): boolean {
+  const normalized = text.replace(initials, 'X')
+  const parts = normalized.replace(/[。！？!?.]+$/u, '').split(/(?:[。！？!?]+|\.+(?=\s))\s*/u)
+  if (parts.length <= allowed) return true
+  if (parts.length > 3) return false
+  const [name, second] = normalized.matchAll(nameLink)
+  if (!name) return false
+  if (second) return !parts.every(part => /\s\p{Lu}\p{Ll}+$/u.test(part))
+  if (parts.length > allowed + 1) return false
+  if (parts.length === 2 && normalized !== text) return true
+  const after = normalized.slice(name.index + name[0].length)
+  return name.index === 0 ? /^\s/u.test(after) : /^[。！？!?.]*$/u.test(after)
+}
+
+function outlineItemShape(text: string, marked: boolean) {
+  let cursor = 0
+  let quotations = 0
+  let endsInSpeech = false
   for (const match of text.matchAll(quotedText)) {
-    const before = text.slice(0, match.index).trimEnd()
-    const after = text.slice(match.index + match[0].length).trimStart()
-    const quote = match[0].slice(1, -1)
-    const complete = /[。！？!?.]$/u.test(quote)
-    if (quote.split(sentenceBreak).length > (complete ? 1 : 2)) return true
+    const before = text.slice(cursor, match.index).trim()
+    cursor = match.index + match[0].length
+    const after = text.slice(cursor).trimStart()
+    const quote = match[0].slice(1, -1).trim()
+    const complete = terminal.test(quote.replace(initials, 'X')) || /[，,]$/u.test(quote)
+    if (!fitsSentences(quote, complete || !before ? 1 : 2)) return null
     if (!complete) continue
-    if (!before || /[。！？!?.]$/u.test(before)) return true
+    if (!before || terminal.test(before.replace(initials, 'X'))) return null
+    if (!/^[、，,；;]$/u.test(before) && ++quotations > 2) return null
+    endsInSpeech = !after && quotations === 1
     if (!after || /^[。！？!?.]/u.test(after)) continue
-    if (!marked || /[：:]$/u.test(before) || /^[“‘"'「『\p{Lu}]/u.test(after)) return true
+    if (!marked || /[：:]$/u.test(before) || /^[“‘"'「『\p{Lu}]/u.test(after)) return null
   }
-  const outside = text.replace(quotedText, 'X')
-  const parts = outside.split(sentenceBreak)
-  if (!marked) return parts.length > 1
-  if (parts.length === 3) return !/\s/u.test(parts[1]!) || outside.match(possibleTitle)?.length !== 2
-  return parts.length > 3
+  if (!fitsSentences(text.replace(quotedText, '◇'), marked ? 2 : 1)) return null
+  return endsInSpeech ? 'speech' : 'point'
 }
 
 export function isDraftShortOutlinePlan(text: string): boolean {
@@ -75,12 +92,18 @@ export function isDraftShortOutlinePlan(text: string): boolean {
   if (!trimmed || utf8.encode(trimmed).byteLength > reservedBytes) return false
   const lines = trimmed.split(/[\r\n\v\f\u0085\u2028\u2029]/u).map(line => line.trim()).filter(Boolean)
   if (/^(?:短细纲|本章短细纲|(?:short )?(?:chapter )?outline)[:：]$/iu.test(lines[0]!)) lines.shift()
-  return lines.length > 0 && lines.length <= 6 && lines.every(line => {
-    const item = line.replace(/^(?:[-*•]|\d+(?:\.(?!\d)|[)、]))\s*/u, '')
-    const marked = item !== line || chineseLabel.test(item) || englishLabel.test(item)
-    if (!marked && !(lines.length === 1 && /[。.]$/u.test(item))) return false
-    return !!item && !hasProseStructure(item, marked)
-  })
+  if (!lines.length || lines.length > 6) return false
+  let previousSpeech = false
+  for (const line of lines) {
+    const item = line.replace(listMark, '').replace(chineseLabel, '').replace(englishLabel, '').trim()
+    const marked = item !== line
+    if (!/[\p{L}\p{N}]/u.test(item)) return false
+    if (!marked && (lines.length !== 1 || !/[。.]$/u.test(item))) return false
+    const shape = outlineItemShape(item, marked)
+    if (!shape || (previousSpeech && shape === 'speech')) return false
+    previousSpeech = shape === 'speech'
+  }
+  return true
 }
 
 export function draftShortOutlineBlock(language: WritingLanguage, text: string): string {
