@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { describeFinalizationStepError, finalizationStepErrorCode, planFinalizationRetry } from '../finalization-step-error'
+import {
+  canAutomaticallyRetryFinalizationStep,
+  describeFinalizationStepError,
+  finalizationStepErrorCode,
+  planFinalizationRetry,
+} from '../finalization-step-error'
 import { appErrorMessage } from '../../i18n/app-errors'
 import { shown } from '../../i18n/__tests__/shown-locale'
 
@@ -276,6 +281,46 @@ describe('#571 作品所在的磁盘不支持知识库的提交方式', () => {
       expect(text).toMatch(/NTFS\/APFS|NTFS or APFS/u)
       expect(text).not.toMatch(/KNOWLEDGE_BASE|定稿|finalized/u)
     }
+  })
+
+  it('#1616 步骤内自动重试资格与 planFinalizationRetry 单一规则来源严格一致', () => {
+    for (const neverCode of [
+      'GENERATION_CONTEXT_LENGTH_EXCEEDED',
+      'GENERATION_REASONING_LIMIT_EXCEEDED',
+      'ROOT_BUDGET_EXHAUSTED',
+      'USAGE_EXCEEDED_RESERVATION',
+      'GENERATION_STORAGE_FAILED',
+      'FINALIZATION_GENERATION_SOURCE_CHANGED',
+      'FINALIZED_CHARACTER_FIELD_CONFLICT',
+      'GENERATION_FINALIZATION_IDENTITY_CHANGED',
+      'FINALIZED_CHARACTER_ID_RETIRED',
+      'FINALIZATION_REPLACED_KNOWLEDGE_EDITED',
+    ]) {
+      expect(canAutomaticallyRetryFinalizationStep(neverCode, 'chapter_notes')).toBe(false)
+      expect(canAutomaticallyRetryFinalizationStep(neverCode)).toBe(false)
+    }
+    expect(canAutomaticallyRetryFinalizationStep(
+      'GENERATION_FINALIZATION_PREDECESSOR_REQUIRED',
+      'character_cards',
+      { kb_import: { ok: true }, chapter_notes: { ok: false, error: 'FINALIZATION_GENERATION_INCOMPLETE' } },
+    )).toBe(false)
+    expect(canAutomaticallyRetryFinalizationStep(
+      'GENERATION_FINALIZATION_PREDECESSOR_REQUIRED',
+      'character_cards',
+      { kb_import: { ok: true }, chapter_notes: { ok: true } },
+    )).toBe(false)
+    expect(canAutomaticallyRetryFinalizationStep(
+      'FINALIZATION_REPLACED_KNOWLEDGE_IMPORT_REQUIRED',
+      'remove_replaced_knowledge',
+      { kb_import: { ok: false, error: 'NETWORK_ERROR' } },
+    )).toBe(false)
+    expect(canAutomaticallyRetryFinalizationStep(
+      'FINALIZATION_REPLACED_KNOWLEDGE_IMPORT_REQUIRED',
+      'remove_replaced_knowledge',
+      { kb_import: { ok: true } },
+    )).toBe(true)
+    expect(canAutomaticallyRetryFinalizationStep('FINALIZATION_GENERATION_INCOMPLETE', 'chapter_notes')).toBe(true)
+    expect(canAutomaticallyRetryFinalizationStep('NETWORK_ERROR', 'chapter_notes')).toBe(true)
   })
 })
 

@@ -311,3 +311,16 @@ export function planFinalizationRetry(steps: Readonly<Record<string, { ok: boole
   }
   return { rows: new Map(pick(key => succeeded.has(key)).map(key => [key, withSucceededPredecessors([key])])), card: withSucceededPredecessors(pick(key => succeeded.has(key) || direct.has(key))), retired }
 }
+
+export function canAutomaticallyRetryFinalizationStep(
+  error: string,
+  stepKey?: string,
+  completedSteps: Readonly<Record<string, { ok: boolean; error?: string }>> = {},
+): boolean {
+  const targetStepKey = stepKey && CURRENT_STEPS.has(stepKey) ? stepKey : 'chapter_notes'
+  const planned = planFinalizationRetry({
+    ...completedSteps,
+    [targetStepKey]: { ok: false, error },
+  }).rows.get(targetStepKey)
+  return planned?.length === 1 && planned[0] === targetStepKey
+}

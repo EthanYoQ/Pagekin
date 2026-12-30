@@ -368,50 +368,62 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
     ) {
       throw authorError(context.interfaceLocale, { note: note('定稿正文来源收据已失效，后处理未启动', 'The finalized manuscript source receipt is stale, so post-processing was not started.', '参照していた定稿の本文が最新ではないため、後処理を開始しませんでした。') })
     }
-    const explicit: Partial<Record<FinalizationStepKey, { retryRunId?: string; retryOf?: FinalizedCharacterArtifact; refreshMode?: boolean }>> = {}
-    if (this.params.retryInvalidResult) {
-      for (const stepKey of ['chapter_notes', 'character_cards'] as const) {
-        if (this.params.stepKeys && !this.params.stepKeys.includes(stepKey)) continue
-        const recovery = await ipc.invokeWithProjectSession(projectSession, 'finalization-generation:read', {
-          slot: { source: this.params.finalizedSource, stepKey },
-        })
-        const latest = recovery?.latestAttempt
-        if (!recovery || recovery.effect || !latest || latest.inFlight) continue
-        const candidate = (recovery.view.candidates ?? recovery.view.artifacts).at(-1)
-        const usable = !latest.failureCode && latest.finishReason === 'stop' && candidate?.status === 'completed' && candidate.compositionEligible
-        if (
-          recovery.latestRefresh?.view.handle.runId === recovery.view.handle.runId
-          && isReusableCompletedRefresh(recovery.latestRefresh)
-        ) {
-          explicit[stepKey] = { refreshMode: true }
-        } else {
-          explicit[stepKey] = {
-            retryRunId: recovery.view.handle.runId,
-            ...(usable && stepKey === 'character_cards' ? { retryOf: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } } : {}),
-          }
-        }
+    const attemptedSteps = new Set<FinalizationStepKey>()
+    const resolveExplicitRetryOptions = async (
+      stepKey: FinalizationStepKey,
+    ): Promise<{ retryRunId?: string; retryOf?: FinalizedCharacterArtifact; refreshMode?: boolean }> => {
+      const isInRunRetry = attemptedSteps.has(stepKey)
+      if (!this.params.retryInvalidResult && !isInRunRetry) return {}
+      const recovery = await ipc.invokeWithProjectSession(projectSession, 'finalization-generation:read', {
+        slot: { source: this.params.finalizedSource, stepKey },
+      })
+      const latest = recovery?.latestAttempt
+      if (!recovery || recovery.effect || !latest || latest.inFlight) return {}
+      if (
+        recovery.latestRefresh?.view.handle.runId === recovery.view.handle.runId
+        && isReusableCompletedRefresh(recovery.latestRefresh)
+      ) {
+        return { refreshMode: true }
+      }
+      if (isInRunRetry && !latest.failureCode && latest.finishReason === 'stop') return {}
+      const candidate = (recovery.view.candidates ?? recovery.view.artifacts).at(-1)
+      const usable = !latest.failureCode && latest.finishReason === 'stop' && candidate?.status === 'completed' && candidate.compositionEligible
+      return {
+        retryRunId: recovery.view.handle.runId,
+        ...(usable && stepKey === 'character_cards'
+          ? { retryOf: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } }
+          : {}),
       }
     }
     const generation: FinalizePostProcessGeneration = {
-      finalizedStage: (stepKey, generationContext) => runFinalizationGeneration({
-        session: projectSession, slot: { source: this.params.finalizedSource, stepKey },
-        modelId: () => {
-          const resolved = generationContext.generationModelId
-            ?? availableGenerationModelId(useLLMStore.getState().models, generationContext.data.finalizationModelId as string | undefined)
-            ?? routeModelId(stepKey === 'character_cards' ? 'finalized-character-state' : 'finalized-chapter-notes')
-          if (!resolved) throw new Error('GENERATION_MODEL_REQUIRED')
-          return resolved
-        },
-        ...(!explicit[stepKey]?.refreshMode && generationContext.data.generationBatchId && generationContext.mainGenerationRootHandle
-          ? { parentRootActionId: generationContext.mainGenerationRootHandle.rootActionId } : {}),
-        ...explicit[stepKey],
-        cancelled: () => generationContext.cancelled,
-        onHandle: (handle, modelId) => {
-          generationContext.mainGenerationRunHandle = Object.freeze({ ...handle })
-          generationContext.data.finalizationModelId ??= modelId
-          useWorkflowStore.getState().recordRunGenerationModel(generationContext.runId, modelId)
-        },
-      }).catch(error => { throw finalizationGenerationError(error) }),
+      finalizedStage: async (stepKey, generationContext) => {
+        try {
+          const retryOptions = await resolveExplicitRetryOptions(stepKey)
+          attemptedSteps.add(stepKey)
+          return await runFinalizationGeneration({
+            session: projectSession,
+            slot: { source: this.params.finalizedSource, stepKey },
+            modelId: () => {
+              const resolved = generationContext.generationModelId
+                ?? availableGenerationModelId(useLLMStore.getState().models, generationContext.data.finalizationModelId as string | undefined)
+                ?? routeModelId(stepKey === 'character_cards' ? 'finalized-character-state' : 'finalized-chapter-notes')
+              if (!resolved) throw new Error('GENERATION_MODEL_REQUIRED')
+              return resolved
+            },
+            ...(!retryOptions.refreshMode && generationContext.data.generationBatchId && generationContext.mainGenerationRootHandle
+              ? { parentRootActionId: generationContext.mainGenerationRootHandle.rootActionId } : {}),
+            ...retryOptions,
+            cancelled: () => generationContext.cancelled,
+            onHandle: (handle, modelId) => {
+              generationContext.mainGenerationRunHandle = Object.freeze({ ...handle })
+              generationContext.data.finalizationModelId ??= modelId
+              useWorkflowStore.getState().recordRunGenerationModel(generationContext.runId, modelId)
+            },
+          })
+        } catch (error) {
+          throw finalizationGenerationError(error)
+        }
+      },
       complete: async () => { throw new Error('FINALIZATION_GENERATION_MAIN_REQUIRED') },
     }
     const chapterDrafts = await ipc.invokeWithProjectSession(

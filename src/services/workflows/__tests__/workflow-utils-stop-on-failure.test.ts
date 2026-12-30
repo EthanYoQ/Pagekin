@@ -277,7 +277,7 @@ describe('runPostProcessPipeline stopOnFailure', () => {
   })
 
   it('#702 the automatic retry log neither shows the code nor gives Retry advice that contradicts the retry under way', async () => {
-    for (const code of ['FINALIZATION_GENERATION_INCOMPLETE', 'GENERATION_CONTEXT_LENGTH_EXCEEDED']) {
+    for (const code of ['FINALIZATION_GENERATION_INCOMPLETE', 'FINALIZATION_GENERATION_RESULT_UNUSABLE']) {
       stubIpcInvoke()
       const callbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }
 
@@ -289,6 +289,35 @@ describe('runPostProcessPipeline stopOnFailure', () => {
       expect(logs).toContain('Chapter notes failed on attempt 1; retrying')
       expect(logs).not.toMatch(/[A-Z]+_[A-Z_]+|Select Retry|[Rr]etrying gives the same result/u)
     }
+  })
+
+  it('#1616 does not auto-retry retry:never errors or unmet-predecessor errors in runPostProcessPipeline', async () => {
+    stubIpcInvoke()
+    const contextLengthStep = vi.fn(async () => { throw new Error('GENERATION_CONTEXT_LENGTH_EXCEEDED') })
+    const contextCallbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }
+    await expect(runPostProcessPipeline('C:/novel', 'chapter_2_finalize', 'Chapter 2 finalization', [
+      { key: 'chapter_notes', label: 'Chapter notes', critical: true, executor: contextLengthStep },
+    ], contextCallbacks, { retryCount: 2, stopOnFailure: true, cancellation: englishContext(), projectSession })).rejects.toThrow()
+    expect(contextLengthStep).toHaveBeenCalledOnce()
+    expect(vi.mocked(contextCallbacks.log).mock.calls.flat().join('\n')).not.toContain('retrying')
+
+    const invoke = stubIpcInvoke()
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:post-process-get-latest-run') return null
+      if (channel === 'db:post-process-create-run') return { success: true, id: 'run-1' }
+      if (channel === 'db:post-process-get-steps') return [] as never
+      if (channel === 'db:post-process-mark-step-ok') return { success: true }
+      if (channel === 'db:post-process-mark-step-failed') return { success: true }
+      throw new Error(`Unexpected IPC channel: ${channel}`)
+    })
+    const notesStep = vi.fn(async () => { throw new Error('FINALIZATION_GENERATION_INCOMPLETE') })
+    const cardsStep = vi.fn(async () => { throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED') })
+    await runPostProcessPipeline('C:/novel', 'chapter_2_finalize', 'Chapter 2 finalization', [
+      { key: 'chapter_notes', label: 'Chapter notes', critical: true, executor: notesStep },
+      { key: 'character_cards', label: 'Character state', critical: false, executor: cardsStep },
+    ], { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }, { retryCount: 2, stopOnFailure: false, cancellation: englishContext(), projectSession })
+    expect(notesStep).toHaveBeenCalledTimes(3)
+    expect(cardsStep).toHaveBeenCalledOnce()
   })
 
   it('#702 summary log explains each failed step through the same reason as the step row', async () => {

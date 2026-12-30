@@ -9,6 +9,7 @@ import { currentInterfaceLocale } from '../../stores/locale-store'
 import { globalEventBus } from '../../shared/event-bus'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
 import {
+  canAutomaticallyRetryFinalizationStep,
   describeFinalizationStepError,
   FINALIZATION_CONTENT_FILTERED,
   finalizationStepErrorCode,
@@ -49,11 +50,17 @@ export { stripDraftThinkingTags as stripThinkingTags } from '../../shared/draft-
 const NO_AUTOMATIC_RETRY: ReadonlySet<string | undefined> = new Set([
   'GENERATION_PROVIDER_AUTH_FAILED',
   'GENERATION_PROVIDER_NO_BALANCE',
-  'GENERATION_REASONING_LIMIT_EXCEEDED',
   'GENERATION_MODEL_REQUIRED',
-  'ROOT_BUDGET_EXHAUSTED',
   FINALIZATION_CONTENT_FILTERED,
+  'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED',
+  'FINALIZATION_GENERATION_ARTIFACT_REQUIRED',
+  'FINALIZATION_GENERATION_OUTCOME_UNKNOWN',
 ])
+
+export interface RetryStepContext {
+  readonly stepKey: string
+  readonly completedSteps: Readonly<Record<string, { ok: boolean; error?: string }>>
+}
 
 export async function withRetry(
   fn: () => Promise<void>,
@@ -62,6 +69,7 @@ export async function withRetry(
   callbacks: StepCallbacks,
   isCancelled: (() => boolean) | undefined,
   interfaceLocale: ErrorDisplayLocale,
+  stepContext?: RetryStepContext,
 ): Promise<{ ok: boolean; error?: string; failure?: Failure; attempts: number }> {
   const text = (zhCNText: string, enUSText: string) => localize(copyLocale(interfaceLocale), zhCNText, enUSText)
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -74,9 +82,12 @@ export async function withRetry(
       const cancelled = isCancelled?.() === true
       if (cancelled && isWorkflowCancellation(err)) throw new WorkflowCancelledError(text('工作流已取消', 'Workflow was cancelled.'))
       const errMsg = err instanceof Error ? err.message : String(err)
-      const code = finalizationStepErrorCode(errMsg) ?? errorCodeOf(err)
-      if (attempt < maxRetries && !cancelled && !NO_AUTOMATIC_RETRY.has(code)) {
-        const reason = finalizationStepErrorCode(errMsg) ? '' : displayedErrorMessage(interfaceLocale, err)
+      const stepCode = finalizationStepErrorCode(errMsg)
+      const code = stepCode ?? errorCodeOf(err)
+      const canAutoRetry = !NO_AUTOMATIC_RETRY.has(code)
+        && (code === undefined || canAutomaticallyRetryFinalizationStep(code, stepContext?.stepKey, stepContext?.completedSteps))
+      if (attempt < maxRetries && !cancelled && canAutoRetry) {
+        const reason = stepCode ? '' : displayedErrorMessage(interfaceLocale, err)
         callbacks.log(text(
           `  ${label} 第${attempt + 1}次失败，正在重试...${reason && `（${reason}）`}`,
           `  ${label} failed on attempt ${attempt + 1}; retrying...${reason && ` (${reason})`}`,
@@ -277,6 +288,11 @@ export async function runPostProcessPipeline(
     const runSteps = await invokeForProjectSession(projectSession, 'db:post-process-get-steps', runId, projectPath)
     assertNotCancelled()
     const stepMap = new Map((runSteps as unknown as Array<Record<string, unknown>>).map((s) => [s.stepKey, s]))
+    const completedSteps: Record<string, { ok: boolean; error?: string }> = {}
+    for (const existing of runSteps) {
+      if (existing.ok) completedSteps[existing.stepKey] = { ok: true }
+      else if (existing.errorMsg) completedSteps[existing.stepKey] = { ok: false, error: existing.errorMsg }
+    }
 
     for (const step of steps) {
       assertNotCancelled()
@@ -297,9 +313,11 @@ export async function runPostProcessPipeline(
         callbacks,
         () => cancellation?.cancelled === true,
         interfaceLocale,
+        { stepKey: step.key, completedSteps },
       )
 
       if (result.ok) {
+        completedSteps[step.key] = { ok: true }
         assertNotCancelled()
         const markResult = await invokeForProjectSession(projectSession, 'db:post-process-mark-step-ok', runId, step.key, projectPath)
         if (!markResult.success) {
@@ -308,6 +326,7 @@ export async function runPostProcessPipeline(
         globalEventBus.emit('POST_PROCESS_UPDATED', { projectPath, projectSession, scope })
       } else {
         const stepError = result.error || POST_PROCESS_STEP_FAILED
+        completedSteps[step.key] = { ok: false, error: stepError }
         const markResult = await invokeForProjectSession(
           projectSession,
           'db:post-process-mark-step-failed',

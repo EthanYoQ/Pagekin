@@ -243,4 +243,117 @@ describe('RunFinalizePostProcessCommand retryInvalidResult 刷新候选复用 (#
     expect(cardsArg.retryOf).toEqual({ artifactId: 'art-1', revision: 1, textHash: 'b'.repeat(64) })
     expect(cardsArg.refreshMode).toBeUndefined()
   })
+
+  it('#1616 首次正常执行首轮零额外 read IPC，断流自动重试时动态读取并传入最新 retryRunId', async () => {
+    const recoveries: Partial<Record<'chapter_notes' | 'character_cards', FinalizationGenerationRecovery>> = {}
+    const spy = stubIpc(recoveries)
+    let notesAttempts = 0
+    mocks.runFinalizationGeneration.mockImplementation(async ({ slot }: { slot: { stepKey: 'chapter_notes' | 'character_cards' } }) => {
+      if (slot.stepKey === 'chapter_notes' && ++notesAttempts === 1) {
+        const failedBase = makeRecovery({ stepKey: 'chapter_notes', runId: 'notes-failed-1', compositionEligible: false })
+        recoveries.chapter_notes = {
+          ...failedBase,
+          latestAttempt: { attemptId: 'att-drop-1', inFlight: false, finishReason: null, failureCode: 'NETWORK_ERROR' },
+        }
+        throw new Error('FINALIZATION_GENERATION_INCOMPLETE')
+      }
+      return slot.stepKey === 'chapter_notes'
+        ? { success: true, stepKey: 'chapter_notes', chapterNotes: '第一章要点', factCount: 1, blueprintUpdated: true }
+        : { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] }
+    })
+
+    const cmd = new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      draftId: 10,
+      sourceLabel: '第1章定稿',
+      finalizedSource: SOURCE,
+      skipBlueprintStateCheck: true,
+      stepKeys: ['chapter_notes', 'character_cards'],
+    })
+
+    await cmd.execute({ step: {}, context: contextOf(), callbacks: callbacks() })
+
+    expect(mocks.runFinalizationGeneration).toHaveBeenCalledTimes(3)
+    const firstNotesArg = mocks.runFinalizationGeneration.mock.calls[0]?.[0] as Record<string, unknown>
+    const secondNotesArg = mocks.runFinalizationGeneration.mock.calls[1]?.[0] as Record<string, unknown>
+    const firstCardsArg = mocks.runFinalizationGeneration.mock.calls[2]?.[0] as Record<string, unknown>
+    expect(firstNotesArg.retryRunId).toBeUndefined()
+    expect(secondNotesArg.retryRunId).toBe('notes-failed-1')
+    expect(firstCardsArg.retryRunId).toBeUndefined()
+    const readCalls = spy.mock.calls.filter(call => call[1] === 'finalization-generation:read')
+    expect(readCalls).toHaveLength(1)
+  })
+
+  it('#1616 手动 retryInvalidResult 首轮再次断流时，第 2 次自动重试动态更新 retryRunId 为新失败运行', async () => {
+    const failedZero = makeRecovery({ stepKey: 'chapter_notes', runId: 'notes-run-0', compositionEligible: false })
+    const recoveries: Partial<Record<'chapter_notes' | 'character_cards', FinalizationGenerationRecovery>> = {
+      chapter_notes: {
+        ...failedZero,
+        latestAttempt: { attemptId: 'att-0', inFlight: false, finishReason: null, failureCode: 'NETWORK_ERROR' },
+      },
+    }
+    stubIpc(recoveries)
+    let attempts = 0
+    mocks.runFinalizationGeneration.mockImplementation(async () => {
+      if (++attempts === 1) {
+        const failedOne = makeRecovery({ stepKey: 'chapter_notes', runId: 'notes-run-1', compositionEligible: false })
+        recoveries.chapter_notes = {
+          ...failedOne,
+          latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: null, failureCode: 'NETWORK_ERROR' },
+        }
+        throw new Error('FINALIZATION_GENERATION_INCOMPLETE')
+      }
+      return { success: true, stepKey: 'chapter_notes', chapterNotes: '第一章要点', factCount: 1, blueprintUpdated: true }
+    })
+
+    const cmd = new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      draftId: 10,
+      sourceLabel: '第1章定稿',
+      finalizedSource: SOURCE,
+      retryInvalidResult: true,
+      skipBlueprintStateCheck: true,
+      stepKeys: ['chapter_notes'],
+    })
+
+    await cmd.execute({ step: {}, context: contextOf(), callbacks: callbacks() })
+
+    expect(mocks.runFinalizationGeneration).toHaveBeenCalledTimes(2)
+    expect((mocks.runFinalizationGeneration.mock.calls[0]?.[0] as Record<string, unknown>).retryRunId).toBe('notes-run-0')
+    expect((mocks.runFinalizationGeneration.mock.calls[1]?.[0] as Record<string, unknown>).retryRunId).toBe('notes-run-1')
+  })
+
+  it('#1616 chapter_notes 流正常完成但提交瞬时失败时，自动重试不传 retryRunId 保持零额外请求幂等补交', async () => {
+    const recoveries: Partial<Record<'chapter_notes' | 'character_cards', FinalizationGenerationRecovery>> = {}
+    stubIpc(recoveries)
+    let attempts = 0
+    mocks.runFinalizationGeneration.mockImplementation(async () => {
+      if (++attempts === 1) {
+        recoveries.chapter_notes = makeRecovery({ stepKey: 'chapter_notes', runId: 'notes-completed-uncommitted' })
+        throw new Error('SQLITE_BUSY')
+      }
+      return { success: true, stepKey: 'chapter_notes', chapterNotes: '第一章要点', factCount: 1, blueprintUpdated: true }
+    })
+
+    const cmd = new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      draftId: 10,
+      sourceLabel: '第1章定稿',
+      finalizedSource: SOURCE,
+      skipBlueprintStateCheck: true,
+      stepKeys: ['chapter_notes'],
+    })
+
+    await cmd.execute({ step: {}, context: contextOf(), callbacks: callbacks() })
+
+    expect(mocks.runFinalizationGeneration).toHaveBeenCalledTimes(2)
+    expect((mocks.runFinalizationGeneration.mock.calls[0]?.[0] as Record<string, unknown>).retryRunId).toBeUndefined()
+    expect((mocks.runFinalizationGeneration.mock.calls[1]?.[0] as Record<string, unknown>).retryRunId).toBeUndefined()
+  })
 })
