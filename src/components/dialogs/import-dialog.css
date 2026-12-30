@@ -209,6 +209,67 @@
   color: var(--ink-2);
 }
 
+.import-passage {
+  margin: 0;
+  padding: 0 0 var(--s-2);
+  min-width: 0;
+  border: 0;
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.import-passage legend {
+  max-width: 100%;
+  padding: 0;
+  color: var(--ink-3);
+}
+
+.import-passage-excerpt {
+  font-size: var(--fs-13);
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.import-passage-actions,
+.import-passage-actions label,
+.import-corrections summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.import-passage-actions {
+  flex-wrap: wrap;
+  column-gap: var(--s-4);
+  margin-top: var(--s-1);
+}
+
+.import-passage-actions input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.import-corrections summary {
+  width: fit-content;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--fs-12);
+  color: var(--ink-2);
+}
+
+.import-corrections summary:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+.import-corrections[open] svg {
+  transform: rotate(90deg);
+}
+
+.import-corrections .import-preview-list {
+  margin-top: var(--s-2);
+}
+
 .import-preview-more {
   margin: 0;
   font-size: var(--fs-12);

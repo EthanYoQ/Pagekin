@@ -1,0 +1,290 @@
+import { createHash } from 'node:crypto'
+import type { AuthorImportChoice, AuthorImportDecision } from '../../src/shared/author-manuscript-import'
+import { CHAPTER_MARKER, parseChapterOrdinal } from '../../src/shared/chapter-ordinal'
+import { countDraftUnits } from '../../src/shared/draft-units'
+import { MAX_IMPORT_CHAPTERS } from '../../src/shared/import-limits'
+import type { InspectedImportChapter } from './import-inspection-store'
+
+export interface ManuscriptPage {
+  sourceIndex: number
+  page?: number
+  title: string
+  number?: number
+  content: string
+  visibleHeading?: string
+  titleFromPath?: true
+}
+
+interface Boundary {
+  line: number
+  offset: number
+  body: number
+  weak: boolean
+  level: number
+  number: number
+  title: string
+}
+
+interface Section {
+  choice: AuthorImportChoice
+  source: string
+  title: string
+  body: number
+  prefix?: string
+  separator?: AuthorImportChoice
+  start?: AuthorImportChoice
+}
+
+const lineBreak = /\r\n|\r|\n/gu
+const sentenceEnd = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u
+const prologue = /^(?:序章|序言|楔子|引子|前言|prologue)(?:$|[\s:：·、.－–—_｜《【「“"（(-])/iu
+
+function* boundaries(page: ManuscriptPage) {
+  let fence = ''
+  let numbered = false
+  let line = 0
+  for (const match of page.content.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
+    line++
+    const label = match[0].trim()
+    if (!label) continue
+    const delimiter = /^(~{3,}|\x60{3,})/u.exec(label)?.[1]
+    if (fence) {
+      if (delimiter?.startsWith(fence) && delimiter === label) fence = ''
+      continue
+    }
+    if (delimiter) {
+      fence = delimiter
+      continue
+    }
+    const level = /^(#{1,6})\s+/u.exec(label)?.[1].length ?? 0
+    const text = label.slice(level).trimStart()
+    const marker = CHAPTER_MARKER.exec(text)
+    if (marker?.index === 0 && text[marker[0].length] === '的') continue
+    const visible = page.visibleHeading === label && line === 1
+    const number = marker?.index === 0
+      ? parseChapterOrdinal(marker[1] ?? marker[2]) ?? NaN
+      : prologue.test(text) ? 0 : visible ? page.number : undefined
+    if (number === undefined || (number === 0 && numbered)) continue
+    if (!level && marker?.index === 0 && /^\s*(?:[,，；;]|。(?!。*$))/u.test(text.slice(marker[0].length))) continue
+    if (number > 0) numbered = true
+    const title = marker?.index === 0 ? text.slice(marker[0].length).replace(/^[\s：:·—-]+/u, '') || text : text
+    const offset = match.index
+    const after = offset + match[0].length
+    const gap = /^(?:\r\n|\n|\r)/u.exec(page.content.slice(after))?.[0] ?? ''
+    const suffix = marker ? text.slice(marker[0].length) : ''
+    const weak = !visible && !level && /^\s*[\p{L}\p{N}]/u.test(suffix) && sentenceEnd.test(text)
+    yield { line, offset, body: after + gap.length, weak, level: visible ? 7 : level, number, title }
+  }
+}
+
+function lines(text: string) {
+  let count = 0
+  const matches = text.matchAll(lineBreak)
+  while (!matches.next().done) count++
+  return /[\r\n]$/u.test(text) ? count : count + 1
+}
+
+function excerpt(text: string) {
+  return text.length <= 220 ? text : text.slice(0, 160) + '…' + text.slice(-55)
+}
+
+export function manuscriptSections(pages: ManuscriptPage[], limit = MAX_IMPORT_CHAPTERS): Section[] {
+  const result: Section[] = []
+  let id = 0
+  const scanned = pages.map(page => {
+    const headings: Boundary[] = []
+    for (const entry of boundaries(page)) {
+      if (++id > limit) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+      headings.push(entry)
+    }
+    return { page, headings }
+  })
+  const numbered = scanned.some(({ headings, page }) => headings.some(h => h.number > 0) || (page.number ?? 0) > 0)
+  const numberedPages = new Set<number>()
+  const withFront = new Set<number>()
+  const withChapter = new Set<number>()
+  id = 0
+  for (const { page, headings } of scanned) {
+    const { sourceIndex, content, title } = page
+    const position = { sourceIndex, ...(page.page && { page: page.page }) }
+    const lead = headings[0]
+    if (lead && !lead.level && lead.number === 0 && page.number !== 0
+      && headings.slice(1).every(h => !content.slice(h.body).trim())
+      && ((lead.offset && lead.weak) || (prologue.test(lead.title)
+        && (page.number || sentenceEnd.test(lead.title) || headings.length > 1)))) {
+      headings.length = 0
+    }
+    const first = headings[0]
+    const prefix = content.slice(0, first?.offset)
+    const unmarked = !first && !lead && page.number === undefined
+    const embedded = headings.length === 1 && first.number > 0 && prefix.trim().length > 0
+      && (Boolean(page.number) || (first.weak && !/^(?:#\s+|《)/u.test(prefix)))
+    const front = first ? !embedded && prefix.trim().length > 0
+      : page.number === 0 || (unmarked && numbered && !numberedPages.has(sourceIndex))
+    if (page.page && (first?.number > 0 || (page.number ?? 0) > 0)) numberedPages.add(sourceIndex)
+    if (front) {
+      const zero = page.number === 0
+      if (!zero) withFront.add(sourceIndex)
+      const choice: AuthorImportChoice = {
+        ...position, id: ++id, line: 1, endLine: lines(prefix), excerpt: excerpt(prefix),
+        kind: zero ? 'zero' : 'front', actions: zero ? ['append', 'material'] : ['keep', 'material', 'skip'],
+      }
+      result.push({ choice, source: prefix, title, body: 0 })
+    }
+    if (!first && !front) {
+      const number = page.number ?? page.page ?? page.sourceIndex + 1
+      const ambiguous = unmarked && !page.titleFromPath && prologue.test(title)
+      const choice: AuthorImportChoice = {
+        ...position, id: ++id, line: 1, endLine: lines(content), number,
+        excerpt: excerpt(ambiguous && page.page ? title + '\n' + content : content),
+        kind: ambiguous ? 'front' : 'heading', actions: ambiguous ? ['keep', 'material'] : ['split'],
+        selected: ambiguous ? undefined : 'split',
+      }
+      result.push({ choice, source: content, title, body: 0 })
+    }
+    const firstLevel = headings.find(h => h.number > 0)?.level ?? 0
+    const primary = headings.reduce((level, heading) =>
+      heading.number > 0 && heading.level && heading.level < level ? heading.level : level, firstLevel)
+    const hasBody = headings.some((heading, i) => content.slice(heading.body, headings[i + 1]?.offset).trim())
+    const suggested = new Set<number>()
+    for (let index = 0; index < headings.length; index++) {
+      const current = headings[index]
+      if (!current.weak) continue
+      const left = index - 1
+      while (headings[index + 1]?.weak) index++
+      const right = index + 1
+      const before = headings[left]
+      const after = headings[right]
+      if (!before || !after || after.number - before.number !== right - left) continue
+      if (index > left + 1 && headings[left - 1]?.number !== before.number - 1) continue
+      for (let item = left + 1; item < right; item++) {
+        if (headings[item].number === before.number + item - left) suggested.add(item)
+      }
+    }
+    let previous: Boundary | undefined
+    for (const [i, h] of headings.entries()) {
+      const next = headings[i + 1]
+      const source = content.slice(h.offset, next?.offset)
+      const body = Math.min(source.length, h.body - h.offset)
+      const zero = h.number === 0
+      const empty = !source.slice(body).trim()
+      const subordinate = primary > 0 && h.level !== primary
+      const repeated = next?.number === h.number && h.weak
+      const suggestedKeep = Boolean(subordinate || embedded || (!h.level && previous
+        && ((hasBody && empty) || repeated || (h.weak && !suggested.has(i)))))
+      const choice: AuthorImportChoice = {
+        ...position, id: ++id, line: h.line, endLine: h.line + lines(source) - 1,
+        excerpt: excerpt(source), number: embedded ? page.number ?? 1 : Number.isSafeInteger(h.number) ? h.number : undefined,
+        kind: zero ? 'zero' : 'heading', actions: zero ? ['append', 'material'] : ['split', 'keep'],
+        selected: zero ? undefined : suggestedKeep ? 'keep' : 'split',
+      }
+      if (!Number.isSafeInteger(h.number)) choice.problem = Number.isNaN(h.number) ? 'invalid' : 'limit'
+      const entry: Section = { choice, source, title: embedded ? page.title : h.title, body, prefix: embedded ? prefix : undefined }
+      if (!zero && withFront.has(sourceIndex) && withChapter.has(sourceIndex)) {
+        entry.start = { ...choice, id: ++id, kind: 'start', actions: ['start'], selected: undefined }
+      }
+      if (!zero) {
+        const separator = /(?:^|\r?\n)(?:\r?\n)?---[ \t]*(?:\r?\n)*$/u.exec(source.slice(body))
+        if (separator) {
+          const line = h.line + lines(source.slice(0, source.indexOf('---', body + separator.index)))
+          entry.separator = {
+            ...position, id: ++id, kind: 'separator', line, endLine: choice.endLine,
+            actions: ['keep', 'skip'], selected: 'keep', excerpt: separator[0],
+          }
+        }
+        withChapter.add(sourceIndex)
+        if (!suggestedKeep) previous = h
+      }
+      result.push(entry)
+    }
+  }
+  return result
+}
+
+export function composeManuscript(
+  sections: Section[], decisions: AuthorImportDecision[] = [],
+) {
+  const selected = new Map(decisions.map(({ id, action }) => [id, action]))
+  if (selected.size !== decisions.length) throw new Error('IMPORT_INSPECTION_INVALID')
+  const choices: AuthorImportChoice[] = []
+  const materials = new Map<number, string>()
+  const prefixes: string[] = []
+  const chapters: InspectedImportChapter[] = []
+  const seen = new Set<number>()
+  const select = (choice: AuthorImportChoice): AuthorImportChoice => {
+    const action = selected.get(choice.id)
+    if (selected.has(choice.id)) {
+      if (!action || !choice.actions.includes(action)) throw new Error('IMPORT_INSPECTION_INVALID')
+      selected.delete(choice.id)
+    }
+    const result = { ...choice, selected: action ?? choice.selected }
+    choices.push(result)
+    return result
+  }
+  const entries = sections.map(section => ({
+    ...section,
+    choice: select(section.choice),
+    start: section.start && select(section.start),
+    separator: section.separator && select(section.separator),
+  }))
+  if (selected.size) throw new Error('IMPORT_INSPECTION_INVALID')
+  const starts = new Map<number, number>()
+  for (const { start, choice } of entries) {
+    if (!start?.selected) continue
+    if (starts.has(start.sourceIndex)) throw new Error('IMPORT_INSPECTION_INVALID')
+    starts.set(start.sourceIndex, choice.id)
+    choice.selected = 'split'
+  }
+  let current: { title: string; parts: string[]; choice: AuthorImportChoice; keepSeparator: boolean } | undefined
+  const finish = (beforeHeading: boolean) => {
+    if (!current) return
+    const { choice, parts, title, keepSeparator: currentSeparator } = current
+    current = undefined
+    const { sourceIndex, number } = choice
+    let content = parts.join('')
+    if (beforeHeading && !currentSeparator) content = content.replace(choice.page ? /\n\n$/u : /(?:\r\n|\n|\r)$/u, '')
+    if (!number || !Number.isSafeInteger(number) || title.length > 500) choice.problem ??= 'limit'
+    else if (!content.trim()) choice.problem = 'empty'
+    else if (seen.has(number)) choice.problem = 'duplicate'
+    else {
+      seen.add(number)
+      chapters.push({
+        sourceIndex, sourceChapterNumber: number, number, title, content,
+        contentFingerprint: '', contentSize: 0, wordCount: 0,
+      })
+    }
+  }
+  for (const { choice, title, source, body, separator, prefix } of entries) {
+    const same = current && current.choice.sourceIndex === choice.sourceIndex && current.choice.page === choice.page
+    if (!same) finish(false)
+    if (choice.kind !== 'heading' && !(choice.number && choice.selected === 'keep')) {
+      finish(true)
+      choice.requiresDecision = !choice.selected
+      if (choice.selected === 'material') materials.set(choice.id, source)
+      if (choice.selected === 'append' || choice.selected === 'keep') {
+        prefixes.push(source, /[\r\n]$/u.test(source) ? '' : '\n')
+      }
+      continue
+    }
+    const start = starts.get(choice.sourceIndex)
+    if (start && choice.id < start) continue
+    const kept = choice.selected === 'keep'
+    if (!kept) finish(true)
+    const raw = separator?.selected === 'skip' ? source.slice(0, -separator.excerpt.length) : source
+    if (kept && current) {
+      current.parts.push(raw)
+      current.keepSeparator = separator?.selected === 'keep'
+      choice.problem = undefined
+    } else {
+      current = { choice, title, parts: [prefix ?? '', kept ? raw : raw.slice(body)], keepSeparator: separator?.selected === 'keep' }
+    }
+  }
+  finish(false)
+  for (const chapter of chapters) {
+    if (chapter.number === 1) chapter.content = prefixes.join('') + chapter.content
+    chapter.contentFingerprint = createHash('sha256').update(chapter.content).digest('hex')
+    chapter.contentSize = Buffer.byteLength(chapter.content, 'utf8')
+    chapter.wordCount = countDraftUnits(chapter.content)
+  }
+  return { chapters, choices, materials }
+}

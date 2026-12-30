@@ -21,6 +21,8 @@ export class EpubExtractionError extends Error {
 export interface EpubChapter {
   title: string
   titleFromPath?: true
+  documentTitle?: string
+  visibleHeading?: string
   content: string
 }
 
@@ -165,7 +167,7 @@ function assertSupportedEncryption(
   }
 }
 
-function htmlToText(html: string): string {
+function htmlToText(html: string, preserveIndent = false): string {
   return decodeEntities(html
     .replace(/<!--[\s\S]*?-->/gu, '')
     .replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/giu, '')
@@ -174,11 +176,11 @@ function htmlToText(html: string): string {
     .replace(/<[^>]+>/gu, ''))
     .replace(/\r\n?/gu, '\n')
     .split('\n')
-    .map(line => line.replace(/[\t ]+/gu, ' ').trim())
+    .map(line => preserveIndent ? line : line.replace(/[\t ]+/gu, ' ').trim())
     .filter((line, index, lines) => line || (index > 0 && lines[index - 1]))
     .join('\n')
     .replace(/\n{3,}/gu, '\n\n')
-    .trim()
+    .replace(preserveIndent ? /^\n+|\n+$/gu : /^\s+|\s+$/gu, '')
 }
 
 function extractBody(document: string): string {
@@ -186,10 +188,10 @@ function extractBody(document: string): string {
     ?? document
 }
 
-function extractDocumentTitle(document: string): string {
+function extractDocumentTitle(document: string) {
   const heading = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/iu.exec(document)?.[1]
   const title = /<(?:[\w-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?title>/iu.exec(document)?.[1]
-  return htmlToText(heading ?? title ?? '')
+  return { documentTitle: htmlToText(title ?? ''), visibleHeading: htmlToText(heading ?? '') }
 }
 
 function openArchive(buffer: Buffer): Promise<yauzl.ZipFile> {
@@ -287,6 +289,7 @@ async function readEntry(
 export async function extractEpubChapters(
   archive: Buffer,
   overrides: Partial<EpubExtractionLimits> = {},
+  author = false,
 ): Promise<EpubChapter[]> {
   const limits = { ...DEFAULT_LIMITS, ...overrides }
   if (!Buffer.isBuffer(archive) || archive.length === 0) invalidArchive()
@@ -336,11 +339,12 @@ export async function extractEpubChapters(
       const documentEntry = entries.get(documentPath)
       if (!documentEntry) invalidArchive()
       const document = await readEntry(zip, documentEntry, limits, consumed)
-      const body = htmlToText(extractBody(document))
+      const body = htmlToText(extractBody(document), author)
       if (!body) continue
-      const title = extractDocumentTitle(document)
+      const titles = extractDocumentTitle(document)
+      const title = titles.visibleHeading || titles.documentTitle
       chapters.push(title
-        ? { title, content: body }
+        ? { title, content: body, ...(author && titles) }
         : { title: path.posix.parse(documentPath).name, titleFromPath: true, content: body })
     }
     if (chapters.length === 0) invalidArchive()

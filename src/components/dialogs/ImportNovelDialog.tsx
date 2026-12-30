@@ -14,7 +14,8 @@ import {
   type ImportRunPrepareFromInspectionRequest,
   type ImportRunSnapshot,
 } from '../../shared/import-run'
-import type { AuthorManuscriptImportPreview } from '../../shared/author-manuscript-import'
+import type { AuthorImportChoice, AuthorImportAction, AuthorImportDecision, AuthorManuscriptImportPreview } from '../../shared/author-manuscript-import'
+import { AuthorImportChoices } from './AuthorImportChoices'
 import {
   createImportWorkflow,
   estimateImportCost,
@@ -224,6 +225,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const [splitError, setSplitError] = useState('')
   const [authorPreview, setAuthorPreview] = useState<AuthorManuscriptImportPreview | null>(null)
   const [authorPreviewLoading, setAuthorPreviewLoading] = useState(false)
+  const [decisions, setDecisions] = useState<AuthorImportDecision[]>([])
+  const [materialError, setMaterialError] = useState<number | null>(null)
+  const [savingMaterial, setSavingMaterial] = useState(false)
   const [selectionPreparation, setSelectionPreparation] = useState<ImportRunPreparationResult | null>(null)
   const [selectionPreparedOptions, setSelectionPreparedOptions] = useState<ImportRunModuleOptions | null>(null)
   const [selectionInspectionId, setSelectionInspectionId] = useState('')
@@ -262,6 +266,15 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       setUserEditedModules(false)
       setStep('intent')
     }
+  }
+  if (selectionProjectLeaseId && purpose === 'author-manuscript' && (!open || selectionProjectLeaseId !== currentProject?.sessionLease)) {
+    setSelectionProjectLeaseId('')
+    setInspection(null)
+    setAuthorPreview(null)
+    setAuthorPreviewLoading(false)
+    setSplitDone(false)
+    setSplitError('')
+    setImportNotice('')
   }
   if (open && importNovelResumeRequest && appliedResumeRequest !== importNovelResumeRequest) {
     setAppliedResumeRequest(importNovelResumeRequest)
@@ -467,10 +480,12 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       'db:import-run-author-preview',
       inspection.inspectionId,
       currentProject.path,
+      decisions,
     ).then(preview => {
       if (!active || !isProjectSessionCurrent(session)) return
       setAuthorPreview(preview)
-      if (preview.classification === 'conflict') {
+      setSplitError('')
+      if (preview.classification === 'conflict' && !preview.requiresDecision) {
         if (preview.authorityInvalid) {
           setSplitError(text(
             '现有正文里有章节存在重复定稿，请先修复重复定稿再导入。',
@@ -500,7 +515,41 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       if (active && isProjectSessionCurrent(session)) setAuthorPreviewLoading(false)
     })
     return () => { active = false }
-  }, [currentProject, inspection, locale, purpose, targetMode, text])
+  }, [currentProject, decisions, inspection, locale, purpose, targetMode, text])
+
+  const changeDecision = (choice: AuthorImportChoice, action?: AuthorImportAction) => {
+    const starts = authorPreview?.choices?.filter(item => item.kind === 'start' && item.sourceIndex === choice.sourceIndex)
+    const next = decisions.filter(item => item.id !== choice.id && (
+      choice.kind !== 'start' || !starts?.some(start => start.id === item.id)
+    ))
+    if (action) next.push({ id: choice.id, action })
+    setAuthorPreviewLoading(true)
+    setMaterialError(null)
+    setDecisions(next)
+  }
+
+  const saveMaterial = async (id: number) => {
+    const session = captureProjectSession(currentProject)
+    if (!currentProject || !session || !inspection || !authorPreview?.selectionToken || savingMaterial || authorPreviewLoading) return
+    const seq = selectionSeqRef.current
+    setSavingMaterial(true)
+    let saved = false
+    try {
+      const result = await ipc.invokeWithProjectSession(session, 'db:import-run-save-material', {
+        inspectionId: inspection.inspectionId, selectionToken: authorPreview.selectionToken, id,
+      }, currentProject.path)
+      saved = result.success
+    } catch {
+      saved = false
+    } finally {
+      setSavingMaterial(false)
+      if (seq === selectionSeqRef.current && isProjectSessionCurrent(session)) {
+        setMaterialError(saved ? null : id)
+        setAuthorPreviewLoading(true)
+        setDecisions([...decisions])
+      }
+    }
+  }
 
   useEffect(() => {
     if (!open || importNovelResumeRequest) {
@@ -516,7 +565,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     selectionSeqRef.current += 1
     setSplitting(false)
     if (nextIntent === 'author-manuscript') {
-      setTargetMode('current')
+      setTargetMode(currentProject ? 'current' : 'new')
       const authorRuns = resumableState && currentProject?.sessionLease === resumableState.projectLeaseId
         ? resumableState.runs.filter(run => run.purpose === 'author-manuscript')
         : []
@@ -608,6 +657,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       setSelectionInspectionId('')
       setSelectionProjectLeaseId('')
       if (purpose === 'author-manuscript' && result.success && result.inspection) {
+        setSelectionProjectLeaseId(projectSession.leaseId)
+        setDecisions([])
+        setMaterialError(null)
         setAuthorPreviewLoading(true)
         setInspection(result.inspection)
         setSplitDone(true)
@@ -784,11 +836,20 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     await launchRun(runToLaunch)
   }, [applyPreparedRunOptionChange, handleNonNewPreparation, launchRun])
 
+  const pendingMaterial = authorPreview?.choices?.some(choice => choice.selected === 'material' && !choice.savedName)
+  const savedNames = authorPreview?.choices?.map(choice => choice.savedName).filter(Boolean).join('、')
+  const materialReceipt = savedNames ? text(
+    `已转存「${savedNames}」，可在「知识库」的「创作资料」中取回全文`,
+    `Saved “${savedNames}”. Retrieve the full text in Knowledge base → Planning material.`,
+    `「${savedNames}」を保存しました。「ナレッジベース」の「創作資料」で全文を確認できます`,
+  ) : ''
+  const authorBlocked = !authorPreview || authorPreviewLoading || savingMaterial || authorPreview.requiresDecision
+    || pendingMaterial || !authorPreview.chapterCount || authorPreview.classification === 'conflict'
   const handleImport = useCallback(async () => {
     if (
       !inspection
       || !referenceModulesValid
-      || (purpose === 'author-manuscript' && (!authorPreview || authorPreview.classification === 'conflict'))
+      || (purpose === 'author-manuscript' && authorBlocked)
       || (purpose === 'reference' && (
         !selectionPreparation
         || currentProject?.sessionLease !== selectionProjectLeaseId
@@ -853,6 +914,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         locale,
         authorityFingerprint: authorPreview!.authorityFingerprint,
         manifestFingerprint: authorPreview!.manifestFingerprint,
+        selectionToken: authorPreview!.selectionToken,
         authorInference,
         skipStyle: !authorModules.style,
         skipGlobal: !authorModules.global,
@@ -880,6 +942,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         return
       }
       if (preparation.classification === 'conflict') {
+        setImportNotice(materialReceipt)
         const chaptersText = preparation.conflictChapterNumbers.join(', ')
         setSplitError(text(
           `原稿预览已过期或章节与现有定稿冲突：${chaptersText || '请重新预览'}。`,
@@ -913,6 +976,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
       if (operationSession && !isProjectSessionCurrent(operationSession)) return
       console.error('[ImportNovel] 导入失败:', e)
       if (purpose === 'author-manuscript') {
+        setImportNotice(materialReceipt)
         setInspection(null)
         setAuthorPreview(null)
         setSplitDone(false)
@@ -923,7 +987,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     }
   }, [
     applyPreparation, applyPreparedRunOptionChange, authorInference, authorModules.blueprints, authorModules.global, authorModules.style,
-    authorPreview, currentProject, inspection, launchRun, locale, markUserEditedModules, moduleOptions,
+    authorBlocked, authorPreview, currentProject, inspection, launchRun, locale, markUserEditedModules, materialReceipt, moduleOptions,
     purpose, referenceModulesValid, selectionInspectionId, selectionPreparation,
     selectionPreparedOptions, selectionProjectLeaseId, text,
   ])
@@ -1122,7 +1186,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     }
   }
 
-  const authorNewChapters = purpose === 'author-manuscript' && splitDone && !authorPreviewLoading && authorPreview?.classification === 'ready'
+  const authorNewChapters = purpose === 'author-manuscript' && splitDone && !authorBlocked && authorPreview?.classification === 'ready'
     ? authorPreview.newChapterNumbers.length
     : null
   const styleSampleActive = purpose === 'reference' && (moduleOptions.styleOnly === true || moduleOptions.skipStyle !== true)
@@ -1141,11 +1205,14 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     })
     : null
 
+  const manuscript = purpose === 'author-manuscript' && inspection ? authorPreview : null
+  const chapterCount = manuscript?.chapterCount ?? inspection?.chapterCount ?? 0
+  const totalWords = manuscript?.chapters.reduce((sum, ch) => sum + ch.wordCount, 0) ?? inspection?.totalWords ?? 0
   const primaryActionLabel = formatImportPrimaryAction({
     importing,
     purpose,
     intent,
-    chapterCount: inspection?.chapterCount ?? 0,
+    chapterCount,
     text,
   })
   const authorConfirmationSummary = describeAuthorConfirmation(authorPreviewLoading, authorPreview, text)
@@ -1153,8 +1220,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const referenceWorkloadLine = formatReferenceWorkloadLine(costEstimate, text)
 
   const targetOptions: readonly SegmentOption<'new' | 'current'>[] = [
-    { value: 'new', label: text('新建作品', 'New book', '新規作品'), testId: 'import-target-new' },
-    { value: 'current', label: text('当前作品', 'Current book', '現在の作品'), disabled: !currentProject, testId: 'import-target-current' },
+    { value: 'new', label: text('新建作品', 'New book', '新規作品'), disabled: savingMaterial || importing, testId: 'import-target-new' },
+    { value: 'current', label: text('当前作品', 'Current book', '現在の作品'), disabled: !currentProject || savingMaterial || importing, testId: 'import-target-current' },
   ]
 
   const handleTargetChange = (nextTarget: 'new' | 'current') => {
@@ -1192,7 +1259,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
     || !inspection
     || !referenceModulesValid
     || authorPreviewLoading
-    || (purpose === 'author-manuscript' && (!authorPreview || authorPreview.classification === 'conflict'))
+    || splitting
+    || (purpose === 'author-manuscript' && authorBlocked)
     || (purpose === 'reference' && (
       !selectionPreparation
       || currentProject?.sessionLease !== selectionProjectLeaseId
@@ -1219,7 +1287,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         <Button
           variant="text"
           size="sm"
-          disabled={importing}
+          disabled={importing || savingMaterial}
           data-testid="import-step-back"
           onClick={() => {
             selectionSeqRef.current += 1
@@ -1236,7 +1304,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
         )}
       </div>
       <div className="import-dialog-foot-right">
-        <Button variant="secondary" disabled={importing} onClick={onClose}>
+        <Button variant="secondary" disabled={importing || savingMaterial} onClick={onClose}>
           {text('取消', 'Cancel', 'キャンセル')}
         </Button>
         <Button
@@ -1254,7 +1322,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   return (
     <InkDialog
       open={open}
-      onOpenChange={nextOpen => { if (!nextOpen && !importing) onClose() }}
+      onOpenChange={nextOpen => { if (!nextOpen && !importing && !savingMaterial) onClose() }}
       className={step === 'intent' ? 'import-dialog--step1' : 'import-dialog--step2'}
       title={dialogTitle}
       description={dialogDescription}
@@ -1276,7 +1344,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                       size="sm"
                       type="button"
                       onClick={() => void handleResume()}
-                      disabled={importing || resumableRunIsActive || Boolean(resumableResumeConflictReason)}
+                      disabled={importing || savingMaterial || resumableRunIsActive || Boolean(resumableResumeConflictReason)}
                     >
                       {text('继续导入', 'Continue import', '取り込みを再開')}
                     </Button>
@@ -1377,7 +1445,7 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                 data-testid="import-source-choose"
                 variant="secondary"
                 onClick={() => { void handleSelectFiles() }}
-                disabled={splitting || (purpose === 'reference' && !referenceModulesValid) || (purpose === 'author-manuscript' && !currentProject)}
+                disabled={importing || savingMaterial || splitting || !referenceModulesValid || (targetMode === 'current' && !currentProject)}
               >
                 {text('选择…', 'Choose…', '選択…')}
               </Button>
@@ -1392,35 +1460,22 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             />
           )}
 
-          {purpose === 'reference' ? (
-            <div className="pi-field">
-              <span>{text('放到哪里', 'Destination', '保存先')}</span>
-              <SegmentedControl
-                label={text('放到哪里', 'Destination', '保存先')}
-                options={targetOptions}
-                value={targetMode}
-                onChange={handleTargetChange}
-              />
-              {targetMode === 'current' && currentProject && (
-                <span className="import-section-hint" data-testid="import-current-project-name">
-                  {text(`当前作品：${currentProject.name}`, `Current book: ${currentProject.name}`, `現在の作品：${currentProject.name}`)}
-                </span>
-              )}
-            </div>
-          ) : currentProject ? (
-            <div className="pi-field">
-              <span>{text('导入到当前作品', 'Destination book', '取り込み先の作品')}</span>
+          <div className="pi-field">
+            <span>{text('放到哪里', 'Destination', '保存先')}</span>
+            <SegmentedControl
+              label={text('放到哪里', 'Destination', '保存先')}
+              options={targetOptions}
+              value={targetMode}
+              onChange={handleTargetChange}
+            />
+            {targetMode === 'current' && currentProject && (
               <span className="import-section-hint" data-testid="import-current-project-name">
                 {text(`当前作品：${currentProject.name}`, `Current book: ${currentProject.name}`, `現在の作品：${currentProject.name}`)}
               </span>
-            </div>
-          ) : (
-            <p className="import-field-error" role="alert">
-              {text('请先打开或创建作品，再导入我的原稿。', 'Open or create a book before importing your manuscript.', '自分の原稿を取り込むには、先に作品を開くか新規作成してください。')}
-            </p>
-          )}
+            )}
+          </div>
 
-          {purpose === 'reference' && targetMode === 'new' && (
+          {targetMode === 'new' && (
             <>
               <div className="pi-field">
                 <label htmlFor={ids.name}>{text('作品名称', 'Book title', '作品名')}</label>
@@ -1429,7 +1484,9 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
                   className="pi-input"
                   value={name}
                   onChange={event => setName(event.target.value)}
-                  placeholder={text('拆解后创建的新作品名称', 'Title for the new book', '分析後に作成する作品名')}
+                  placeholder={purpose === 'reference'
+                    ? text('拆解后创建的新作品名称', 'Title for the new book', '分析後に作成する作品名')
+                    : text('新作品名称', 'Title for the new book', '新規作品の名前')}
                 />
               </div>
 
@@ -1475,21 +1532,32 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             </div>
           )}
 
-          {splitDone && inspection && (
+          {inspection && manuscript?.choices && (
+            <AuthorImportChoices
+              choices={manuscript.choices}
+              sourceNames={inspection.sourceDisplayNames}
+              disabled={authorPreviewLoading || savingMaterial || importing || splitting}
+              onChange={changeDecision}
+              onSave={saveMaterial}
+              materialError={materialError}
+            />
+          )}
+
+          {splitDone && inspection && chapterCount > 0 && (
             <div className="import-preview">
               <div className="import-preview-head">
                 <span>
                   {text(
-                    `共 ${inspection.chapterCount} 章，约 ${draftUnits.amount(inspection.totalWords)}`,
-                    `${inspection.chapterCount} ${pluralEn(inspection.chapterCount, 'chapter')}, ~${draftUnits.amount(inspection.totalWords)}`,
-                    `全${inspection.chapterCount}章、約${draftUnits.amount(inspection.totalWords)}`,
+                    `共 ${chapterCount} 章，约 ${draftUnits.amount(totalWords)}`,
+                    `${chapterCount} ${pluralEn(chapterCount, 'chapter')}, ~${draftUnits.amount(totalWords)}`,
+                    `全${chapterCount}章、約${draftUnits.amount(totalWords)}`,
                   )}
                 </span>
                 <span className="import-preview-avg">
                   {text(
-                    `平均每章 ${draftUnits.amount(Math.round(inspection.totalWords / Math.max(1, inspection.chapterCount)))}`,
-                    `Average ${draftUnits.amount(Math.round(inspection.totalWords / Math.max(1, inspection.chapterCount)))}/chapter`,
-                    `平均${draftUnits.amount(Math.round(inspection.totalWords / Math.max(1, inspection.chapterCount)))}/章`,
+                    `平均每章 ${draftUnits.amount(Math.round(totalWords / chapterCount))}`,
+                    `Average ${draftUnits.amount(Math.round(totalWords / chapterCount))}/chapter`,
+                    `平均${draftUnits.amount(Math.round(totalWords / chapterCount))}/章`,
                   )}
                 </span>
               </div>
@@ -1541,18 +1609,22 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             </div>
           )}
 
-          {intent === 'author-manuscript' && (
+          {intent === 'author-manuscript' && (!manuscript || chapterCount > 0) && (
             <AuthorModulesRow
               authorModules={authorModules}
               onChangeAuthorModules={changeAuthorModules}
             />
           )}
 
-          {purpose === 'author-manuscript' && splitDone && inspection && (
+          {purpose === 'author-manuscript' && splitDone && inspection && chapterCount > 0 && (
             <div data-testid="author-import-confirmation-summary">
               <Notice
                 tone="info"
-                title={authorConfirmationSummary}
+                title={manuscript?.requiresDecision
+                  ? text('请先核对分章和各段去向', 'Check chapter breaks and decide where each passage goes.', '章の区切りと各部分の扱いを確認してください')
+                  : pendingMaterial
+                    ? text('请先确认转存，再导入正文', 'Save the selected material before importing chapters.', '資料の保存を確定してから本文を取り込んでください')
+                    : authorConfirmationSummary}
               >
                 {authorNewChapters !== null && (
                   <div data-testid="author-import-workload">
