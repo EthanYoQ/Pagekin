@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 
+import { countUnits } from './stage-sample.mjs'
 import { streamingProse } from './fake-model.mjs'
 import * as blueprint from './pages/blueprint.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
@@ -7,6 +8,7 @@ import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
 import { seedStageSample, untilGateHolds } from './scenarios.mjs'
 
+const resumedChunks = streamingProse(60, 50)
 const capsule = page => stage.root(page).getByRole('banner').locator('.stage-capsule')
 const note = page => runSheet.sheet(page).locator('.run-step-wait')
 
@@ -17,7 +19,7 @@ async function waitOnHeldModel(page, fake) {
   await runSheet.waitUntilOpen(page)
   await untilGateHolds(fake.gate)
   await note(page).waitFor({ state: 'visible', timeout: 25_000 })
-  assert.match(await note(page).innerText(), /^正在等模型回复，已等 \d+ 秒$/)
+  assert.match(await note(page).innerText(), /^还没收到模型回复，已等 \d+ 秒，可取消$/)
 }
 
 async function finish({ page, fake }) {
@@ -67,8 +69,13 @@ export const I631_SCENARIOS = {
     await capsule(page).waitFor({ state: 'detached', timeout: 90_000 })
   } },
 
-  'i631-wait-resumed': { model: true, setup: seedStageSample, run: async ({ page, fake }) => {
-    fake.streamProse({ chunks: streamingProse(60, 50), intervalMs: 800 })
+  'i631-wait-resumed': { model: true, setup: context => seedStageSample(context, {
+    beforeReload: async ({ page, invoke, path, session }) => {
+      const core = await invoke(page, 'db:project-core-update', { wordsPerChapter: countUnits(resumedChunks.join('')) }, path, session)
+      assert.equal(core.success, true, core.failure?.code)
+    },
+  }), run: async ({ page, fake }) => {
+    fake.streamProse({ chunks: resumedChunks, intervalMs: 800 })
     await waitOnHeldModel(page, fake)
     fake.gate.release()
     await note(page).waitFor({ state: 'hidden', timeout: 10_000 })

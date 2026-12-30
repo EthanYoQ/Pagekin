@@ -54,16 +54,22 @@ export function committedIsolatedBlueprints(db, runId) {
     .sort((left, right) => left.chapterNumber - right.chapterNumber)
 }
 
-export const importRoot = db => db.prepare(`SELECT root_action_id, budget_json, blocked_code, active_elapsed_ms FROM generation_roots
-  WHERE json_extract(action_json,'$.operation')='import-global-facts' ORDER BY rowid DESC LIMIT 1`).get()
+export const importRoot = db => db.prepare(`SELECT root.root_action_id, root.budget_json, root.blocked_code, root.active_elapsed_ms
+  FROM generation_runs run JOIN generation_roots root ON root.root_action_id=run.root_action_id
+  WHERE json_extract(run.binding_json,'$.sourceManifest.importSlot.runId')=(SELECT id FROM import_runs ORDER BY rowid DESC LIMIT 1)
+  ORDER BY run.rowid DESC LIMIT 1`).get()
 
 async function failedStepError(page) {
-  const failedStep = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-row').first()
-  await failedStep.waitFor({ state: 'visible', timeout: 90_000 })
-  if (await failedStep.getAttribute('aria-expanded') !== 'true') await failedStep.click()
-  const stepError = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-error').first()
-  await stepError.waitFor({ state: 'visible' })
-  return stepError.innerText()
+  const card = runSheet.sheet(page).getByRole('article').filter({ has: page.locator('.run-step[data-status="failed"]') }).first()
+  const step = card.locator('.run-step[data-status="failed"]').first()
+  const row = step.locator('.run-step-row')
+  await row.waitFor({ state: 'visible', timeout: 90_000 })
+  if (await row.getAttribute('aria-expanded') !== 'true') await row.click()
+  const errors = step.locator('.run-step-error:visible')
+  await errors.first().waitFor()
+  await card.getByText('已完成的部分已保存，可以从断点继续。', { exact: true }).waitFor()
+  await card.getByRole('button', { name: '从断点继续', exact: true, disabled: false }).waitFor()
+  return (await errors.allInnerTexts()).join('\n')
 }
 
 export async function holdBlueprintDispatch(app, nth) {
@@ -123,7 +129,6 @@ export async function stopOnActiveTime(context, shots = 'f537-stop-time', chapte
   await shoot(`${shots}-diagnostics`)
   assert.equal(root.blocked_code, 'ROOT_BUDGET_EXHAUSTED')
   assert.match(stepError, /导入超时，已导入的都在。/u, stepError)
-  assert.match(stepError, /请到「小说拆解与仿写」继续导入。/u, stepError)
   assert.doesNotMatch(stepError, /[A-Z]{3,}_[A-Z]/u, '运行卡片的说明不露错误码')
   const diagnostic = await logLine.innerText()
   return { stepError, diagnostic, blockedCode: root.blocked_code }
@@ -148,7 +153,6 @@ async function stopBeforeSend(context) {
   await page.waitForTimeout(400)
   await shoot('f537-stop-before-send-card')
   assert.match(stepError, /次数或时长用完，已导入的都在。/u, stepError)
-  assert.match(stepError, /到「小说拆解与仿写」继续导入。/u, stepError)
   assert.doesNotMatch(stepError, /[A-Z]{3,}_[A-Z]/u, '运行卡片的说明不露错误码')
   return { stepError }
 }
@@ -177,7 +181,6 @@ async function stopAuthorInference(context) {
   await page.waitForTimeout(400)
   await shoot('f537-author-stop-card')
   assert.match(stepError, /原稿已保存，反推到上限。/u, stepError)
-  assert.match(stepError, /请到「小说拆解与仿写」继续导入。/u, stepError)
   assert.doesNotMatch(stepError, /重新开始/u, '作者原稿不指向重新开始')
   assert.doesNotMatch(stepError, /[A-Z]{3,}_[A-Z]/u, '运行卡片的说明不露错误码')
   return { stepError }
