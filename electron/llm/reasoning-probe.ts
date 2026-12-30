@@ -770,7 +770,7 @@ export async function probeModelReasoning(
   if (!base.abortedEarly && base.finishReason !== 'length' && !answered) return incomplete(baseline)
   if (!base.reasoningTokens && !base.reasoningChars) {
     if (!answered || low.reasoningTokens || low.reasoningChars || initialAttempt.outcome === 'invalid-output'
-      || candidateError === 'PROBE_TIMEOUT') {
+      || Boolean(candidateError)) {
       return incomplete(baseline)
     }
     const opaque = base.reasoningTokens === null && (base.firstVisibleMs ?? base.elapsedMs) >= UNOBSERVABLE_TTFT_MS

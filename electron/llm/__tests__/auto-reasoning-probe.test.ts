@@ -581,11 +581,12 @@ describe('first use readiness', () => {
   })
 
   it.each([
-    ['混合 502 与 504 走到候选汇总', 502, 200],
-    ['首轮 504 且基线思考不足提前退出', 504, 20],
-    ['首轮 504 且基线零思考返回', 504, 0],
-    ['首轮 504 后基线返回 502', 504, -502],
-  ] as const)('%s且最终无可用映射时，不落盘负记录且预热退避后转入后台重试', async (_label, firstStatus, tokens) => {
+    ['混合 502 与 504 走到候选汇总', 502, 200, true],
+    ['首轮 504 且基线思考不足提前退出', 504, 20, true],
+    ['首轮 504 且基线零思考返回', 504, 0, true],
+    ['首轮 502 且基线零思考返回', 502, 0, false],
+    ['首轮 504 后基线返回 502', 504, -502, true],
+  ] as const)('%s且最终无可用映射时，不落盘负记录且按预期处理退避后重试', async (_label, firstStatus, tokens, backgroundAfterBackoff) => {
     vi.useFakeTimers()
     const model = modelProfile()
     const pending = deferred<ReasoningProbeResult>()
@@ -620,7 +621,17 @@ describe('first use readiness', () => {
       const received = vi.fn()
       void ready().then(received)
       await vi.advanceTimersByTimeAsync(0)
-      expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+      if (backgroundAfterBackoff) {
+        expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+      } else {
+        expect(received).not.toHaveBeenCalled()
+        pending.resolve({
+          status: 'probed', attempts: [], mapping: LOW_MAPPING,
+          provenance: { source: 'probed', probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString() },
+        })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(received).toHaveBeenCalledWith({ kind: 'verified', mapping: LOW_MAPPING })
+      }
       expect(probe).toHaveBeenCalledTimes(2)
     } finally {
       gate.cancelAll()
