@@ -8,7 +8,9 @@ import {
 import { extractProposalAliases, extractProposalStatePreview, type ProposalStatePreview } from '../../shared/character-proposal-state'
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../shared/character-roster'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../shared/character-role'
-import { adoptedRelationships, type CharacterProposalChoices } from '../../services/character-proposal-choices'
+import { adoptedRelationships, chooseMaterialGroup, type CharacterProposalChoices } from '../../services/character-proposal-choices'
+import { materialApprovalView, materialCharacterGroups } from '../../shared/material-character-groups'
+import { pluralEn } from '../../shared/plural-en'
 import { proposalRelations, sameRelationship } from '../../shared/character-proposal-preview'
 import { useLocaleStore } from '../../stores/locale-store'
 import { NativeSelect } from '../ui/NativeSelect'
@@ -94,10 +96,17 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
   }
   if (choices.proposalBatchId !== batch.proposalBatchId || choices.revision !== batch.revision) return <p role="alert">{text('提议已改变，请重新载入选择。', 'The proposals changed. Reload the choices.', '提案内容が変わりました。選択肢を再度読み込んでください。')}</p>
   const { identities } = choices
-  const relations = proposalRelations(batch, identities, choices.selections)
+  const groups = materialCharacterGroups(batch)
+  const pending = new Set(groups.filter(group => !choices.materialGroups?.some(choice => choice.selectionKey === group.selectionKey))
+    .flatMap(group => group.items.map(item => item.selectionKey)))
+  const view = materialApprovalView(batch, choices.materialGroups, groups)
+  const relations = proposalRelations(view, identities, choices.selections)
   return <section className="space-y-3" aria-label={text('批量选择角色采用方式', 'Choose character adoption in one batch', 'キャラクター候補の採用方法を一括で選択')}>
     <p className="text-xs text-[var(--ink-2)]">{text('同名或共享别名不会自动合并。可选择对应角色、新建或暂不采用；最后一次确认统一保存。', 'Matching names or shared aliases are not merged automatically. Choose a character, create one, or keep unresolved, then confirm the batch once.', '名前や別名が一致しても、自動では統合されません。既存の人物に紐づける、新規作成する、または採用を保留できます。最後にまとめて確定すると保存されます。')}</p>
-    {batch.items.map(item => {
+    {view.items.map(item => {
+      const group = groups.find(value => value.selectionKey === item.selectionKey)
+      if (!group && pending.has(item.selectionKey)) return null
+      const mode = choices.materialGroups?.find(value => value.selectionKey === item.selectionKey)?.mode
       const itemStatus = batch.source.kind === 'finalized-generation'
         ? characterProposalItemDecisionStatus(batch, item.selectionKey)
         : 'pending'
@@ -120,6 +129,29 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
         ? identities.filter(identity => candidateIds.includes(identity.characterId)).map(identity => identity.name)
         : []
       return <div className="block space-y-2" key={item.selectionKey}>
+        {group && <div className="space-y-1 text-xs">
+          <p>{text(`同一份资料中有 ${group.items.length} 条“${item.fields.name}”的记录`, `${group.items.length} ${pluralEn(group.items.length, 'candidate')} named “${item.fields.name}” in one document`, `同じ資料に「${item.fields.name}」の候補が${group.items.length}件あります`)}</p>
+          <details open={!mode}>
+            <summary className="cursor-pointer">{text('核对各段资料', 'Compare passages', '各箇所の内容を確認')}</summary>
+            {group.items.map(original => <div className="pt-2" key={original.selectionKey}>
+              <p>{text(`第 ${original.sourceId.split(':')[1]} 段`, `Passage ${original.sourceId.split(':')[1]}`, `第${original.sourceId.split(':')[1]}部分`)} · {roleLabel(original.fields.role)}</p>
+              {editableFields.map(([field, zh, en, ja]) => field !== 'name' && original.fields[field] &&
+                <p key={field}>{text(zh, en, ja)} · {original.fields[field]}</p>)}
+              {original.relationships.map((edge, index) => <p key={index}>{edge.targetName} · {edge.relation}</p>)}
+            </div>)}
+          </details>
+          <NativeSelect aria-label={text(`同名角色：${item.fields.name}`, `Same name: ${item.fields.name}`, `同名の人物：${item.fields.name}`)}
+            disabled={disabled || batch.status !== 'pending-approval'} value={mode ?? ''}
+            onChange={event => onChange(chooseMaterialGroup(batch, choices, group, event.target.value === 'merge' ? 'merge' : 'separate'))}>
+            {!mode && <option value="" disabled>{text('请先选择同名角色的处理方式', 'Choose how to handle these candidates', '同名の人物の扱いを選択してください')}</option>}
+            <option value="merge">{group.identical && !group.hasMatch
+              ? text('资料相同，建议合为一张卡', 'Identical details. Merge into one card', '内容が同じため、1枚にまとめることを推奨')
+              : text('合并资料，作为一张卡处理', 'Combine details into one card', '情報をまとめて1枚のカードにする')}</option>
+            <option value="separate">{text('分别保留，逐张选择', 'Keep separate and choose for each', '別々に扱い、1枚ずつ選ぶ')}</option>
+          </NativeSelect>
+          {mode === 'merge' && !group.identical && <p>{text('已合并各段内容。定位沿用第一段，可在下方编辑', 'Details combined. The role comes from the first passage. Edit it below.', '各箇所の内容をまとめました。最初の役割を使います。下で編集できます')}</p>}
+        </div>}
+        {!pending.has(item.selectionKey) && <>
         <span>
           {item.fields.name} · {roleLabel(item.fields.role) ?? text('角色候选', 'Character candidate', 'キャラクター候補')}
           {itemResolved && (
@@ -195,9 +227,10 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
             </label>
           </div>
         </details>}
+        </>}
       </div>
     })}
-    {relations.map(({ edge, ...relation }, index) => <label className="flex gap-2 text-xs" key={`${relation.sourceSelectionKey}:${edge?.targetSelectionKey ?? edge?.targetCharacterId}:${index}`}>
+    {relations.filter(relation => !pending.has(relation.sourceSelectionKey)).map(({ edge, ...relation }, index) => <label className="flex gap-2 text-xs" key={`${relation.sourceSelectionKey}:${edge?.targetSelectionKey ?? edge?.targetCharacterId}:${index}`}>
       <input type="checkbox" disabled={disabled || batch.status !== 'pending-approval' || !relation.adoptable}
         checked={!!edge && choices.relationships.some(value => sameRelationship(value, edge))}
         onChange={event => { if (edge) onChange({ ...choices, relationships: event.target.checked ? adoptedRelationships(batch, { ...choices, relationships: [...choices.relationships, edge] }) : choices.relationships.filter(value => !sameRelationship(value, edge)) }) }} />

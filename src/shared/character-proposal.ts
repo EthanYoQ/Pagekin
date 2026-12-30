@@ -77,8 +77,13 @@ export interface ApproveCharacterProposalRequest {
   expectedRevision: number
   operationId: string
   selections: CharacterProposalDecision[]
+  materialGroups?: MaterialGroupDecision[]
   relationships?: { sourceSelectionKey: string; targetSelectionKey?: string; targetCharacterId?: string; relation: string }[]
   edits?: { selectionKey: string; fields: Partial<CharacterStaticFields> }[]
+}
+export interface MaterialGroupDecision {
+  selectionKey: string
+  mode: 'merge' | 'separate'
 }
 export interface CancelCharacterProposalRequest {
   proposalBatchId: string

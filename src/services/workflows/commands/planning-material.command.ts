@@ -117,8 +117,10 @@ export class ExtractPlanningMaterialCharactersCommand extends BaseWorkflowComman
     })
     if (!extraction.ok) {
       if (extraction.failure.terminal) throw extraction.failure.terminal
-      console.warn('[planning-material] 角色卡提取失败：', extraction.failure.code, extraction.failure.reason)
       const reason = extraction.failure.failure
+      if (extraction.failure.code === 'generation_failed'
+        && (!reason.code || reason.code === 'NETWORK_ERROR' || reason.code === 'GENERATION_PROVIDER_FAILED')) this.assertNotCancelled(context)
+      console.warn('[planning-material] 角色卡提取失败：', extraction.failure.code, extraction.failure.reason)
       throw authorError(context.interfaceLocale, titledFailure(
         note('角色卡提取失败。', 'Character-card extraction failed.', 'キャラクターカードを抽出できませんでした。'),
         reason.code === 'ROOT_BUDGET_EXHAUSTED' ? { ...reason, note: note(
@@ -185,6 +187,7 @@ export class CommitPlanningMaterialCharactersCommand extends BaseWorkflowCommand
       proposalBatchId: shown.proposalBatchId, expectedRevision: shown.revision,
       operationId: `planning-material-${context.runId}`,
       selections: choices?.selections ?? defaultCharacterProposalSelections(shown),
+      ...(choices?.materialGroups?.length ? { materialGroups: choices.materialGroups } : {}),
       relationships: choices ? adoptedRelationships(shown, choices) : [],
       ...(choices?.edits?.length ? { edits: choices.edits } : {}),
     })

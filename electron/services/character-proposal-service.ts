@@ -18,6 +18,7 @@ import {
 } from '../../src/shared/character-proposal'
 import { resolveScopedCharacterIdentity, type CharacterStaticProvenance } from '../../src/shared/character-identity'
 import { CHARACTER_ROLES } from '../../src/shared/character-role'
+import { materialApprovalView, materialCharacterGroups, materialGroupsComplete } from '../../src/shared/material-character-groups'
 import { characterRosterIdentityKey, normalizeCharacterAliases } from '../../src/shared/character-roster'
 import { extractProposalAliases, hasAdoptedCharacterProposalSelection } from '../../src/shared/character-proposal-state'
 import { FINALIZED_NEW_CHARACTER_PROFILE_FIELDS, type FinalizedCharacterContext, type KeyItemsReplayNotice } from '../../src/shared/finalized-continuity'
@@ -374,11 +375,15 @@ export class CharacterProposalService {
     keyItemsRecheckNotices?: KeyItemsReplayNotice[]
   } {
     if (!request || !nonempty(request.operationId) || request.operationId.length > 256 || !Array.isArray(request.selections)
-      || Object.keys(request).some(key => !['proposalBatchId', 'expectedRevision', 'operationId', 'selections', 'relationships', 'edits'].includes(key))) throw new Error('CHARACTER_APPROVAL_INVALID')
+      || Object.keys(request).some(key => !['proposalBatchId', 'expectedRevision', 'operationId', 'selections', 'relationships', 'edits', 'materialGroups'].includes(key))) throw new Error('CHARACTER_APPROVAL_INVALID')
     return this.db.transaction(() => {
       const { envelope, finalizedContext } = this.readEnvelopeWithContext(request.proposalBatchId)
       const batch = envelope.batch
-      const byKey = new Map(batch.items.map(item => [item.selectionKey, item]))
+      const groups = materialCharacterGroups(batch)
+      if (batch.status === 'pending-approval' && !materialGroupsComplete(groups, request.materialGroups))
+        throw new Error('CHARACTER_APPROVAL_SELECTION_INVALID')
+      const view = batch.status === 'pending-approval' ? materialApprovalView(batch, request.materialGroups, groups) : batch
+      const byKey = new Map(view.items.map(item => [item.selectionKey, item]))
       if (request.edits !== undefined && (batch.source.kind !== 'generation' || batch.source.inputKind !== 'planning-material'
         || !Array.isArray(request.edits) || request.edits.length > batch.items.length)) throw new Error('CHARACTER_PROPOSAL_EDIT_INVALID')
       const editKeys = new Set<string>()

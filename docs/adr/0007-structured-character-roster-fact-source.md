@@ -282,6 +282,8 @@
 ### `src/services/workflows/commands/planning-material.command.ts`
 
 - `planningMaterialCharacterRecords`：创作资料的每一条提取记录都保留其来源内身份，同名不足以证明是同一人。（原文：Each extraction record keeps its source-local identity; equal names are not evidence of sameness.）
+- 一次提取中，同一份创作资料的不同片段出现同名候选时，在审批页分组。资料和关系完全一致、且未匹配已有角色时建议合并，其他情况交给作者选择。不同资料、同段重名和别名不触发这项建议。只有作者确认后才写入角色名单。
+- `materialGroups` 记录每组首项的选择键及合并或分别保留的决定。合并视图按原顺序保留不同的文本值和关系，定位先用第一段的值，供作者核对和编辑。选择关联已有角色时沿用已有字段的来源保护。原提案保留分片记录，主进程按决定重建相同的视图，在原事务内校验选择、保存并提供重试回执。旧批准回执继续按原决定重放。
 
 ### `src/services/workflows/directory-character-sync-recovery.ts`
 
