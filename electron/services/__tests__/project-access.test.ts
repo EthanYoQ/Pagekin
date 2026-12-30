@@ -82,6 +82,38 @@ afterEach(() => {
 })
 
 describe('ProjectAccessService project session seam', () => {
+  it.runIf(process.platform === 'win32')('设备名改写后能在 Windows 根路径上限创建并重开作品', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-'))
+    temporaryRoots.push(parent)
+    const title = 'CON.'.padEnd(85 - parent.length - 1, 'a')
+    const access = new ProjectAccessService()
+    const project = access.createProject(parent, title)
+    expect(project.rootPath.length).toBe(85)
+    expect(access.probeExistingProject(project.rootPath)).toEqual(project)
+  })
+
+  it.runIf(process.platform === 'linux')('设备名占满 255 字节时仍能新建并读回项目清单', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-'))
+    temporaryRoots.push(parent)
+    const title = 'CON.' + '星'.repeat(81) + '𠮷𠮷'
+    const access = new ProjectAccessService()
+    const project = access.createProject(parent, title)
+    expect(Buffer.byteLength(path.basename(project.rootPath))).toBe(255)
+    expect(access.probeExistingProject(project.rootPath)).toEqual(project)
+  })
+
+  it('设备名与普通名落在同一目录时保留已有作品和相邻的旧作品', () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const neighbor = access.createProject(parent, '_CON.星')
+    const project = access.createProject(parent, 'CON.星...')
+    expect(() => access.createProject(parent, '_ON.星')).toThrow('PROJECT_DIRECTORY_EXISTS')
+    expect(access.probeExistingProject(project.rootPath)).toEqual(project)
+    expect(access.probeExistingProject(neighbor.rootPath)).toEqual(neighbor)
+    expect(neighbor.projectId).not.toBe(project.projectId)
+  })
+
   it('标题生成的目录重名时保留原作品', () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
     temporaryRoots.push(parent)
