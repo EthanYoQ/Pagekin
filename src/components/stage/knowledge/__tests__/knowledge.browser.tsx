@@ -315,7 +315,7 @@ describe('知识库', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('找到 2 条'))
     expect([...document.querySelectorAll('mark')].map(node => node.textContent)).toEqual(expect.arrayContaining(['三号站台', '失踪']))
     expect(invoke.mock.calls.find(([channel]) => channel === 'kb:search')?.slice(1, 3)).toEqual(['三号站台 失踪', 10])
-    expect([...document.querySelectorAll('.stage-kb-result-source')].map(node => [...node.querySelectorAll('span')].map(span => span.textContent))).toEqual([['车站档案', '创作资料'], ['失踪者名单', '定稿章节']])
+    expect([...document.querySelectorAll('.stage-kb-result-source')].map(node => [...node.querySelectorAll('span')].map(span => span.textContent))).toEqual([['失踪者名单', '定稿章节'], ['车站档案', '创作资料']])
 
   })
 
@@ -342,12 +342,13 @@ describe('知识库', () => {
       expect(note!.compareDocumentPosition(document.querySelector('.stage-kb-results')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(note!.closest('.pi-notice')).toBeNull()
       expect(note!.querySelector('button')).toBeNull()
-      expect(shownResults()).toEqual(['第二段。', '第一段。'])
+      expect(shownResults()).toEqual(['第一段。', '第二段。'])
     })
 
-    it('重排正常或没配重排时什么都不显示', async () => {
-      await search(hits)
+    it('没有回退时不显示提示，按返回的名次显示，即使分数有高有低', async () => {
+      await search([...hits, { text: '第三段。', score: 0.95, fileName: '丙.md' }])
       expect(document.body.textContent).not.toContain(NOTE.zh)
+      expect(shownResults()).toEqual(['第一段。', '第二段。', '第三段。'])
     })
 
     it('英文界面显示英文，文案不含端点和 Key', async () => {
@@ -498,7 +499,7 @@ describe('知识库', () => {
       for (const [key, resolve] of held) await act(async () => resolve(key.endsWith('|20') ? 3 : 1))
       await vi.waitFor(() => expect(document.body.textContent).toContain('找到 3 条'))
       expect([...held.keys()]).toEqual(['母亲的照片|10', '母亲的照片|20'])
-      expect(results()).toEqual(['……母亲的照片第 3 段……', '……母亲的照片第 2 段……', '……母亲的照片第 1 段……'])
+      expect(results()).toEqual(['……母亲的照片第 1 段……', '……母亲的照片第 2 段……', '……母亲的照片第 3 段……'])
     })
 
     it('查找还没返回时点清除：结果不再冒出来，也不说没有找到', async () => {
