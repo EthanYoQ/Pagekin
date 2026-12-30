@@ -52,6 +52,25 @@ const MODULE_NAMES: Record<ReferenceArchiveModule, Pair> = {
 }
 
 const CHOICE_NAMES = new Map<string, Pair>([...POV_OPTIONS, ...STRUCTURE_OPTIONS])
+const ARCHIVE_LIST_PAGE_SIZE = 100
+
+interface ArchiveListViewState {
+  archiveKey: string
+  charactersOpen: boolean
+  charactersLimit: number
+  blueprintsOpen: boolean
+  blueprintsLimit: number
+}
+
+function defaultArchiveListViewState(archiveKey: string): ArchiveListViewState {
+  return {
+    archiveKey,
+    charactersOpen: false,
+    charactersLimit: ARCHIVE_LIST_PAGE_SIZE,
+    blueprintsOpen: false,
+    blueprintsLimit: ARCHIVE_LIST_PAGE_SIZE,
+  }
+}
 
 function formatArchiveTime(raw: string, locale: string): string {
   const normalized = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`
@@ -75,6 +94,7 @@ export interface ReferenceArchiveReaderProps {
 export function ReferenceArchiveReader({ runId, onDeleted, onDirtyChange }: ReferenceArchiveReaderProps) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
+  useLocaleStore(s => s.interfaceLocale)
   const project = useProjectStore(s => s.currentProject)
 
   const [loaded, setLoaded] = useState<LoadedReferenceArchive | null>(null)
@@ -89,6 +109,7 @@ export function ReferenceArchiveReader({ runId, onDeleted, onDirtyChange }: Refe
     mode: WritingStyleApplyMode
     committedValue: string
   } | null>(null)
+  const [listViewState, setListViewState] = useState<ArchiveListViewState>(() => defaultArchiveListViewState(''))
   const reads = useRef(new LatestRequestGate())
   const editedRunRef = useRef<string>('')
   const requestKey = `${project?.sessionLease ?? ''}:${runId}`
@@ -221,6 +242,24 @@ export function ReferenceArchiveReader({ runId, onDeleted, onDirtyChange }: Refe
 
   const { detail, fields } = activeLoaded
   const { summary } = detail
+  const archiveListKey = `${project?.sessionLease ?? ''}:${summary.runId}`
+  const activeListView = listViewState.archiveKey === archiveListKey
+    ? listViewState
+    : defaultArchiveListViewState(archiveListKey)
+  const visibleCharacters = activeListView.charactersOpen
+    ? detail.characters.slice(0, activeListView.charactersLimit)
+    : []
+  const nextCharacterBatch = Math.min(
+    ARCHIVE_LIST_PAGE_SIZE,
+    Math.max(0, detail.characters.length - visibleCharacters.length),
+  )
+  const visibleBlueprints = activeListView.blueprintsOpen
+    ? detail.blueprints.slice(0, activeListView.blueprintsLimit)
+    : []
+  const nextBlueprintBatch = Math.min(
+    ARCHIVE_LIST_PAGE_SIZE,
+    Math.max(0, detail.blueprints.length - visibleBlueprints.length),
+  )
   const otherFields = fields.filter(field => field.field !== 'writingStyle')
   const moduleSummary = summary.modules.map(mod => text(...MODULE_NAMES[mod])).join(text('、', ', ', '・'))
   const archiveTime = formatArchiveTime(summary.completedAt ?? summary.updatedAt, locale)
@@ -347,38 +386,116 @@ export function ReferenceArchiveReader({ runId, onDeleted, onDirtyChange }: Refe
       )}
 
       {detail.characters.length > 0 && (
-        <details className="stage-kb-archive-details" data-testid="kb-archive-characters">
+        <details
+          key={`characters:${archiveListKey}`}
+          className="stage-kb-archive-details"
+          data-testid="kb-archive-characters"
+          onToggle={event => {
+            const nextOpen = event.currentTarget.open
+            setListViewState(prev => ({
+              ...(prev.archiveKey === archiveListKey ? prev : defaultArchiveListViewState(archiveListKey)),
+              charactersOpen: nextOpen,
+            }))
+          }}
+        >
           <summary>
             <ChevronRight size={14} aria-hidden />
             <span>{text(`参考角色（${detail.characters.length} 位）`, `Reference characters (${detail.characters.length})`, `参考キャラクター（${detail.characters.length}人）`)}</span>
           </summary>
-          <p className="stage-kb-help">{text('仅供查阅借鉴，未写入本书角色名单。', 'Read-only reference preview; not written to this book’s cast.', '閲覧専用です。この作品の登場人物には書き込みません。')}</p>
-          <ul className="stage-kb-archive-list">
-            {detail.characters.map((character, index) => (
-              <li key={`${character.name}-${index}`}>
-                <strong>{character.name}</strong>
-                {character.personality ? <span>{character.personality}</span> : null}
-              </li>
-            ))}
-          </ul>
+          {activeListView.charactersOpen && (
+            <>
+              <p className="stage-kb-help">{text('仅供查阅借鉴，未写入本书角色名单。', 'Read-only reference preview; not written to this book’s cast.', '閲覧専用です。この作品の登場人物には書き込みません。')}</p>
+              <ul className="stage-kb-archive-list">
+                {visibleCharacters.map((character, index) => (
+                  <li key={`${character.name}-${index}`}>
+                    <strong>{character.name}</strong>
+                    {character.personality ? <span>{character.personality}</span> : null}
+                  </li>
+                ))}
+              </ul>
+              {nextCharacterBatch > 0 && (
+                <div className="stage-kb-help">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setListViewState(prev => {
+                      const base = prev.archiveKey === archiveListKey
+                        ? prev
+                        : defaultArchiveListViewState(archiveListKey)
+                      return {
+                        ...base,
+                        charactersOpen: true,
+                        charactersLimit: base.charactersLimit + ARCHIVE_LIST_PAGE_SIZE,
+                      }
+                    })}
+                  >
+                    {text(
+                      `显示后 ${nextCharacterBatch} 位（共 ${detail.characters.length} 位）`,
+                      `Show next ${nextCharacterBatch} ${pluralEn(nextCharacterBatch, 'character')} (${detail.characters.length} total)`,
+                      `次の${nextCharacterBatch}人を表示（全${detail.characters.length}人）`,
+                    )}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
         </details>
       )}
 
       {detail.blueprints.length > 0 && (
-        <details className="stage-kb-archive-details" data-testid="kb-archive-blueprints">
+        <details
+          key={`blueprints:${archiveListKey}`}
+          className="stage-kb-archive-details"
+          data-testid="kb-archive-blueprints"
+          onToggle={event => {
+            const nextOpen = event.currentTarget.open
+            setListViewState(prev => ({
+              ...(prev.archiveKey === archiveListKey ? prev : defaultArchiveListViewState(archiveListKey)),
+              blueprintsOpen: nextOpen,
+            }))
+          }}
+        >
           <summary>
             <ChevronRight size={14} aria-hidden />
             <span>{text(`逐章细纲（${detail.blueprints.length} 章）`, `Chapter outlines (${detail.blueprints.length})`, `章別プロット（${detail.blueprints.length}章）`)}</span>
           </summary>
-          <p className="stage-kb-help">{text('仅供查阅借鉴，未写入本书蓝图。', 'Read-only reference preview; not written to this book’s blueprints.', '閲覧専用です。この作品のブループリントには書き込みません。')}</p>
-          <ul className="stage-kb-archive-list">
-            {detail.blueprints.map(blueprint => (
-              <li key={blueprint.chapterNumber}>
-                <strong>{text(`第 ${blueprint.chapterNumber} 章 ${blueprint.title}`, `Chapter ${blueprint.chapterNumber} ${blueprint.title}`, `第${blueprint.chapterNumber}章 ${blueprint.title}`)}</strong>
-                {blueprint.keyEvents ? <span>{blueprint.keyEvents}</span> : null}
-              </li>
-            ))}
-          </ul>
+          {activeListView.blueprintsOpen && (
+            <>
+              <p className="stage-kb-help">{text('仅供查阅借鉴，未写入本书蓝图。', 'Read-only reference preview; not written to this book’s blueprints.', '閲覧専用です。この作品のブループリントには書き込みません。')}</p>
+              <ul className="stage-kb-archive-list">
+                {visibleBlueprints.map(blueprint => (
+                  <li key={blueprint.chapterNumber}>
+                    <strong>{text(`第 ${blueprint.chapterNumber} 章 ${blueprint.title}`, `Chapter ${blueprint.chapterNumber} ${blueprint.title}`, `第${blueprint.chapterNumber}章 ${blueprint.title}`)}</strong>
+                    {blueprint.keyEvents ? <span>{blueprint.keyEvents}</span> : null}
+                  </li>
+                ))}
+              </ul>
+              {nextBlueprintBatch > 0 && (
+                <div className="stage-kb-help">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setListViewState(prev => {
+                      const base = prev.archiveKey === archiveListKey
+                        ? prev
+                        : defaultArchiveListViewState(archiveListKey)
+                      return {
+                        ...base,
+                        blueprintsOpen: true,
+                        blueprintsLimit: base.blueprintsLimit + ARCHIVE_LIST_PAGE_SIZE,
+                      }
+                    })}
+                  >
+                    {text(
+                      `显示后 ${nextBlueprintBatch} 章（共 ${detail.blueprints.length} 章）`,
+                      `Show next ${nextBlueprintBatch} ${pluralEn(nextBlueprintBatch, 'chapter')} (${detail.blueprints.length} total)`,
+                      `次の${nextBlueprintBatch}章を表示（全${detail.blueprints.length}章）`,
+                    )}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
         </details>
       )}
 

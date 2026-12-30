@@ -26,6 +26,7 @@ import { pluralEn } from '../../../shared/plural-en'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 const TOP_K_OPTIONS = [5, 10, 20, 50] as const
+const DOCUMENT_RENDER_PAGE_SIZE = 100
 
 const SHELF_KEYS: Record<string, (index: number, count: number) => number> = {
   ArrowRight: (index, count) => (index + 1) % count,
@@ -73,6 +74,10 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   const kb = useKnowledgeBase([tabDraft ?? EMPTY_DRAFT, setTabDraft, readTabDraft])
   const { documents, referenceArchives, stats, documentCopy, draftContent, dirty, documentBusy, searchResults, index } = kb
   const [shelf, setShelf] = useState<KnowledgeDocumentRole>('author-material')
+  const [docPagination, setDocPagination] = useState<{ shelfKey: string; limit: number }>({
+    shelfKey: '',
+    limit: DOCUMENT_RENDER_PAGE_SIZE,
+  })
   const [selectedArchiveRunId, setSelectedArchiveRunId] = useState<string | null>(null)
   const [archiveDirty, setArchiveDirty] = useState(false)
   const [pendingDocId, setPendingDocId] = useState<string | null>(null)
@@ -119,9 +124,26 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
     ]
   }, [documents, kb.archiveError, referenceArchives.length, text])
   const current = shelves.find(candidate => candidate.role === shelf) ?? shelves[0]
+  const staleDocIdSet = useMemo(() => new Set(kb.staleDocIds), [kb.staleDocIds])
   const activeArchive = selectedArchiveRunId
     ? referenceArchives.find(item => item.runId === selectedArchiveRunId) ?? null
     : null
+  const shelfPaginationKey = `${project?.sessionLease ?? ''}:${current.role}`
+  const requestedVisibleCount = docPagination.shelfKey === shelfPaginationKey
+    ? docPagination.limit
+    : DOCUMENT_RENDER_PAGE_SIZE
+  const selectedIndex = activeArchive === null && kb.selectedDocId !== null
+    ? current.documents.findIndex(document => document.id === kb.selectedDocId)
+    : -1
+  const effectiveVisibleCount = Math.min(
+    current.documents.length,
+    Math.max(requestedVisibleCount, selectedIndex >= 0 ? selectedIndex + 1 : 0),
+  )
+  const visibleDocuments = useMemo(
+    () => current.documents.slice(0, effectiveVisibleCount),
+    [current.documents, effectiveVisibleCount],
+  )
+  const remainingDocumentCount = current.documents.length - effectiveVisibleCount
   const selected = activeArchive ? null : (documents.find(document => document.id === kb.selectedDocId) ?? null)
   const editable = selected?.role === 'author-material'
   const pendingName = documents.find(document => document.id === pendingDocId)
@@ -148,6 +170,9 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
   const pick = (docId: string) => {
     if (docId === kb.selectedDocId && selectedArchiveRunId === null) return
+    if (effectiveVisibleCount > requestedVisibleCount) {
+      setDocPagination({ shelfKey: shelfPaginationKey, limit: effectiveVisibleCount })
+    }
     if (dirty || archiveDirty) {
       setPendingArchiveRunId(null)
       setPendingDocId(docId)
@@ -158,6 +183,12 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
   }
 
   const selectShelf = (nextRole: KnowledgeDocumentRole) => {
+    if (nextRole !== current.role) {
+      setDocPagination({
+        shelfKey: `${project?.sessionLease ?? ''}:${nextRole}`,
+        limit: DOCUMENT_RENDER_PAGE_SIZE,
+      })
+    }
     setShelf(nextRole)
     if (!archiveDirty && selectedArchiveRunId !== null && nextRole !== 'reference') {
       setSelectedArchiveRunId(null)
@@ -323,7 +354,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 )}
               </>
             )}
-            {current.documents.map(document => (
+            {visibleDocuments.map(document => (
               <li key={document.id}>
                 <button
                   type="button"
@@ -333,11 +364,29 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 >
                   <current.Icon size={14} aria-hidden="true" />
                   <span>{documentName(document)}</span>
-                  {kb.staleDocIds.includes(document.id) && <span className="stage-kb-doc-stale"><TriangleAlert size={12} aria-hidden="true" />{text('还查不到', 'Not found yet', '未反映')}</span>}
+                  {staleDocIdSet.has(document.id) && <span className="stage-kb-doc-stale"><TriangleAlert size={12} aria-hidden="true" />{text('还查不到', 'Not found yet', '未反映')}</span>}
                 </button>
                 {document.protectedMaterial && <p className="stage-kb-help">{text('旧版资料，批量清空时保留', 'Legacy material kept when clearing', '一括消去の対象外の旧版資料')}</p>}
               </li>
             ))}
+            {remainingDocumentCount > 0 && (
+              <li className="stage-kb-list-more">
+                <Button
+                  variant="text"
+                  size="sm"
+                  onClick={() => setDocPagination({
+                    shelfKey: shelfPaginationKey,
+                    limit: effectiveVisibleCount + DOCUMENT_RENDER_PAGE_SIZE,
+                  })}
+                >
+                  {text(
+                    `加载更多（剩余 ${remainingDocumentCount} 项）`,
+                    `Show more (${remainingDocumentCount} left)`,
+                    `さらに表示（残り${remainingDocumentCount}件）`,
+                  )}
+                </Button>
+              </li>
+            )}
             {current.documents.length === 0 && (current.role !== 'reference' || (referenceArchives.length === 0 && !kb.archiveError)) && !kb.loadError && (
               <li className="stage-kb-help">{kb.documentsLoaded ? current.empty : text('正在读取…', 'Loading…', '読み込み中…')}</li>
             )}

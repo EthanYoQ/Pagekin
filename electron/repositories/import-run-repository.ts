@@ -583,7 +583,11 @@ function corruptedReceipt(): never {
   throw new Error('IMPORT_RUN_RECEIPT_CORRUPT')
 }
 
-function rowToEffectReceipt(row: ImportRunEffectReceiptRow, run: ImportRunRow): ImportRunEffectReceipt {
+function rowToEffectReceipt(
+  row: ImportRunEffectReceiptRow,
+  run: ImportRunRow,
+  snapshot?: ImportRunSnapshot,
+): ImportRunEffectReceipt {
   try {
     if (row.state !== 'prepared' && row.state !== 'committed') corruptedReceipt()
     const payload = JSON.parse(row.payload_json) as unknown
@@ -615,7 +619,7 @@ function rowToEffectReceipt(row: ImportRunEffectReceiptRow, run: ImportRunRow): 
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }
-    assertImportRunEffectReceiptMetadata(receipt, rowToSnapshot(run))
+    assertImportRunEffectReceiptMetadata(receipt, snapshot ?? rowToSnapshot(run))
     return receipt
   } catch {
     return corruptedReceipt()
@@ -667,17 +671,34 @@ function chaptersMissingBlueprint(runId: string): number {
   `).pluck().get(runId) as number
 }
 
-function completedCheckpointChapters(row: ImportRunRow, stage: 'knowledge' | 'blueprints'): number {
+function completedCheckpointChapters(
+  row: ImportRunRow,
+  stage: 'knowledge' | 'blueprints',
+  precomputedCompleted?: Partial<Record<ImportRunStage, string[]>>,
+): number {
+  const completed = precomputedCompleted ?? completedBatches(row)
+  const stageBatches = completed[stage] ?? []
   const covered = new Set<number>()
-  for (const batchId of completedBatches(row)[stage] ?? []) {
-    for (const chapterNumber of checkpointChapterNumbers(row, stage, batchId)) covered.add(chapterNumber)
+  if (stageBatches.length > 0) {
+    const context = createCheckpointValidationContext(
+      row.id,
+      completed.blueprints ?? [],
+      stageBatches.length > 1,
+    )
+    for (const batchId of stageBatches) {
+      for (const chapterNumber of checkpointChapterNumbers(row, stage, batchId, context)) covered.add(chapterNumber)
+    }
   }
   if (stage === 'knowledge' || readRunOption(row.id, 'referenceIsolated')) return covered.size
+  if (covered.size === 0) return 0
   const present = new Set(db().prepare('SELECT chapter_number FROM blueprints').pluck().all() as number[])
   return [...covered].filter(chapterNumber => present.has(chapterNumber)).length
 }
 
-function persistedProgress(row: ImportRunRow): {
+function persistedProgress(
+  row: ImportRunRow,
+  precomputedCompleted?: Partial<Record<ImportRunStage, string[]>>,
+): {
   completedSources: number
   totalSources: number
   completedChapters: number
@@ -692,10 +713,19 @@ function persistedProgress(row: ImportRunRow): {
       progressTotal: sources.totalSources,
     }
   }
+  const completed = precomputedCompleted ?? (
+    row.stage === 'knowledge'
+    || row.stage === 'blueprints'
+    || row.stage === 'global'
+    || row.stage === 'style'
+    || row.stage === 'refresh'
+      ? completedBatches(row)
+      : undefined
+  )
   const completedChapters = row.stage === 'prepared'
     ? 0
     : row.stage === 'knowledge'
-      ? completedCheckpointChapters(row, 'knowledge')
+      ? completedCheckpointChapters(row, 'knowledge', completed)
       : row.total_chapters
   if (row.stage === 'knowledge' || row.stage === 'prepared') {
     return {
@@ -706,7 +736,7 @@ function persistedProgress(row: ImportRunRow): {
     }
   }
   if (row.stage === 'blueprints') {
-    const progressCompleted = completedCheckpointChapters(row, 'blueprints')
+    const progressCompleted = completedCheckpointChapters(row, 'blueprints', completed)
     const progressTotal = readRunOption(row.id, 'referenceIsolated')
       ? row.total_chapters
       : progressCompleted + chaptersMissingBlueprint(row.id)
@@ -721,7 +751,7 @@ function persistedProgress(row: ImportRunRow): {
     return {
       ...sources,
       completedChapters,
-      progressCompleted: completedBatches(row)[row.stage]?.includes('done') ? 1 : 0,
+      progressCompleted: completed?.[row.stage]?.includes('done') ? 1 : 0,
       progressTotal: 1,
     }
   }
@@ -754,9 +784,9 @@ function preparedBlueprintBatches(row: ImportRunRow, completedBlueprintBatches: 
 }
 
 function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {
-  const progress = persistedProgress(row)
-  const lastFailure = storedFailure(row.last_error)
   const completed = completedBatches(row)
+  const progress = persistedProgress(row, completed)
+  const lastFailure = storedFailure(row.last_error)
   const preparedBlueprints = preparedBlueprintBatches(row, completed.blueprints ?? [])
   const stageOptions = readRunStageOptions(row.id, row.purpose)
   const moduleFlags: ImportRunModuleOptions = {}
@@ -945,7 +975,11 @@ function completedBatches(row: ImportRunRow): Partial<Record<ImportRunStage, str
       SELECT stage,batch_id FROM import_effect_ledger
       WHERE run_id=? AND state='complete' AND NOT (stage=? AND batch_id IN (${placeholders})) ORDER BY rowid
     `).all(row.id, RUN_OPTION_STAGE, ...RUN_OPTION_BATCH_IDS) as Array<{ stage: ImportRunStage; batch_id: string }>
-    for (const entry of rows) completed[entry.stage] = [...(completed[entry.stage] ?? []), entry.batch_id]
+    for (const entry of rows) {
+      const list = completed[entry.stage]
+      if (list) list.push(entry.batch_id)
+      else completed[entry.stage] = [entry.batch_id]
+    }
     return completed
   }
   const parsed = parseJson<unknown>(row.completed_batches_json, null)
@@ -1014,9 +1048,11 @@ function discardStalePreparedEffects(
   const prepared = db().prepare(`SELECT * FROM import_run_receipts
     WHERE run_id = ? AND state = 'prepared' AND stage IN ('global', 'style', 'blueprints')`
   ).all(run.id) as ImportRunEffectReceiptRow[]
+  let snapshot: ImportRunSnapshot | undefined
   for (const row of prepared) {
     try {
-      const handle = (rowToEffectReceipt(row, run).payload as { generationRunHandle?: MainGenerationRunHandle }).generationRunHandle
+      snapshot ??= rowToSnapshot(run)
+      const handle = (rowToEffectReceipt(row, run, snapshot).payload as { generationRunHandle?: MainGenerationRunHandle }).generationRunHandle
       if (handle) assertGenerationSources(handle, { runId: run.id, stage: row.stage as 'global' | 'style' | 'blueprints', batchId: row.batch_id })
     } catch (error) {
       if (!(error instanceof Error) || !STALE_GENERATION_EFFECT_CODES.has(error.message)) continue
@@ -1025,6 +1061,7 @@ function discardStalePreparedEffects(
         db().prepare(`DELETE FROM import_effect_ledger
           WHERE run_id = ? AND stage = ? AND batch_id = ? AND state = 'partial' AND evidence_kind = 'receipt'`).run(run.id, row.stage, row.batch_id)
       }
+      snapshot = undefined
     }
   }
 }
@@ -1109,52 +1146,166 @@ function chapterRowsForRange(
   `).all(runId, startChapter, endChapter) as ImportRunCheckpointChapterRow[]
 }
 
+interface ImportRunKnowledgeReceiptCheckpointRow {
+  chapter_number: number
+  purpose: string
+  source_id: string
+  source_chapter_number: number
+  content_fingerprint: string
+  document_id: string
+  state: string
+}
+
+interface ImportRunChapterAffiliationCheckpointRow extends ImportRunCheckpointChapterRow {
+  source_id: string
+  source_chapter_number: number
+}
+
+interface CheckpointValidationContext {
+  readonly completedBlueprintBatchSet: ReadonlySet<string>
+  getAllChapters: () => ImportRunCheckpointChapterRow[]
+  getChaptersForRange: (startChapter: number, endChapter: number) => ImportRunCheckpointChapterRow[]
+  getKnowledgeAffiliationsForRange: (
+    startChapter: number,
+    endChapter: number,
+  ) => ImportRunChapterAffiliationCheckpointRow[]
+  getKnowledgeReceiptsForRange: (
+    startChapter: number,
+    endChapter: number,
+  ) => ImportRunKnowledgeReceiptCheckpointRow[]
+}
+
+function sliceRowsByChapterRange<T extends { chapter_number: number }>(
+  rows: readonly T[],
+  startChapter: number,
+  endChapter: number,
+): T[] {
+  if (rows.length === 0 || endChapter < startChapter) return []
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (rows[mid]!.chapter_number < startChapter) low = mid + 1
+    else high = mid
+  }
+  const sliced: T[] = []
+  for (let index = low; index < rows.length; index += 1) {
+    const item = rows[index]!
+    if (item.chapter_number > endChapter) break
+    sliced.push(item)
+  }
+  return sliced
+}
+
+function createCheckpointValidationContext(
+  runId: string,
+  completedBlueprintBatches: readonly string[],
+  bulkChapters: boolean,
+): CheckpointValidationContext {
+  const completedBlueprintBatchSet = new Set(completedBlueprintBatches)
+  let allChapters: ImportRunCheckpointChapterRow[] | undefined
+  let allAffiliations: ImportRunChapterAffiliationCheckpointRow[] | undefined
+  let allKnowledgeReceipts: ImportRunKnowledgeReceiptCheckpointRow[] | undefined
+
+  const loadAllChapters = (): ImportRunCheckpointChapterRow[] => {
+    if (allAffiliations) return allAffiliations
+    allChapters ??= db().prepare(`
+      SELECT chapter_number, content_fingerprint
+      FROM import_run_chapters
+      WHERE run_id = ?
+      ORDER BY chapter_number ASC
+    `).all(runId) as ImportRunCheckpointChapterRow[]
+    return allChapters
+  }
+
+  return {
+    completedBlueprintBatchSet,
+    getAllChapters: loadAllChapters,
+    getChaptersForRange: (startChapter, endChapter) => (
+      bulkChapters || allChapters || allAffiliations
+        ? sliceRowsByChapterRange(loadAllChapters(), startChapter, endChapter)
+        : chapterRowsForRange(runId, startChapter, endChapter)
+    ),
+    getKnowledgeAffiliationsForRange: (startChapter, endChapter) => {
+      if (!bulkChapters && !allAffiliations) {
+        return db().prepare(`
+          SELECT chapter_number, source_id, source_chapter_number, content_fingerprint
+          FROM import_run_chapters
+          WHERE run_id = ? AND chapter_number BETWEEN ? AND ?
+          ORDER BY chapter_number ASC
+        `).all(runId, startChapter, endChapter) as ImportRunChapterAffiliationCheckpointRow[]
+      }
+      allAffiliations ??= db().prepare(`
+        SELECT chapter_number, source_id, source_chapter_number, content_fingerprint
+        FROM import_run_chapters
+        WHERE run_id = ?
+        ORDER BY chapter_number ASC
+      `).all(runId) as ImportRunChapterAffiliationCheckpointRow[]
+      return sliceRowsByChapterRange(allAffiliations, startChapter, endChapter)
+    },
+    getKnowledgeReceiptsForRange: (startChapter, endChapter) => {
+      if (!bulkChapters && !allKnowledgeReceipts) {
+        return db().prepare(`
+          SELECT chapter_number, purpose, source_id, source_chapter_number,
+                 content_fingerprint, document_id, state
+          FROM import_run_knowledge_receipts
+          WHERE run_id = ? AND chapter_number BETWEEN ? AND ?
+          ORDER BY chapter_number ASC
+        `).all(runId, startChapter, endChapter) as ImportRunKnowledgeReceiptCheckpointRow[]
+      }
+      allKnowledgeReceipts ??= db().prepare(`
+        SELECT chapter_number, purpose, source_id, source_chapter_number,
+               content_fingerprint, document_id, state
+        FROM import_run_knowledge_receipts
+        WHERE run_id = ?
+        ORDER BY chapter_number ASC
+      `).all(runId) as ImportRunKnowledgeReceiptCheckpointRow[]
+      return sliceRowsByChapterRange(allKnowledgeReceipts, startChapter, endChapter)
+    },
+  }
+}
+
 function checkpointRange(batchId: string): { startChapter: number; endChapter: number } {
   const parsed = parseImportRunChapterBatchCheckpointId(batchId)
   if (!parsed) throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
   return parsed
 }
 
-function checkpointChapterNumbers(row: ImportRunRow, stage: 'knowledge' | 'blueprints', batchId: string): number[] {
+function checkpointChapterNumbers(
+  row: ImportRunRow,
+  stage: 'knowledge' | 'blueprints',
+  batchId: string,
+  context?: CheckpointValidationContext,
+): number[] {
   if (stage === 'knowledge') {
     const parsed = parseImportRunChapterBatchCheckpointId(batchId)
     if (!parsed || parsed.contentFingerprintPrefixes.length > IMPORT_RUN_KNOWLEDGE_BATCH_SIZE) {
       throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
     }
-    const chapters = chapterRowsForRange(row.id, parsed.startChapter, parsed.endChapter)
+    const affiliations = context
+      ? context.getKnowledgeAffiliationsForRange(parsed.startChapter, parsed.endChapter)
+      : db().prepare(`
+        SELECT chapter_number, source_id, source_chapter_number, content_fingerprint
+        FROM import_run_chapters
+        WHERE run_id = ? AND chapter_number BETWEEN ? AND ?
+        ORDER BY chapter_number ASC
+      `).all(row.id, parsed.startChapter, parsed.endChapter) as ImportRunChapterAffiliationCheckpointRow[]
     if (
-      chapters.length !== parsed.contentFingerprintPrefixes.length
-      || chapters.some((chapter, index) => (
+      affiliations.length !== parsed.contentFingerprintPrefixes.length
+      || affiliations.some((chapter, index) => (
         chapter.chapter_number !== parsed.startChapter + index
         || !chapter.content_fingerprint.startsWith(parsed.contentFingerprintPrefixes[index]!)
       ))
     ) throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
-    const receipts = db().prepare(`
-      SELECT chapter_number, purpose, source_id, source_chapter_number,
-             content_fingerprint, document_id, state
-      FROM import_run_knowledge_receipts
-      WHERE run_id = ? AND chapter_number BETWEEN ? AND ?
-      ORDER BY chapter_number ASC
-    `).all(row.id, parsed.startChapter, parsed.endChapter) as Array<{
-      chapter_number: number
-      purpose: string
-      source_id: string
-      source_chapter_number: number
-      content_fingerprint: string
-      document_id: string
-      state: string
-    }>
-    const affiliations = db().prepare(`
-      SELECT chapter_number, source_id, source_chapter_number, content_fingerprint
-      FROM import_run_chapters
-      WHERE run_id = ? AND chapter_number BETWEEN ? AND ?
-      ORDER BY chapter_number ASC
-    `).all(row.id, parsed.startChapter, parsed.endChapter) as Array<{
-      chapter_number: number
-      source_id: string
-      source_chapter_number: number
-      content_fingerprint: string
-    }>
+    const receipts = context
+      ? context.getKnowledgeReceiptsForRange(parsed.startChapter, parsed.endChapter)
+      : db().prepare(`
+        SELECT chapter_number, purpose, source_id, source_chapter_number,
+               content_fingerprint, document_id, state
+        FROM import_run_knowledge_receipts
+        WHERE run_id = ? AND chapter_number BETWEEN ? AND ?
+        ORDER BY chapter_number ASC
+      `).all(row.id, parsed.startChapter, parsed.endChapter) as ImportRunKnowledgeReceiptCheckpointRow[]
     if (receipts.length !== affiliations.length || receipts.some((receipt, index) => {
       const affiliation = affiliations[index]!
       return receipt.chapter_number !== affiliation.chapter_number
@@ -1165,11 +1316,14 @@ function checkpointChapterNumbers(row: ImportRunRow, stage: 'knowledge' | 'bluep
         || !SHA256.test(receipt.document_id)
         || receipt.state !== 'committed'
     })) throw new Error('IMPORT_RUN_REFERENCE_RECEIPT_INCOMPLETE')
-    return chapters.map(chapter => chapter.chapter_number)
+    return affiliations.map(chapter => chapter.chapter_number)
   }
 
   const parsed = parseImportRunChapterBatchCheckpointId(batchId)
-  const persistedLegacyCheckpoint = (completedBatches(row).blueprints ?? []).includes(batchId)
+  const completedInBlueprints = context
+    ? context.completedBlueprintBatchSet.has(batchId)
+    : (completedBatches(row).blueprints ?? []).includes(batchId)
+  const persistedLegacyCheckpoint = completedInBlueprints
     || Boolean(db().prepare(`
       SELECT 1 FROM import_run_receipts
       WHERE run_id = ? AND stage = 'blueprints' AND batch_id = ? AND state IN ('prepared', 'committed')
@@ -1180,7 +1334,9 @@ function checkpointChapterNumbers(row: ImportRunRow, stage: 'knowledge' | 'bluep
   if (!parsed || parsed.contentFingerprintPrefixes.length > maxBatchSize) {
     throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
   }
-  const chapters = chapterRowsForRange(row.id, parsed.startChapter, parsed.endChapter)
+  const chapters = context
+    ? context.getChaptersForRange(parsed.startChapter, parsed.endChapter)
+    : chapterRowsForRange(row.id, parsed.startChapter, parsed.endChapter)
   if (
     chapters.length !== parsed.contentFingerprintPrefixes.length
     || chapters.some((chapter, index) => (
@@ -1191,10 +1347,18 @@ function checkpointChapterNumbers(row: ImportRunRow, stage: 'knowledge' | 'bluep
   return chapters.map(chapter => chapter.chapter_number)
 }
 
-function authorCheckpointChapterNumber(row: ImportRunRow, batchId: string): number {
+function authorCheckpointChapterNumber(
+  row: ImportRunRow,
+  batchId: string,
+  knownChapters?: ReadonlySet<number>,
+): number {
   const match = AUTHOR_CHAPTER_CHECKPOINT.exec(batchId)
   const chapterNumber = match ? Number(match[1]) : 0
   if (!Number.isSafeInteger(chapterNumber) || chapterNumber < 1) throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
+  if (knownChapters) {
+    if (!knownChapters.has(chapterNumber)) throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
+    return chapterNumber
+  }
   const chapter = db().prepare(`
     SELECT chapter_number FROM import_run_chapters WHERE run_id = ? AND chapter_number = ?
   `).get(row.id, chapterNumber) as { chapter_number: number } | undefined
@@ -1226,16 +1390,23 @@ function assertCheckpointCanApply(
   if (stage === 'author-publish' || stage === 'author-postprocess') {
     const chapterNumber = authorCheckpointChapterNumber(row, batchId)
     const existing = completedBatches(row)[stage] ?? []
-    if (existing.some(existingBatchId => (
-      existingBatchId !== batchId
-      && authorCheckpointChapterNumber(row, existingBatchId) === chapterNumber
-    ))) throw new Error('IMPORT_RUN_CHECKPOINT_OVERLAP')
+    if (existing.length > 0) {
+      const knownChapters = new Set(
+        db().prepare('SELECT chapter_number FROM import_run_chapters WHERE run_id = ?').pluck().all(row.id) as number[],
+      )
+      if (existing.some(existingBatchId => (
+        existingBatchId !== batchId
+        && authorCheckpointChapterNumber(row, existingBatchId, knownChapters) === chapterNumber
+      ))) throw new Error('IMPORT_RUN_CHECKPOINT_OVERLAP')
+    }
     return
   }
   if (stage !== 'knowledge' && stage !== 'blueprints') throw new Error('IMPORT_RUN_BATCH_ID_INVALID')
-  checkpointChapterNumbers(row, stage, batchId)
+  const completed = completedBatches(row)
+  const context = createCheckpointValidationContext(row.id, completed.blueprints ?? [], false)
+  checkpointChapterNumbers(row, stage, batchId, context)
   const range = checkpointRange(batchId)
-  const existing = completedBatches(row)[stage] ?? []
+  const existing = completed[stage] ?? []
   for (const existingBatchId of existing) {
     if (existingBatchId === batchId) continue
     const existingRange = checkpointRange(existingBatchId)
@@ -1246,17 +1417,21 @@ function assertCheckpointCanApply(
 }
 
 function assertStageCheckpointComplete(row: ImportRunRow, stage: ImportRunStage): void {
-  const batches = completedBatches(row)[stage] ?? []
+  const completed = completedBatches(row)
+  const batches = completed[stage] ?? []
   if (stage === 'global' || stage === 'style' || stage === 'author-commit' || stage === 'refresh') {
     if (batches.length !== 1 || batches[0] !== 'done') throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
     return
   }
   if (stage === 'author-publish' || stage === 'author-postprocess') {
-    const allChapters = chapterRowsForRange(row.id, 1, Number.MAX_SAFE_INTEGER)
-    const covered = new Set(batches.map(batchId => authorCheckpointChapterNumber(row, batchId)))
+    const allChapters = db().prepare(`
+      SELECT chapter_number FROM import_run_chapters WHERE run_id = ? ORDER BY chapter_number ASC
+    `).pluck().all(row.id) as number[]
+    const knownChapters = new Set(allChapters)
+    const covered = new Set(batches.map(batchId => authorCheckpointChapterNumber(row, batchId, knownChapters)))
     if (
       covered.size !== allChapters.length
-      || allChapters.some(chapter => !covered.has(chapter.chapter_number))
+      || allChapters.some(chapterNumber => !covered.has(chapterNumber))
     ) throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
     return
   }
@@ -1265,14 +1440,15 @@ function assertStageCheckpointComplete(row: ImportRunRow, stage: ImportRunStage)
       if (chaptersMissingBlueprint(row.id) !== 0) throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
       return
     }
-    const allChapters = chapterRowsForRange(row.id, 1, Number.MAX_SAFE_INTEGER)
+    const context = createCheckpointValidationContext(row.id, batches, true)
     const covered = new Set<number>()
     for (const batchId of batches) {
-      for (const chapterNumber of checkpointChapterNumbers(row, 'blueprints', batchId)) {
+      for (const chapterNumber of checkpointChapterNumbers(row, 'blueprints', batchId, context)) {
         if (covered.has(chapterNumber)) throw new Error('IMPORT_RUN_CHECKPOINT_OVERLAP')
         covered.add(chapterNumber)
       }
     }
+    const allChapters = context.getAllChapters()
     if (
       covered.size !== allChapters.length
       || allChapters.some(chapter => !covered.has(chapter.chapter_number))
@@ -1281,14 +1457,15 @@ function assertStageCheckpointComplete(row: ImportRunRow, stage: ImportRunStage)
   }
   if (stage !== 'knowledge') throw new Error('IMPORT_RUN_STAGE_INCOMPLETE')
 
-  const allChapters = chapterRowsForRange(row.id, 1, Number.MAX_SAFE_INTEGER)
+  const context = createCheckpointValidationContext(row.id, completed.blueprints ?? [], true)
   const covered = new Set<number>()
   for (const batchId of batches) {
-    for (const chapterNumber of checkpointChapterNumbers(row, stage, batchId)) {
+    for (const chapterNumber of checkpointChapterNumbers(row, stage, batchId, context)) {
       if (covered.has(chapterNumber)) throw new Error('IMPORT_RUN_CHECKPOINT_OVERLAP')
       covered.add(chapterNumber)
     }
   }
+  const allChapters = context.getAllChapters()
   if (
     covered.size !== allChapters.length
     || allChapters.some(chapter => !covered.has(chapter.chapter_number))
@@ -2473,7 +2650,9 @@ export class ImportRunRepository {
       WHERE run_id = ? AND state = 'committed'
       ORDER BY stage ASC, batch_id ASC
     `).all(runId) as ImportRunEffectReceiptRow[]
-    return rows.map(row => rowToEffectReceipt(row, run))
+    if (rows.length === 0) return []
+    const snapshot = rowToSnapshot(run)
+    return rows.map(row => rowToEffectReceipt(row, run, snapshot))
   }
 
   static listReferenceArchives(): ReferenceArchiveSummary[] {
