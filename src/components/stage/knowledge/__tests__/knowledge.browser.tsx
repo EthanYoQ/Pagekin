@@ -13,7 +13,7 @@ import { globalEventBus } from '../../../../shared/event-bus'
 import type { ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { saveDirtyEditorChangesForExit, useEditorStore } from '../../../../stores/editor-store'
-import { useKnowledgeRebuildStore } from '../../../../stores/knowledge-rebuild-store'
+import { reportKnowledgeRebuild, useKnowledgeRebuildStore } from '../../../../stores/knowledge-rebuild-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
@@ -253,6 +253,25 @@ describe('当前作品的检索索引', () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
     expect(document.querySelector('.stage-set-row-desc')).toBeNull()
     expect(document.querySelector('section button')).toBeNull()
+  })
+
+  it('首次读取失败后，同一渲染批次内连续到达的外部进度与结束通知仍只刷新一次状态', async () => {
+    const statusReads = () => invoke.mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+    invoke.mockRejectedValueOnce(new Error('EMBEDDING_SPACE_REGISTRY_INVALID'))
+    invoke.mockResolvedValue({ ...emptyIndex, canRebuild: true, totalChunks: 9, activeVectorDimension: 768 })
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    const before = statusReads()
+
+    await act(async () => {
+      reportKnowledgeRebuild({ projectPath: session.projectPath, done: 3, total: 9, waiting: false })
+      reportKnowledgeRebuild({ projectPath: session.projectPath, ended: true })
+    })
+    await vi.waitFor(() => expect(statusReads() - before).toBe(1))
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(document.body.textContent).toContain('检查当前模型的向量索引')
+    expect(button('停止')).toBeUndefined()
+    expect(useKnowledgeRebuildStore.getState().byProject.size).toBe(0)
   })
 })
 
@@ -880,6 +899,34 @@ describe('知识库', () => {
       expect(document.querySelector('textarea')?.disabled).toBe(false)
       await type(await editorArea(), `${copies.station}站台重新开放。`)
       expect(button('保存副本')?.disabled).toBe(false)
+    })
+
+    it('保存资料并关闭知识库后，异步向量补全完成不会再次读取索引状态或写回旧进度', async () => {
+      let finishFill!: () => void
+      const plain = invoke.getMockImplementation()!
+      invoke.mockImplementation((channel, ...args) => {
+        if (channel === 'kb:fill-document-vectors') {
+          return new Promise(resolve => { finishFill = () => resolve({ success: true }) })
+        }
+        return plain(channel, ...args)
+      })
+      await renderPage()
+      await click(/车站档案/)
+      await type(await editorArea(), `${copies.station}站台已封闭。`)
+      await click('保存副本')
+      await vi.waitFor(() => expect(fills()).toEqual(['station']))
+
+      await act(async () => root!.render(null))
+      const statusReads = () => invoke.mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+      const before = statusReads()
+      invoke.mockImplementation(async (channel, ...args) => channel === 'kb:get-vector-rebuild-status'
+        ? { embeddingConfigured: true, canRebuild: true, totalChunks: 9, vectorlessCount: 0, activeVectorDimension: 768,
+            rebuilding: { projectPath: session.projectPath, done: 5, total: 9, waiting: false } }
+        : plain(channel, ...args))
+
+      await act(async () => finishFill())
+      expect(statusReads() - before).toBe(0)
+      expect(useKnowledgeRebuildStore.getState().byProject.size).toBe(0)
     })
 
     it('文字存住了但没更新成：列表标出这一份，点重试就好', async () => {
