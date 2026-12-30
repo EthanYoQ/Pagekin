@@ -214,7 +214,7 @@ vi.mock('../../services/portable-export-host', () => ({ stopPortableExports: moc
 vi.mock('../../services/knowledge-tidy', () => ({ stopKnowledgeTidy: mocks.stopKnowledgeTidy }))
 vi.mock('../../services/project-data-locator', () => ({ verifyCanonicalProjectData: mocks.verifyCanonicalProjectData }))
 
-import { registerProjectController } from '../project-controller'
+import { registerProjectController, registerRecentProject } from '../project-controller'
 import { createProjectDatabase, initProjectDatabase } from '../../database'
 import { shown } from '../../../src/i18n/__tests__/shown-locale'
 
@@ -1380,6 +1380,18 @@ describe('project controller project identity', () => {
       projectName: 'Project A',
       characterStates: 'committed',
     }))
+  })
+
+  it.each([true, false])('从书架移除时保留另一个字面根，移除旧书为 %s', async removeOld => {
+    const book = { name: '新书', path: projectB, projectId: 'new', updatedAt: '2026-09-01T00:00:00.000Z' }
+    const oldBook = { ...book, name: '旧书', path: projectB + '\u3000', projectId: 'old' }
+    registerRecentProject(oldBook)
+    registerRecentProject(book)
+    expect(mocks.recentProjects).toEqual([book, oldBook])
+    await expect(handler('project:recent-remove')({}, removeOld ? oldBook.path : book.path))
+      .resolves.toEqual({ success: true })
+    expect(mocks.recentProjects).toEqual([removeOld ? book : oldBook])
+    expect(mocks.removeDirectoryWithWindowsRetry).not.toHaveBeenCalled()
   })
 
   it('removes a missing project from recent navigation without deleting project data', async () => {

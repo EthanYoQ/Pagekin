@@ -11,6 +11,13 @@ import {
 afterEach(() => setActiveProjectSessionContext(null))
 
 describe('renderer project path identity', () => {
+  it.each(['\u3000', '\u00a0'])('保留目录名中的字面空白，仍归一同一根的别名 %j', space => {
+    const root = '\\\\server\\share\\book'
+    expect(projectPathKey(space)).toBeNull()
+    expect(sameProjectPathKey(root + space, root)).toBe(false)
+    expect(sameProjectPathKey(root + space, '\\\\?\\UNC\\SERVER\\share\\sub\\..\\BOOK' + space + '\\')).toBe(true)
+  })
+
   it('compares Windows project paths without casing, separator, dot-segment, or trailing-separator drift', () => {
     expect(projectPathKey('C:\\Novels\\Alpha\\')).toBe(projectPathKey('c:/novels/./ALPHA'))
     expect(sameProjectPathKey('C:\\Novels\\Alpha', 'c:/NOVELS/alpha/')).toBe(true)
