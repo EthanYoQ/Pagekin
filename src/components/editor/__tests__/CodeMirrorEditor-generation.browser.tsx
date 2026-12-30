@@ -118,24 +118,20 @@ afterEach(async () => {
 })
 
 describe('CodeMirror editor AI generation boundary', () => {
-  it('句号、空白、零宽字符和表情不能润色，仍可在句号处续写或添加批注', async () => {
+  it('句号、空白、零宽字符和表情不能润色、扩写或改成对话，仍可续写或添加批注', async () => {
     await act(async () => root.render(<CodeMirrorEditor content={'雨。  \u200b\u2764\ufe0f'} mode="prose" />))
     const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!
-    const refine = page.getByRole('button', { name: '润色' })
+    const edits = ['润色', '扩写', '改成对话'].map(name => page.getByRole('button', { name, exact: true }))
     const select = async (anchor: number, head: number) => {
       await act(async () => view.dispatch({ selection: { anchor, head } }))
       await expect.element(page.getByRole('toolbar', { name: '选中文字的操作' })).toBeVisible()
     }
-    await select(1, 2)
-    expect.soft(refine.element()).toBeDisabled()
-    await select(2, 4)
-    expect.soft(refine.element()).toBeDisabled()
-    await select(4, 5)
-    expect.soft(refine.element()).toBeDisabled()
-    await select(5, 7)
-    expect.soft(refine.element()).toBeDisabled()
+    for (const [from, to] of [[1, 2], [2, 4], [4, 5], [5, 7]]) {
+      await select(from, to)
+      for (const button of edits) expect.soft(button.element()).toBeDisabled()
+    }
     await select(0, 1)
-    expect(refine.element()).toBeEnabled()
+    for (const button of edits) expect(button.element()).toBeEnabled()
     await select(1, 2)
     await act(async () => page.getByRole('button', { name: '添加批注' }).click())
     await expect.element(page.getByRole('textbox', { name: '批注意见' })).toBeVisible()

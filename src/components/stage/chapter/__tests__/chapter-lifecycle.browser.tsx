@@ -1356,7 +1356,7 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2))
   }
 
-  it.each([[1280, 900], [1024, 640]])('%d × %d 审稿后长润色预览仍可操作，且不挡住按意见修稿按钮', async (width, height) => {
+  it.each([[1280, 900], [1024, 640]])('%d × %d 修稿、定稿和审稿时收起选区预览，取回后仍可操作且不挡住按意见修稿按钮', async (width, height) => {
     const draft = backend.addDraft({ status: 'draft' })
     const answer = backend.invoke.getMockImplementation()!
     const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root', runId: 'inline' }
@@ -1389,6 +1389,21 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     await click('润色')
     const replace = page.getByRole('button', { name: '替换', exact: true })
     await expect.element(replace).toBeEnabled()
+    const recover = async () => {
+      await expect.element(page.getByText(content)).not.toBeInTheDocument()
+      await click('回到预览')
+      await expect.element(page.getByText(content)).toBeVisible()
+      await expect.element(replace).toBeEnabled()
+      expect(activeTab()?.content).toBe(ORIGINAL)
+    }
+    for (const [name, cancel] of [['直接修稿…', '取消'], ['定稿…', '再看看']]) {
+      await click('更多操作')
+      await act(async () => page.getByRole('menuitem', { name }).click())
+      await expect.element(page.getByRole('dialog')).toBeVisible()
+      expect(document.body.textContent).not.toContain(content)
+      await act(async () => page.getByRole('dialog').getByRole('button', { name: cancel }).click())
+      await recover()
+    }
     await act(async () => {
       review.element().focus()
       await userEvent.keyboard('{Enter}')
@@ -1399,11 +1414,20 @@ describe('长章节读到底，章节动作条仍在眼前', () => {
     const revise = page.getByRole('button', { name: '按 2 项意见修稿' })
     await expect.element(revise).toBeEnabled()
     await expect.element(page.getByRole('complementary', { name: /审稿/ })).toBeVisible()
-    await expect.element(page.getByText(content)).toBeVisible()
+    expect(hits(revise.element())).toBe(true)
+    await recover()
+    expect(backend.invoke.mock.calls.filter(([channel]) => channel === 'editor-inline:execute')).toHaveLength(1)
     await vi.waitFor(() => {
       expect(hits(replace.element())).toBe(true)
       expect(hits(revise.element())).toBe(true)
     })
+    await click('按 2 项意见修稿')
+    await vi.waitFor(() => expect(startWorkflow).toHaveBeenCalledTimes(2))
+    backend.addRevision(draft)
+    await act(async () => globalEventBus.emit('WORKFLOW_COMPLETE', { type: 'refine', projectPath: SESSION.projectPath, projectSession: SESSION, runId: 'revision-run' }))
+    await expect.element(page.getByRole('button', { name: '稍后再合并' })).toBeVisible()
+    await click('稍后再合并')
+    await recover()
     expect(activeTab()?.content).toBe(ORIGINAL)
   })
 

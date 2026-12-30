@@ -68,6 +68,19 @@ it.each(['字', '「go！」', '7', 'I', 'e\u0301', '字\u{e0100}', '٧'])('选�
   const selection = { action: 'refine' as const, documentText: `甲${selectedText}乙`, from: 1, to: 1 + selectedText.length, selectedText }
   expect(f.owner.beginEditorInline({ ...request, input: selection }).context).toMatchObject(selection)
 })
+it.each(['expand', 'dialogue'] as const)('%s 不为标点或空白创建运行，单个字母可用', action => {
+  const f = fixture()
+  const roots = rootCount(f.db)
+  const begin = (selectedText: string) => f.owner.beginEditorInline({
+    ...request, input: { action, documentText: `甲${selectedText}乙`, from: 1, to: 1 + selectedText.length, selectedText },
+  })
+  for (const text of ['。', '  ', '「……」\u200b']) {
+    expect(() => begin(text)).toThrow('GENERATION_EDITOR_INPUT_INVALID')
+  }
+  expect(rootCount(f.db)).toBe(roots)
+  expect(f.spy).not.toHaveBeenCalled()
+  expect(begin('I').context).toMatchObject({ action, selectedText: 'I' })
+})
 it('允许以句号为续写起点，也能只给句号加批注', () => {
   const f = fixture()
   const range = { documentText: '雨停。', from: 2, to: 3, selectedText: '。' }
@@ -83,9 +96,9 @@ it('main实际模板与UTF16原文hash冻结，不把草稿声称为canonical',(
  expect(()=>f.owner.beginEditorInline({...request,input:{...input,from:2}})).toThrow()
 })
 const replying=(text:string,finishReason:'stop'|'length'):GenerationRunServiceDependencies['dispatch']=>async(_request,options)=>{options.onVisible({kind:'delta',text});return {finishReason,usage:null}}
-it('重开旧版的句号润色任务，只保留已经生成的建议，未发送的不再续跑', async () => {
+it.each(['refine', 'expand', 'dialogue'] as const)('重开旧版的句号 %s 任务，只保留已经生成的建议，未发送的不再续跑', async action => {
   const f = fixture(replying('旧建议', 'stop'))
-  const selection = { ...input, documentText: '雨。', selectedText: '。', to: 2 }
+  const selection = { ...input, action, documentText: '雨。', selectedText: '。', to: 2 }
   const oldRule = vi.spyOn(await import('../../../src/shared/editor-inline-generation'), 'canStartEditorInline').mockReturnValue(true)
   const sent = f.owner.beginEditorInline({ ...request, input: selection }).view.handle
   await f.owner.executeEditorInline(sent)
