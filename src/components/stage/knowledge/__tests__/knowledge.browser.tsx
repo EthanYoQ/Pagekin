@@ -1032,11 +1032,42 @@ describe('知识库', () => {
     await vi.waitFor(() => expect(document.querySelector('textarea')?.value).toBe(copies.people))
   })
 
+  it.each(['kb:stats', 'kb:missing-final-chapters'])('%s 辅助查询失败时仍能读创作资料', async failed => {
+    const base = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel, ...args) => channel === failed ? Promise.reject(new Error('EIO')) : base(channel, ...args))
+    await renderPage()
+    await click(/车站档案/)
+    expect(document.querySelector<HTMLTextAreaElement>('.stage-kb-editor')?.value).toBe(copies.station)
+    expect(document.body.textContent).not.toContain('读取知识库失败')
+  })
+
+  it('保护旧副本和旧资料，永久冲突不提供无效重试', async () => {
+    const base = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return [
+        { chapterNumber: 3, draftId: 17, status: 'conflict' },
+        { chapterNumber: 4, draftId: 18, status: 'unverified' },
+      ]
+      if (channel === 'kb:read-protected-final-copy') return '孤立副本全文'
+      return base(channel, ...args)
+    })
+    await renderPage()
+    expect(document.body.textContent).not.toContain('恢复定稿检索')
+    expect(document.body.textContent).toContain('无法核实第 4 章')
+    expect(document.body.textContent).toContain('批量清空时保留')
+    await click('查看第 3 章旧副本')
+    const copy = document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')!
+    expect(copy.value).toBe('孤立副本全文')
+    expect(copy.readOnly).toBe(true)
+    expect(copy.clientHeight).toBeGreaterThan(parseFloat(getComputedStyle(copy).fontSize) * 3)
+    expect(invoke.mock.calls.some(([channel]) => channel === 'kb:restore-final-chapters')).toBe(false)
+  })
+
   it('知识库在恢复成功后重新检查当前状态，失败可以重试', async () => {
     const base = invoke.getMockImplementation()!
     let attempts = 0
     invoke.mockImplementation(async (channel, ...args) => {
-      if (channel === 'kb:missing-final-chapters') return attempts < 2 ? [3] : []
+      if (channel === 'kb:missing-final-chapters') return attempts < 2 ? [{ chapterNumber: 3, draftId: 17, status: 'recoverable' }] : []
       if (channel === 'kb:restore-final-chapters') return { success: ++attempts === 2, restored: attempts === 2 ? 1 : 0 }
       return base(channel, ...args)
     })

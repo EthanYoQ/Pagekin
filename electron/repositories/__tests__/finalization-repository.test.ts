@@ -132,6 +132,14 @@ describe('FinalizationRepository transaction seam', () => {
     expect(FinalizationRepository.knowledgeSource(17, 'original')).toBeNull()
   })
 
+  it('定稿快照与正文不一致时保留关联但不授予恢复来源', () => {
+    commitSnapshot()
+    FinalizationRepository.linkKnowledgeDocument(17, 'original')
+    db.prepare("UPDATE contents SET body = '被修改的正文' WHERE id = 11").run()
+    expect(FinalizationRepository.currentKnowledgeLinks()).toHaveLength(1)
+    expect(FinalizationRepository.knowledgeSource(17, 'original')).toBeNull()
+  })
+
   it('maps only linked knowledge documents to their finalized chapter', () => {
     commitSnapshot()
     expect(FinalizationRepository.knowledgeDocumentChapters()).toEqual(new Map())

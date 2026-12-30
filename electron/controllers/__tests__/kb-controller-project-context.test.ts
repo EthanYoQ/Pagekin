@@ -234,6 +234,7 @@ describe('knowledge-base controller project context guard', () => {
     ['kb:fill-document-vectors', ['document']],
     ['kb:clear-all', []],
     ['kb:missing-final-chapters', []],
+    ['kb:read-protected-final-copy', [3]],
     ['kb:restore-final-chapters', []],
     ['kb:stats', []],
     ['kb:get-vectorless-count', []],

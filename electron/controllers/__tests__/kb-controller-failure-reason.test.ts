@@ -125,7 +125,7 @@ describe('knowledge-base channels that return a failure', () => {
     mocks.run.mockImplementation(async (operation: (kb: { clearPlanningMaterials: () => Promise<boolean> }) => unknown) =>
       operation({ clearPlanningMaterials: async () => false }))
 
-    const result = await invoke('kb:clear-all', 'C:/projects/A') as { error: string }
+    const result = await invoke('kb:clear-all', 'C:/projects/A', ['material']) as { error: string }
 
     expect(result).toEqual({ success: false, error: 'KNOWLEDGE_BASE_CLEAR_FAILED' })
     expect(appErrorMessage(shownLocale('zh-CN'), result.error)).toBe('知识库没能清空。请再试，还不行请反馈给我们。')
