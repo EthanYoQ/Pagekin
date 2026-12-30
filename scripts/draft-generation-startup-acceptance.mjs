@@ -15,11 +15,13 @@ let roots
 const hash = text => createHash('sha256').update(text).digest('hex')
 const syntheticKey = 'synthetic-draft-acceptance-no-network'
 const visibleText = Array.from({ length: 80 }, (_, index) => `林岚数到第${index + 1}块青石，仍能看见灯塔上的微光。`).join('\n')
-const outlineText = '原目标：沿岸调查。前驱完成情况沿用原文。本章行动：林岚沿北岸数过青石并观察灯塔；结果：抵达能看见灯塔的位置。结尾保持调查状态。'
+const outlineItems = '- 沿岸调查。\n- 林岚沿北岸数过青石并观察灯塔。\n- 抵达能看见灯塔的位置。'.split('\n')
+const outlineText = JSON.stringify({ items: outlineItems })
 const model = { id: 'synthetic-draft', name: '合成正文模型', provider: 'openai', protocol: 'openai', modelName: 'gpt-4.1',
   baseUrl: 'https://api.openai.com/v1', apiKey: syntheticKey, maxTokens: 4096, temperature: 0.7, purposes: ['generation'] }
 const results = []
 let syntheticDispatches = 0
+let syntheticProbes = 0
 let productionHelpers
 async function helpers() {
   if (!productionHelpers) {
@@ -36,7 +38,7 @@ export function assertShortOutlineRecovery(recovery, expected, proseStarted) {
     assert.ok(retry.failedAttemptId.trim())
     assert.deepEqual(retry, { kind: 'available', failedAttemptId: retry.failedAttemptId })
   } else assert.deepEqual(retry, { kind: 'unavailable' })
-  assert.deepEqual(outline, { artifactIds: [expected.artifactId], completedOutput: expected.text,
+  assert.deepEqual(outline, { structured: true, skipped: false, artifactIds: [expected.artifactId], completedOutput: expected.text,
     promptHash: expected.promptHash, ...(proseStarted ? { initialDraftTask: expected.initialDraftTask } : {}) })
   assert.deepEqual(recovery.attemptedPurposes, ['chapter-draft-short-outline', ...(proseStarted ? ['chapter-draft'] : [])])
 }
@@ -47,32 +49,54 @@ async function rejectsWithMainCode(session, promise, code) {
   await assert.rejects(promise, /IPC_HANDLER_FAILED/)
   assert.equal(await session.app.evaluate(() => globalThis.__ipcLoggedCodes.at(-1)), code)
 }
-async function launch(responseModes = []) {
+export function installDraftAcceptanceProvider(_electron, fixture) {
+  const state = { requests: [], probes: 0, unexpected: 0, responseModes: fixture.responseModes }
+  globalThis.__draftAcceptance = state
+  const reject = () => {
+    state.unexpected++
+    throw new Error('UNEXPECTED_SYNTHETIC_DISPATCH')
+  }
+  globalThis.fetch = async (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/chat/completions'
+      || new Headers(options?.headers).get('Authorization') !== `Bearer ${fixture.syntheticKey}`) return reject()
+    const request = JSON.parse(options.body)
+    const [first] = request.messages
+    const single = request.messages.length === 1 && first.role === 'user'
+    const probe = single && first.content.startsWith('The recorded inventory, entries, exits and movements are complete.')
+      && first.content.includes('holder0842')
+    let content
+    if (probe) {
+      if (!fixture.allowProbe || state.probes >= 2) return reject()
+      state.probes++
+      content = JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
+    } else {
+      const mode = single && first.content.startsWith('只写短细纲。') ? 'outline'
+        : first.role === 'system' && first.content === '只输出本章合成正文。' ? 'prose' : null
+      if (!mode || state.responseModes[0] !== mode) return reject()
+      state.responseModes.shift()
+      state.requests.push(request)
+      content = mode === 'outline' ? fixture.outlineText : fixture.visibleText
+    }
+    const chunks = [
+      { choices: [{ delta: { content }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 40, completion_tokens: 400, total_tokens: 440 } },
+    ]
+    return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+  }
+}
+async function launch(responseModes = [], allowProbe = false) {
   const env = { ...process.env, AI_NOVEL_APP_DATA_HOME: roots.canonical, AI_NOVEL_LEGACY_SOURCE_HOME: roots.legacy,
     AI_NOVEL_VELA_HOME: roots.legacy, HOME: roots.home, USERPROFILE: roots.home, APPDATA: roots.appData, LOCALAPPDATA: roots.localAppData }
   for (const name of ['ELECTRON_RUN_AS_NODE', 'VITE_DEV_SERVER_URL', 'AI_NOVEL_SMOKE_OPEN_PROJECT', 'AI_NOVEL_SMOKE_PROJECT_MARKER']) delete env[name]
   const app = await electron.launch({ cwd: repository, args: ['.', `--user-data-dir=${roots.userData}`], env, timeout: 30_000 })
   try {
-    await app.evaluate(async (_, fixture) => {
-      globalThis.__draftAcceptance = { dispatches: 0, requests: [], responseModes: fixture.responseModes }
+    await app.evaluate(installDraftAcceptanceProvider, { syntheticKey, visibleText, outlineText, responseModes, allowProbe })
+    await app.evaluate(() => {
       const logError = console.error
       globalThis.__ipcLoggedCodes = []
       console.error = (...args) => { if (String(args[0]).includes('抛出未登记的错误') && args[1] instanceof Error) globalThis.__ipcLoggedCodes.push(args[1].message); logError(...args) }
-      globalThis.fetch = async (url, options) => {
-        if (String(url) !== 'https://api.openai.com/v1/chat/completions'
-          || new Headers(options?.headers).get('Authorization') !== `Bearer ${fixture.syntheticKey}`) throw new Error('SYNTHETIC_FETCH_ONLY')
-        globalThis.__draftAcceptance.dispatches++
-        globalThis.__draftAcceptance.requests.push(JSON.parse(options.body))
-        const mode = globalThis.__draftAcceptance.responseModes.shift()
-        if (!mode) throw new Error('UNEXPECTED_SYNTHETIC_DISPATCH')
-        const chunks = [
-          { choices: [{ delta: { content: mode === 'outline' ? fixture.outlineText : fixture.visibleText }, finish_reason: 'stop' }] },
-          { choices: [], usage: { prompt_tokens: 40, completion_tokens: 400, total_tokens: 440 } },
-        ]
-        return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
-          { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
-      }
-    }, { syntheticKey, visibleText, outlineText, responseModes })
+    })
     const page = await app.firstWindow({ timeout: 30_000 })
     assert.equal(path.resolve(await app.evaluate(({ app }) => app.getPath('userData'))), roots.userData)
     await page.locator(STAGE_SHELL).waitFor({ state: 'visible', timeout: 30_000 })
@@ -82,18 +106,21 @@ async function launch(responseModes = []) {
 }
 async function close(session) {
   try {
-    const count = await session.app.evaluate(() => globalThis.__draftAcceptance.dispatches)
-    syntheticDispatches += count
+    const { requests, probes, unexpected } = await session.app.evaluate(() => globalThis.__draftAcceptance)
+    syntheticDispatches += requests.length
+    syntheticProbes += probes
+    assert.equal(unexpected, 0, 'UNEXPECTED_SYNTHETIC_DISPATCH')
   } finally { await session.app.close() }
 }
 const knowledgeQuery = { version: 2, fields: [{ kind: 'author-hint', text: '作者追加关键词' }, { kind: 'title', text: '灯塔' }] }
 export async function prepare(page, context, chapterNumber, selectedDraftIds = []) {
-  const { assembleChapterMaterials, draftShortOutlinePrompt, DRAFT_SHORT_OUTLINE_PURPOSE, countDraftUnits } = await helpers()
+  const { assembleChapterMaterials, draftShortOutlinePrompt, draftShortOutlineTask, draftShortOutlineOverrides, countDraftUnits } = await helpers()
+  const outputOverrides = draftShortOutlineOverrides()
   const authorInputs = [{ id: 'draft:target-units', text: String(countDraftUnits(visibleText)) },
     { id: 'draft:chapter-info', text: JSON.stringify({ chapterNumber, title: '灯塔', characters: [], keyEvents: '沿岸调查' }) }]
   const promptKeys = [chapterNumber === 1 ? 'first_chapter_draft' : 'next_chapter_draft']
   const prepared = await invoke(page, 'generation:prepare-draft-context', { chapterNumber, modelId: model.id,
-    promptKeys, skillStages: ['drafting'], authorInputs, query: knowledgeQuery, selectedDraftIds }, context)
+    promptKeys, skillStages: ['drafting'], authorInputs, outputOverrides, query: knowledgeQuery, selectedDraftIds }, context)
   assert.ok(prepared.knowledgeSnapshot.passages.length > 0)
   assert.equal(prepared.selectedDrafts.length, selectedDraftIds.length)
   const materials = await assembleChapterMaterials({ identity: { projectId: context.projectId, epoch: context.leaseId },
@@ -101,12 +128,16 @@ export async function prepare(page, context, chapterNumber, selectedDraftIds = [
     references: prepared.knowledgeSnapshot.passages.map(passage => ({ text: passage.text, rendered: `[${passage.fileName}]\n${passage.text}`, sourceId: `kb:${passage.documentId}:${passage.chunkId}`, ...(passage.lane === 'author' ? { tier: 'author-knowledge' } : {}) })),
     finalized: [], candidates: prepared.selectedDrafts, relevanceTerms: ['灯塔', '沿岸调查'], admission: { kind: 'fresh', budget: prepared.materialBudget }, nonMaterialUnits: 0 })
   const sourcePrompt = `依据以下材料撰写第 ${chapterNumber} 章合成中文正文。\n\n${materials.text}`
-  const outlineTask = { purpose: DRAFT_SHORT_OUTLINE_PURPOSE, output: 'visible-text', reasoningStage: 'planning',
-    messages: [{ role: 'user', content: draftShortOutlinePrompt('zh-CN', sourcePrompt) }] }
+  const outlineTask = draftShortOutlineTask('zh-CN', draftShortOutlinePrompt('zh-CN', {
+    materials: materials.text, chapter: authorInputs[1].text,
+    architecture: '', guidance: '', facts: '', authorItems: '', secrets: '',
+  }))
+  assert.ok(outlineTask.messages[0].content.includes(prepared.knowledgeSnapshot.passages[0].text))
+  assert.ok(outlineTask.messages[0].content.includes('沿岸调查'))
   return { prepared, sourcePrompt, outlineTask, selection: { operation: 'chapter-draft', uiActionNonce: randomUUID(), modelId: model.id,
     chapterNumber, promptKeys, skillStages: ['drafting'], authorInputs, selectedDraftIds, selectedFinalizedDraftIds: [],
     selectedBlueprintChapterNumbers: Array.from({ length: 6 }, (_, index) => chapterNumber + index),
-    output: 'visible-text', preparationId: prepared.preparationId,
+    output: 'visible-text', outputOverrides, preparationId: prepared.preparationId,
     materialDecision: { ...materials.decision, promptHash: hash(sourcePrompt), shortOutlinePromptHash: hash(outlineTask.messages[0].content) } } }
 }
 export async function plan(page, context, prepared) {
@@ -123,6 +154,7 @@ export async function plan(page, context, prepared) {
       { role: 'system', content: '只输出本章合成正文。' },
       { role: 'user', content: `${prepared.sourcePrompt}\n\n${draftShortOutlineBlock('zh-CN', outlineText)}` },
     ] } }
+  assert.ok(expected.initialDraftTask.messages[1].content.includes(outlineItems.join('\n')))
   assertShortOutlineRecovery(await invoke(page, 'generation:read-context', { handle: run.handle }, context), expected, false)
   return { handle: run.handle, expected, chapterNumber: prepared.selection.chapterNumber, outlineTask: prepared.outlineTask }
 }
@@ -164,7 +196,7 @@ if (process.argv.includes('--help')) {
   process.stdout.write(JSON.stringify({ event: 'startup-isolation', root, projectRootLength: path.join(roots.projects, '合成正文验收').length }) + '\n')
   for (const [name, directory] of Object.entries(roots)) if (name !== 'canonical') fs.mkdirSync(directory, { recursive: true })
   try {
-    let session = await launch(['outline']), projectPath, projectId, firstPlan, firstCommit, saved
+    let session = await launch(['outline'], true), projectPath, projectId, firstPlan, firstCommit, saved
     try {
       const created = await invoke(session.page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(session.app, session.page, roots.projects)).grantId, name: '合成正文验收', genre: '合成测试',
         targetAudience: '合成读者', writingLanguage: 'zh-CN' }, randomUUID())
@@ -181,6 +213,8 @@ if (process.argv.includes('--help')) {
       const prepared = await prepare(session.page, context, 1)
       assert.equal(prepared.prepared.knowledgeSnapshot.passages[0].documentId, imported.docId)
       firstPlan = await plan(session.page, context, prepared)
+      const requests = await session.app.evaluate(() => globalThis.__draftAcceptance.requests)
+      assert.deepEqual(requests[0].messages, prepared.outlineTask.messages)
       results.push({ name: 'prepare-real-knowledge-and-complete-outline', outcome: 'PASS', originalDocumentIdentity: true,
         rootActionId: firstPlan.handle.rootActionId, outlineArtifactId: firstPlan.expected.artifactId, outlinePromptHash: firstPlan.expected.promptHash })
     } finally { await close(session) }
@@ -259,12 +293,12 @@ if (process.argv.includes('--help')) {
       results.push({ name: 'saved-receipt-replay-and-deleted-knowledge-refusal', outcome: 'PASS', oneDraftVersion: true, conflictCandidatePreserved: true })
     } finally { await close(session) }
     assert.equal(syntheticDispatches, 4)
-    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'PASS', physicalModelRequests: 0, syntheticDispatches,
+    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'PASS', physicalModelRequests: 0, syntheticDispatches, syntheticProbes,
       scope: 'Built Electron public IPC with real SQLite and LanceDB; not a full writing UI or model-quality qualification', results }, null, 2))
-    process.stdout.write(JSON.stringify({ outcome: 'PASS', scenarios: results.length, physicalModelRequests: 0, syntheticDispatches,
+    process.stdout.write(JSON.stringify({ outcome: 'PASS', scenarios: results.length, physicalModelRequests: 0, syntheticDispatches, syntheticProbes,
       root, evidence: path.join(root, 'evidence.json') }) + '\n')
   } catch (error) {
-    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'FAIL', physicalModelRequests: 0, syntheticDispatches, results,
+    fs.writeFileSync(path.join(root, 'evidence.json'), JSON.stringify({ outcome: 'FAIL', physicalModelRequests: 0, syntheticDispatches, syntheticProbes, results,
       error: error instanceof Error ? error.message : 'Unknown failure' }, null, 2))
     throw error
   }

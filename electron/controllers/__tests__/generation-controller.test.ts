@@ -267,15 +267,25 @@ describe('generation public IPC with actual project authority and SQLite', () =>
     expect(getProjectDb()!.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get(characterId)).toBe('作者地点')
   })
   const draftInputs = [{ id: 'draft:target-units', text: '10' }]
-  async function prepareDraft() {
+  async function prepareDraft(outputOverrides?: BeginGenerationRequest['outputOverrides']) {
     getProjectDb()!.exec("INSERT INTO blueprints(chapter_number,title) VALUES(1,'灯塔')")
     const preparation = await invoke('generation:prepare-draft-context', { chapterNumber: 1, modelId: model.id,
-      promptKeys: request.promptKeys, skillStages: [], authorInputs: draftInputs, query: textKnowledgeQuery('灯塔'), selectedDraftIds: [] })
+      promptKeys: request.promptKeys, skillStages: [], authorInputs: draftInputs, outputOverrides, query: textKnowledgeQuery('灯塔'), selectedDraftIds: [] })
     const selection = { ...request, operation: 'chapter-draft', chapterNumber: 1, authorInputs: draftInputs,
       selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6], preparationId: preparation.preparationId,
       materialDecision: materialDecision() }
     return { preparation, selection }
   }
+  it.each(['一致', '移除', '篡改'] as const)('写稿准备与开始共用结构化规划输出契约 %s', async action => {
+    const outputOverrides = [{ purpose: 'chapter-draft-short-outline', output: 'structured-data' as const }]
+    const { selection } = await prepareDraft(outputOverrides)
+    if (action === '篡改') outputOverrides[0]!.purpose = 'chapter-draft'
+    const run = invoke('generation:begin', { ...selection, outputOverrides: action === '移除' ? undefined : outputOverrides,
+      materialDecision: { ...selection.materialDecision, shortOutlinePromptHash: textHash('本章规划') },
+    })
+    if (action === '一致') expect((await run).handle.runId).toBeTruthy()
+    else await expect(run).rejects.toThrow('GENERATION_DRAFT_PREPARATION_CHANGED')
+  })
   async function seedKnowledge() {
     const lance = await import('@lancedb/lancedb')
     const connection = await lance.connect(path.join(getProjectDataRoot(session.projectPath), 'lancedb'))

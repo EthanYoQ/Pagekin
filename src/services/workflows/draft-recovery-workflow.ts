@@ -44,7 +44,7 @@ export async function createDraftRecoveryWorkflow(
     if (recovery.draftSave.kind === 'changed') throw new Error('GENERATION_DRAFT_RECEIPT_INVALID')
   }
   const outlineOnly = !recovery.composition && recovery.attemptedPurposes.every(purpose => purpose === 'chapter-draft-short-outline')
-    && (recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available')
+    && (recovery.draftShortOutline?.skipped || recovery.draftShortOutline?.completedOutput || recovery.draftShortOutline?.retry?.kind === 'available')
   if (recovery.draftSave.kind === 'absent' && !outlineOnly && (!recovery.composition || !isDraftVisibleTextVersion(recovery.composition.algorithm)))
     throw new Error('GENERATION_DRAFT_RECOVERY_EVIDENCE_REQUIRED')
   const infoText = recovery.authorInputs.find(input => input.id === 'draft:chapter-info')?.text
