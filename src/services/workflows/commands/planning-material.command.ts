@@ -25,7 +25,7 @@ import {
   type CommandExecuteParams,
   type WorkflowGenerationRuntimeDependencies,
 } from './base-command'
-import { authorError } from '../../../i18n/app-errors'
+import { authorError, titledFailure } from '../../../i18n/app-errors'
 import { note } from '../../../shared/failure'
 
 const MATERIAL_EXTRACTION_BATCH_SIZE = 2
@@ -118,7 +118,10 @@ export class ExtractPlanningMaterialCharactersCommand extends BaseWorkflowComman
     if (!extraction.ok) {
       if (extraction.failure.terminal) throw extraction.failure.terminal
       console.warn('[planning-material] 角色卡提取失败：', extraction.failure.code, extraction.failure.reason)
-      throw authorError(context.interfaceLocale, { note: note('角色卡提取失败。', 'Character-card extraction failed.', 'キャラクターカードを抽出できませんでした。') })
+      throw authorError(context.interfaceLocale, titledFailure(
+        note('角色卡提取失败。', 'Character-card extraction failed.', 'キャラクターカードを抽出できませんでした。'),
+        extraction.failure.failure,
+      ))
     }
 
     const records = planningMaterialCharacterRecords(extraction.items)
