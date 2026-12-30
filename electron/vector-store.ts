@@ -1,4 +1,4 @@
-import { ignoreFailureSync } from '../src/shared/ignore-failure'
+import { ignoreFailure, ignoreFailureSync } from '../src/shared/ignore-failure'
 import { assertKnowledgeSourceIdle, withKnowledgeSourceGate } from './services/knowledge-source-gate'
 import { knowledgeFailureCode } from './services/knowledge-base-failure'
 import { queueKnowledgeTidy, tidyKnowledgeTables, type KnowledgeTables } from './services/knowledge-tidy'
@@ -1351,8 +1351,13 @@ export async function restoreFinalChapterChunks(
         commitCopy()
       })
     } catch (error) {
-      const after = await db.tableNames()
-      for (const name of targets) if (!before.includes(name) && after.includes(name)) await db.dropTable(name)
+      const candidates = targets.filter(name => !before.includes(name))
+      if (candidates.length) {
+        const after = await ignoreFailure('回退定稿检索时读取新表失败', () => db.tableNames())
+        for (const name of candidates) {
+          if (after?.includes(name)) await ignoreFailure(`回退定稿检索时删除新表 ${name} 失败`, () => db.dropTable(name))
+        }
+      }
       throw error
     }
   })

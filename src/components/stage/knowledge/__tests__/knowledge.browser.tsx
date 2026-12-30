@@ -1041,6 +1041,61 @@ describe('知识库', () => {
     expect(document.body.textContent).not.toContain('读取知识库失败')
   })
 
+  const missingFinals = [
+    { chapterNumber: 2, draftId: 16, status: 'recoverable' },
+    { chapterNumber: 3, draftId: 17, status: 'conflict' },
+  ]
+
+  it('定稿检索检查失败时保留上次的恢复和旧副本入口，重新检查确认后才移除', async () => {
+    const base = invoke.getMockImplementation()!
+    let reads = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel !== 'kb:missing-final-chapters') return base(channel, ...args)
+      reads++
+      if (reads === 2) throw new Error('EIO')
+      return reads === 1 ? missingFinals : []
+    })
+    await renderPage()
+    expect(button('恢复定稿检索')).toBeTruthy()
+    await act(async () => globalEventBus.emit('REFRESH_RESOURCE', {
+      resources: ['all'], projectPath: session.projectPath, projectSession: session,
+    }))
+    expect(button('恢复定稿检索')).toBeTruthy()
+    expect(button('查看第 3 章旧副本')).toBeTruthy()
+    expect(document.body.textContent).toContain('暂时无法确认定稿检索状态')
+    await click('重新检查')
+    expect(button('恢复定稿检索')).toBeUndefined()
+    expect(button('查看第 3 章旧副本')).toBeUndefined()
+    expect(button('重新检查')).toBeUndefined()
+  })
+
+  it('切换作品的同一轮点击不会把旧列表中的定稿编号交给新作品', async () => {
+    const base = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') {
+        if (args[0] !== session.projectPath) throw new Error('EIO')
+        return missingFinals
+      }
+      if (channel === 'kb:read-protected-final-copy') return '新作品同号副本'
+      if (channel === 'kb:restore-final-chapters') return { success: true, restored: 1 }
+      return base(channel, ...args)
+    })
+    await renderPage()
+    const restore = button('恢复定稿检索')!
+    const view = button('查看第 3 章旧副本')!
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    await act(async () => {
+      setActiveProjectSessionContext(next)
+      useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) })
+      restore.click()
+      view.click()
+    })
+    expect(invoke.mock.calls.filter(([c]) => c === 'kb:restore-final-chapters' || c === 'kb:read-protected-final-copy')).toEqual([])
+    expect(button('恢复定稿检索')).toBeUndefined()
+    expect(button('查看第 3 章旧副本')).toBeUndefined()
+    expect(button('重新检查')).toBeTruthy()
+  })
+
   it('保护旧副本和旧资料，永久冲突不提供无效重试', async () => {
     const base = invoke.getMockImplementation()!
     invoke.mockImplementation(async (channel, ...args) => {

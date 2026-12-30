@@ -35,6 +35,17 @@ afterEach(() => {
   Reflect.deleteProperty(globalThis, 'window')
 })
 
+it('定稿检索检查成功时直接返回列表，失败时保留失败结果', async () => {
+  const session = { projectId: 'project-A', leaseId: 'lease-A', projectPath: 'C:/projects/A' }
+  const read = () => ipc.invokeWithProjectSession(session, 'kb:missing-final-chapters', session.projectPath)
+  const missing = [{ draftId: 17, chapterNumber: 3, status: 'recoverable' }]
+  const failure = { success: false, errorCode: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+  invoke.mockResolvedValueOnce([]).mockResolvedValueOnce(missing).mockResolvedValueOnce(failure)
+  await expect(read()).resolves.toEqual([])
+  await expect(read()).resolves.toEqual(missing)
+  await expect(read()).resolves.toEqual(failure)
+})
+
 describe('project-scoped IPC session transport', () => {
   it('rejects a missing canonical bridge without invoking the legacy write API', async () => {
     Object.defineProperty(globalThis, 'window', {

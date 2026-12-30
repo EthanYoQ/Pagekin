@@ -151,7 +151,9 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   const [topK, setTopK] = useState(10)
   const [clearing, setClearing] = useState(false)
   const [restoring, setRestoring] = useState(false)
-  const [missingFinals, setMissingFinals] = useState<MissingFinalChapter[]>([])
+  const [finalCheck, setFinalCheck] = useState<{ session: ProjectSessionContext; items: MissingFinalChapter[]; failed: boolean }>()
+  const currentCheck = finalCheck?.session.leaseId === sessionLease ? finalCheck : undefined
+  const missingFinals = currentCheck?.items ?? []
   const recoverable = missingFinals.filter(item => item.status === 'recoverable')
   const blocked = missingFinals.filter(item => item.status !== 'recoverable')
   const [protectedCopy, setProtectedCopy] = useState<{ chapterNumber: number; content: string; leaseId: string } | null>(null)
@@ -214,7 +216,14 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       ).then(value => { if (latest()) setStats(value ?? EMPTY_STATS) })
       void ignoreFailure('未读到定稿检索状态', async () =>
         unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:missing-final-chapters', expectedProjectPath))
-      ).then(value => { if (latest()) setMissingFinals(value ?? []) })
+      ).then(value => {
+        if (!latest()) return
+        setFinalCheck(previous => ({
+          session: projectSession,
+          items: value ?? (previous && sameProjectSessionContext(previous.session, projectSession) ? previous.items : []),
+          failed: value === undefined,
+        }))
+      })
       void ignoreFailure('Could not read which materials search has not caught up with; the list shows no marks', async () => {
         const stale = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:list-stale-documents', expectedProjectPath))
         if (listReads.current.isLatest(read) && isProjectSessionCurrent(projectSession)) setStaleDocIds(stale)
@@ -267,7 +276,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         setLoadError('')
         setClearing(false)
         setRestoring(false)
-        setMissingFinals([])
+        setFinalCheck(undefined)
         setProtectedCopy(null)
       } else if (restoredDraft.current) {
         const restored = restoredDraft.current
@@ -379,8 +388,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   }
 
   const viewProtectedCopy = async ({ chapterNumber, draftId }: MissingFinalChapter) => {
-    const session = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!session) return
+    const session = currentCheck?.session
+    if (!isProjectSessionCurrent(session)) return
     try {
       const content = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(session, 'kb:read-protected-final-copy', draftId, session.projectPath))
       if (!isProjectSessionCurrent(session)) return
@@ -395,8 +404,8 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   }
 
   const restoreFinalChapters = async () => {
-    const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
-    if (!projectSession || restoring || !recoverable.length) return
+    const projectSession = currentCheck?.session
+    if (!isProjectSessionCurrent(projectSession) || restoring || !recoverable.length) return
     const projectPath = projectSession.projectPath
     setRestoring(true)
     try {
@@ -554,7 +563,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     selectedDocId, documentCopy, draftContent, setDraftContent, discardDraft, documentBusy, dirty,
     openDocument, saveDocument,
     searchQuery, setSearchQuery, topK, setTopK, changeLimit, searchResults, setSearchResults, searchedQuery, clearResults, searching, search,
-    clearing, clearAll, restoring, restoreFinalChapters, missingCount: recoverable.length, blocked,
+    clearing, clearAll, restoring, restoreFinalChapters, missingCount: recoverable.length, blocked, finalCheckFailed: currentCheck?.failed,
     viewProtectedCopy, protectedCopy: protectedCopy?.leaseId === sessionLease ? protectedCopy : null, closeProtectedCopy: () => setProtectedCopy(null),
     importing, importPlanningMaterials,
   }

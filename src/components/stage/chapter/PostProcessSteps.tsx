@@ -45,9 +45,19 @@ function refreshFailureReason(failureCode: string | null, text: LocalizedText, l
     ?? failureText(locale, reasonOf(failureCode) ?? { note: catalogNote('error.unregisteredCode') })
 }
 
+type CopyIssue = MissingFinalChapter['status'] | 'unavailable' | 'checking'
+
+function copyIssueDetail(issue: CopyIssue, text: LocalizedText) {
+  if (issue === 'checking') return text('正在检查定稿检索状态…', 'Checking search for this chapter…', '定稿済みの章の検索状態を確認中…')
+  if (issue === 'unavailable') return text('暂时无法确认定稿检索状态。请到知识库重新检查。', 'Could not check search for this chapter. Check again in the knowledge base.', '定稿済みの章の検索状態を確認できませんでした。ナレッジベースで再確認してください。')
+  return issue === 'recoverable'
+    ? text('已导入过，当前缺少副本。请到知识库恢复检索。', 'Previously imported. The copy is missing. Restore search in the knowledge base.', '取り込み済みですが、コピーがありません。ナレッジベースで検索を復元してください。')
+    : text('已导入过，当前无法自动恢复检索。请到知识库查看原因。', 'Previously imported. Search cannot be restored automatically. See the knowledge base for details.', '取り込み済みですが、検索を自動復元できません。ナレッジベースで詳細を確認してください。')
+}
+
 function useMissingFinalCopy(chapterNumber: number, draftId: number | undefined, imported: boolean) {
   const project = useProjectStore(s => s.currentProject)
-  const [missing, setMissing] = useState<{ key: string; status: MissingFinalChapter['status'] }>()
+  const [check, setCheck] = useState<{ key: string; status?: CopyIssue }>()
   const key = `${project?.sessionLease}:${chapterNumber}:${draftId}`
   useEffect(() => {
     const session = captureProjectSession(project)
@@ -57,8 +67,12 @@ function useMissingFinalCopy(chapterNumber: number, draftId: number | undefined,
       const read = ++latest
       const chapters = await ipc.invokeWithProjectSession(session, 'kb:missing-final-chapters', session.projectPath, draftId).catch(() => null)
       if (latest !== read || !isProjectSessionCurrent(session)) return
-      const item = Array.isArray(chapters) && chapters.find(chapter => chapter.chapterNumber === chapterNumber && chapter.draftId === draftId)
-      setMissing(item ? { key, status: item.status } : undefined)
+      if (!Array.isArray(chapters)) {
+        setCheck(previous => previous?.key === key && previous.status ? previous : { key, status: 'unavailable' })
+        return
+      }
+      const item = chapters.find(chapter => chapter.chapterNumber === chapterNumber && chapter.draftId === draftId)
+      setCheck({ key, status: item?.status })
     }
     void load()
     const off = globalEventBus.on('REFRESH_RESOURCE', event => {
@@ -66,7 +80,8 @@ function useMissingFinalCopy(chapterNumber: number, draftId: number | undefined,
     })
     return () => { latest += 1; off() }
   }, [project, imported, chapterNumber, draftId, key])
-  return imported && missing?.key === key ? missing.status : undefined
+  if (!imported || !draftId || !project) return
+  return check?.key === key ? check.status : 'checking'
 }
 
 export default function PostProcessSteps({
@@ -147,16 +162,14 @@ export default function PostProcessSteps({
     }] : []),
     ...steps.map(({ key, step, presentation: shown }) => {
       const missing = key === 'kb_import' && !plan.retired.has(key) && missingCopy
-      const presentation = missing ? 'failed' as const : plan.retired.has(key) ? 'retired' as const : shown
+      const presentation = missing === 'checking' ? 'pending' as const : missing ? 'failed' as const : plan.retired.has(key) ? 'retired' as const : shown
       const overlay = isRegenerableFinalizationStep(key) ? overlays[key] : undefined
       return {
         key,
         label: postProcessStepName(locale, key, step),
         presentation,
         detail: missing
-          ? missing === 'recoverable'
-            ? text('已导入过，当前缺少副本。请到知识库恢复检索。', 'Previously imported. The copy is missing. Restore search in the knowledge base.', '取り込み済みですが、コピーがありません。ナレッジベースで検索を復元してください。')
-            : text('已导入过，当前无法自动恢复检索。请到知识库查看原因。', 'Previously imported. Search cannot be restored automatically. See the knowledge base for details.', '取り込み済みですが、検索を自動復元できません。ナレッジベースで詳細を確認してください。')
+          ? copyIssueDetail(missing, text)
           : key === 'kb_import' && presentation === 'success'
             ? text('定稿时已导入', 'Imported at finalization', '定稿時に取り込み済み')
             : stepDetail(presentation, step.error, text, locale),

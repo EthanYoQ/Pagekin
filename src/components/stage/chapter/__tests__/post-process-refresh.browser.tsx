@@ -227,6 +227,39 @@ it('定稿进行中尚未建出后处理步骤时显示处理中，收到 POST_P
   await vi.waitFor(() => expect(head()).toBe('4 / 4 完成'))
 })
 
+it('定稿检索检查失败时不把历史导入计作完成，保留本稿已知缺失', async () => {
+  backend.state.postProcess = { steps: [{ stepKey: 'kb_import', label: '导入知识库', ok: true, attemptCount: 1 }] }
+  const base = backend.invoke.getMockImplementation()!
+  let check: '缺失' | '失败' | '恢复' = '缺失'
+  backend.invoke.mockImplementation(async (channel, ...args) => {
+    if (channel !== 'kb:missing-final-chapters') return base(channel, ...args)
+    if (check === '失败') return { success: false, errorCode: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+    return check === '缺失' ? [{ chapterNumber: 3, draftId: 17, status: 'recoverable' }] : []
+  })
+  const refresh = () => act(async () => globalEventBus.emit('REFRESH_RESOURCE', {
+    resources: ['all'], projectPath: SESSION.projectPath, projectSession: SESSION,
+  }))
+  const show = (draftId: number) => act(async () => root!.render(
+    <PostProcessSteps chapterNumber={3} draftId={draftId} publication={undefined} busy={false} onRetryStep={vi.fn()} onRetryFailed={vi.fn()} onRetryPublication={vi.fn()} />,
+  ))
+  await show(17)
+  await vi.waitFor(() => expect(host?.textContent).toContain('请到知识库恢复检索'))
+  check = '失败'
+  await refresh()
+  expect(host?.textContent).toContain('请到知识库恢复检索')
+  expect(host?.textContent).not.toContain('1 / 1 完成')
+  await show(18)
+  expect(host?.textContent).not.toContain('请到知识库恢复检索')
+  expect(host?.textContent).toContain('暂时无法确认定稿检索状态')
+  expect(host?.textContent).not.toContain('1 / 1 完成')
+  check = '恢复'
+  await refresh()
+  expect(host?.textContent).toContain('1 / 1 完成')
+  check = '失败'
+  await refresh()
+  expect(host?.textContent).not.toContain('定稿时已导入')
+})
+
 it('历史导入成功但缺少原定稿副本时，提示去知识库恢复，不重跑后处理', async () => {
   backend.state.postProcess = { steps: [{ stepKey: 'kb_import', label: '导入知识库', ok: true, attemptCount: 1 }] }
   const base = backend.invoke.getMockImplementation()!

@@ -346,6 +346,13 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
         <section className="stage-kb-col stage-kb-reader" aria-label={text('资料原文', 'Material text', '資料の原文')}>
           {loadError && <Notice tone="danger" title={text('读取知识库失败', 'Could not read the knowledge base', 'ナレッジベースを読み込めませんでした。')}>{loadError}</Notice>}
+          {kb.finalCheckFailed && !kb.loadError && (
+            <Notice
+              tone="warn"
+              title={text('暂时无法确认定稿检索状态', 'Could not check search for final chapters', '定稿済みの章の検索状態を確認できませんでした')}
+              actions={<Button variant="secondary" size="sm" onClick={() => void kb.reload()}>{text('重新检查', 'Check again', '再確認')}</Button>}
+            />
+          )}
           {kb.missingCount > 0 && !kb.loadError && (
             <Notice
               tone="warn"
