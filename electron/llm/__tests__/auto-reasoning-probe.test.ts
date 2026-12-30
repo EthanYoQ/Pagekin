@@ -498,6 +498,45 @@ describe('first use readiness', () => {
     }
   })
 
+  it.each([
+    ['更换模型', { modelName: 'acme/replacement' }],
+    ['更换服务地址', { baseUrl: 'https://replacement.example/v1' }],
+  ] as const)('%s后同时存在旧版和自动探测记录时，等待新验证且只使用新参数', async (_name, change) => {
+    vi.useFakeTimers()
+    const old = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(old)!
+    const probedAt = '2020-01-01T00:00:00.000Z'
+    const model = modelProfile({
+      ...change,
+      reasoningMapping: LOW_MAPPING,
+      reasoningMappingProvenance: { source: 'probed', probedFor, probedAt },
+      reasoningAutoProbe: { version: 2, status: 'probed', probedFor, probedAt, mapping: LOW_MAPPING },
+    })
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise)
+    const { gate, ready, stored } = setup(probe, model)
+    try {
+      expect(resolveReasoningPolicy({ model }).providerDirective).toBeUndefined()
+      const accepted = vi.fn()
+      const result = ready().then(readiness => accepted(resolveReasoningPolicy({ model: applyLearnedReasoning(model, readiness) })))
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(probe).toHaveBeenCalledOnce()
+      expect(accepted).not.toHaveBeenCalled()
+      const mapping: VerifiedReasoningMapping = { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 256 } }
+      const current = resolveAutoProbeFingerprint(model)!
+      pending.resolve({ status: 'probed', mapping, attempts: [],
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor: current } })
+      await result
+      expect(accepted).toHaveBeenCalledWith(expect.objectContaining({
+        providerDirective: { adapter: 'openai-thinking-budget', thinkingBudget: 256 },
+      }))
+      expect(stored().reasoningAutoProbe).toMatchObject({ probedFor: current, mapping })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
   it('同一探测只从首次等待起计时，重叠和后续调用不重开窗口', async () => {
     vi.useFakeTimers()
     const pending = deferred<ReasoningProbeResult>()
