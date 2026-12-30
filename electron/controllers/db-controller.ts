@@ -638,6 +638,11 @@ export function registerDatabaseController() {
     }),
   }
 
+  blueprints.handle('db:blueprint-count', async (_event, expectedProjectPath: string) => {
+    assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+    return BlueprintRepository.count()
+  })
+
   blueprints.handle('db:blueprint-get-all', async (_event, expectedProjectPath: string) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     return BlueprintRepository.getAll()

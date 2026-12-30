@@ -823,7 +823,7 @@ export class GenerateConfigCommand extends BaseWorkflowCommand<string> {
       throw authorError(context.interfaceLocale, { note: note('当前项目已切换，智能配置结果未保存', 'The current project changed, so the generated configuration was not saved.', 'プロジェクトが切り替わったため、AI が生成した設定を保存しませんでした。') })
     }
     if (!mainOwned) useProjectStore.getState().setAiSources(aiSources, projectSession)
-    const saved = mainOwned || await useProjectStore.getState().saveProject(projectSession)
+    const saved = mainOwned || await useProjectStore.getState().saveProject(projectSession, 'setup')
     this.assertNotCancelled(context)
 
     if (saved) {

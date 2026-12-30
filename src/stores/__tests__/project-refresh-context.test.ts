@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DraftMeta } from '../../../electron/repositories/draft-repository'
 import type { ProjectData } from '../../shared/ipc-channels'
-import { checkArchStatus, getBlueprintCount } from '../../services/architecture-service'
+import { checkArchStatus, getBlueprintCount, readArchitecturePresence } from '../../services/architecture-service'
 import { useDraftStore } from '../draft-store'
 import { useLayoutStore } from '../layout-store'
 import { navigate } from '../navigation/navigation-intents'
@@ -366,7 +366,7 @@ describe('project refresh context', () => {
       if (channel === 'db:character-roster-read') {
         return Promise.resolve({ status: 'empty', renderedMarkdown: '' })
       }
-      if (channel === 'db:blueprint-get-all') return Promise.resolve([{ chapterNumber: 1 }])
+      if (channel === 'db:blueprint-count') return Promise.resolve(1)
       return Promise.resolve(null)
     })
 
@@ -380,6 +380,17 @@ describe('project refresh context', () => {
     await expect(getBlueprintCount(projectSession)).resolves.toBe(1)
     expect(invoke).toHaveBeenCalledWith('db:project-core-get', project('A').path)
     expect(invoke).toHaveBeenCalledWith('db:character-roster-read', project('A').path)
-    expect(invoke).toHaveBeenCalledWith('db:blueprint-get-all', project('A').path)
+    expect(invoke).toHaveBeenCalledWith('db:blueprint-count', project('A').path)
+  })
+
+  it('区分核对材料读取失败和已经确认的空作品', async () => {
+    const current = project('A')
+    const session = { projectId: current.id, leaseId: current.sessionLease!, projectPath: current.path }
+    invoke.mockRejectedValueOnce(new Error('read failed')).mockRejectedValueOnce(new Error('read failed'))
+    await expect(getBlueprintCount(session)).resolves.toBeUndefined()
+    await expect(readArchitecturePresence(session)).resolves.toBeUndefined()
+    invoke.mockResolvedValueOnce(0).mockResolvedValueOnce({ premise: '' })
+    await expect(getBlueprintCount(session)).resolves.toBe(0)
+    await expect(readArchitecturePresence(session)).resolves.toBe(false)
   })
 })

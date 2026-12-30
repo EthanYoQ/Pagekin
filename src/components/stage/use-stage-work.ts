@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
-import { checkArchConfirmed } from '../../services/architecture-service'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { checkArchConfirmed, getBlueprintCount, readArchitecturePresence } from '../../services/architecture-service'
 import { ipc } from '../../services/ipc-client'
 import { globalEventBus } from '../../shared/event-bus'
 import { LatestRequestGate } from '../../shared/latest-request-gate'
@@ -85,6 +85,37 @@ function workflowRefreshKey(runs: readonly WorkflowRun[], history: readonly Work
     const ended = isTerminalRunStatus(run.status)
     return settled > 0 || ended ? [`${run.id}:${settled}:${ended}`] : []
   })].join(';')
+}
+
+interface StoryFactsReminder {
+  projectSession: ProjectSessionContext
+  architecture: boolean
+  blueprints: boolean
+}
+
+export function useStoryFactsReminder(session: ProjectSessionContext | null) {
+  const [reminder, setReminder] = useState<StoryFactsReminder | null>(null)
+  useEffect(() => {
+    const reads = new LatestRequestGate()
+    const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession }) => {
+      if (!isProjectSessionCurrent(projectSession)) return
+      const request = reads.begin()
+      const [architecture, count] = await Promise.all([
+        readArchitecturePresence(projectSession),
+        getBlueprintCount(projectSession),
+      ])
+      if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
+      const blueprints = (count ?? 0) > 0
+      setReminder(architecture || blueprints ? { projectSession, architecture: !!architecture, blueprints } : null)
+    })
+    return () => {
+      off()
+      reads.begin()
+    }
+  }, [session?.projectId, session?.projectPath, session?.leaseId])
+  if (!reminder || !sameProjectSessionContext(reminder.projectSession, session)) return null
+  const dismiss = () => setReminder(current => current === reminder ? null : current)
+  return { ...reminder, dismiss }
 }
 
 export function useStageWorkRefresh(): void {
