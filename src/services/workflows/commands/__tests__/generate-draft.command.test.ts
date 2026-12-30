@@ -3390,9 +3390,12 @@ ${headingPrefix}第3章：潮门
       expect(text.includes(budgetBoundary.knowledgeResults[0]!.text)).toBe(longer === '正文')
     })
 
-    it.each(['zh-CN', 'en-US'] as const)('短细纲只规划本章，%s 正文和续写仍使用写作 Skill 与文风', async writingLanguage => {
+    it.each([
+      ['zh-CN', '- 试开门锁。\n- 归还钥匙。'],
+      ['en-US', '- Test the lock.\n- Return the key.'],
+      ['en-US', 'Verify the U.S. Army ledger.'],
+    ] as const)('短细纲只规划本章，%s 正文和续写仍使用写作 Skill 与文风 %#', async (writingLanguage, plan) => {
       const runtime = fakeOutcomes(outcome('初'.repeat(100), 'length'), outcome('续'.repeat(400), 'stop'))
-      const plan = writingLanguage === 'en-US' ? '- Test the lock.\n- Return the key.' : '- 试开门锁。\n- 归还钥匙。'
       runtime.outline.mockResolvedValue(outcome(plan, 'stop'))
       const f = setup({ runtime, writingLanguage, chapterNumber: 2, wordsTarget: 500,
         keyEvents: '检查门锁', globalGuidance: '楼内停电', userGuidance: '不碰铁柜', writingStyle: '文风哨兵',
@@ -3414,7 +3417,8 @@ ${headingPrefix}第3章：潮门
         for (const text of [plan, '写作技能哨兵', '文风哨兵', '不碰铁柜']) expect(task.messages.at(-1)!.content).toContain(text)
       }
     })
-    it.each(['窗下传来三声渔鼓。她抬起头。'.repeat(200), '- The drum sounded. She looked up.'.repeat(100), '无标点小说'.repeat(600),
+    it.each(['- 她说「走。」他说「好。」她喊「等等！」他问「怎么了？」她说「没事。」',
+      '窗下传来三声渔鼓。她抬起头。'.repeat(200), '- The drum sounded. She looked up.'.repeat(100), '无标点小说'.repeat(600),
       '窗下传来'.repeat(1000) + '。', '- ' + '窗下传来'.repeat(1000), 'Drums '.repeat(600) + 'stopped.'])(
       '短细纲误返成篇小说时按原任务继续，首稿和续写均不带小说 %#', async prose => {
         const runtime = fakeOutcomes(outcome('初'.repeat(100), 'length'), outcome('续'.repeat(400), 'stop'))
