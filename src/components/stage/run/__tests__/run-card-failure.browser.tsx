@@ -107,7 +107,7 @@ describe('没登记的码不显示给作者，只进日志（#859）', () => {
 
 it('失败说明里的长文件路径可折行不撑出卡片（#936）', async () => {
   host.style.width = '320px'
-  const longPath = String.raw`C:\Users\author\Documents\VeryLongNovelWorkspaceFolder\chapters\Chapter003DraftBackup20261130.md`
+  const longPath = String.raw`D:\Manuscripts\Examples\Archive\VeryLongNovelWorkspaceFolder\chapters\Chapter003DraftBackup20261130.md`
   await failedCard(new AuthorError(
     {
       note: note('无法写入 {path}', 'Failed to write {path}', '{path} に書き込めませんでした。', { path: authorOwned(longPath) }),

@@ -649,6 +649,33 @@ describe('planning material character extraction', () => {
     expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
   })
 
+  it('主动取消后到达的连接异常不显示重试建议，也不启动下一片', async () => {
+    const complete = vi.fn(async () => {
+      context.cancelled = true
+      throw new Error('NETWORK_ERROR')
+    })
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。'.repeat(6000) }], proposalRuntimeFixture({
+      async createRuntime() {
+        return { execute: operation => operation({ session: { complete } }), close: async () => {} }
+      },
+    }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('工作流已取消')
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+  })
+
+  it('提取触及真实预算上限时，后来的取消不掩盖失败', async () => {
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], proposalRuntimeFixture({
+      async createRuntime() {
+        return { execute: operation => operation({ session: { complete: async () => {
+          context.cancelled = true
+          throw new Error('ROOT_BUDGET_EXHAUSTED')
+        } } }), close: async () => {} }
+      },
+    }))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('已达到请求次数或时长上限')
+  })
+
   it('整批截断后首片成功、次片仍截断，不提交部分候选', async () => {
     const truncated = { content: 'PRIVATE_PARTIAL_REPLY', finishReason: 'length' as const }
     const complete = vi.fn()

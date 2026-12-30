@@ -23,6 +23,62 @@ let latest: CharacterProposalChoices
 const identities = [{ characterId: 'heroine', name: '林岚', role: 'protagonist' }]
 const originalLocale = useLocaleStore.getState()
 
+function materialBatch(background: string): CharacterProposalBatch {
+  return {
+    ...architectureBatch,
+    source: { kind: 'generation', inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run' }, artifacts: [] },
+    items: ['旧港', background].map((place, index) => ({
+      selectionKey: `slot-${index}`, sourceId: `1:${index + 1}`, fields: { name: '周岚', role: 'supporting', background: place },
+      relationships: [{ targetName: '林岚', relation: '朋友' }], resolution: { status: 'unresolved', candidateIds: [] },
+    })),
+  }
+}
+
+function MaterialHost({ batch }: { batch: CharacterProposalBatch }) {
+  const [choices, setChoices] = useState(latest)
+  return <CharacterProposalSelectionPanel batch={batch} choices={choices} onChange={next => { latest = next; setChoices(next) }} />
+}
+
+async function renderMaterial(batch: CharacterProposalBatch) {
+  latest = createCharacterProposalChoices(batch, identities)
+  await act(async () => root.render(<MaterialHost batch={batch} />))
+}
+
+it('同份资料跨片完全相同建议合并，可以改回两张独立角色卡', async () => {
+  await renderMaterial(materialBatch('旧港'))
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group?.value).toBe('merge')
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'create' }])
+  expect(latest.relationships).toHaveLength(1)
+  await act(async () => {
+    group!.value = 'separate'
+    group!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.selections.map(item => item.action)).toEqual(['create', 'create'])
+  expect(latest.relationships).toHaveLength(2)
+})
+
+it('同名资料有差异时先展示来源，作者确认合并后能核对两片背景并选择已有角色', async () => {
+  await renderMaterial(materialBatch('新港'))
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group?.value).toBe('')
+  expect(host.textContent).toContain('旧港')
+  expect(host.textContent).toContain('新港')
+  await act(async () => {
+    group!.value = 'merge'
+    group!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：slot-0"]')?.value).toBe('旧港；新港')
+  const target = host.querySelector<HTMLSelectElement>('select[aria-label^="采用方式"]')!
+  await act(async () => {
+    target.value = 'map:heroine'
+    target.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'map', characterId: 'heroine' }])
+  expect(latest.relationships).toHaveLength(0)
+})
+
 function Host() {
   const [choices, setChoices] = useState(() => createCharacterProposalChoices(architectureBatch, identities))
   return <CharacterProposalSelectionPanel batch={architectureBatch}
