@@ -16,6 +16,18 @@
   margin-left: 10px;
 }
 
+.stage-panel > .pi-notice {
+  flex: none;
+  padding: var(--s-3) 28px;
+}
+
+.stage-panel > .pi-notice .pi-notice-body {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s-2);
+}
+
 .stage-body {
   position: relative;
   flex: 1;

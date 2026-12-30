@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
 import { useProjectStore } from '../../stores/project-store'
 import { useEditorStore, type EditorTab } from '../../stores/editor-store'
 import { useLayoutStore } from '../../stores/layout-store'
@@ -9,9 +9,12 @@ import type { ProjectData } from '../../shared/ipc-channels'
 import { sameProjectPathKey } from '../../shared/project-session-context'
 import { ErrorBoundary } from '../ErrorBoundary'
 import ArchFileViewer from '../editor/ArchFileViewer'
+import { captureProjectSession } from '../project-session-gate'
 import { Button } from '../ui/Button'
 import { EmptyState } from '../ui/EmptyState'
 import { DangerConfirm } from '../ui/DangerConfirm'
+import { Notice } from '../ui/Notice'
+import { useStoryFactsReminder } from './use-stage-work'
 import RunSheet from './run/RunSheet'
 import StageArchitecture from './architecture/StageArchitecture'
 import StageCharacters from './characters/StageCharacters'
@@ -92,10 +95,59 @@ function skipCoveredFocus(event: FocusEvent<HTMLElement>, slot: HTMLElement | nu
   moveFocusOffSheet(event.currentTarget, target, sheetSlot, backward)
 }
 
+function StoryFactsNotice({ architecture, blueprints, dismiss }: NonNullable<ReturnType<typeof useStoryFactsReminder>>) {
+  const { text } = useLocaleStore()
+  const materials = (arch: boolean, plans: boolean) => {
+    if (arch && plans) return text('架构和蓝图', 'story architecture and blueprints', '物語の構成とブループリント')
+    if (arch) return text('架构', 'story architecture', '物語の構成')
+    if (plans) return text('蓝图', 'blueprints', 'ブループリント')
+    return null
+  }
+  const existing = materials(architecture === true, blueprints === true)
+  const unknown = materials(architecture === undefined, blueprints === undefined)
+  const action = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    const notice = action.current?.closest('.pi-notice')
+    const scroll = document.getElementById(STAGE_CONTENT_ID)?.querySelector<HTMLElement>('.stage-setup-scroll')
+    if (!notice || !scroll?.scrollTop) return
+    const focused = document.activeElement
+    const height = notice.getBoundingClientRect().height
+    const room = focused && scroll.contains(focused)
+      ? focused.getBoundingClientRect().top - scroll.getBoundingClientRect().top
+      : height
+    const before = scroll.scrollTop
+    scroll.scrollTop += Math.max(0, Math.min(height, room))
+    const shift = scroll.scrollTop - before
+    return () => { scroll.scrollTop -= shift }
+  }, [existing, unknown])
+  const close = () => {
+    dismiss()
+    document.getElementById(STAGE_CONTENT_ID)?.focus({ preventScroll: true })
+  }
+  return (
+    <Notice
+      title={text('已保存的设定有变', 'Saved setup changed', '保存済みの設定が変わりました')}
+      actions={<Button ref={action} variant="secondary" size="sm" onClick={close}>{text('知道了', 'Got it', '確認しました')}</Button>}
+    >
+      {existing && <p>{text(
+        `已有${existing}不会自动更新，写作前请核对。`,
+        `Your existing ${existing} won’t update automatically. Check before writing.`,
+        `既存の${existing}は自動で更新されません。執筆前に確認してください。`,
+      )}</p>}
+      {unknown && <p>{text(
+        `未能核实是否已有${unknown}，请自行核对。`,
+        `Could not check whether you have ${unknown}. Please check manually.`,
+        `${unknown}があるか確認できませんでした。ご自身で確認してください。`,
+      )}</p>}
+    </Notice>
+  )
+}
+
 export default function StageWorkspace({ library, focus }: { library: boolean; focus: boolean }) {
   const settingsOpen = useLayoutStore(s => s.settingsOpen)
   const text = useLocaleStore(s => s.text)
   const project = useProjectStore(s => s.currentProject)
+  const reminder = useStoryFactsReminder(captureProjectSession(project))
   const tabs = useEditorStore(s => s.tabs)
   const activeTabId = useEditorStore(s => s.activeTabId)
   const sheet = useStageStore(s => s.sheet)
@@ -160,6 +212,7 @@ export default function StageWorkspace({ library, focus }: { library: boolean; f
           <StageTabMenu tabs={tabs} activeTabId={activeTab?.id ?? null} onSelect={tabId => useEditorStore.getState().setActiveTab(tabId)} onCloseMany={closeMany} />
         </div>
       )}
+      {work && !settingsOpen && reminder && <StoryFactsNotice {...reminder} />}
       <div className="stage-body" onKeyDown={closeFloatingSheet} onFocus={event => skipCoveredFocus(event, sheetSlotRef.current)}>
         {settingsOpen && <SettingsPage library={!work} />}
         {work && <div
