@@ -275,23 +275,32 @@ it('根时长耗尽前的最后一次有效输出之后仍有停滞保护，心�
     expect(receipt.artifact?.text).toBe('已保存 ');
 });
 
-it.each(['取消', '断连'])('根时长耗尽后仍在推理的请求保留真实%s原因', async kind => {
+it.each(['取消', '断连'])('根时长耗尽后仍在推理的请求保留真实%s原因且禁止再派发', async kind => {
     vi.useFakeTimers();
     const f = fixture();
     let stream!: Parameters<import('../generation-run-service').GenerationRunServiceDependencies['dispatch']>[1];
     let disconnect!: (error: Error) => void;
-    const service = createGenerationRunService({ repository: f.repository, dispatch: async (_request, options) => {
+    const dispatch = vi.fn<import('../generation-run-service').GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
         stream = options;
         return new Promise((_resolve, reject) => { disconnect = reject; });
-    } });
+    });
+    const service = createGenerationRunService({ repository: f.repository, dispatch });
+    const limit = f.open.budget.maxActiveElapsedMs;
+    f.setNow(0);
     const run = service.open(f.open);
     const operation = service.execute(f.request(run.runId));
-    vi.advanceTimersByTime(8000);
+    f.setNow(limit - 1);
+    vi.advanceTimersByTime(limit - 1);
     stream.onReasoning?.('有进展');
-    vi.advanceTimersByTime(4000);
+    f.setNow(limit + 1);
+    vi.advanceTimersByTime(2);
     if (kind === '取消') service.cancel(run.rootActionId);
     else disconnect(new Error('ECONNRESET'));
     expect((await operation).failureCode).toBe(kind === '取消' ? 'GENERATION_CANCELLED' : 'NETWORK_ERROR');
+    expect(f.repository.budget(run.rootActionId).activeElapsedMs).toBeGreaterThanOrEqual(limit);
+    await expect(service.execute(f.request(run.runId, 'next'))).rejects.toThrow(kind === '取消' ? 'GENERATION_ACTION_CANCELLED' : 'ROOT_BUDGET_EXHAUSTED');
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(f.repository.budget(run.rootActionId).attempts).toHaveLength(1);
 });
 
 it('never redirects an old repository into a newly active project database', () => {

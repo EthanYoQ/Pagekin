@@ -149,31 +149,62 @@ describe('长任务百分比不动时说明在等什么（#631）', () => {
     expect(host!.querySelector('button[aria-label="取消「拆书」"]')).not.toBeNull()
   })
 
-  it.each([
-    ['zh-CN', '思考中', '思考过程', '暂时没有新内容，已等 15 秒，可取消'],
-    ['en-US', 'Thinking', 'Thinking process', 'No new output for 15s. You can cancel.'],
-  ] as const)('%s 思考暂停或结束时只显示已收内容，再有进展才恢复思考中', async (locale, active, history, wait) => {
-    useLocaleStore.setState({ locale, interfaceLocale: locale })
+  const thinkingLabel = () => host!.querySelector('.run-thinking summary')?.textContent
+
+  async function startThinking() {
     const callbacks = await start()
     const runId = useWorkflowStore.getState().activeRuns[0].id
-    const update = (time: number) => report(() => {
-      useWorkflowReasoningStore.getState().append(runId, 'attempt', '推理片段')
-      callbacks.setGenerationActivity!({ operation: 'architecture', diagnostics: diagnostics({ phase: 'stream', reasoningEvents: 1, lastResponseMs: time, lastOutputMs: time }) })
+    let reasoningEvents = 0
+    const update = (time: number, chunk: string) => report(() => {
+      useWorkflowReasoningStore.getState().append(runId, 'attempt', chunk)
+      callbacks.setGenerationActivity!({ operation: 'architecture', diagnostics: diagnostics({ phase: 'stream', reasoningEvents: ++reasoningEvents, elapsedMs: time, lastResponseMs: time, lastOutputMs: time }) })
     })
-    const label = () => host!.querySelector('.run-thinking summary')?.textContent
-    await update(1)
+    await update(1, '开头')
     await mount()
-    expect(label()).toBe(active)
+    return { callbacks, update }
+  }
+
+  it.each([
+    ['zh-CN', '思考中', '思考过程', '暂时没有新内容，已等 15 秒，可取消', '开头'],
+    ['en-US', 'Thinking', 'Thinking process', 'No new output for 15s. You can cancel.', '新线索'],
+  ] as const)('%s 思考暂停或结束时只显示已收内容，再有进展才恢复思考中', async (locale, active, history, wait, next) => {
+    useLocaleStore.setState({ locale, interfaceLocale: locale })
+    const { callbacks, update } = await startThinking()
+    expect(thinkingLabel()).toBe(active)
     await advance(15_000)
     expect(notes()).toEqual([wait])
-    expect(label()).toBe(history)
-    await update(16_000)
+    expect(thinkingLabel()).toBe(history)
+    await update(16_000, next)
     expect(notes()).toEqual([])
-    expect(label()).toBe(active)
+    expect(thinkingLabel()).toBe(active)
     await report(() => callbacks.setGenerationActivity!({ operation: 'architecture', diagnostics: diagnostics({ phase: 'complete', endReason: 'completed' }) }))
-    expect(label()).toBe(history)
+    expect(thinkingLabel()).toBe(history)
     await report(() => callbacks.appendText('正文'))
-    expect(label()).toBe(history)
+    expect(thinkingLabel()).toBe(history)
+  })
+
+  it.each([
+    ['zh-CN', '思考中', '思考过程', '取消', false],
+    ['zh-CN', '思考中', '思考过程', '取消', true],
+    ['en-US', 'Thinking', 'Thinking process', 'Cancel', false],
+    ['en-US', 'Thinking', 'Thinking process', 'Cancel', true],
+  ] as const)('%s 思考时点击取消后标题保持静态，等待说明不再出现（用例 %#）', async (locale, active, history, cancel, idle) => {
+    useLocaleStore.setState({ locale, interfaceLocale: locale })
+    await startThinking()
+    expect(thinkingLabel()).toBe(active)
+    if (idle) {
+      await advance(15_000)
+      expect(notes()).toHaveLength(1)
+    }
+    await report(() => host!.querySelector<HTMLButtonElement>(`button[aria-label^="${cancel}"]`)!.click())
+    expect(thinkingLabel()).toBe(history)
+    expect(notes()).toEqual([])
+    await advance(15_000)
+    expect(thinkingLabel()).toBe(history)
+    expect(notes()).toEqual([])
+    await act(finishers.pop()!)
+    expect(host!.querySelector('article')?.dataset.state).toBe('cancelled')
+    expect(notes()).toEqual([])
   })
 
   it('请求已经结束、这一步还没完：不说在等模型', async () => {
