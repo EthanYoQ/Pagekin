@@ -631,8 +631,29 @@ export class BlueprintRepository {
         return row ? rowToData(row) : null
     }
 
-    static count(): number {
-        return (requireProjectDb().prepare('SELECT COUNT(*) as cnt FROM blueprints').get() as { cnt: number }).cnt
+    static count(excludeImportRunId: string | null = null): number {
+        const db = requireProjectDb()
+        if (excludeImportRunId === null) return db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get() as number
+        if (!db.prepare('SELECT 1 FROM import_runs WHERE id = ?').get(excludeImportRunId)) return 0
+        const existing = new Set(db.prepare('SELECT chapter_number FROM blueprints').pluck().all() as number[])
+        if (!existing.size) return 0
+        const inputs = db.prepare(`
+          SELECT json_extract(effect_receipt_json, '$.characterSyncInput')
+          FROM import_run_receipts
+          WHERE run_id = ? AND stage = 'blueprints' AND kind = 'chapter-blueprint-range' AND state = 'committed'
+        `).pluck().iterate(excludeImportRunId)
+        for (const input of inputs) {
+            const batch = parseSyncInput(input as string, 'BLUEPRINT_COMMIT_RECEIPT_INVALID')
+            if (!batch.length) throw new Error('BLUEPRINT_COMMIT_RECEIPT_INVALID')
+            for (const item of batch) {
+                if (!Number.isSafeInteger(item?.chapterNumber) || item.chapterNumber < 1
+                    || (item.retainedByFillEmpty !== undefined && item.retainedByFillEmpty !== true)) {
+                    throw new Error('BLUEPRINT_COMMIT_RECEIPT_INVALID')
+                }
+                if (!item.retainedByFillEmpty) existing.delete(item.chapterNumber)
+            }
+        }
+        return existing.size
     }
 
     static upsert(data: BlueprintData, db = requireProjectDb()): void {
