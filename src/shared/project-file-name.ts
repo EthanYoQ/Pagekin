@@ -20,7 +20,7 @@ export function sanitizeProjectName(name: string): string {
 export function projectDirectoryName(name: string): string {
   const displayName = sanitizeProjectName(name)
   if (displayName === '.' || displayName === '..') throw new Error(PROJECT_DIRECTORY_OUTSIDE_PARENT)
-  const directoryName = displayName.replace(/[. ]+$/u, '') || '未命名项目'
+  const directoryName = displayName.replace(/[.\s]+$/u, '') || '未命名项目'
   return WINDOWS_DEVICE_NAME.test(directoryName) ? `_${directoryName.slice(1)}` : directoryName
 }
 
