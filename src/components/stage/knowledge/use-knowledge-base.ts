@@ -387,7 +387,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         toast.error(knowledgeFailureMessage(result, note('部分定稿还查不到，请重试', 'Some final chapters are still missing. Try again.', '一部の章をまだ検索できません。再試行してください。')))
       }
     } catch (error) {
-      if (isProjectSessionCurrent(projectSession)) toast.error(appErrorMessage(currentInterfaceLocale(), error))
+      if (isProjectSessionCurrent(projectSession)) toast.error(failureText(currentInterfaceLocale(), reasonOf(error)))
     } finally {
       if (isProjectSessionCurrent(projectSession)) {
         setRestoring(false)
