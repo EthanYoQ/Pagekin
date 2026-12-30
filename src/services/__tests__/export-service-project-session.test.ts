@@ -97,6 +97,49 @@ describe('exportNovel project session ownership', () => {
     }
   })
 
+  const collision = { success: false, commitState: 'not_committed', failure: { code: 'SECURE_FS_ALREADY_EXISTS' } }
+
+  it.each(['txt', 'merged-md'] as const)('%s 同名改名后丢失写入回执，提示核对实际文件且不再重试', async format => {
+    vi.mocked(ipc.invoke).mockResolvedValueOnce(collision as never).mockRejectedValueOnce(new Error('IPC_HANDLER_FAILED'))
+    const result = await exportNovel({ format, grantId: 'export-grant' }, projectSnapshot, projectSession)
+    expect(result.success).toBe(false)
+    expect(ipc.invoke).toHaveBeenCalledTimes(2)
+    const file = vi.mocked(ipc.invoke).mock.calls[1][2]
+    expect(result.error).toContain(`${file} 可能已写入`)
+    expect(result.error).toContain('请先核对')
+    expect(result.error).not.toContain('请再试')
+  })
+
+  it.each(['txt', 'merged-md', 'split-md'] as const)('%s 长书名保留完整码点并给扩展名和后缀留出空间', async format => {
+    const name = '灯𠮷'.repeat(50)
+    if (format !== 'split-md') vi.mocked(ipc.invoke).mockResolvedValueOnce(collision as never)
+    const result = await exportNovel({ format, grantId: 'export-grant' }, { ...projectSnapshot, name }, projectSession)
+    expect(result.success).toBe(true)
+    const paths = vi.mocked(ipc.invoke).mock.calls.map(call => String(call[2]))
+    expect(paths).toHaveLength(2)
+    for (const file of [paths[0], result.path ?? '']) {
+      expect(file).toMatch(/^灯/)
+      expect(Buffer.byteLength(file)).toBeLessThanOrEqual(255)
+      expect(Buffer.from(file).toString()).toBe(file)
+    }
+    expect(result.path).toBe(format === 'split-md' ? paths[0] : paths[1])
+    expect(result.path).toContain('-')
+  })
+
+  it.each(['unknown', 'stale', 'changed', 'again'] as const)('同名冲突时遵守提交状态和定稿归属 %s', async reason => {
+    vi.mocked(ipc.invoke).mockImplementation(async () => {
+      if (reason === 'stale') setActiveProjectSessionContext(null)
+      if (reason === 'changed') vi.mocked(ipc.invokeWithProjectSession).mockResolvedValue(false as never)
+      return { ...collision, commitState: reason === 'unknown' ? 'unknown' : 'not_committed' } as never
+    })
+    const result = await exportNovel({ format: 'txt', grantId: 'export-grant' }, projectSnapshot, projectSession)
+    expect(result.success).toBe(false)
+    expect(ipc.invoke).toHaveBeenCalledTimes(reason === 'again' ? 2 : 1)
+    if (reason === 'unknown') expect(result.error).toContain('Project A.txt')
+    if (reason === 'changed') expect(result.error).toContain('定稿')
+    if (reason === 'stale') expect(result.error).toContain('会话')
+  })
+
   const stars = (count: number) => '星'.repeat(count)
   it.each([
     ['merged-md', stars(69), stars(69), '.md'],
@@ -175,8 +218,9 @@ describe('exportNovel project session ownership', () => {
     useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
     release()
 
-    await expect(exporting).resolves.toEqual({ success: false, error: translate('ja-JP', 'error.projectNotOpen') })
-    expect(addLog).toHaveBeenLastCalledWith('error', `Export failed: ${translate('ja-JP', 'error.projectNotOpen')}`, 'en-US')
+    const error = `${translate('ja-JP', 'error.projectNotOpen')}; Project A.txt may have been written; verify it before retrying and do not retry blindly`
+    await expect(exporting).resolves.toEqual({ success: false, error })
+    expect(addLog).toHaveBeenLastCalledWith('error', `Export failed: ${error}`, 'en-US')
   })
 
   it('导出途中切换界面语言，主进程返回的失败码仍按开始时的日文界面说明', async () => {
@@ -612,7 +656,7 @@ describe('exportNovel project session ownership', () => {
     ])
   })
 
-  it('分章导出把未知回执与已确认写入、确定失败分开，并停止后续写入', async () => {
+  it.each(['unknown', 'lost'])('分章导出把未知回执与已确认写入、确定失败分开，并停止后续写入 %s', async receipt => {
     vi.mocked(ipc.invokeWithProjectSession).mockResolvedValueOnce([
       { draftId: 1, chapterNumber: 1, version: 1, title: '', content: 'one', ...authority(1) },
       { draftId: 2, chapterNumber: 2, version: 1, title: '', content: 'two', ...authority(2) },
@@ -621,11 +665,8 @@ describe('exportNovel project session ownership', () => {
     vi.mocked(ipc.invoke)
       .mockResolvedValueOnce({ success: true } as never)
       .mockResolvedValueOnce({ success: true } as never)
-      .mockResolvedValueOnce({
-        success: false,
-        commitState: 'unknown',
-        error: '外部文件授权操作失败。',
-      } as never)
+    if (receipt === 'lost') vi.mocked(ipc.invoke).mockRejectedValueOnce(new Error('IPC_HANDLER_FAILED'))
+    else vi.mocked(ipc.invoke).mockResolvedValueOnce({ success: false, commitState: 'unknown', error: '外部文件授权操作失败。' } as never)
 
     await expect(exportNovel(
       { format: 'split-md', grantId: 'export-grant' },
