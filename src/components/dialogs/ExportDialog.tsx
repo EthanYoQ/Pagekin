@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { CheckCircle2, Download, FileText, Files, Type, XCircle } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
 import {
@@ -34,6 +34,7 @@ interface ExportTaskState {
 
 export default function ExportDialog({ isOpen, onClose }: Props) {
   const currentProject = useProjectStore(s => s.currentProject)
+  const formatGroup = useId()
   const [format, setFormat] = useState<ExportFormat>('merged-md')
   const [includeOutline, setIncludeOutline] = useState(true)
   const supportsOutline = format === 'merged-md'
@@ -118,35 +119,42 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
         </DialogHeader>
 
         <div className="px-5 py-4 space-y-3">
-          <div className="space-y-2">
+          <div className="space-y-2" role="radiogroup" aria-label={text('导出格式', 'Export format', '書き出し形式')}>
             {FORMAT_OPTIONS.map((opt) => (
-              <div
+              <label
                 key={opt.value}
-                onClick={() => setFormat(opt.value)}
                 className={cn(
-                  'flex items-center gap-3 p-3 rounded-lg cursor-pointer transition-colors border',
+                  'flex items-center gap-3 p-3 rounded-lg transition-colors border',
+                  exporting ? 'cursor-default' : 'cursor-pointer',
                   format === opt.value
                     ? 'bg-[var(--accent-soft)] border-[var(--accent)]'
                     : 'bg-[var(--surface-2)] border-[var(--rule-strong)] hover:bg-[var(--sunken)]'
                 )}
               >
-                <div className={cn(
+                <input
+                  type="radio" name={formatGroup} value={opt.value} checked={format === opt.value}
+                  tabIndex={format === opt.value ? 0 : -1}
+                  disabled={exporting} onChange={() => setFormat(opt.value)}
+                  aria-label={opt.label} aria-describedby={`${formatGroup}-${opt.value}`}
+                  className="pi-focusable accent-[var(--accent)]"
+                />
+                <span aria-hidden="true" className={cn(
                   'transition-colors',
                   format === opt.value ? 'text-[var(--accent)]' : 'text-[var(--ink-2)]'
                 )}>
                   {opt.icon}
-                </div>
-                <div>
-                  <div className="text-xs font-medium text-[var(--ink)]">{opt.label}</div>
-                  <div className="text-xs text-[var(--ink-3)]">{opt.desc}</div>
-                </div>
-              </div>
+                </span>
+                <span>
+                  <span className="block text-xs font-medium text-[var(--ink)]">{opt.label}</span>
+                  <span id={`${formatGroup}-${opt.value}`} className="block text-xs text-[var(--ink-3)]">{opt.desc}</span>
+                </span>
+              </label>
             ))}
           </div>
 
           {supportsOutline && (
             <label className="flex items-center gap-2 text-xs cursor-pointer text-[var(--ink-2)]">
-              <input type="checkbox" checked={includeOutline} onChange={(e) => setIncludeOutline(e.target.checked)} />
+              <input type="checkbox" checked={includeOutline} disabled={exporting} onChange={(e) => setIncludeOutline(e.target.checked)} />
               {text('包含故事大纲', 'Include story outline', '物語のアウトラインを含める')}
             </label>
           )}

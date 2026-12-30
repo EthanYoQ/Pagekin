@@ -29,7 +29,7 @@ function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null
       }
     : {
         title: presentation ? text(presentation.title.zhCN, presentation.title.enUS, presentation.title.jaJP) : sectionTitle,
-        description: indexDescription(project !== null, presentation?.kind, status, text, locale),
+        description: statusError && !status ? null : indexDescription(project !== null, presentation?.kind, status, text, locale),
       }
 
   return (
@@ -37,7 +37,7 @@ function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null
       <div className="stage-set-row">
         <div>
           <h3 className="stage-set-row-title">{title}</h3>
-          <p className="stage-set-row-desc">{description}</p>
+          {description && <p className="stage-set-row-desc">{description}</p>}
           {statusError && <p role="alert" className="stage-set-error">{statusError}</p>}
         </div>
         {rebuilding ? (
@@ -56,7 +56,9 @@ function KnowledgeIndexSectionSession({ project }: { project: ProjectData | null
 
 function indexDescription(opened: boolean, kind: VectorRebuildPresentation['kind'] | undefined, status: VectorRebuildStatus | null, text: LocalizedText, locale: InterfaceLocale): string {
   if (!opened) return text('打开一部作品后，可以在这里检查它的检索索引。', 'Open a book to check its search index here.', '作品を開くと、ここで検索インデックスを確認できます。')
-  if (!kind || !status) return text('配置并启用检索模型后，可以在这里检查和补全当前作品的检索索引。', 'Once a retrieval model is set up, check and complete the current book’s search index here.', '検索モデルを設定して有効にすると、この作品の検索インデックスを確認し、不足分を補えます。')
+  if (!status) return text('正在读取检索索引状态…', 'Reading the search index status…', '検索インデックスの状態を読み込んでいます…')
+  if (!status.embeddingConfigured) return text('配置并启用检索模型后，可以在这里检查和补全当前作品的检索索引。', 'Once a retrieval model is set up, check and complete the current book’s search index here.', '検索モデルを設定して有効にすると、この作品の検索インデックスを確認し、不足分を補えます。')
+  if (!kind) return text('当前作品还没有可建立索引的内容。', 'This book has no content to index yet.', 'この作品にはまだインデックスを作成できる内容がありません。')
   const { totalChunks: total, vectorlessCount } = status
   if (kind === 'resumable') {
     const done = rebuildDone({ done: total - vectorlessCount, total }, text, locale)
