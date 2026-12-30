@@ -257,8 +257,8 @@ export class FinalizedDraftImportRepository {
     return receipt
   }
 
-  static preview(input: FinalizedDraftImportChapter[]): AuthorManuscriptImportPreview {
-    const chapters = normalizeChapters(input)
+  static preview(input: FinalizedDraftImportChapter[], allowMaterialOnly = false): AuthorManuscriptImportPreview {
+    const chapters = allowMaterialOnly && input.length === 0 ? [] : normalizeChapters(input)
     const rows = authorityRows()
     const sequence = sequenceFromRows(rows)
     const existingByChapter = new Map(rows.map(row => [row.chapter_number, row]))

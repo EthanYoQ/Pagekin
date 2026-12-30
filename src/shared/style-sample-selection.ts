@@ -55,8 +55,7 @@ export function selectStyleSampleChapterNumbers(
   count = 5,
 ): number[] {
   if (count <= 0 || chapters.length === 0) return []
-  const sorted = [...chapters].sort((left, right) => left.number - right.number)
-  const nonEmpty = sorted.filter(chapter => chapter.nonEmpty)
+  const nonEmpty = chapters.filter(chapter => chapter.nonEmpty)
   if (nonEmpty.length === 0) return []
 
   const qualified = nonEmpty.filter(chapter => chapter.qualified)
@@ -73,31 +72,21 @@ export function selectStyleSampleChapterNumbers(
     .map(index => pool[index]!.number)
 }
 
-function orderedChaptersWithPosition<
-  T extends { number: number; title: string; content: string },
->(chapters: readonly T[]): Array<{ chapter: T; orderIndex: number }> {
-  const uniqueNumbers = new Set(chapters.map(chapter => chapter.number)).size === chapters.length
-  const ordered = uniqueNumbers
-    ? [...chapters].sort((left, right) => left.number - right.number)
-    : [...chapters]
-  return ordered.map((chapter, orderIndex) => ({ chapter, orderIndex }))
+function styleSamplePositions(
+  chapters: readonly { number: number; title: string; content: string }[],
+  count: number,
+): number[] {
+  return selectStyleSampleChapterNumbers(
+    chapters.map((chapter, number) => ({ ...classifyStyleSampleChapter(chapter), number })),
+    count,
+  )
 }
 
 export function selectStyleSampleChapters<
   T extends { number: number; title: string; content: string },
 >(chapters: readonly T[], count = 5): T[] {
   if (count <= 0 || chapters.length === 0) return []
-  const ordered = orderedChaptersWithPosition(chapters)
-  const selectedPositions = selectStyleSampleChapterNumbers(
-    ordered.map(({ chapter, orderIndex }) => ({
-      ...classifyStyleSampleChapter(chapter),
-      number: orderIndex,
-    })),
-    count,
-  )
-  return selectedPositions
-    .map(position => ordered[position]?.chapter)
-    .filter((chapter): chapter is T => chapter !== undefined)
+  return styleSamplePositions(chapters, count).map(position => chapters[position]!)
 }
 
 export interface StyleSampleSelectionStats {
@@ -185,13 +174,12 @@ export function selectStyleSampleChaptersReport<
       },
     }
   }
-  const ordered = orderedChaptersWithPosition(chapters)
   let nonEmptyChapters = 0
   let qualifiedChapters = 0
   let skippedShortChapters = 0
   let skippedFrontOrBackMatter = 0
 
-  const metas: StyleSampleChapterMeta[] = ordered.map(({ chapter, orderIndex }) => {
+  const metas: StyleSampleChapterMeta[] = chapters.map((chapter, orderIndex) => {
     const trimmed = chapter.content.trim()
     const nonEmpty = trimmed.length > 0
     if (nonEmpty) nonEmptyChapters += 1
@@ -205,9 +193,7 @@ export function selectStyleSampleChaptersReport<
   })
 
   const selectedPositions = selectStyleSampleChapterNumbers(metas, count)
-  const selected = selectedPositions
-    .map(position => ordered[position]?.chapter)
-    .filter((chapter): chapter is T => chapter !== undefined)
+  const selected = selectedPositions.map(position => chapters[position]!)
 
   const usedShortFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters > 0
   const usedHeadingFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters === 0 && skippedFrontOrBackMatter > 0
@@ -259,17 +245,12 @@ export function summarizeStyleSampleFromCounts(
       sampledTokens: 0,
     }
   }
-  const uniqueNumbers = new Set(chapters.map(chapter => chapter.number)).size === chapters.length
-  const ordered = uniqueNumbers
-    ? [...chapters].sort((left, right) => left.number - right.number)
-    : [...chapters]
-
   let nonEmptyChapters = 0
   let qualifiedChapters = 0
   let skippedShortChapters = 0
   let skippedFrontOrBackMatter = 0
 
-  const metas: StyleSampleChapterMeta[] = ordered.map((chapter, orderIndex) => {
+  const metas: StyleSampleChapterMeta[] = chapters.map((chapter, orderIndex) => {
     const nonEmpty = chapter.wordCount > 0
     if (nonEmpty) nonEmptyChapters += 1
     const frontOrBack = nonEmpty && isFrontOrBackMatterHeading(chapter.title)
@@ -282,9 +263,7 @@ export function summarizeStyleSampleFromCounts(
   })
 
   const selectedPositions = selectStyleSampleChapterNumbers(metas, count)
-  const selected = selectedPositions
-    .map(position => ordered[position])
-    .filter((chapter): chapter is { number: number; title: string; wordCount: number } => chapter !== undefined)
+  const selected = selectedPositions.map(position => chapters[position]!)
 
   const usedShortFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters > 0
   const usedHeadingFallback = qualifiedChapters === 0 && selected.length > 0 && skippedShortChapters === 0 && skippedFrontOrBackMatter > 0
@@ -322,29 +301,10 @@ export function selectStyleSampleChaptersWithEndpoints<
   T extends { number: number; title: string; content: string },
 >(chapters: readonly T[], count = 5): QuantileSampleWithEndpoints<T> {
   if (chapters.length === 0) return { quantileChapters: [], chapters: [] }
-  const ordered = orderedChaptersWithPosition(chapters)
-  const selectedPositions = selectStyleSampleChapterNumbers(
-    ordered.map(({ chapter, orderIndex }) => ({
-      ...classifyStyleSampleChapter(chapter),
-      number: orderIndex,
-    })),
-    count,
-  )
-  const quantileChapters = selectedPositions
-    .map(position => ordered[position]?.chapter)
-    .filter((chapter): chapter is T => chapter !== undefined)
-  const combined = new Map<number, T>()
-  combined.set(0, ordered[0]!.chapter)
-  for (const position of selectedPositions) {
-    const entry = ordered[position]
-    if (entry) combined.set(position, entry.chapter)
-  }
-  const lastIndex = ordered.length - 1
-  combined.set(lastIndex, ordered[lastIndex]!.chapter)
+  const selectedPositions = styleSamplePositions(chapters, count)
+  const combined = new Set([0, ...selectedPositions, chapters.length - 1])
   return {
-    quantileChapters,
-    chapters: [...combined.entries()]
-      .sort(([left], [right]) => left - right)
-      .map(([, chapter]) => chapter),
+    quantileChapters: selectedPositions.map(position => chapters[position]!),
+    chapters: Array.from(combined, position => chapters[position]!),
   }
 }

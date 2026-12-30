@@ -40,7 +40,21 @@ export interface ResolvedImportInspectionIdentity {
   legacyCollectionFingerprint?: string
 }
 
+export interface ManuscriptInspection {
+  maxChapters: number
+  sourcesCurrent: () => boolean
+  sections: ReturnType<typeof import('./manuscript-sections').manuscriptSections>
+  session: import('../../src/shared/ipc-channels').ProjectSessionContext
+  saved: Map<number, { fileName: string; docId: string }>
+  selection?: {
+    token: string
+    materials: Map<number, string>
+    ready: boolean
+  }
+}
+
 export interface ImportInspection {
+  author?: ManuscriptInspection
   inspectionId: string
   purpose: ImportPurpose
   webContentsId: number
@@ -74,6 +88,7 @@ export class ImportInspectionStore {
   }
 
   create(input: {
+    author?: ManuscriptInspection
     webContentsId: number
     purpose: ImportPurpose
     sources: InspectedImportSource[]
@@ -81,7 +96,7 @@ export class ImportInspectionStore {
     resolvedIdentity?: ResolvedImportInspectionIdentity
   }): ImportInspectionSummary {
     this.removeExpired()
-    if (input.chapters.length === 0) throw new Error('IMPORT_INSPECTION_INVALID')
+    if (input.chapters.length === 0 && !input.author) throw new Error('IMPORT_INSPECTION_INVALID')
     if (input.chapters.length > MAX_IMPORT_CHAPTERS) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
     if (input.sources.length === 0 || input.sources.length > MAX_IMPORT_SOURCE_FILES) {
       throw new Error('IMPORT_INSPECTION_INVALID')
@@ -136,6 +151,7 @@ export class ImportInspectionStore {
       totalBytes += bytes
       if (totalBytes > MAX_IMPORT_TOTAL_BYTES) throw new Error('IMPORT_SOURCE_BYTES_EXCEEDED')
     }
+    if (input.author) totalBytes = input.sources.reduce((sum, source) => sum + source.size, 0)
     const retained = [...this.inspections.values()].filter(item => item.webContentsId !== input.webContentsId)
     const retainedBytes = retained.reduce((sum, item) => sum + item.totalBytes, 0)
     if (totalBytes > MAX_IMPORT_TOTAL_BYTES || retainedBytes + totalBytes > this.maxAggregateBytes) {
@@ -146,6 +162,7 @@ export class ImportInspectionStore {
     const inspectionId = randomUUID()
     const inspection: ImportInspection = {
       inspectionId,
+      ...(input.author && { author: input.author }),
       purpose: input.purpose,
       webContentsId: input.webContentsId,
       sources: input.sources,

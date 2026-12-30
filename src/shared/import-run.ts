@@ -393,6 +393,7 @@ export type ImportRunPrepareFromInspectionRequest = ({
   locale: ImportRunLocale
 } & ImportRunModuleOptions) | ({
   inspectionId: string
+  selectionToken?: string
   runId: string
   purpose: 'author-manuscript'
   locale: ImportRunLocale
