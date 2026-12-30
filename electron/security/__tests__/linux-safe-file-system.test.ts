@@ -100,6 +100,31 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     expect(await system().readText(capability('long.txt'), 2048)).toHaveLength(1024)
   })
 
+  it('导出只新建，目标符号链接和原文都保留，文件名可用满 255 字节', async () => {
+    const name = '书'.repeat(84) + '.md'
+    const target = path.join(root, name)
+    const output = capability(name)
+    fs.symlinkSync('secret.txt', target)
+    await expect(system().writeTextAtomically(output, '新稿', undefined, 'create'))
+      .rejects.toThrow('SECURE_FS_ALREADY_EXISTS')
+    expect(fs.readlinkSync(target)).toBe('secret.txt')
+    expect(fs.readFileSync(target, 'utf8')).toBe('secret')
+    fs.unlinkSync(target)
+    await system().writeTextAtomically(output, '新稿', undefined, 'create')
+    expect(fs.readFileSync(target, 'utf8')).toBe('新稿')
+    expect(fs.statSync(target).nlink).toBe(1)
+  })
+
+  it('导出链接已提交后清理失败，保留新文件并报结果未知', async () => {
+    const target = path.join(root, '灯塔.txt')
+    disk.beforeChange = () => {
+      if (fs.existsSync(target)) throw new Error('清理失败')
+    }
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, 'create'))
+      .rejects.toMatchObject({ commitState: 'unknown' })
+    expect(fs.readFileSync(target, 'utf8')).toBe('新稿')
+  })
+
   it('rename 不覆盖已存在的目标', async () => {
     fs.writeFileSync(path.join(root, 'a.txt'), 'a', 'utf8')
     fs.writeFileSync(path.join(root, 'b.txt'), 'b', 'utf8')

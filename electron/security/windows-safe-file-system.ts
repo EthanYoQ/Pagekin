@@ -29,6 +29,7 @@ export interface SecureFileSystem {
     capability: SecureFileCapability,
     content: string,
     beforeReplace?: () => void | Promise<void>,
+    mode?: 'create' | 'replace',
   ): Promise<void>
   renameWithoutReplacing(capability: SecureFileCapability, targetRelativePath: string): Promise<void>
   mkdir(capability: SecureFileCapability): Promise<void>
@@ -38,7 +39,7 @@ export interface SecureFileSystem {
 
 export type WindowsSafeFileSystem = SecureFileSystem
 
-type HelperOperation = 'read' | 'write' | 'rename' | 'mkdir' | 'exists' | 'list'
+type HelperOperation = 'read' | 'write' | 'create' | 'rename' | 'mkdir' | 'exists' | 'list'
 
 interface HelperRequest {
   operation: HelperOperation
@@ -566,6 +567,7 @@ async function writeLinuxFileAtomically(
   capability: SecureFileCapability,
   content: Buffer,
   beforeReplace: (() => void | Promise<void>) | undefined,
+  mode: 'create' | 'replace',
 ): Promise<void> {
   let temporary: string | undefined
   let parent: string
@@ -573,11 +575,18 @@ async function writeLinuxFileAtomically(
   try {
     if (!capability.relativePath) throw secureError('SECURE_FS_INVALID_PATH')
     const root = await resolveLinuxRoot(capability.rootPath, capability.rootIdentity)
-    const target = await resolveLinuxTarget(root, capability.relativePath)
+    const target = mode === 'create'
+      ? path.join(await resolveLinuxTarget(root, path.win32.dirname(capability.relativePath)), path.win32.basename(capability.relativePath))
+      : await resolveLinuxTarget(root, capability.relativePath)
     parent = path.dirname(target)
-    const mode = await fsp.stat(target).then(existing => existing.mode & 0o777, () => 0o600)
-    temporary = path.join(parent, `.pagekin-${randomUUID()}.tmp`)
-    const staged = await fsp.open(temporary, 'wx', 0o600)
+    const permissions = mode === 'create'
+      ? 0o600
+      : await fsp.stat(target).then(existing => existing.mode & 0o777, () => 0o600)
+    const candidate = path.join(parent, `.pagekin-${randomUUID()}.tmp`)
+    const staged = await fsp.open(candidate, 'wx', 0o600).catch(() => {
+      throw secureError('SECURE_FS_WRITE_FAILED')
+    })
+    temporary = candidate
     try {
       await staged.writeFile(content)
       await staged.sync()
@@ -590,14 +599,19 @@ async function writeLinuxFileAtomically(
       beforeReplaceError = error
       throw error
     }
-    await fsp.chmod(temporary, mode)
-    await fsp.rename(temporary, target)
+    if (mode === 'create') {
+      await fsp.link(temporary, target)
+    } else {
+      await fsp.chmod(temporary, permissions)
+      await fsp.rename(temporary, target)
+    }
   } catch (error) {
     if (temporary) await fsp.rm(temporary, { force: true }).catch(() => undefined)
     if (beforeReplaceError !== undefined) throw beforeReplaceError
     throw secureError(linuxErrorCode(error, 'SECURE_FS_WRITE_FAILED'))
   }
   try {
+    if (mode === 'create') await fsp.unlink(temporary)
     const directory = await fsp.open(parent)
     try { await directory.sync() } finally { await directory.close() }
   } catch {
@@ -624,6 +638,7 @@ async function runLinuxOperation(request: HelperRequest): Promise<HelperResponse
     case 'rename':
       await renameLinuxFileWithoutReplacing(target, await resolveLinuxTarget(root, request.targetRelativePath ?? ''))
       return { ok: true }
+    case 'create':
     case 'write':
       throw secureError('SECURE_FS_INVALID_OPERATION')
   }
@@ -728,14 +743,14 @@ export function createSecureFileSystem(
       }
     },
 
-    async writeTextAtomically(capability, content, beforeReplace) {
+    async writeTextAtomically(capability, content, beforeReplace, mode = 'replace') {
       if (typeof content !== 'string') throw secureError('SECURE_FS_INVALID_TEXT')
       const buffer = Buffer.from(content, 'utf8')
       if (buffer.length > MAX_TEXT_BYTES) throw secureError('SECURE_FS_FILE_TOO_LARGE')
       const safeCapability = validateCapability(capability)
-      if (usingLinuxFiles) return writeLinuxFileAtomically(safeCapability, buffer, beforeReplace)
+      if (usingLinuxFiles) return writeLinuxFileAtomically(safeCapability, buffer, beforeReplace, mode)
       const request: HelperRequest = {
-        operation: 'write',
+        operation: mode === 'create' ? 'create' : 'write',
         rootPath: safeCapability.rootPath,
         relativePath: safeCapability.relativePath,
         rootIdentity: safeCapability.rootIdentity,

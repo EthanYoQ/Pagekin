@@ -125,6 +125,7 @@ export const enUS = {
   'error.externalGrantWrongWindow': 'This window is not allowed to use the external file grant.',
   'error.externalGrantPathInvalid': 'The external file grant path is invalid; the operation was rejected.',
   'error.externalFileServiceUnavailable': 'The secure external file service is unavailable; the operation was rejected.',
+  'error.exportTargetExists': 'A file with this name already exists and was left unchanged. Choose another folder and try again.',
   'error.exportTargetInUse': 'Nothing was exported: the file is open in another program. Close it and try again.',
   'error.fileTargetInUse': 'The file was not changed. Another program has it open. Close that program, then try again.',
   'error.externalGrantFailed': 'The external file grant operation failed.',

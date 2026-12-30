@@ -634,11 +634,11 @@ namespace AiNovelSecureFs {
         this.targetName = targetName;
       }
 
-      public void Commit() {
+      public void Commit(bool replaceIfExists) {
         if (temporaryFile == null || temporaryFile.IsClosed || temporaryFile.IsInvalid) {
           throw new SecureFsException("SECURE_FS_WRITE_FAILED");
         }
-        RenameIntoDirectory(temporaryFile.DangerousGetHandle(), parentDirectory, targetName, true);
+        RenameIntoDirectory(temporaryFile.DangerousGetHandle(), parentDirectory, targetName, replaceIfExists);
         committed = true;
       }
 
@@ -848,7 +848,8 @@ namespace AiNovelSecureFs {
         (string)Field(identity, "volumeSerialNumber"),
         (string)Field(identity, "fileIndex"));
 
-      switch (Field(request, "operation") as string) {
+      string operation = Field(request, "operation") as string;
+      switch (operation) {
         case "read": {
           object maxBytes = Field(request, "maxBytes");
           if (!(maxBytes is int) || (int)maxBytes < 0 || (int)maxBytes > 67108864) {
@@ -859,6 +860,7 @@ namespace AiNovelSecureFs {
           Respond(output, response);
           return;
         }
+        case "create":
         case "write": {
           string contentBase64 = Field(request, "contentBase64") as string;
           if (contentBase64 == null) throw new SecureFsException("SECURE_FS_INVALID_TEXT");
@@ -877,7 +879,7 @@ namespace AiNovelSecureFs {
               Respond(output, cancelled);
               return;
             }
-            session.Commit();
+            session.Commit(operation == "write");
             Respond(output, Ok());
           }
           return;

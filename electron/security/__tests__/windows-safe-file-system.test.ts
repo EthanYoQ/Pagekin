@@ -157,6 +157,20 @@ describe('打包版有没有带上文件助手', () => {
 })
 
 function testRenameWithoutReplacing(helperPath: (root: string) => string) {
+  it('只新建时保留提交前出现的原件，受管更新仍能替换', async () => {
+    const root = fixtureRoot()
+    const fileSystem = createWindowsSafeFileSystem({ helperPath: helperPath(root) })
+    const target = capability(root, 'chapter.txt')
+    const before = fs.readdirSync(root)
+    await expect(fileSystem.writeTextAtomically(target, '导出稿', () => {
+      fs.writeFileSync(path.join(root, 'chapter.txt'), '手改稿')
+    }, 'create')).rejects.toThrow('SECURE_FS_ALREADY_EXISTS')
+    await expect(fileSystem.readText(target)).resolves.toBe('手改稿')
+    expect(fs.readdirSync(root).sort()).toEqual([...before, 'chapter.txt'].sort())
+    await fileSystem.writeTextAtomically(target, '受管更新')
+    await expect(fileSystem.readText(target)).resolves.toBe('受管更新')
+  })
+
   it('moves a file into an existing subdirectory without changing its content', async () => {
     const root = fixtureRoot()
     const fileSystem = createWindowsSafeFileSystem({ helperPath: helperPath(root) })
