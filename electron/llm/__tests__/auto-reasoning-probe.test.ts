@@ -649,6 +649,39 @@ describe('first use readiness', () => {
     }
   })
 
+  it.each([
+    ['被拒的关闭指令', { adapter: 'openai-thinking-budget', thinkingBudget: 0 } as const, undefined],
+    ['无关的低档指令', { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } as const,
+      { adapter: 'openai-thinking-budget', thinkingBudget: 0 } as const],
+  ])('隔离%s并重探超时后，后台重试与退避期间租约指令为预期值', async (_label, rejectedDirective, expectedDirective) => {
+    vi.useFakeTimers()
+    const model = modelProfile({ reasoningOverride: 'off' })
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = { version: 2, status: 'probed', probedFor,
+      probedAt: new Date().toISOString(), mapping: {
+        adapter: 'openai-thinking-budget', supportedEfforts: ['off'], providerValues: { off: 0 },
+      } }
+    const first = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => new Promise<ReasoningProbeResult>(() => {})).mockReturnValueOnce(first.promise)
+    const { gate, ready } = setup(probe, model)
+    try {
+      gate.quarantineDirective(model.id, probedFor, rejectedDirective, model.apiKey)
+      first.resolve({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(resolveReasoningPolicy({ model: applyLearnedReasoning(model, await ready()) }).providerDirective)
+        .toEqual(expectedDirective)
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(result => received(resolveReasoningPolicy({ model: applyLearnedReasoning(model, result) }).providerDirective))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expectedDirective)
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['non-reasoning', 'unobservable', 'uncontrollable'] as const)('同指纹的低档记录到期后先用旧值，后台刷新为 %s 后原有租约改用新结论', async status => {
     vi.useFakeTimers()
     const model = modelProfile()

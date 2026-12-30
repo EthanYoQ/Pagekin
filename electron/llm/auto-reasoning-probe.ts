@@ -336,22 +336,27 @@ export function createAutoReasoningProbeCoordinator(
     if (!model || !sameModelIdentity(model, leased)) return { kind: 'cancelled' }
     if (model.apiKey !== leased.apiKey) return { kind: 'uncontrolled', reason: 'credentials-changed' }
     const mapping = resolveModelProfileReasoningMapping(model)
+    const fallbackMapping = mapping ?? resolveModelProfileReasoningMapping(leased)
     const record = isMatchingAutoProbeRecord(model) ? model.reasoningAutoProbe : undefined
     const fresh = record && isAutoProbeRecordFresh(record, clock())
     const source = resolveModelProfileReasoningSource(model)
     const blocked = quarantined.has(model.id) && supportsRejected(model.id, mapping)
+    const uncontrolled = (reason: string): ReadinessResult => ({
+      kind: 'uncontrolled',
+      reason: supportsRejected(model.id, fallbackMapping) ? 'quarantined' : reason,
+    })
     if (blocked) return { kind: 'uncontrolled', reason: 'quarantined' }
     if (mapping && (source === 'manual' || isMatchingProbedMapping(model)
       || fresh && record.status === 'probed' || source === 'preset' && hasControlledReasoningPreset(model))) {
       return { kind: 'verified', mapping }
     }
-    if (!isProbeGenerationModel(model) || !supportsReasoningProbe(model) || !hasRequiredApiKey(model)) return { kind: 'uncontrolled', reason: 'ineligible' }
+    if (!isProbeGenerationModel(model) || !supportsReasoningProbe(model) || !hasRequiredApiKey(model)) return uncontrolled('ineligible')
     if (fresh) return { kind: 'uncontrolled', reason: record.status }
     const run = start(model)
-    if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
+    if (!run) return uncontrolled(backoff.has(model.id) ? 'backoff' : 'ineligible')
     if (record?.status === 'non-reasoning') return { kind: 'uncontrolled', reason: record.status }
     if (run.background || source === 'probed' && mapping) {
-      return { kind: 'uncontrolled', reason: supportsRejected(model.id, mapping) ? 'quarantined' : 'refreshing' }
+      return uncontrolled('refreshing')
     }
     const startedAt = performance.now()
     const modelWaitMs = readinessWaitMs(model)
@@ -391,13 +396,13 @@ export function createAutoReasoningProbeCoordinator(
           const graceUntil = Math.min(waitUntil + readinessGraceMs(model), run.deadlineAt ?? Infinity, callerDeadline)
           const extension = graceUntil - performance.now()
           if (extension > 0) {
-            onFallbackEnded = () => done({ kind: 'uncontrolled', reason: 'wait-timeout' })
+            onFallbackEnded = () => done(uncontrolled('wait-timeout'))
             run.onNumericFallbackEnded.add(onFallbackEnded)
             timer = setTimeout(onFallbackEnded, extension)
             return
           }
         }
-        done({ kind: 'uncontrolled', reason: 'wait-timeout' })
+        done(uncontrolled('wait-timeout'))
       }
       if (!run.resolved) {
         if (remaining > 0) timer = setTimeout(onTimeout, remaining)
@@ -412,7 +417,10 @@ export function createAutoReasoningProbeCoordinator(
         if (rejectedResult) return done({ kind: 'uncontrolled', reason: 'quarantined' })
         if (epoch(model.id) !== run.configEpoch) return done({ kind: 'cancelled' })
         if (result.kind === 'provisional' && suppressed(result.directive)) {
-          return done({ kind: 'uncontrolled', reason: 'wait-timeout' })
+          return done(uncontrolled('wait-timeout'))
+        }
+        if (result.kind === 'uncontrolled' && !isTerminalAutoProbeStatus(result.reason)) {
+          return done(uncontrolled(result.reason))
         }
         done(result)
       })
