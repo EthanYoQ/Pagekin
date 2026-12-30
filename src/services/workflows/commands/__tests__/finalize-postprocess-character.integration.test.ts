@@ -73,9 +73,39 @@ function owner() {
   actualOwner = createMainGenerationOwner({ database: db, projectId: 'test', epoch: 'lease-test', assertCurrent: () => {},
     leases: new ModelExecutionLeaseRegistry({ loadModel }), loadModel,
     dispatch: (request, options) => new Promise((resolve, reject) => {
+      let streamed = ''
       void useFakeModelStream.getState().generateStream((request as { task: { messages: ModelMessages } }).task.messages, {
-        onDone: (content, _usage, finishReason) => { options.onVisible({ kind: 'delta', text: content }); resolve({ finishReason, usage: null }) },
-        onError: error => reject(new Error(error)),
+        onChunk: chunk => {
+          streamed += chunk
+          options.onVisible({ kind: 'delta', text: chunk })
+        },
+        onDone: (content, _usage, finishReason) => {
+          const rest = streamed && content.startsWith(streamed) ? content.slice(streamed.length) : content
+          if (rest) options.onVisible({ kind: 'delta', text: rest })
+          resolve({ finishReason, usage: null })
+        },
+        onError: error => {
+          if (error === 'UND_ERR_SOCKET') {
+            options.onDiagnostics?.({
+              startedAt: 1,
+              elapsedMs: 45,
+              httpStatus: 200,
+              phase: streamed ? 'stream' : 'response',
+              endReason: 'failed',
+              errorCode: 'UND_ERR_SOCKET',
+              causeCode: 'UND_ERR_SOCKET',
+              visibleEvents: streamed ? 1 : 0,
+              reasoningEvents: 0,
+              firstResponseMs: 10,
+              lastResponseMs: 45,
+              lastOutputMs: streamed ? 40 : null,
+            })
+            const socketErr = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
+            reject(new TypeError('terminated', { cause: socketErr }))
+            return
+          }
+          reject(new Error(error))
+        },
       }, (request as { model: ModelProfile }).model.id).catch(reject)
     }),
     buildBinding: (selection, modelReceipt, policy) => buildGenerationSourceBinding(deps, { ...selection, projectId: 'test', epoch: 'lease-test', modelReceipt, policy, outputContract: generationOutputContract(selection) }).binding,
@@ -430,7 +460,7 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
     expect(invalidatedDuringNotes).toBe(true)
     expect(staleRun.steps.chapter_notes).toMatchObject({
       ok: false,
-      error: 'FINALIZATION_GENERATION_SOURCE_CHANGED',
+      error: 'GENERATION_FINALIZATION_IDENTITY_CHANGED',
     })
     expect(SummaryRepository.listFinalizedContinuityBefore(3)[0]).toMatchObject({
       chapterNotes: 'Existing projection remains available only as stale material.',
@@ -446,7 +476,10 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
       onlyFailed: true,
       stepKeys: ['chapter_notes'],
     }).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
-    expect(freshRun.steps.chapter_notes).toMatchObject({ ok: false })
+    expect(freshRun.steps.chapter_notes).toMatchObject({
+      ok: false,
+      error: 'FINALIZATION_GENERATION_SOURCE_CHANGED',
+    })
     expect(useFakeModelStream.getState().generateStream).not.toHaveBeenCalled()
     expect(SummaryRepository.listFinalizedContinuityBefore(3)[0]).toMatchObject({
       chapterNotes: 'Existing projection remains available only as stale material.',
@@ -828,8 +861,7 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
     cardResponse = JSON.stringify({ updates: [{ name: 'Lin Lan', currentState: { location: 'harbor' } }] })
     const status = await command('Lin Lan arrives at the harbor.').execute({ step: {}, context: workflowContext, callbacks: callbacks() })
     expect(status.steps.character_cards).toMatchObject({ ok: false, error: expect.stringContaining('FIELD_CONFLICT') })
-    expect(commitRequests).toHaveLength(3)
-    expect(commitRequests.every(request => JSON.stringify(request) === JSON.stringify(commitRequests[0]))).toBe(true)
+    expect(commitRequests).toHaveLength(1)
     expect(useFakeModelStream.getState().generateStream).toHaveBeenCalledTimes(2)
     expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('作者后来设置')
   })
@@ -1033,10 +1065,10 @@ describe('#552 换了「定稿后处理」的分工模型后重试角色状态�
     expect(characterModels.slice(6)).toEqual(['test-model', 'test-model', 'test-model'])
   })
 })
-it('#420 角色状态断流后，用户重试每次只发一次新请求，失败记下错误码，成功后只写一次', async () => {
+it('#420 角色状态持续断流耗尽自动重试后，用户重试发新请求，成功后只写一次', async () => {
  insertFinalizedDraft(7, 2)
  let characterCalls = 0
- let failures = 2
+ let failures = 6
  useLLMStore.setState({ defaultModelId: 'test-model' })
  useFakeModelStream.setState({ generateStream: vi.fn(async (messages, streamCallbacks) => {
   const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
@@ -1051,19 +1083,19 @@ it('#420 角色状态断流后，用户重试每次只发一次新请求，失�
  const before = CharacterRosterRepository.read().revision
  const initial = await run(false)
  expect(initial.steps).toMatchObject({ chapter_notes: { ok: true }, character_cards: { ok: false } })
- expect(characterCalls).toBe(1)
- expect(initial.steps.character_cards.error).toBe('FINALIZATION_GENERATION_ARTIFACT_REQUIRED')
+ expect(characterCalls).toBe(3)
+ expect(initial.steps.character_cards.error).toBe('FINALIZATION_GENERATION_INCOMPLETE')
  const failedAgain = await run(true)
  expect(failedAgain.steps.character_cards.ok).toBe(false)
- expect(failedAgain.steps.character_cards.error).toBe('FINALIZATION_GENERATION_ARTIFACT_REQUIRED')
- expect(characterCalls).toBe(2)
+ expect(failedAgain.steps.character_cards.error).toBe('FINALIZATION_GENERATION_INCOMPLETE')
+ expect(characterCalls).toBe(6)
  const repaired = await run(true)
  expect(repaired.steps.character_cards.ok).toBe(true)
- expect(characterCalls).toBe(3)
+ expect(characterCalls).toBe(7)
  expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('harbor')
  expect(CharacterRosterRepository.read().revision).toBe(before + 1)
  expect((await run(true)).steps.character_cards.ok).toBe(true)
- expect(characterCalls).toBe(3)
+ expect(characterCalls).toBe(7)
  expect(CharacterRosterRepository.read().revision).toBe(before + 1)
 })
 
@@ -1079,11 +1111,11 @@ it('#708 角色状态请求发出后断开：步骤说明不说没有发出请�
   return 'interrupted'
  }) })
  const status = await command('The brass key changes hands.').execute({ step: {}, context: workflowContext, callbacks: callbacks() })
- expect(characterCalls).toBe(1)
+ expect(characterCalls).toBe(3)
  const error = status.steps.character_cards.error!
  expect(describeFinalizationStepError(error, zh => zh)).not.toContain('没有发出')
  expect(describeFinalizationStepError(error, (_zh, en) => en)).not.toMatch(/no new model request/i)
- expect(describeFinalizationStepError(error, zh => zh)).toMatch(/没拿到结果。请重试。$/u)
+ expect(describeFinalizationStepError(error, zh => zh)).toMatch(/没生成完。请重试。$/u)
 })
 
 it('#420 模型正常结束但返回空文本：步骤记结果不可用（不说没发请求），自动重试不再计费，作者重试发一次新请求后成功', async () => {
@@ -1136,19 +1168,19 @@ it('#420 章节要点断流后作者改了本章蓝图要点，重试在新开�
  useFakeModelStream.setState({ generateStream: vi.fn(async (messages, streamCallbacks) => {
   const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
   if (system.includes('character records')) { streamCallbacks.onDone?.(modelFixtureResponse('{"updates":[]}'), undefined, 'stop'); return 'characters' }
-  if (++notesCalls === 1) { streamCallbacks.onError?.('synthetic stream interrupted'); return 'interrupted' }
+  if (++notesCalls <= 3) { streamCallbacks.onError?.('synthetic stream interrupted'); return 'interrupted' }
   streamCallbacks.onDone?.('The handoff is complete.', undefined, 'stop')
   return 'notes'
  }) })
  const initial = await command('The brass key changes hands.').execute({ step: {}, context: workflowContext, callbacks: callbacks() })
  expect(initial.steps.chapter_notes.ok).toBe(false)
- expect(notesCalls).toBe(1)
+ expect(notesCalls).toBe(3)
  getProjectDb()!.prepare("INSERT INTO blueprints (chapter_number, title, notes) VALUES (2, 'The Handoff', 'Author-edited notes')").run()
  const repaired = await command('The brass key changes hands.', { onlyFailed: true, retryInvalidResult: true })
   .execute({ step: {}, context: workflowContext, callbacks: callbacks() })
  expect(repaired.steps.chapter_notes).toMatchObject({ ok: true })
  expect(repaired.steps.character_cards).toMatchObject({ ok: true })
- expect(notesCalls).toBe(2)
+ expect(notesCalls).toBe(4)
 })
 
 it('#420 角色状态运行已开始但还没发请求，重试按本运行的状态发出请求，不被章节要点的尝试卡住', async () => {
@@ -1190,7 +1222,7 @@ it('#420 生成根被超时阻断后，重试记下额度用完的错误码，�
  const retried = await command('The brass key changes hands.', { onlyFailed: true, retryInvalidResult: true })
   .execute({ step: {}, context: workflowContext, callbacks: callbacks() })
  expect(retried.steps.character_cards).toMatchObject({ ok: false, error: 'ROOT_BUDGET_EXHAUSTED' })
- expect(characterCalls).toBe(1)
+ expect(characterCalls).toBe(3)
 })
 
 it.each([
@@ -1203,7 +1235,7 @@ it.each([
  useFakeModelStream.setState({ generateStream: vi.fn(async (messages, streamCallbacks) => {
   const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
   if (!system.includes('character records')) { streamCallbacks.onDone?.('The handoff is complete.', undefined, 'stop'); return 'notes' }
-  if (++characterCalls === 1) { streamCallbacks.onError?.('synthetic stream interrupted'); return 'interrupted' }
+  if (++characterCalls <= 3) { streamCallbacks.onError?.('synthetic stream interrupted'); return 'interrupted' }
   streamCallbacks.onDone?.(modelFixtureResponse(JSON.stringify({ updates: [{ name: 'Lin Lan', currentState: { location: 'harbor' } }] })), undefined, 'stop')
   return 'characters'
  }) })
@@ -1219,14 +1251,14 @@ it.each([
   .execute({ step: {}, context: workflowContext, callbacks: callbacks() })
  expect(retried.steps.character_cards.error).toBeUndefined()
  expect(retried.steps.character_cards).toMatchObject({ ok: true })
- expect(characterCalls).toBe(2)
+ expect(characterCalls).toBe(4)
  expect(roots()).toBe(before + 1)
  expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('harbor')
 })
 
 it('#420 断流后重试拿到坏 JSON 时，同一次点击里自动修正一次并成功', async () => {
  insertFinalizedDraft(7, 2)
- const replies = ['interrupted', 'not json', JSON.stringify({ updates: [{ name: 'Lin Lan', currentState: { location: 'harbor' } }] })]
+ const replies = ['interrupted', 'interrupted', 'interrupted', 'not json', JSON.stringify({ updates: [{ name: 'Lin Lan', currentState: { location: 'harbor' } }] })]
  let characterCalls = 0
  useLLMStore.setState({ defaultModelId: 'test-model' })
  useFakeModelStream.setState({ generateStream: vi.fn(async (messages, streamCallbacks) => {
@@ -1242,7 +1274,7 @@ it('#420 断流后重试拿到坏 JSON 时，同一次点击里自动修正一�
  const repaired = await command('The brass key changes hands.', { onlyFailed: true, retryInvalidResult: true })
   .execute({ step: {}, context: workflowContext, callbacks: callbacks() })
  expect(repaired.steps.character_cards).toMatchObject({ ok: true })
- expect(characterCalls).toBe(3)
+ expect(characterCalls).toBe(5)
  expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('harbor')
 })
 
@@ -1270,12 +1302,12 @@ describe('cast refresh after the character-state step', () => {
   })
 
   it('asks the cast to reload after a retried character step succeeds and never after it fails', async () => {
-    let interrupted = false
+    let remainingInterruptions = 3
     useLLMStore.setState({ defaultModelId: 'test-model' })
     useFakeModelStream.setState({ generateStream: vi.fn(async (messages, streamCallbacks) => {
       const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
       if (!system.includes('character records')) streamCallbacks.onDone?.('The handoff is complete.', undefined, 'stop')
-      else if (!interrupted) { interrupted = true; streamCallbacks.onError?.('synthetic stream interrupted') }
+      else if (remainingInterruptions > 0) { remainingInterruptions--; streamCallbacks.onError?.('synthetic stream interrupted') }
       else streamCallbacks.onDone?.(modelFixtureResponse(harbor), undefined, 'stop')
       return 'synthetic-request'
     }) })
@@ -1291,12 +1323,12 @@ describe('cast refresh after the character-state step', () => {
   })
 
   it('#502 a step key the current version no longer has does not block retrying the steps that still exist', async () => {
-    let interrupted = false
+    let remainingInterruptions = 3
     useLLMStore.setState({ defaultModelId: 'test-model' })
     useFakeModelStream.setState({ generateStream: vi.fn(async (messages, streamCallbacks) => {
       const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
       if (!system.includes('character records')) streamCallbacks.onDone?.('The handoff is complete.', undefined, 'stop')
-      else if (!interrupted) { interrupted = true; streamCallbacks.onError?.('synthetic stream interrupted') }
+      else if (remainingInterruptions > 0) { remainingInterruptions--; streamCallbacks.onError?.('synthetic stream interrupted') }
       else streamCallbacks.onDone?.(modelFixtureResponse(harbor), undefined, 'stop')
       return 'synthetic-request'
     }) })
@@ -1480,7 +1512,7 @@ describe('重复定稿修复让连续性记录过期之后，重试本章的后�
     expect(notesRow()).toEqual({ notes: 'Notes take 2.', generation: currentGeneration() })
     expect(blueprintNotes()).toBe('Notes take 2.')
     expect(SummaryRepository.listPendingFinalizedCharacterStateCandidates()).toMatchObject([{ field: 'keyItems' }])
-    expect(calls).toEqual({ notes: 2, character: 2 })
+    expect(calls).toEqual({ notes: 2, character: 4 })
   })
 
   it('本章要点已过期、定稿和作者写的人物关系不一致：点一次重试，走完后建议卡还在', async () => {
@@ -1512,7 +1544,7 @@ describe('重复定稿修复让连续性记录过期之后，重试本章的后�
 
     expect(await outcomes()).toEqual(ALL_DONE)
     expect(SummaryRepository.listPendingFinalizedCharacterStateCandidates()).toMatchObject([{ field: 'keyItems' }])
-    expect(calls).toEqual({ notes: 1, character: 2 })
+    expect(calls).toEqual({ notes: 1, character: 4 })
   })
 
   it('要点仍然有效时被重试一并点名：不再调模型，要点原样不动', async () => {
@@ -1525,7 +1557,7 @@ describe('重复定稿修复让连续性记录过期之后，重试本章的后�
 
     expect(Object.values(retried.steps).map(step => step.ok)).toEqual([true, true, true])
     expect(notesRow()).toMatchObject({ notes: 'Notes take 1.' })
-    expect(calls).toEqual({ notes: 1, character: 2 })
+    expect(calls).toEqual({ notes: 1, character: 4 })
   })
 
   it('作者手改过蓝图里的本章要点：重试重新生成要点时不覆盖作者的改动', async () => {
@@ -1687,5 +1719,151 @@ describe('#1293 导入作者原稿：定稿后处理失败后继续导入', () =
     expect(await continueImport()).toBeUndefined()
     expect(models).toEqual(['post-model', 'post-model', 'post-model'])
     expect((await stepsOf(2))?.chapter_notes.ok).toBe(true)
+  })
+})
+
+describe('#1616 定稿后处理真实主进程 Owner 与 SQLite 流中途 UND_ERR_SOCKET 自动恢复及重试规则统一', () => {
+  const content = 'Lin Lan hands the brass key to Zhou Yan at the harbor.'
+
+  it('首次正常后处理 chapter_notes 第 1 次流中途 UND_ERR_SOCKET 中断后，第 2 次自动携带最新 retryRunId 恢复并完成 character_cards', async () => {
+    getProjectDb()!.prepare("INSERT INTO blueprints (chapter_number, title, notes) VALUES (2, 'The Handoff', '')").run()
+    let notesDispatches = 0
+    let cardsDispatches = 0
+    useFakeModelStream.setState({
+      generateStream: vi.fn(async (messages, streamCallbacks) => {
+        const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
+        if (system.includes('character records')) {
+          cardsDispatches++
+          streamCallbacks.onDone?.(modelFixtureResponse(JSON.stringify({
+            updates: [{ name: 'Lin Lan', currentState: { location: 'harbor' } }],
+          })), undefined, 'stop')
+          return 'cards-ok'
+        }
+        if (++notesDispatches === 1) {
+          streamCallbacks.onChunk?.('# Chapter 2 Notes\n- Lin Lan reaches')
+          streamCallbacks.onError?.('UND_ERR_SOCKET')
+          return 'notes-dropped'
+        }
+        streamCallbacks.onDone?.('Lin Lan hands the brass key to Zhou Yan at the harbor.', undefined, 'stop')
+        return 'notes-recovered'
+      }),
+    })
+
+    const status = await command(content).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
+
+    expect(status.steps.kb_import).toMatchObject({ ok: true })
+    expect(status.steps.chapter_notes).toMatchObject({ ok: true })
+    expect(status.steps.character_cards).toMatchObject({ ok: true })
+    expect(notesDispatches).toBe(2)
+    expect(cardsDispatches).toBe(1)
+    expect(selections).toHaveLength(3)
+    expect((selections[0] as { retryRunId?: string }).retryRunId).toBeUndefined()
+    expect((selections[1] as { retryRunId?: string }).retryRunId).toEqual(expect.any(String))
+    expect((selections[2] as { retryRunId?: string }).retryRunId).toBeUndefined()
+    expect(getProjectDb()!.prepare('SELECT notes FROM blueprints WHERE chapter_number=2').pluck().get())
+      .toBe('Lin Lan hands the brass key to Zhou Yan at the harbor.')
+    expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('harbor')
+  })
+
+  it('手动 retryInvalidResult 第 1 次尝试再次遇到瞬时 UND_ERR_SOCKET 时，第 2 次自动重试动态更新 retryRunId 为新失败运行并成功恢复；被动重入不重发计费', async () => {
+    let notesDispatches = 0
+    let failCount = 3
+    useFakeModelStream.setState({
+      generateStream: vi.fn(async (messages, streamCallbacks) => {
+        const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
+        if (system.includes('character records')) {
+          streamCallbacks.onDone?.(modelFixtureResponse('{"updates":[]}'), undefined, 'stop')
+          return 'cards'
+        }
+        notesDispatches++
+        if (failCount-- > 0) {
+          streamCallbacks.onChunk?.('Partial notes before socket drop')
+          streamCallbacks.onError?.('UND_ERR_SOCKET')
+          return 'dropped'
+        }
+        streamCallbacks.onDone?.('Recovered chapter notes after manual + automatic retry.', undefined, 'stop')
+        return 'recovered'
+      }),
+    })
+
+    const initial = await command(content).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
+    expect(initial.steps.chapter_notes).toMatchObject({ ok: false, error: 'FINALIZATION_GENERATION_INCOMPLETE' })
+    expect(initial.steps.character_cards).toMatchObject({ ok: false, error: 'GENERATION_FINALIZATION_PREDECESSOR_REQUIRED' })
+    expect(notesDispatches).toBe(3)
+    const characterBeginCalls = () => selections.filter(sel => (sel as { slot: { stepKey: string } }).slot.stepKey === 'character_cards')
+    expect(characterBeginCalls()).toHaveLength(1)
+
+    const passive = await command(content, { onlyFailed: true }).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
+    expect(passive.steps.chapter_notes).toMatchObject({ ok: false, error: 'FINALIZATION_GENERATION_ARTIFACT_REQUIRED' })
+    expect(notesDispatches).toBe(3)
+
+    selections.length = 0
+    failCount = 1
+    const manualRetried = await command(content, { onlyFailed: true, retryInvalidResult: true }).execute({
+      step: {}, context: workflowContext, callbacks: callbacks(),
+    })
+    expect(manualRetried.steps.chapter_notes).toMatchObject({ ok: true })
+    expect(manualRetried.steps.character_cards).toMatchObject({ ok: true })
+    expect(notesDispatches).toBe(5)
+    const notesBegins = selections.filter(sel => (sel as { slot: { stepKey: string } }).slot.stepKey === 'chapter_notes') as Array<{ retryRunId?: string }>
+    expect(notesBegins).toHaveLength(2)
+    expect(notesBegins[0]?.retryRunId).toEqual(expect.any(String))
+    expect(notesBegins[1]?.retryRunId).toEqual(expect.any(String))
+    expect(notesBegins[1]?.retryRunId).not.toBe(notesBegins[0]?.retryRunId)
+  })
+
+  it('chapter_notes 流已完成但落库提交瞬时失败时，第 2 次自动重试复用已完成候选补交，模型调用次数保持 1 次', async () => {
+    let notesDispatches = 0
+    let notesCommitFailures = 1
+    onCommit = stepKey => {
+      if (stepKey === 'chapter_notes' && notesCommitFailures-- > 0) {
+        throw new Error('SQLITE_BUSY: synthetic transient commit failure')
+      }
+    }
+    useFakeModelStream.setState({
+      generateStream: vi.fn(async (messages, streamCallbacks) => {
+        const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
+        if (system.includes('character records')) {
+          streamCallbacks.onDone?.(modelFixtureResponse('{"updates":[]}'), undefined, 'stop')
+          return 'cards'
+        }
+        notesDispatches++
+        streamCallbacks.onDone?.('Lin Lan hands the brass key to Zhou Yan at the harbor.', undefined, 'stop')
+        return 'notes'
+      }),
+    })
+
+    const status = await command(content).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
+
+    expect(status.steps.chapter_notes).toMatchObject({ ok: true })
+    expect(status.steps.character_cards).toMatchObject({ ok: true })
+    expect(notesDispatches).toBe(1)
+  })
+
+  it('chapter_notes 遭遇 GENERATION_CONTEXT_LENGTH_EXCEEDED 时不自动重试，character_cards 前置未完成也只失败一次不空转 3 次', async () => {
+    let notesDispatches = 0
+    let cardsDispatches = 0
+    useFakeModelStream.setState({
+      generateStream: vi.fn(async (messages, streamCallbacks) => {
+        const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
+        if (system.includes('character records')) {
+          cardsDispatches++
+          streamCallbacks.onDone?.(modelFixtureResponse('{"updates":[]}'), undefined, 'stop')
+          return 'cards'
+        }
+        notesDispatches++
+        streamCallbacks.onError?.('GENERATION_CONTEXT_LENGTH_EXCEEDED')
+        return 'too-long'
+      }),
+    })
+
+    const status = await command(content).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
+
+    expect(status.steps.chapter_notes).toMatchObject({ ok: false, error: 'GENERATION_CONTEXT_LENGTH_EXCEEDED' })
+    expect(status.steps.character_cards).toMatchObject({ ok: false, error: 'GENERATION_FINALIZATION_PREDECESSOR_REQUIRED' })
+    expect(notesDispatches).toBe(1)
+    expect(cardsDispatches).toBe(0)
+    expect(selections.filter(sel => (sel as { slot: { stepKey: string } }).slot.stepKey === 'chapter_notes')).toHaveLength(1)
+    expect(selections.filter(sel => (sel as { slot: { stepKey: string } }).slot.stepKey === 'character_cards')).toHaveLength(1)
   })
 })
