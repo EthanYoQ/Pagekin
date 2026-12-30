@@ -791,6 +791,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       Object.entries(novelConfig).filter(([key]) => !promptOnlyConfigKeys.has(key)),
     )
     const novelConfigFactsJson = JSON.stringify(novelConfigFacts, null, 2)
+    const outlineFacts = JSON.stringify({ ...novelConfigFacts, wordsPerChapter: undefined }, null, 2)
     if (knowledgeQueryHint) {
       callbacks.log(uiText(
         `  追加用户检索关键词：${knowledgeQueryHint}`,
@@ -901,7 +902,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       messages: [{ role: 'user', content }] }, context, 'drafting').task.messages[0]!.content
     const { chapterNumber, title, role, purpose, characters } = writerChapterInfo
     const composeOutlinePrompt = (materials: string) => draftShortOutlinePrompt(writingLanguage, {
-      materials, architecture, guidance: mergedGuidance, facts: novelConfigFactsJson,
+      materials, architecture, guidance: mergedGuidance, facts: outlineFacts,
       chapter: JSON.stringify({ chapterNumber, title, role, purpose, characters }),
       authorItems: chapterExecutionContract.authorItems, secrets: epistemicSecrets.combinedText,
     })

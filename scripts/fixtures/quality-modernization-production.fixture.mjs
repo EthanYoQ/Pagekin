@@ -155,20 +155,28 @@ function readCommittedDraftChapterInfo(db, chapter, projectPath, chapterGuidance
     wordsTarget: chapter.targetUnits }
 }
 function draftPromptIncludesCommittedBlueprint(userPrompt, chapterInfo, purpose) {
-  const initial = purpose === 'chapter-draft' || purpose === 'chapter-draft-short-outline'
-  if (!initial && !['chapter-draft-continuation', 'chapter-draft-no-progress-recovery', 'chapter-draft-condense'].includes(purpose)) return false
+  const planning = purpose === 'chapter-draft-short-outline'
+  const legacy = planning && userPrompt.startsWith('只写短细纲，不写正文。仅组织原本章目标与已有材料，')
+  const outline = planning && !legacy
+  const initial = purpose === 'chapter-draft' || legacy
+  if (!outline && !initial && !['chapter-draft-continuation', 'chapter-draft-no-progress-recovery', 'chapter-draft-condense'].includes(purpose)) return false
   const heading = initial ? chapterInfo.chapterNumber === 1 ? '【本章信息】' : '【本章写作方向与核心任务】' : '【本章蓝图】'
   const marker = `\n${heading}\n`
   const start = userPrompt.indexOf(marker)
   if (start < 0 || userPrompt.indexOf(marker, start + marker.length) >= 0) return false
-  const next = userPrompt.indexOf('\n【', start + marker.length)
-  const end = next
-  if (end < 0 || !initial && !userPrompt.startsWith('\n【全局写作要求】', end)) return false
+  const end = userPrompt.indexOf(outline ? '\n\n' : '\n【', start + marker.length)
+  if (end < 0 || !outline && !initial && !userPrompt.startsWith('\n【全局写作要求】', end)) return false
   let sent
   try { sent = JSON.parse(userPrompt.slice(start + marker.length, end).trim()) } catch { return false }
-  return sent && typeof sent === 'object' && !Array.isArray(sent)
-    && ['chapterNumber', 'title', 'role', 'purpose', 'characters', 'keyEvents', 'suspenseHook', 'userGuidance']
-      .every(key => Object.hasOwn(sent, key) && JSON.stringify(sent[key]) === JSON.stringify(chapterInfo[key]))
+  if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return false
+  const matches = key => Object.hasOwn(sent, key) && JSON.stringify(sent[key]) === JSON.stringify(chapterInfo[key])
+  const fields = ['chapterNumber', 'title', 'role', 'purpose', 'characters']
+  if (!fields.every(matches)) return false
+  const tasks = { keyEvents: '必需事件', suspenseHook: '章节钩子', userGuidance: '作者本章指导' }
+  if (!outline) return Object.keys(tasks).every(matches)
+  const items = Object.entries(tasks).filter(([key]) => chapterInfo[key].trim())
+    .map(([key, label]) => `- ${label}: ${chapterInfo[key]}`).join('\n')
+  return Object.keys(sent).length === fields.length && userPrompt.startsWith(`\n\n${items}\n\n`, end)
 }
 const syntheticDraftUnitsGoal = (plan, caseId, purpose, targetUnits, maximum) => {
   if (!plan || plan.caseId !== caseId) return targetUnits

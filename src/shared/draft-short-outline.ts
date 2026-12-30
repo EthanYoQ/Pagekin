@@ -46,17 +46,21 @@ export function draftShortOutlineTask(language: WritingLanguage, outlinePrompt: 
 const chineseLabel = /^(?:第\d+章[:：])?(?:本章原目标|原?目标|前驱|前章已完成(?:的事)?|时点与约束|行动(?:与结果)?|结果|约束|结尾(?:状态)?)[:：]/u
 const englishLabel = /^(?:(?:original )?goals?|predecessor|previous chapter|timing and constraints|actions?(?: and results)?|results?|constraints?|ending(?: state)?)[:：]/iu
 const quotedText = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\p{L})'[^']*'/gu
-const abbreviation = /\b(?:[A-Za-z]\.){2,}|\b(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof|St|Col|vs)\.(?=\s+\p{Lu})/gu
+const quotedReference = /^\p{Lu}\p{L}*\.(?:\s+(?:\p{Lu}[\p{L}’'-]*|\d+))+$/u
+const abbreviation = /\b(?:[A-Za-z]\.){2,}|\b(?:[A-Z]|Dr|Mr|Mrs|Ms|Prof|St|Ft|Col|vs)\.(?=\s+\p{Lu})/gu
 
 function hasSentenceBreak(item: string): boolean {
-  const text = item.replace(abbreviation, '…')
-  const unquoted = text.replace(quotedText, (quote, index: number) => {
+  const text = item.replace(abbreviation, (token, index: number) =>
+    /\d\s*$/u.test(item.slice(0, index)) ? token : token.replaceAll('.', ''))
+  const boundaries = text.replace(quotedText, (quote, index: number) => {
     const before = text.slice(0, index).trimEnd()
     const after = text.slice(index + quote.length).trimStart()
     const dialogue = !before || /[：:]$/u.test(before) || /^[“‘"'「『我你他她它\p{Lu}]/u.test(after)
-    return dialogue ? quote.slice(0, -1) : '…'
+    if (dialogue) return quote.slice(0, -1) + ' '
+    if (after && quotedReference.test(quote.slice(1, -1))) return quote.replace('.', '')
+    return quote.replace(/[。！？!?.]+(?=.$)/u, '')
   })
-  return /[。！？!?]\s*\S|\.\s+\p{Lu}|\.\s*[“‘"'「『]/u.test(unquoted)
+  return /[。！？!?]\s*\S|\.\s+\p{Lu}|\.\s*[“‘"'「『]/u.test(boundaries)
 }
 
 export function isDraftShortOutlinePlan(text: string): boolean {
