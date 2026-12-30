@@ -63,8 +63,9 @@ beforeEach(() => {
       { id: 'station', fileName: '车站档案.md', importedAt: '', chunkCount: 3, filePath: 'knowledge-copy:station', role: 'author-material' },
       { id: 'people', fileName: '林舟人物小传.txt', importedAt: '', chunkCount: 2, filePath: 'knowledge-copy:people', role: 'author-material' },
       { id: 'ch2', fileName: '第2章 母亲的旧照片.txt', importedAt: '', chunkCount: 4, filePath: 'knowledge-copy:ch2', role: 'finalized-chapter', finalizedChapter: 2 },
-      { id: 'legacy', fileName: '旧版地名表.txt', importedAt: '', chunkCount: 1, filePath: '', role: 'author-material' },
+      { id: 'legacy', protectedMaterial: true, fileName: '旧版地名表.txt', importedAt: '', chunkCount: 1, filePath: '', role: 'author-material' },
     ]
+    if (channel === 'kb:missing-final-chapters') return []
     if (channel === 'kb:stats') return { documentCount: 4, totalChunks: 9, vectorDimension: 0 }
     if (channel === 'kb:get-vector-rebuild-status') return { embeddingConfigured: true, canRebuild: true, totalChunks: 9, vectorlessCount: 4, activeVectorDimension: 0 }
     if (channel === 'kb:read-document-copy') {
@@ -188,7 +189,7 @@ describe('知识库', () => {
       await vi.waitFor(() => expect(document.querySelectorAll('mark').length).toBeGreaterThan(0))
       words.snap()
       await click(say('更多操作', 'More actions'))
-      await click(say('清空知识库…', 'Clear knowledge base…'))
+      await click(say('清空创作资料…', 'Clear planning material…'))
       expect(document.querySelector('[role="dialog"]')).toBeTruthy()
       words.snap()
       await click(say('取消', 'Cancel'))
@@ -1031,20 +1032,34 @@ describe('知识库', () => {
     await vi.waitFor(() => expect(document.querySelector('textarea')?.value).toBe(copies.people))
   })
 
+  it('知识库在恢复成功后重新检查当前状态，失败可以重试', async () => {
+    const base = invoke.getMockImplementation()!
+    let attempts = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return attempts < 2 ? [3] : []
+      if (channel === 'kb:restore-final-chapters') return { success: ++attempts === 2, restored: attempts === 2 ? 1 : 0 }
+      return base(channel, ...args)
+    })
+    await renderPage()
+    await vi.waitFor(() => expect(document.body.textContent).toContain('有 1 章定稿还查不到'))
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(attempts).toBe(1))
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain('有 1 章定稿还查不到'))
+    expect(attempts).toBe(2)
+  })
+
   it.each([
-    ['zh-CN', '更多操作', '清空知识库…', '取消', [
-      /定稿章节[^。]*副本/, /前文/, /重建[^。]*索引[^。]*(?:不能|无法|找不回|也不)/,
-      /创作资料/, /修改|改动|编辑/, /参考[^。]*原文/, /正文/, /档案/, /保留|不受影响|不变|仍在/,
+    ['zh-CN', '更多操作', '清空创作资料…', '取消', [
+      /2 份创作资料/, /序章/, /修改/, /正文导出/, /保留.*定稿.*拆书/, /旧版/,
     ]],
-    ['en-US', 'More actions', 'Clear knowledge base…', 'Cancel', [
-      /copies of final chapters|final chapter copies/i, /earlier|previous/i, /rebuild[^.]*index[^.]*(?:cannot|can't|won't|will not|does not)/i,
-      /planning material/i, /edits|changes/i, /reference texts?/i, /manuscript/i, /archives?/i, /keep|kept|remain|stay|unaffected/i,
+    ['en-US', 'More actions', 'Clear planning material…', 'Cancel', [
+      /2 planning/, /prologue/i, /edits/i, /export/i, /final chapters/i, /reference/i, /legacy/i,
     ]],
-    ['ja-JP', 'その他の操作', 'ナレッジベースを空にする…', 'キャンセル', [
-      /定稿済みの章[^。]*コピー/, /前の章|前章|過去の章|前文/, /インデックス[^。]*再構築[^。]*(?:ません|ない)/,
-      /創作資料/, /変更|編集|修正/, /参考[^。]*原文/, /本文/, /アーカイブ/, /残り|保持|影響しません/,
+    ['ja-JP', 'その他の操作', '創作資料を消去…', 'キャンセル', [
+      /創作資料/, /序章/, /変更/, /書き出/, /定稿/, /参考/, /旧版/,
     ]],
-  ] as const)('%s 清空知识库前说明副本删除、前文检索损失和保留内容，取消不清空', async (locale, menu, open, cancel, warnings) => {
+  ] as const)('%s 清空前说明创作资料范围、转存风险和保留内容，取消不清空', async (locale, menu, open, cancel, warnings) => {
     useLocaleStore.setState({ locale: copyLocale(locale), interfaceLocale: locale })
     await renderPage()
     await click(menu)
@@ -1057,16 +1072,16 @@ describe('知识库', () => {
     for (const warning of warnings) expect(message).toMatch(warning)
   })
 
-  it('清空知识库收在更多操作菜单里，先危险确认，确认后才清空', async () => {
+  it('清空创作资料收在更多操作菜单里，先危险确认，确认后才清空', async () => {
     await renderPage()
     expect(document.querySelector('.stage-kb-danger')).toBeNull()
     await click('更多操作')
     expect(document.querySelector('[role="menu"] [role="separator"]')).toBeTruthy()
-    expect(document.querySelector('[role="menuitem"][data-tone="danger"]')?.textContent).toBe('清空知识库…')
-    await click('清空知识库…')
+    expect(document.querySelector('[role="menuitem"][data-tone="danger"]')?.textContent).toBe('清空创作资料…')
+    await click('清空创作资料…')
     expect(invoke.mock.calls.map(([channel]) => channel)).not.toContain('kb:clear-all')
-    await click('清空知识库')
-    await vi.waitFor(() => expect(invoke.mock.calls.map(([channel]) => channel)).toContain('kb:clear-all'))
+    await click('清空创作资料')
+    await vi.waitFor(() => expect(invoke.mock.calls.find(([channel]) => channel === 'kb:clear-all')?.[2]).toEqual(['station', 'people']))
   })
 
   it('三书架用单选组导航：支持方向键切换、流动焦点、当前书架下方显示说明，并按书架同步中间原文与眉标', async () => {
@@ -1105,8 +1120,8 @@ describe('知识库', () => {
   })
 
   it.each([
-    ['zh-CN', '更多操作', '清空知识库…', '清空知识库', '作品切换或重新打开过', '清空知识库失败：出了意外问题，暂时说不清原因。请再试一次。'],
-    ['en-US', 'More actions', 'Clear knowledge base…', 'Clear knowledge base', 'the book was switched', 'Could not clear the knowledge base. Something unexpected went wrong. Try again.'],
+    ['zh-CN', '更多操作', '清空创作资料…', '清空创作资料', '作品切换或重新打开过', '清空创作资料失败：出了意外问题，暂时说不清原因。请再试一次。'],
+    ['en-US', 'More actions', 'Clear planning material…', 'Clear planning material', 'the book was switched', 'Could not clear planning material. Something unexpected went wrong. Try again.'],
   ] as const)('%s 界面：清空被主进程拒绝时，登记的码显示说明，未登记的码和没有原因时都用兜底', async (locale, menuLabel, open, confirmLabel, stale, fallback) => {
     useLocaleStore.setState({ locale })
     const error = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
@@ -1129,15 +1144,15 @@ describe('知识库', () => {
     }
   })
 
-  it('查找之后清空知识库，或查找出错：不说「没有找到相关的资料」', async () => {
+  it('查找之后清空创作资料，或查找出错：不说「没有找到相关的资料」', async () => {
     vi.spyOn(toast, 'error').mockImplementation(() => undefined)
     await renderPage()
     await type(document.querySelector<HTMLInputElement>('form[role="search"] input')!, '三号站台')
     await act(async () => document.querySelector<HTMLFormElement>('form[role="search"]')!.requestSubmit())
     await vi.waitFor(() => expect(document.body.textContent).toContain('找到 2 条'))
     await click('更多操作')
-    await click('清空知识库…')
-    await click('清空知识库')
+    await click('清空创作资料…')
+    await click('清空创作资料')
     await vi.waitFor(() => expect(document.body.textContent).not.toContain('找到 2 条'))
     expect(document.body.textContent).not.toContain('没有找到相关的资料。')
 

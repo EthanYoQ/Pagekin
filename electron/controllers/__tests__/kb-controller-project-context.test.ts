@@ -233,6 +233,8 @@ describe('knowledge-base controller project context guard', () => {
     ['kb:save-document-copy', ['document', 'text', 'hash']],
     ['kb:fill-document-vectors', ['document']],
     ['kb:clear-all', []],
+    ['kb:missing-final-chapters', []],
+    ['kb:restore-final-chapters', []],
     ['kb:stats', []],
     ['kb:get-vectorless-count', []],
     ['kb:get-vector-rebuild-status', []],

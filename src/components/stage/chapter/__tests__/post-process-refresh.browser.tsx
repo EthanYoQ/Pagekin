@@ -226,3 +226,13 @@ it('定稿进行中尚未建出后处理步骤时显示处理中，收到 POST_P
   })
   await vi.waitFor(() => expect(head()).toBe('4 / 4 完成'))
 })
+
+it('历史导入成功但缺少原定稿副本时，提示去知识库恢复，不重跑后处理', async () => {
+  backend.state.postProcess = { steps: [{ stepKey: 'kb_import', label: '导入知识库', ok: true, attemptCount: 1 }] }
+  const base = backend.invoke.getMockImplementation()!
+  backend.invoke.mockImplementation(async (channel, ...args) => channel === 'kb:missing-final-chapters' ? [3] : base(channel, ...args))
+  await render(false)
+  await vi.waitFor(() => expect(host?.textContent).toContain('请到知识库恢复检索'))
+  expect(host?.textContent).not.toContain('重试失败步骤')
+  expect(host?.textContent).not.toContain('1 / 1 完成')
+})

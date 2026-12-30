@@ -122,8 +122,8 @@ describe('knowledge-base channels that return a failure', () => {
   })
 
   it('reports a failed clear with its own code', async () => {
-    mocks.run.mockImplementation(async (operation: (kb: { clearKnowledgeBase: () => Promise<boolean> }) => unknown) =>
-      operation({ clearKnowledgeBase: async () => false }))
+    mocks.run.mockImplementation(async (operation: (kb: { clearPlanningMaterials: () => Promise<boolean> }) => unknown) =>
+      operation({ clearPlanningMaterials: async () => false }))
 
     const result = await invoke('kb:clear-all', 'C:/projects/A') as { error: string }
 

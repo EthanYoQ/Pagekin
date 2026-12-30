@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, IpcHandler>(),
   projectPath: '',
   chapters: new Map<string, number>(),
+  current: new Map<string, number>(),
 }))
 
 vi.mock('electron', () => ({
@@ -29,7 +30,12 @@ vi.mock('../../utils/config-utils', async importOriginal => ({
   readJsonFile: vi.fn((_path: string, fallback: unknown) => fallback),
 }))
 vi.mock('../../repositories/finalization-repository', () => ({
-  FinalizationRepository: { knowledgeDocumentChapters: () => mocks.chapters },
+  FinalizationRepository: {
+    knowledgeDocumentChapters: () => mocks.chapters,
+    currentKnowledgeLinks: () => Array.from(mocks.current, ([documentId, chapterNumber]) => ({ documentId, chapterNumber, draftId: chapterNumber })),
+    knowledgeSource: (draftId: number, id: string) => mocks.current.get(id) === draftId
+      ? { contentSnapshot: '雾钟坠入海里', targetFileName: '第3章 雾钟.txt' } : null,
+  },
 }))
 
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
@@ -101,6 +107,7 @@ function breakDocumentListing(db: Awaited<ReturnType<typeof getConnection>>): vo
 beforeEach(() => {
   mocks.handlers.clear()
   mocks.chapters.clear()
+  mocks.current.clear()
   mocks.projectPath = workspace()
   registerKBController()
 })
@@ -375,4 +382,53 @@ it('两份都留之后，便携导出再恢复，两份都在', async () => {
   mocks.projectPath = workspace()
   await restorePortableKnowledgeSnapshot(getProjectDataRoot(mocks.projectPath), snapshot)
   expect(await library()).toEqual(before)
+})
+
+it('清空创作资料只删除已确认的资料，保留拆书、定稿和旧版关联章节', async () => {
+  const material = await importMaterial('应删除', '序章.txt')
+  const newMaterial = await importMaterial('新转存', '附录.txt')
+  const second = await importMaterial('第二份资料', '另一份.txt')
+  await addChunks(mocks.projectPath, 'unknown', '旧资料.txt', ['旧资料的原文'])
+  const chapter = await importChapter('雾钟坠入海里', '第3章 雾钟.txt')
+  await addChunks(mocks.projectPath, 'novel', '参考.txt', ['沿岸的灯塔'], undefined, undefined, { corpusKind: 'reference' })
+  await addChunks(mocks.projectPath, 'legacy', '原文.txt', ['旧版的灯塔'])
+  mocks.chapters.set('legacy', 1)
+
+  expect(await call('kb:clear-all', mocks.projectPath, [material.docId, second.docId, 'novel', 'legacy', 'unknown', chapter.docId])).toEqual({ success: true })
+  expect((await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)).map(item => item.id).sort())
+    .toEqual(['legacy', 'novel', 'unknown', chapter.docId, newMaterial.docId].sort())
+  expect(fs.existsSync(copyFileOf(material.docId))).toBe(false)
+  expect(fs.existsSync(copyFileOf(chapter.docId))).toBe(true)
+  expect(await call('kb:search', '灯塔', 5, mocks.projectPath)).toHaveLength(2)
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toHaveLength(1)
+})
+
+it('按原关联恢复已丢失的定稿检索，保留同名资料与在库定稿，重试不重复', async () => {
+  await importMaterial('手动转存', '第3章 雾钟.txt')
+  const kept = await importChapter('第一章的原文', '第1章.txt')
+  mocks.current.set(kept.docId, 1)
+  mocks.current.set('lost', 3)
+  mocks.chapters = new Map(mocks.current)
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([3])
+  expect(await call('kb:restore-final-chapters', mocks.projectPath)).toMatchObject({ success: true, restored: 1 })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+  expect(await call('kb:restore-final-chapters', mocks.projectPath)).toMatchObject({ success: true, restored: 0 })
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([expect.objectContaining({ docId: 'lost', role: 'finalized-chapter' })])
+  expect(await library()).toEqual([
+    ['author-material', '第3章 雾钟.txt', '手动转存'],
+    ['finalized-chapter', '第1章.txt', '第一章的原文'],
+    ['finalized-chapter', '第3章 雾钟.txt', '雾钟坠入海里'],
+  ].sort())
+})
+
+it('恢复定稿检索遇到旧版修改过的孤立副本时，保留修改并能补回其他章节', async () => {
+  mocks.current.set('edited', 2)
+  mocks.current.set('lost', 3)
+  writeKnowledgeCopy(getProjectDataRoot(mocks.projectPath), 'edited', {
+    content: '唯一保留的修改', edited: true, indexedHash: '', indexDirty: true,
+  })
+  expect(await call('kb:restore-final-chapters', mocks.projectPath)).toMatchObject({ success: false, restored: 1 })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([2])
+  expect(readKnowledgeCopy(getProjectDataRoot(mocks.projectPath), 'edited')?.content).toBe('唯一保留的修改')
+  expect(await call('kb:restore-final-chapters', mocks.projectPath)).toMatchObject({ success: false, restored: 0 })
 })

@@ -120,6 +120,18 @@ describe('FinalizationRepository transaction seam', () => {
       .toEqual({ knowledge_document_id: '' })
   })
 
+  it('只从当前定稿的原关联恢复检索，不重放已替换的旧定稿', () => {
+    const committed = commitSnapshot()
+    expect(FinalizationRepository.currentKnowledgeLinks()).toEqual([])
+    FinalizationRepository.linkKnowledgeDocument(17, 'original')
+    expect(FinalizationRepository.currentKnowledgeLinks()).toEqual([{ documentId: 'original', draftId: 17, chapterNumber: 1 }])
+    expect(FinalizationRepository.knowledgeSource(17, 'original')).toMatchObject({ contentSnapshot: committed.contentSnapshot, targetFileName: committed.targetFileName })
+    expect(FinalizationRepository.knowledgeSource(17, 'wrong')).toBeNull()
+    db.prepare("INSERT INTO drafts_all (id, chapter_number, version, status, content_id, word_count) VALUES (18, 1, 2, 'finalized', 11, 9)").run()
+    expect(FinalizationRepository.currentKnowledgeLinks()).toEqual([])
+    expect(FinalizationRepository.knowledgeSource(17, 'original')).toBeNull()
+  })
+
   it('maps only linked knowledge documents to their finalized chapter', () => {
     commitSnapshot()
     expect(FinalizationRepository.knowledgeDocumentChapters()).toEqual(new Map())
