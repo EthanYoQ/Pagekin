@@ -17,7 +17,7 @@ interface AuthorImportChoicesProps {
 }
 
 function actionLabel(choice: AuthorImportChoice, action: AuthorImportAction, text: LocalizedText, existingFirst: boolean) {
-  if (existingFirst && !choice.number && (action === 'append' || (choice.kind === 'front' && action === 'keep'))) {
+  if (existingFirst && !choice.number && !choice.attachTo && (action === 'append' || (choice.kind === 'front' && action === 'keep'))) {
     return text('与第 1 章已有前文核对，不重复写入', 'Match the opening already in Chapter 1 without writing it again', '第1章の既存の冒頭と照合し、重複して書き込まない')
   }
   switch (action) {
@@ -33,6 +33,12 @@ function actionLabel(choice: AuthorImportChoice, action: AuthorImportAction, tex
       if (choice.kind === 'heading') return text('改回正文', 'Keep as body text', '本文に戻す')
       if (choice.kind === 'front' && choice.number) {
         return text(`作为第 ${choice.number} 章正文`, `Use as Chapter ${choice.number}`, `第${choice.number}章の本文にする`)
+      }
+      if (choice.kind === 'front' && choice.attachTo === 'previous') {
+        return text('接回上一章末尾', 'Append to previous chapter', '前の章の末尾に続ける')
+      }
+      if (choice.kind === 'front' && choice.attachTo === 'next') {
+        return text('并入下一章开头', 'Add to the start of the next chapter', '次の章の冒頭に加える')
       }
       if (choice.kind === 'front') return text('并入第 1 章开头', 'Add to the start of Chapter 1', '第1章の冒頭に加える')
       return text('保留原文', 'Keep original text', '原文を残す')

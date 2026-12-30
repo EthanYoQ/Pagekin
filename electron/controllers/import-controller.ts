@@ -707,7 +707,7 @@ export function registerImportController(
             if (choice.problem === 'limit') throw new Error('AUTHOR_MANUSCRIPT_CHAPTER_TOO_LARGE')
             if (choice.problem === 'duplicate') throw new Error('AUTHOR_MANUSCRIPT_DUPLICATE_CHAPTER:' + choice.number)
           }
-          if (choices.some(choice => choice.problem === 'invalid')) {
+          if (choices.some(choice => choice.problem === 'invalid') || sections.some(({ choice }) => choice.problem === 'invalid')) {
             return { success: false, failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.authorManuscriptChapterInvalid') } }
           }
           if (!chapters.length || choices.some(choice => choice.problem === 'empty')) {

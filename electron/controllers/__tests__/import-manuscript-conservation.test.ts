@@ -900,11 +900,78 @@ describe('原稿续导与可逆核对', () => {
     expect(drafts()).toMatchObject([{ body: Buffer.from(first) }, { body: Buffer.from('天亮了。') }])
   })
 
-  it.each(['# 第十百章 误写\n正文2。', '# 第2章 乙'])('受控旧入口不吞有疑问的章节（%s）', async last => {
+  it.each(['# 第十百章 误写\n正文2。', '## 第十百章 错号\n另一段正文。', '# 第2章 乙'])('受控旧入口不吞有疑问的章节（%s）', async last => {
     choose('旧稿.md', '# 第1章 归来\n正文1。\n' + last)
     const result = await invoke('dialog:select-novel-files', 'author-manuscript')
     expect(result?.success).toBe(false)
     expect(drafts()).toEqual([])
+  })
+
+  it('续导同一母稿在跳过书头并仅并入序章时仍可核对复用已有第 1 章', async () => {
+    const source = '书名\n    前记。\n序章\n旧案。\n第1章 初见\n雪停了。'
+    choose('母稿.txt', source)
+    const first = await inspectAuthor()
+    const [head, zero] = first.preview.choices!
+    await commitAuthor(await revise(first.inspectionId, [
+      { id: head.id, action: 'skip' },
+      { id: zero.id, action: 'append' },
+    ]))
+    const originals = drafts()
+    const file = path.join(parent, '母稿.txt')
+    const updated = Buffer.from(source + '\n第2章 离别\n他走了。')
+    fs.writeFileSync(file, updated)
+    sources.set(file, updated)
+    const later = await inspectAuthor('next')
+    const [laterHead, laterZero] = later.preview.choices!
+    expect(laterZero.actions).toContain('append')
+    const skipped = await revise(later.inspectionId, [{ id: laterHead.id, action: 'skip' }], 'next')
+    expect(skipped.preview.choices![1].actions).toContain('append')
+    const matched = await revise(later.inspectionId, [
+      { id: laterHead.id, action: 'skip' },
+      { id: laterZero.id, action: 'append' },
+    ], 'next')
+    expect(matched.preview).toMatchObject({ classification: 'ready', duplicateChapterNumbers: [1], newChapterNumbers: [2] })
+    await commitAuthor(matched, 'next')
+    expect(drafts()).toEqual([...originals, { n: 2, status: 'finalized', body: Buffer.from('他走了。') }])
+  })
+
+  it.each([
+    '第0章 雨停了吗？\n旧案。',
+    '第０章 谁关了灯？\n旧案。',
+    'Chapter 0 Why?\nBefore dawn.',
+  ])('单独无号文件中的明确零章问句标题仍仅允许转存，不作为第 1 章（%s）', async content => {
+    choose('原稿.txt', content)
+    const { preview, prepare } = await inspectAuthor()
+    expect(preview.choices![0]).toMatchObject({ kind: 'zero', actions: ['material'] })
+    expect(preview.chapterCount).toBe(0)
+    expect((await prepare()).success).toBe(false)
+    expect(drafts()).toEqual([])
+  })
+
+  it('EPUB 后页章标题前的跨页尾段接回上一章末尾，不倒置到第 1 章开头', async () => {
+    choose('跨页尾段.epub', epub(
+      '<body><h1>第1章 归来</h1><p>甲。</p></body>',
+      '<body><p>乙。</p><h1>第2章 暗潮</h1><p>丙。</p></body>',
+    ))
+    const { inspectionId, preview } = await inspectAuthor()
+    const tail = preview.choices!.find(choice => choice.page === 2 && choice.kind === 'front')!
+    expect(tail).toMatchObject({ attachTo: 'previous', excerpt: '乙。\n\n' })
+    const joined = await revise(inspectionId, [{ id: tail.id, action: 'keep' }])
+    await commitAuthor(joined)
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('甲。\n乙。') },
+      { n: 2, status: 'finalized', body: Buffer.from('丙。') },
+    ])
+  })
+
+  it('未闭合波浪线围栏不破坏后续闭合反引号围栏内的示例保护', async () => {
+    const first = '甲。\n~~~\n旧事。\n\x60\x60\x60md\n# 第2章 示例\n示例正文。\n\x60\x60\x60'
+    choose('混合围栏.md', '# 第1章 归来\n' + first + '\n# 第2章 暗潮\n乙。')
+    await commitAuthor()
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from(first) },
+      { n: 2, status: 'finalized', body: Buffer.from('乙。') },
+    ])
   })
 
   it('EPUB 独立章名页和下页无标题正文可连成同一章', async () => {
@@ -940,6 +1007,7 @@ describe('原稿续导与可逆核对', () => {
   it.each([
     ['<head><title>第1章</title></head><body><!-- <h1>旧标题</h1> --><h1>暗潮</h1><p>正文。</p></body>', '暗潮'],
     ['<head><!-- <title>第0章</title> --><title>第1章</title></head><body><h1>实际章</h1><p>正文。</p></body>', '实际章'],
+    ['<head><script src="a.js"/></head><body><style>h1{display:none}</style><script>const x = "<h1>假章</h1>"</script><h1>第1章<br/>风起</h1><p>正文。</p></body>', '风起'],
     ['<body><h1>第1章<br/>风起</h1><p>正文。</p></body>', '风起'],
   ])('EPUB 空注释和多行标题不混进正文（%s）', async (body, title) => {
     choose('原稿.epub', epub(body))

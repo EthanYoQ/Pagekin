@@ -21,6 +21,7 @@ interface Boundary {
   offset: number
   body: number
   weak: boolean
+  proseZero: boolean
   level: number
   number: number
   title: string
@@ -42,15 +43,22 @@ const sentenceEnd = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u
 const prologue = /^(?:序章|序言|楔子|引子|前言|prologue)(?:$|[\s:：·、.－–—_｜《【「“"（(-])/iu
 
 function closedFences(content: string) {
+  const tokens = Array.from(content.matchAll(/^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu), match => ({
+    delimiter: match[1],
+    suffix: match[2],
+    offset: match.index,
+    end: match.index + match[0].length,
+  }))
   const fences = new Map<number, number>()
-  let open: { delimiter: string; offset: number } | undefined
-  for (const match of content.matchAll(/^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu)) {
-    const [, delimiter, suffix] = match
-    if (!open) {
-      if (!suffix.includes(delimiter)) open = { delimiter, offset: match.index }
-    } else if (delimiter.startsWith(open.delimiter) && !suffix.trim()) {
-      fences.set(open.offset, match.index + match[0].length)
-      open = undefined
+  for (let i = 0; i < tokens.length; i++) {
+    const open = tokens[i]
+    if (open.delimiter[0] === '\x60' && open.suffix.includes('\x60')) continue
+    if (open.delimiter[0] === '~' && open.suffix.includes('~')) continue
+    const close = tokens.findIndex((item, j) => j > i && item.delimiter[0] === open.delimiter[0]
+      && item.delimiter.length >= open.delimiter.length && !item.suffix.trim())
+    if (close !== -1) {
+      fences.set(open.offset, tokens[close].end)
+      i = close
     }
   }
   return fences
@@ -92,7 +100,8 @@ function* boundaries(page: ManuscriptPage) {
     const gap = /^(?:\r\n|\n|\r)/u.exec(page.content.slice(after))?.[0] ?? ''
     const suffix = marker?.index === 0 ? text.slice(marker[0].length) : ''
     const weak = !visible && !level && /^\s*[\p{L}\p{N}]/u.test(suffix) && sentenceEnd.test(text)
-    yield { line, offset, body: after + gap.length, weak, level, number, title }
+    const proseZero = Boolean(marker?.index === 0 && number === 0 && weak && (!/^\s/u.test(suffix) || /^\s+[a-z]/u.test(suffix)))
+    yield { line, offset, body: after + gap.length, weak, proseZero, level, number, title }
   }
 }
 
@@ -132,7 +141,7 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
     }
     const lead = headings[0]
     const uncertainOpening = !legacy && lead && lead.number === 0 && !lead.level && page.number === undefined
-      && headings.length === 1 && (lead.weak || /^prologue(?:\s+\p{L}|-\p{L})/iu.test(lead.title)
+      && headings.length === 1 && (lead.proseZero || (lead.offset > 0 && lead.weak) || /^prologue(?:\s+\p{L}|-\p{L})/iu.test(lead.title)
         || (/^(?:序章|序言|楔子|引子|前言)(?:\s+|[-－—–])/u.test(lead.title) && (lead.offset > 0 || sentenceEnd.test(lead.title))))
     if (uncertainOpening) headings.length = 0
     if (lead && !lead.level && lead.number === 0 && page.number !== 0
@@ -151,9 +160,13 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
     if (front) {
       const zero = page.number === 0
       if (!zero) withFront.add(sourceIndex)
+      const attachTo = !zero && chapterCount > 0
+        ? (page.page && withChapter.has(sourceIndex) ? 'previous' as const : 'next' as const)
+        : undefined
       const choice: AuthorImportChoice = {
         ...position, id: ++id, line: 1, endLine: lines(prefix), excerpt: excerpt(prefix),
         kind: zero ? 'zero' : 'front', actions: zero ? ['append', 'material'] : ['keep', 'material', 'skip'],
+        ...(attachTo && { attachTo }),
       }
       result.push({ choice, source: prefix, title, body: 0 })
     }
@@ -244,6 +257,7 @@ export function composeManuscript(
   const choices: AuthorImportChoice[] = []
   const materials = new Map<number, string>()
   const prefixes: string[] = []
+  const nextPrefixes: string[] = []
   const chapters: InspectedImportChapter[] = []
   const seen = new Set<number>()
   const select = (choice: AuthorImportChoice): AuthorImportChoice => {
@@ -292,23 +306,37 @@ export function composeManuscript(
     }
   }
   for (const { choice, title, source, body, separator, prefix, fallback } of entries) {
+    const start = starts.get(choice.sourceIndex)
     const same = current && current.choice.sourceIndex === choice.sourceIndex && current.choice.page === choice.page
-    if (!same && current) {
+    const appendPrevious = Boolean(current && choice.attachTo === 'previous' && current.choice.sourceIndex === choice.sourceIndex)
+    if (!same && current && !appendPrevious) {
       const joined = current.choice.kind === 'heading' && choice.kind === 'heading'
         && (restored.has(choice.id) || (current.restored && restored.has(current.choice.id)))
       if (!joined) finish(false)
       else if (current.parts.some(Boolean) && !/[\r\n]$/u.test(current.parts.at(-1) ?? '')) current.parts.push('\n')
     }
     if (choice.kind !== 'heading' && !(choice.number && choice.selected === 'keep')) {
-      finish(true)
+      if (start && choice.id < start && choice.attachTo === 'previous') {
+        choice.requiresDecision = false
+        continue
+      }
+      if (!appendPrevious) finish(true)
       choice.requiresDecision = !choice.selected
       if (choice.selected === 'material') materials.set(choice.id, source)
       if (choice.selected === 'append' || choice.selected === 'keep') {
-        prefixes.push(source, /[\r\n]$/u.test(source) ? '' : '\n')
+        if (appendPrevious && current) {
+          if (current.parts.some(Boolean) && !/[\r\n]$/u.test(current.parts.at(-1) ?? '')) current.parts.push('\n')
+          current.parts.push(source.replace(/(?:\r\n|\r|\n){1,2}$/u, ''))
+          current.keepSeparator = false
+          current.gap = undefined
+        } else if (choice.attachTo) {
+          nextPrefixes.push(source, /[\r\n]$/u.test(source) ? '' : '\n')
+        } else {
+          prefixes.push(source, /[\r\n]$/u.test(source) ? '' : '\n')
+        }
       }
       continue
     }
-    const start = starts.get(choice.sourceIndex)
     if (start && choice.id < start) {
       choice.problem = undefined
       continue
@@ -322,7 +350,7 @@ export function composeManuscript(
       choice.problem = undefined
       if (!current && fallback) {
         choice.number = fallback.number
-        current = { choice, title: fallback.title, parts: [prefix ?? ''], keepSeparator, restored: true }
+        current = { choice, title: fallback.title, parts: [...nextPrefixes.splice(0), prefix ?? ''], keepSeparator, restored: true }
       }
       if (current) {
         current.parts.push(current.gap ?? '', raw)
@@ -332,7 +360,7 @@ export function composeManuscript(
     } else {
       const parts = current?.restored ? [...current.parts, current.gap ?? ''] : []
       if (!current?.restored) finish(true)
-      parts.push(prefix ?? '', raw.slice(body))
+      parts.push(...nextPrefixes.splice(0), prefix ?? '', raw.slice(body))
       current = { choice, title, parts, keepSeparator, gap }
     }
   }

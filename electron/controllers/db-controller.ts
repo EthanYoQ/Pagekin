@@ -69,7 +69,7 @@ import {
 } from '../../src/shared/import-run'
 import { ImportSourceIdentityRepository } from '../repositories/import-source-identity-repository'
 import { randomUUID } from 'node:crypto'
-import type { AuthorImportDecision } from '../../src/shared/author-manuscript-import'
+import type { AuthorImportAction, AuthorImportChoice, AuthorImportDecision } from '../../src/shared/author-manuscript-import'
 import { composeManuscript } from '../services/manuscript-sections'
 import { importInspectionStore } from '../services/import-inspection-store'
 import { loadApplicationImportSourceSecret } from '../services/import-source-identity-secret'
@@ -461,19 +461,60 @@ export function registerDatabaseController() {
       return { ...result, preview: compare(result.chapters) }
     }
     let projected = project()
-    const openings = projected.choices.filter(choice => !choice.number && (choice.kind === 'zero' || choice.kind === 'front'))
+    const openings = projected.choices.filter(choice => !choice.number && !choice.attachTo && (choice.kind === 'zero' || choice.kind === 'front'))
     if (openings.length && !projected.preview.newChapterNumbers.includes(1)) {
       const ids = new Set(openings.map(choice => choice.id))
-      const remaining = (decisions ?? []).filter(item => !ids.has(item.id) || (item.action !== 'append' && item.action !== 'keep'))
-      const attached = remaining.length !== (decisions?.length ?? 0)
-      const combined = openings.map(choice => ({ id: choice.id, action: choice.kind === 'zero' ? 'append' as const : 'keep' as const }))
-      const matches = (attached && projected.preview.duplicateChapterNumbers.includes(1))
-        || (projected.preview.conflictChapterNumbers.includes(1)
-          && project([...(decisions ?? []).filter(item => !ids.has(item.id)), ...combined]).preview.duplicateChapterNumbers.includes(1))
-      if (!matches) {
-        if (attached) projected = project(remaining)
-        for (const choice of projected.choices) {
-          if (ids.has(choice.id)) choice.actions = choice.actions.filter(action => action !== 'append' && action !== 'keep')
+      const baseDecisions = (decisions ?? []).filter(item => !ids.has(item.id))
+      const chosen = new Map((decisions ?? []).filter(item => ids.has(item.id)).map(item => [item.id, item.action]))
+      const isAttach = (action?: AuthorImportAction) => action === 'append' || action === 'keep'
+      const attachFor = (choice: AuthorImportChoice): AuthorImportDecision => ({
+        id: choice.id,
+        action: choice.kind === 'zero' ? 'append' : 'keep',
+      })
+      const validOpeningIds = (activeChosen: ReadonlyMap<number, AuthorImportAction>) => {
+        const allowed = new Set<number>()
+        const candidates: AuthorImportChoice[][] = []
+        if (openings.length <= 6) {
+          for (let mask = 1; mask < (1 << openings.length); mask++) {
+            const subset = openings.filter((_, idx) => (mask & (1 << idx)) !== 0)
+            const compatible = openings.every((choice, idx) => {
+              const pick = activeChosen.get(choice.id)
+              if (isAttach(pick)) return (mask & (1 << idx)) !== 0
+              if (pick) return (mask & (1 << idx)) === 0
+              return true
+            })
+            if (compatible) candidates.push(subset)
+          }
+        } else {
+          const active = openings.filter(choice => !activeChosen.get(choice.id) || isAttach(activeChosen.get(choice.id)))
+          if (active.length) candidates.push(active)
+        }
+        for (const subset of candidates) {
+          const nonAttach = openings
+            .filter(choice => {
+              const pick = activeChosen.get(choice.id)
+              return Boolean(pick && !isAttach(pick))
+            })
+            .map(choice => ({ id: choice.id, action: activeChosen.get(choice.id)! }))
+          const trial = project([...baseDecisions, ...nonAttach, ...subset.map(attachFor)])
+          if (trial.preview.duplicateChapterNumbers.includes(1)) {
+            for (const choice of subset) allowed.add(choice.id)
+          }
+        }
+        return allowed
+      }
+      const attached = [...chosen.values()].some(isAttach)
+      let allowed = projected.preview.duplicateChapterNumbers.includes(1) && attached
+        ? new Set(openings.filter(choice => isAttach(chosen.get(choice.id))).map(choice => choice.id))
+        : (projected.preview.conflictChapterNumbers.includes(1) || attached ? validOpeningIds(chosen) : new Set<number>())
+      if (attached && ![...chosen.entries()].every(([id, action]) => !isAttach(action) || allowed.has(id))) {
+        const remainingMap = new Map([...chosen.entries()].filter(([, action]) => !isAttach(action)))
+        projected = project([...baseDecisions, ...[...remainingMap.entries()].map(([id, action]) => ({ id, action }))])
+        allowed = projected.preview.conflictChapterNumbers.includes(1) ? validOpeningIds(remainingMap) : new Set<number>()
+      }
+      for (const choice of projected.choices) {
+        if (ids.has(choice.id) && !allowed.has(choice.id)) {
+          choice.actions = choice.actions.filter(action => action !== 'append' && action !== 'keep')
         }
       }
     }

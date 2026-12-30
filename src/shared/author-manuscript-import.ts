@@ -17,6 +17,7 @@ export interface AuthorImportChoice {
   endLine: number
   excerpt: string
   kind: 'front' | 'zero' | 'separator' | 'start' | 'heading' | 'order'
+  attachTo?: 'previous' | 'next'
   actions: AuthorImportAction[]
   selected?: AuthorImportAction
   number?: number

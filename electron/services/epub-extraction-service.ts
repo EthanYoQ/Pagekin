@@ -167,17 +167,98 @@ function assertSupportedEncryption(
   }
 }
 
+const BLOCK_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'div',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'header', 'li', 'main', 'nav', 'ol', 'p', 'pre', 'section', 'table', 'tr', 'ul',
+])
+
+function tagNameAt(html: string, start: number, end: number): string {
+  let cursor = start + 1
+  if (html[cursor] === '/') cursor++
+  const begin = cursor
+  while (cursor < end && /[A-Za-z0-9]/u.test(html[cursor])) cursor++
+  return html.slice(begin, cursor).toLowerCase()
+}
+
+function skipIgnoredMarkup(html: string, index: number): number | undefined {
+  if (html.startsWith('<!--', index)) {
+    const close = html.indexOf('-->', index + 4)
+    return close === -1 ? html.length : close + 3
+  }
+  if (html[index + 1] === '/') return undefined
+  const end = html.indexOf('>', index + 1)
+  if (end === -1) return undefined
+  const tag = tagNameAt(html, index, end)
+  if (tag !== 'script' && tag !== 'style') return undefined
+  if (html.slice(index, end).trimEnd().endsWith('/')) return end + 1
+  const lower = html.toLowerCase()
+  let search = end + 1
+  while (search < html.length) {
+    const close = lower.indexOf(`</${tag}`, search)
+    if (close === -1) return html.length
+    const after = close + tag.length + 2
+    const char = lower[after]
+    if (char === '>' || char === ' ' || char === '\t' || char === '\r' || char === '\n') {
+      const closeEnd = html.indexOf('>', after)
+      return closeEnd === -1 ? html.length : closeEnd + 1
+    }
+    search = after
+  }
+  return html.length
+}
+
 function visibleMarkup(html: string): string {
-  return html
-    .replace(/<!--[\s\S]*?-->/gu, '')
-    .replace(/<(?:script|style)\b[^>]*>[\s\S]*?<\/(?:script|style)>/giu, '')
+  const parts: string[] = []
+  let cursor = 0
+  while (cursor < html.length) {
+    const open = html.indexOf('<', cursor)
+    if (open === -1) {
+      parts.push(html.slice(cursor))
+      break
+    }
+    const skipped = skipIgnoredMarkup(html, open)
+    if (skipped === undefined) {
+      parts.push(html.slice(cursor, open + 1))
+      cursor = open + 1
+    } else {
+      if (open > cursor) parts.push(html.slice(cursor, open))
+      cursor = skipped
+    }
+  }
+  return parts.join('')
+}
+
+function stripHtmlTags(html: string): string {
+  const parts: string[] = []
+  let cursor = 0
+  while (cursor < html.length) {
+    const open = html.indexOf('<', cursor)
+    if (open === -1) {
+      parts.push(html.slice(cursor))
+      break
+    }
+    if (open > cursor) parts.push(html.slice(cursor, open))
+    const skipped = skipIgnoredMarkup(html, open)
+    if (skipped !== undefined) {
+      cursor = skipped
+      continue
+    }
+    const end = html.indexOf('>', open + 1)
+    if (end === -1) {
+      parts.push(html.slice(open))
+      break
+    }
+    const tag = tagNameAt(html, open, end)
+    if (tag === 'br' && html[open + 1] !== '/') parts.push('\n')
+    else if (BLOCK_TAGS.has(tag)) parts.push('\n\n')
+    cursor = end + 1
+  }
+  return parts.join('')
 }
 
 function htmlToText(html: string, preserveIndent = false): string {
-  return decodeEntities(html
-    .replace(/<br\s*\/?>/giu, '\n')
-    .replace(/<\/?(?:address|article|aside|blockquote|div|h[1-6]|header|li|main|nav|ol|p|pre|section|table|tr|ul)\b[^>]*>/giu, '\n\n')
-    .replace(/<[^>]+>/gu, ''))
+  return decodeEntities(stripHtmlTags(html))
     .replace(/\r\n?/gu, '\n')
     .split('\n')
     .map(line => preserveIndent ? line.replace(/^[\t ]+$/u, '') : line.replace(/[\t ]+/gu, ' ').trim())
