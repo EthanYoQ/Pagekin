@@ -201,7 +201,7 @@ function planReviewedActions(input: {
   }
 }
 
-export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, title, blueprintTitle, draft, facts, review, focus, annotation, onLocateQuote, switching, whileSwitching }: {
+export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, title, blueprintTitle, draft, facts, review, focus, annotation, onLocateQuote, onCollapsePreview, switching, whileSwitching }: {
   sheetSlot: HTMLDivElement | null
   tab: EditorTab
   stage: ChapterStage
@@ -214,6 +214,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   focus: boolean
   annotation: AnnotationRevision | null
   onLocateQuote: LocateQuote | undefined
+  onCollapsePreview?: () => void
   switching: boolean
   whileSwitching: (run: () => Promise<void>) => Promise<void>
 }) {
@@ -395,6 +396,9 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   const finalizeHint = olderDraft ? text('先以这一稿重新打开本章', 'Reopen the chapter with this draft first', '先にこの原稿で章を開き直してください。') : null
 
   const { mergeData, openPendingRevision } = draft
+  useLayoutEffect(() => {
+    if (sheetOpen || draft.isChapterBusy || mergeData || ask === 'refine' || ask === 'finalize') onCollapsePreview?.()
+  }, [sheetOpen, draft.isChapterBusy, mergeData, ask, onCollapsePreview])
   const openRevision = useCallback((revision: RevisionMeta) => {
     setOpened(revision)
     void openPendingRevision(revision)

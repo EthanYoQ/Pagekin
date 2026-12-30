@@ -154,6 +154,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
   const [annotationRevision, setAnnotationRevision] = useState<AnnotationRevision | null>(null)
   const covered = draft.mergeData !== null || annotationRevision?.phase === 'review'
   const proseRef = useRef<ProseLocator>(null)
+  const collapsePreview = useCallback(() => proseRef.current?.collapsePreview(), [])
   const [switching, setSwitching] = useState(false)
   const whileSwitching = useCallback(async (run: () => Promise<void>) => {
     setSwitching(true)
@@ -248,6 +249,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
               focus={focus}
               annotation={annotationRevision}
               onLocateQuote={covered ? undefined : (passage, line) => proseRef.current?.locate(passage, line) ?? false}
+              onCollapsePreview={collapsePreview}
               switching={switching}
               whileSwitching={whileSwitching}
             />
@@ -263,8 +265,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
               )}
             </div>
           )}
-          {!draft.mergeData && (
-            <div className="stage-ch-prose" data-readonly={!editable || undefined}>
+            <div className="stage-ch-prose" hidden={Boolean(draft.mergeData)} data-readonly={!editable || undefined}>
               <CodeMirrorEditor
                 ref={proseRef}
                 mode="prose"
@@ -276,7 +277,7 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
                 chapterNumber={chapterNumber}
                 recoveryHandle={recovery?.handle}
                 recoveryNonce={recovery?.nonce}
-                editable={proseEditable}
+                editable={proseEditable && !draft.mergeData}
                 draftReadonly={draft.isReadonly}
                 placeholder={proseEditable ? text('从这里开始写', 'Start writing here', 'ここから書き始める') : undefined}
                 hideStatusBar
@@ -312,9 +313,8 @@ function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath:
                   return committed
                 }}
               />
-              {draft.meta && <AnnotationRevisionHistory draftId={draft.meta.id} projectKey={projectKey} refresh={annotationHistoryRevision} />}
+              {!draft.mergeData && draft.meta && <AnnotationRevisionHistory draftId={draft.meta.id} projectKey={projectKey} refresh={annotationHistoryRevision} />}
             </div>
-          )}
         </article>
       </div>
       <div ref={setSheetSlot} className="stage-ch-sheet-slot" />

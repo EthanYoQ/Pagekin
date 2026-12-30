@@ -14,7 +14,7 @@ import MergeView from '../stage/chapter/MergeView'
 import { useThemeStore } from '../../stores/theme-store'
 import type { MainGenerationRunHandle } from '../../services/generation/generation-runtime'
 import { createEditorInlineGeneration } from '../../services/editor-inline-generation'
-import { EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, canStartEditorInline, editorInlineInsertsAfterSelection, type EditorInlineAnnotation, type EditorInlineRequest } from '../../shared/editor-inline-generation'
+import { EDITOR_INLINE_INSTRUCTION_MAX_LENGTH, editorInlineNeedsText, hasEditorInlineText, editorInlineInsertsAfterSelection, type EditorInlineAnnotation, type EditorInlineRequest } from '../../shared/editor-inline-generation'
 import { prepareEditorChapterContext } from '../../services/editor-chapter-context'
 import { continuationInsert } from './continuation-insert'
 import { pluralEn } from '../../shared/plural-en'
@@ -64,7 +64,11 @@ import { commandKeyLabel, isComposing, isTextEntry } from '../stage/shortcut-key
 import { FindPanelHandle } from './find-panel'
 import FindPanel from './FindPanel'
 
-export type ProseLocator = { locate: (passage: string, line: QuoteLine) => boolean; openFind: () => void }
+export type ProseLocator = {
+  locate: (passage: string, line: QuoteLine) => boolean
+  openFind: () => void
+  collapsePreview: () => void
+}
 
 export type CodeMirrorEditorProps = {
   ref?: Ref<ProseLocator>
@@ -275,12 +279,13 @@ export default function CodeMirrorEditor({
   )
   const [copyFailedFor, setCopyFailedFor] = useState<string | null>(null)
   const [activeAIAction, setActiveAIAction] = useState<EditorInlineRequest['action'] | null>(null)
-  const [canRefine, setCanRefine] = useState(false)
+  const [selectionHasText, setSelectionHasText] = useState(false)
   const [activeNote, setActiveNote] = useState<string | null>(null)
   const [loadingDots, setLoadingDots] = useState('.')
   const hasActiveAI = aiResult !== null || aiError !== null
   const offscreenMode = resolveBubbleOffscreenMode(hasActiveAI, fitContent, noteDraft !== null)
   const {
+    bubbleOpen,
     setBubbleOpen,
     closeBubble,
     selectionRange,
@@ -429,9 +434,9 @@ export default function CodeMirrorEditor({
       return
     }
     const target = aiTargetRef.current
-    if (!target) return
-    revealAnchor({ from: target.from, to: target.to }, target.annotations)
-  }, [batchMergeDeferred, batchMergeOrigin, hasBatchMerge, revealAnchor])
+    if (target) revealAnchor({ from: target.from, to: target.to }, target.annotations)
+    else setBubbleOpen(true)
+  }, [batchMergeDeferred, batchMergeOrigin, hasBatchMerge, revealAnchor, setBubbleOpen])
   const handleRejectAI = useCallback(() => {
     if (aiResult && aiError === null) markUsed('inlineAiDismissed')
     const client = inlineRef.current
@@ -521,7 +526,7 @@ export default function CodeMirrorEditor({
         } else {
           setSelectionRange({ from: sel.from, to: sel.to })
           if (v.selectionSet || v.docChanged) {
-            setCanRefine(canStartEditorInline({ action: 'refine', selectedText: v.state.sliceDoc(sel.from, sel.to) }))
+            setSelectionHasText(hasEditorInlineText(v.state.sliceDoc(sel.from, sel.to)))
             setBubbleOpen(true)
           }
         }
@@ -772,7 +777,10 @@ export default function CodeMirrorEditor({
       const view = editorRef.current?.view
       if (view) openSearchPanel(view)
     },
-  }), [setNoteDraft])
+    collapsePreview: () => {
+      if (hasActiveAI && activeAIAction !== 'batch-instruct') setBubbleOpen(false)
+    },
+  }), [setNoteDraft, hasActiveAI, activeAIAction, setBubbleOpen])
 
   const handleBatchRevision = () => {
     const current = annotations.map(annotation => ({ ...annotation }))
@@ -907,7 +915,7 @@ export default function CodeMirrorEditor({
         {AI_ACTIONS.map((action, index) => (
           <Button
             key={action.key} variant="text" size="sm" className="cm-selbar-tool"
-            disabled={action.key === 'refine' && !canRefine}
+            disabled={editorInlineNeedsText(action.key) && !selectionHasText}
             onClick={() => handleAIAction({ action: action.key })}
           >
             {index === 0 && <Sparkles size={13} aria-hidden="true" />}
@@ -947,6 +955,9 @@ export default function CodeMirrorEditor({
           void ignoreFailure('editor shortcut save failed', () => save)
         }
       }}>
+      {hasActiveAI && !bubbleOpen && activeAIAction !== 'batch-instruct' && (
+        <Button variant="text" size="sm" onClick={revealPreview}>{uiText('回到预览', 'Back to preview', 'プレビューに戻る')}</Button>
+      )}
       <div hidden={Boolean(inlineReview) || showBatchMerge} className={fitContent ? 'relative' : 'flex-1 relative min-h-0 min-w-0 overflow-hidden'}>
         <div className={fitContent ? undefined : 'absolute inset-0'}>
           <CodeMirror
