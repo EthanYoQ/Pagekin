@@ -479,6 +479,77 @@ describe('first use readiness', () => {
     }
   })
 
+  it.each([
+    [10_000, 75_000, 'provisional'],
+    [20_000, 75_000, 'uncontrolled'],
+    [10_000, 60_000, 'uncontrolled'],
+  ] as const)('预热 %i 毫秒后加入写作，第 %i 毫秒超时后的重试不再阻塞', async (delay, timeout, initial) => {
+    vi.useFakeTimers()
+    const fetch = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+    }))
+    vi.stubGlobal('fetch', fetch)
+    const { gate, ready, stored } = setup(probeModelReasoning, modelProfile(), timeout === 60_000 ? { timeoutMs: timeout } : {})
+    try {
+      expect(gate.schedule(stored().id).started).toBe(true)
+      await vi.advanceTimersByTimeAsync(delay)
+      const writing = ready()
+      await vi.advanceTimersByTimeAsync(timeout - delay)
+      expect((await writing).kind).toBe(initial)
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('同指纹无推理记录到期后不等刷新也不试发低档，新验证完成后才采用', async () => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = { version: 2, status: 'non-reasoning', probedFor, probedAt: '2020-01-01T00:00:00.000Z' }
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise)
+    const { gate, ready } = setup(probe, model)
+    try {
+      const received = vi.fn()
+      const write = () => ready().then(result => received(resolveReasoningPolicy({ model: applyLearnedReasoning(model, result) })))
+      void write()
+      await vi.advanceTimersByTimeAsync(0)
+      expect.soft(received).toHaveBeenCalledWith(expect.objectContaining({ status: 'unsupported' }))
+      await vi.advanceTimersByTimeAsync(60_000)
+      await write()
+      expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'unsupported' }))
+      expect(probe).toHaveBeenCalledOnce()
+      pending.resolve({ status: 'probed', mapping: LOW_MAPPING, attempts: [],
+        provenance: { source: 'probed', probedFor, probedAt: new Date().toISOString() } })
+      await pending.promise
+      await write()
+      expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ effective: 'low' }))
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('无推理记录不适用于新模型，等待新指纹的探测结果', async () => {
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = { version: 2, status: 'non-reasoning',
+      probedFor: { ...probedFor, modelName: 'different' }, probedAt: '2020-01-01T00:00:00.000Z' }
+    const { ready } = setup(async () => ({ status: 'probed', mapping: LOW_MAPPING, attempts: [],
+      provenance: { source: 'probed', probedFor, probedAt: new Date().toISOString() } }), model)
+    expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+  })
+
   it('同指纹的低档记录到期后先用旧值，后台刷新不阻塞写作', async () => {
     vi.useFakeTimers()
     const model = modelProfile()
