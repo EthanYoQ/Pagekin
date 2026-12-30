@@ -302,6 +302,11 @@ describe('novel import external-file capability', () => {
     ['原稿.txt', '第〇章雨夜\n旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', '第 0 章雨夜\n旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', '序章 雨夜\n旧案。\n第1章 晨曦\n次日。'],
+    ['原稿.txt', '序章 雨夜\n甲。\n第5章 是她唯一没写完的章节。\n乙。\n第1章 晨曦\n天亮了。'],
+    ['原稿.md', '## 第0章 的士司机\n乘客下车。\n## 第1章 失踪\n天亮了。'],
+    ['原稿.txt', '第零章起火了！\n序。\n第一章风起\n甲。\n第二章云涌\n乙。'],
+    ['原稿.txt', '第零章起火了！\n序。\n第一章风起\n甲。'],
+    ['原稿.txt', '书名\n序章：雨夜\n甲。\n第1章 晨曦\n乙。'],
     ['原稿.txt', 'Prologue Before Dawn\nOld story.\nChapter 1 Dawn\nMorning.'],
     ['原稿.txt', '序章·雨夜\n旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', 'Prologue—Before Dawn\nFirst sentence.'],
@@ -402,6 +407,8 @@ describe('novel import external-file capability', () => {
     ['【01-Chapter 12】', '<p>正文。</p>', { number: 12 }],
     ['01 零', '<p>正文。</p>', { number: 1 }],
     ['Rain City Chapter 12 (draft)', '<p>正文。</p>', { number: 1 }],
+    ['[Rain City Chapter 12]', '<p>正文。</p>', { number: 1 }],
+    ['第12章 的士司机', '<p>正文。</p>', { number: 12 }],
     ['《Prologue》', '<p>旧案。</p>', /序章.*重选/],
     ['《第0章 序》', '<p>旧案。</p>', /序章.*重选/],
     ['雨城 第0章 雨夜', '<p>旧案。</p>', /序章.*重选/],
@@ -691,6 +698,11 @@ describe('novel import external-file capability', () => {
     ['第1章\n雨。\n第2章云起\n再雨。', ['雨。', '再雨。']],
     ['第一章风起\n云来。\n第二章\n水边。\n第三章云涌\n潮退。', ['云来。', '水边。', '潮退。']],
     ['第一章：谁？\n甲。\n第二章：你是谁？\n乙。', ['甲。', '乙。']],
+    ['书名\n第一章风起\n甲。\n第5章 是她唯一没写完的章节。\n乙。\n第二章云涌\n丙。', ['书名\n甲。\n第5章 是她唯一没写完的章节。\n乙。', '丙。']],
+    ['第1章 失踪\n甲。\n第2章 是她唯一没写完的章节。\n乙。\n第3章 已经被撕掉了。\n丙。\n第2章 热浪\n丁。', ['甲。\n第2章 是她唯一没写完的章节。\n乙。\n第3章 已经被撕掉了。\n丙。', '丁。']],
+    ['第一章风起\n甲。\n第2章到底去哪儿了？\n还在写。\n第二章云开\n乙。', ['甲。\n第2章到底去哪儿了？\n还在写。', '乙。']],
+    ['第一章风起\n甲。\n第二章起火了！\n乙。\n第三章刮风了？\n丙。\n第四章云开\n丁。', ['甲。', '乙。', '丙。', '丁。']],
+    ['第一章风起\n甲。\n第二章起火了！\n乙。\n第5章 是她唯一没写完的章节。\n第3章到底去哪儿了？\n第三章云涌\n丙。', ['甲。', '乙。\n第5章 是她唯一没写完的章节。\n第3章到底去哪儿了？', '丙。']],
   ] as const)('无副标题或混排的正文按连续章号拆分（%s）', async (content, bodies) => {
     const file = path.join(temporaryRoot, '原稿.txt')
     fs.writeFileSync(file, content)
@@ -978,6 +990,34 @@ describe('novel import external-file capability', () => {
     })
     expect(readText).not.toHaveBeenCalled()
     expect(grants.activeCount()).toBe(0)
+  })
+
+  it.each([
+    ['第1章 失踪\n甲', '第2章 起风\n乙', '第0章\n丙', '拆分后的章节数超过导入上限'],
+    ['第1章 失踪\n甲', '第2章 起风\n乙', '第9007199254740993章\n丙', '拆分后的章节数超过导入上限'],
+    ['第1章 失踪\n第2章 起风\n甲', '第3章', '第0章\n丙', '暂不支持序章'],
+    ['第1章 失踪\n第2章 起风\n甲', '第3章', '第9007199254740993章\n丙', '章号过大'],
+  ])('作者稿按实际非空章数结算后才校验后续章号（%s，%s，%s）', async (first, second, last, expected) => {
+    const pages = [first, second, last]
+    const epub = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': '<package><manifest>' + pages.map((_, i) => '<item id="p' + i + '" href="' + i + '.xhtml" media-type="application/xhtml+xml"/>').join('')
+        + '</manifest><spine>' + pages.map((_, i) => '<itemref idref="p' + i + '"/>').join('') + '</spine></package>',
+      ...Object.fromEntries(pages.map((page, i) => [i + '.xhtml', '<html><body><p>' + page.split('\n').join('</p><p>') + '</p></body></html>'])),
+    })
+    mocks.handlers.clear()
+    register(undefined, undefined, { maxChapters: 1 })
+    for (const [name, bytes] of [['单篇.txt', Buffer.from(pages.join('\n'))], ['跨页.epub', epub]] as const) {
+      const file = path.join(temporaryRoot, name)
+      fs.writeFileSync(file, bytes)
+      mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+      await expect(handler('dialog:select-novel-files')(event(), 'author-manuscript')).resolves.toEqual({
+        success: false, error: expect.stringContaining(expected),
+      })
+      expect(inspections.activeCount()).toBe(0)
+      expect(grants.activeCount()).toBe(0)
+      expect(fs.readFileSync(file)).toEqual(bytes)
+    }
   })
 
   it('作者稿按非空章数及时停止，不继续校验后面的零章', async () => {

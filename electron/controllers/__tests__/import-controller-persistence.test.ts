@@ -85,9 +85,24 @@ afterEach(() => {
 })
 
 describe('current-project import parsing persistence', () => {
-  it.each(['原稿.txt', '原稿.epub'])('目录不产生空章，前文只随首个有正文的章节定稿（%s）', async name => {
+  const directory = ['目录', '第1章 雨', '第2章 云', '第1章 雨', '甲', '第2章 云', '乙']
+  const compact = ['第一章风起', '甲。', '第二章起火了！', '乙。', '第三章云涌', '丙。']
+  const chaptersInStorm = [[1, '风起', '甲。'], [2, '起火了！', '乙。'], [3, '云涌', '丙。']] as const
+  it.each([
+    ['目录.txt', directory, [[1, '雨', '目录\n甲'], [2, '云', '乙']]],
+    ['目录.epub', directory, [[1, '雨', '目录\n\n\n甲'], [2, '云', '乙']]],
+    ['紧凑.txt', compact, chaptersInStorm],
+    ['紧凑.epub', compact, chaptersInStorm],
+    ['失踪.md', ['## 第1章 失踪', '甲。', '## 第2章 的士司机', '乙。', '## 第3章 目击者', '丙。'], [[1, '失踪', '甲。'], [2, '的士司机', '乙。'], [3, '目击者', '丙。']]],
+    ['出发.txt', ['第1章 出发', '甲。', '第2章 的士司机', '乙。'], [[1, '出发', '甲。'], [2, '的士司机', '乙。']]],
+    ['空章.txt', ['第1章 风起', '甲。', '第2章刮风了！', '第3章 日落', '乙。'], [[1, '风起', '甲。'], [3, '日落', '乙。']]],
+    ['引用.txt', ['第1章 风起', '甲。', '第2章 是她唯一没写完的章节。', '第3章 日落', '乙。'], [[1, '风起', '甲。\n第2章 是她唯一没写完的章节。'], [3, '日落', '乙。']]],
+    ['连句.txt', ['第1章 风起', '甲。', '第2章 是她唯一没写完的章节。', '乙。', '第3章 已经被撕掉了。', '丙。', '第4章 日落', '丁。'],
+      [[1, '风起', '甲。\n第2章 是她唯一没写完的章节。\n乙。\n第3章 已经被撕掉了。\n丙。'], [4, '日落', '丁。']]],
+    ['连续引用.txt', ['Chapter 1 Morning', 'Rain.', 'Chapter 2 was missing.', 'She thought.', 'Chapter 3 was gone too.', 'She left.', 'Chapter 4 Night', 'Dark.'],
+      [[1, 'Morning', 'Rain.\nChapter 2 was missing.\nShe thought.\nChapter 3 was gone too.\nShe left.'], [4, 'Night', 'Dark.']]],
+  ] as const)('定稿只保存有正文的章节，预览章号、标题和正文逐章一致（%s）', async (name, lines, expected) => {
     const file = path.join(parent, name)
-    const lines = ['目录', '第1章 雨', '第2章 云', '第1章 雨', '甲', '第2章 云', '乙']
     const original = name.endsWith('.epub') ? storedZip({
       'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
       'book.opf': '<package><manifest><item id="p" href="p.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="p"/></spine></package>',
@@ -101,7 +116,7 @@ describe('current-project import parsing persistence', () => {
       { sender: { id: 54, once: vi.fn() } }, 'author-manuscript',
     ) as { inspection: { inspectionId: string } }
     expect(result).toMatchObject({ success: true, inspection: {
-      preview: [{ number: 1, title: '雨' }, { number: 2, title: '云' }],
+      preview: expected.map(([number, title]) => ({ number, title })),
     } })
     const { chapters } = inspections.consume(result.inspection.inspectionId, 54)
     FinalizedDraftImportRepository.commit(projectRoot, {
@@ -109,12 +124,27 @@ describe('current-project import parsing persistence', () => {
       chapters: chapters.map(({ number, title, content, wordCount }) => ({ chapterNumber: number, title, content, wordCount })),
     })
     const rows = getProjectDb()!.prepare('SELECT CAST(body AS BLOB) AS body FROM contents JOIN drafts ON drafts.content_id = contents.id ORDER BY chapter_number').all()
-    const firstBody = name.endsWith('.epub') ? '目录\n\n\n甲' : '目录\n甲'
-    expect(rows).toEqual([{ body: Buffer.from(firstBody) }, { body: Buffer.from('乙') }])
+    expect(rows).toEqual(expected.map(([, , body]) => ({ body: Buffer.from(body) })))
     expect(fs.readFileSync(file)).toEqual(original)
   })
 
   it.each([
+    ['原稿.txt', '第1章 晨曦\n', '甲。\n第0章 ，他没有回头。\n乙。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '甲。\n第1章 ；她合上了书。\n乙。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '甲。\n第1章 。她合上了书。\n乙。', 1],
+    ['原稿.txt', '第1章 晨曦\n', '她打开目录。\n第2章 是她唯一没写完的章节。\n她想了想。\n第3章 已经被撕掉了。\n她放下书。', 1],
+    ['原稿.txt', 'Chapter 1 Daybreak\n', 'She opened the book.\nChapter 2 was missing.\nShe thought a moment.\nChapter 3 was gone too.\nShe closed the book.', 1],
+    ['第1章 排练.txt', '', '她翻开了剧本。\n前言：往昔的雨。\n她皱眉。', 1],
+    ['第1章 排练.txt', '', '她翻开剧本。\n序章——不对，这是终章！\n她皱眉。', 1],
+    ['排练.txt', '', '序章——不对，这是终章！\n他抬起头。', 1],
+    ['Chapter 1 Rehearsal.txt', '', 'She opened the file.\nPrologue: a night of rain.\nShe frowned.', 1],
+    ['第12章 的士司机.txt', '', '乘客下车。', 12],
+    ['Rain City Chapter 12_final.txt', '', 'Daybreak.', 12],
+    ['[Rain City Chapter 12].txt', '', 'Daybreak.', 12],
+    ['[Rain City Chapter 3rd].txt', '', 'Daybreak.', 1],
+    ['[A note on Chapter 0].txt', '', 'Daybreak.', 1],
+    ['Rain City Chapter 0_final.txt', '', 'Daybreak.', 1],
+    ['《Rain City Chapter 12》 第3章 日出.txt', '', '天亮了。', 3],
     ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？', 1],
     ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 2 章 到底去哪儿了？\n她又翻了一遍。', 1],
     ['原稿.txt', '第 1 章 失踪\n', '她翻遍了整本书。\n第 0 章 到底去哪儿了？\n她又翻了一遍。', 1],
