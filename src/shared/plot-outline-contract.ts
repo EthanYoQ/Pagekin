@@ -1,5 +1,5 @@
 import type { ProjectCoreRow, ProjectCoreSynopsisExpected } from '../../electron/repositories/project-core-repository'
-import type { PhysicalAttempt } from './generation-contract'
+import type { PhysicalAttempt, TerminalProviderFailureCode } from './generation-contract'
 import type { VisibleCompositionReceipt } from './generation-owner-contract'
 import type { MainGenerationRunHandle } from '../services/generation/generation-runtime'
 import type { WritingLanguage } from './writing-language'
@@ -51,11 +51,16 @@ export interface PlotOutlineAuthorEditReceipt {
   payloadHash: string
   idempotent: boolean
 }
+export const PLOT_OUTLINE_RECOVERY_FAILURE_CODES = ['GENERATION_PROVIDER_NO_BALANCE', 'GENERATION_PROVIDER_AUTH_FAILED'] as const satisfies readonly TerminalProviderFailureCode[]
+export type PlotOutlineRecoveryFailureCode = typeof PLOT_OUTLINE_RECOVERY_FAILURE_CODES[number]
+
 export interface PlotOutlineRecovery {
   sourceHandle: MainGenerationRunHandle
   leaseEpoch: string
   draft: string
   rejectedReply: string | null
+  failureCode?: PlotOutlineRecoveryFailureCode
+  httpStatus?: 402
   completeChapters: number[]
   writeState: { kind: 'ready' } | { kind: 'blocked'; reason: 'in-flight' | 'source-changed' | 'author-saved' | 'source-invalid' }
   saved: PlotOutlineAuthorEditReceipt | null

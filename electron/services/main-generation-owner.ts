@@ -71,7 +71,7 @@ import { readPortableRuntimeFreeze } from './portable-runtime-freeze'
 import { readLegacyRosterSource, adoptLegacyCards } from './legacy-roster-source'
 import { buildLegacyRosterJsonRepairTask, buildLegacyRosterReplacementTask, parseLegacyRosterJson } from '../../src/shared/legacy-roster-generation-pure'
 import { finalizedChapters, graphGenerationOperations, validateGraphGenerationInput, readGraphGenerationContext } from './graph-generation-source'
-import { planningTargetInstruction, parsePlanningTargetUnits, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
+import { PLOT_OUTLINE_RECOVERY_FAILURE_CODES, planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
 import { ProjectCoreRepository, type ProjectCoreSynopsisExpected, type ProjectCoreSynopsisCommitRequest } from '../repositories/project-core-repository'
 const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const graphOperations = graphGenerationOperations
@@ -402,13 +402,17 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const rebuildForFinishedResult = (run: DurableGenerationRun): RunBinding =>
     deps.rebuildBinding(run.binding, replaceableModelRemoved(run) ? modelReceipt(run.binding) : currentModelReceipt(run.binding))
   const finishedResultCurrent = (run: DurableGenerationRun): boolean => compareGenerationSourceBindings(run.binding, rebuildForFinishedResult(run))
-  const viewOf = (run: DurableGenerationRun): MainGenerationRunView => {
+  const readRunOutputs = (run: DurableGenerationRun) => {
     const { budget, plotOutline, attempts } = repository.readRunView(run.runId)
     const visibleIds = new Map(attempts.filter(item => item.candidate).map(item => [item.receipt.artifact!.artifactId, { purpose: item.usage.purpose ?? 'unknown' }]))
     const receipts = attempts.map(item => volatileReceipts.get(item.receipt.attempt.attemptId) ?? item.receipt)
     const candidates = receipts
       .filter(receipt => receipt.run.runId === run.runId && receipt.artifact && visibleIds.has(receipt.artifact.artifactId))
       .map(receipt => ({ ...snapshotOf(receipt, visibleIds.get(receipt.artifact!.artifactId))!, fingerprint: receipt.artifact!.fingerprint, nonReplayable: true as const }))
+    return { budget, plotOutline, receipts, candidates }
+  }
+  const viewOf = (run: DurableGenerationRun): MainGenerationRunView => {
+    const { budget, plotOutline, receipts, candidates } = readRunOutputs(run)
     const artifacts = candidates.filter(artifact => artifact.epoch === run.binding.epoch)
     const budgetDiagnostics: NonNullable<MainGenerationRunView['budgetDiagnostics']> = receipts.map(receipt => {
       const attempt = receipt.attempt
@@ -1023,9 +1027,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const plotOutlineRecovery = (run: DurableGenerationRun, outline: PlotOutlineProgress): PlotOutlineRecovery => {
     const saved = repository.readPlotOutlineAuthorEdit(run.runId)
     const cursor = outline.cursor
-    const currentAttempts = new Set(cursor.kind === 'request' || cursor.kind === 'stopped'
-      ? runAttempts(run.runId).filter(attempt => attempt.purpose?.startsWith(`plot-outline:chapter:${cursor.chapterNumber}:`)).map(attempt => attempt.attemptId) : [])
-    const latest = [...(viewOf(run).candidates ?? [])].reverse().find(candidate => currentAttempts.has(candidate.attemptId))
+    const currentAttempts = cursor.kind === 'request' || cursor.kind === 'stopped'
+      ? runAttempts(run.runId).filter(attempt => attempt.status !== 'cancelled-before-dispatch'
+        && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
+    const { receipts, candidates } = readRunOutputs(run)
+    const latest = candidates.reverse().find(candidate => currentAttempts.includes(candidate.attemptId))
+    const failure: Pick<PlotOutlineRecovery, 'failureCode' | 'httpStatus'> = {}
     let draft = plotOutlineRecoveryDraft(outline)
     let writeState: PlotOutlineRecovery['writeState'] = { kind: 'blocked', reason: 'source-changed' }
     ignoreFailureSync(`Failed to check outline write access for run ${run.runId}, keeping frozen proposal read-only`, () => {
@@ -1037,10 +1044,18 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           writeState = { kind: 'blocked', reason: 'author-saved' }
         }
       } else if (!repository.readPlanningContinuation(run.runId) && compareGenerationSourceBindings(run.binding, deps.rebuildBinding(run.binding, currentModelReceipt(run.binding)))) {
-        writeState = projectGenerationInFlight() ? { kind: 'blocked', reason: 'in-flight' } : { kind: 'ready' }
+        const busy = projectGenerationInFlight()
+        writeState = busy ? { kind: 'blocked', reason: 'in-flight' } : { kind: 'ready' }
+        const attemptId = currentAttempts.at(-1)
+        if (busy || !attemptId || run.status === 'cancelled' || cursor.kind !== 'stopped' || cursor.reason !== 'unknown-completion') return
+        const receipt = receipts.find(item => item.attempt.attemptId === attemptId)
+        const code = PLOT_OUTLINE_RECOVERY_FAILURE_CODES.find(value => value === receipt?.failureCode)
+        if (code) failure.failureCode = code
+        if (code === 'GENERATION_PROVIDER_NO_BALANCE' && receipt?.diagnostics?.httpStatus === 402) failure.httpStatus = 402
       }
     })
     return { sourceHandle: handleOf(run), leaseEpoch: deps.epoch, draft, rejectedReply: latest?.text.trim() || null, inFormalOutline: plotOutlineBatchInFormalOutline(outline),
+      ...failure,
       completeChapters: [...(outline.composition?.chapters?.map(chapter => chapter.chapterNumber) ?? []),
         ...(outline.cursor.kind === 'accept' ? [outline.cursor.chapterNumber] : [])],
       writeState, saved }
