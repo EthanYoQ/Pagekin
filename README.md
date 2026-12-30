@@ -17,7 +17,7 @@
   <a href="https://trendshift.io/repositories/90923?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-90923" target="_blank" rel="noopener noreferrer">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://trendshift.io/api/badge/repositories/90923?theme=dark" />
-      <img src="https://trendshift.io/api/badge/repositories/90923" alt="EthanYoQ/Pagekin — GitHub Trending (TypeScript) #12 日榜 | Trendshift" width="250" height="55" />
+      <img src="https://trendshift.io/api/badge/repositories/90923" alt="EthanYoQ/Pagekin — GitHub Trending (TypeScript) 日榜 | Trendshift" width="250" height="55" />
     </picture>
   </a>
 </p>

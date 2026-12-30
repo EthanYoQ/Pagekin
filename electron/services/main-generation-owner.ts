@@ -1,7 +1,5 @@
-import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
+import type { ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
-import { resolveReasoningPolicy } from '../../src/shared/reasoning-policy'
-import { isLocalModelEndpoint } from '../../src/shared/provider-presets'
 import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
 import type Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
@@ -807,11 +805,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const creativeStrategy = deps.database.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
         const plan = buildMainGenerationPlan(model, modelReceipt(run.binding), task, repository.budget(run.rootActionId), creativeStrategy)
         assertCurrent()
-        const stage = task.reasoningStage ?? (task.output === 'visible-text' ? 'drafting' : 'planning')
-        const effective = resolveReasoningPolicy({ model, stage, creativeStrategy }).effective
-        const importBatches = importExecution ? Math.ceil(imports.context(run).totalChapters / IMPORT_RUN_BLUEPRINT_BATCH_SIZE) : undefined
         const receipt = await service.execute({ runId: run.runId, invocationNonce: request.invocationNonce, requestHash, compatibilityRetryOf,
-          preAnswer: { stage: stage !== 'extraction' && effective === 'low' ? 'general' : stage, local: isLocalModelEndpoint(model), importBatches },
+          trackPreAnswerTime: Boolean(importExecution),
           providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
           requestedOutputTokens: plan.requestedOutputTokens, inputUpperBoundTokens: plan.inputUpperBoundTokens,
           reasoningUpperBoundTokens: plan.reasoningUpperBoundTokens, usagePolicy: plan.usagePolicy, purpose: task.purpose,
