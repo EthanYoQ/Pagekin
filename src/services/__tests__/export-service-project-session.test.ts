@@ -76,6 +76,27 @@ afterEach(() => {
 })
 
 describe('exportNovel project session ownership', () => {
+  const exportId = '00000000-0000-4000-8000-000000000001'
+  it.each([
+    ['merged-md', '星夜\u3000...', '星夜.md'],
+    ['txt', '星夜.\u3000..', '星夜..txt'],
+    ['split-md', '星夜\u3000.\u3000.', `星夜\u3000.-${exportId}`],
+    ['merged-md', 'CON\u3000...', `_CON-${exportId}.md`],
+    ['txt', 'NUL.\u3000..', `_NUL.-${exportId}.txt`],
+  ] as const)('%s 兼容既有文件名并保护清理后显露的设备名 %s', async (format, name, expected) => {
+    const randomId = vi.spyOn(ids, 'randomUUID').mockReturnValue(exportId)
+    try {
+      const result = await exportNovel(
+        { format, grantId: 'export-grant' }, { ...projectSnapshot, name }, projectSession,
+      )
+      expect(result).toEqual({ success: true, path: expected })
+      const file = format === 'split-md' ? `${expected}/chapter_1.md` : expected
+      expect(ipc.invoke).toHaveBeenCalledWith('fs:grant-write-file', 'export-grant', file, expect.any(String))
+    } finally {
+      randomId.mockRestore()
+    }
+  })
+
   const stars = (count: number) => '星'.repeat(count)
   it.each([
     ['merged-md', stars(69), stars(69), '.md'],

@@ -82,15 +82,20 @@ afterEach(() => {
 })
 
 describe('ProjectAccessService project session seam', () => {
-  it.runIf(process.platform === 'win32')('设备名改写后能在 Windows 根路径上限创建并重开作品', () => {
-    const cache = path.resolve('.runtime/.cache')
-    fs.mkdirSync(cache, { recursive: true })
-    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(cache, 'pk-')))
+  it('设备名改写后能在 Windows 预检边界创建并重开作品', () => {
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pk-dir-')))
     temporaryRoots.push(parent)
-    const title = 'CON.'.padEnd(85 - parent.length - 1, 'a')
-    const access = new ProjectAccessService()
+    const title = 'CON.星'
+    const expectedLength = path.join(parent, title).length
+    const access = new ProjectAccessService({
+      platform: 'win32',
+      maxNativePathCharacters: 259 - 85 + expectedLength,
+    })
     const project = access.createProject(parent, title)
-    expect(project.rootPath.length).toBe(85)
+    expect(project.rootPath.length).toBe(expectedLength)
+    expect(() => access.createProject(parent, title + 'a')).toThrow(expect.objectContaining({
+      code: 'PROJECT_STORAGE_PATH_UNSUPPORTED', maxProjectRootLength: expectedLength,
+    }))
     expect(access.probeExistingProject(project.rootPath)).toEqual(project)
   })
 
