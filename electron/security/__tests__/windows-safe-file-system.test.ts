@@ -33,10 +33,15 @@ function replaceRootWithOutsideJunction(rootPath: string, outsidePath: string): 
   fs.symlinkSync(outsidePath, rootPath, 'junction')
 }
 
-function buildDarwinHelper(fixture: string): string {
+function buildDarwinHelper(fixture: string, renameError?: 'ENOTSUP' | 'EOPNOTSUPP' | 'EPERM'): string {
   const output = path.join(fixture, 'darwin-safe-file-system')
   const source = path.resolve('electron/security/darwin-safe-file-system.m')
+  const header = path.join(fixture, 'rename-error.h')
+  if (renameError) {
+    fs.writeFileSync(header, `#include <stdio.h>\n#include <errno.h>\n#define renameatx_np(...) (errno = ${renameError}, -1)\n`)
+  }
   const result = spawnSync('clang', [
+    ...(renameError ? ['-include', header] : []),
     '-fobjc-arc',
     '-Wall',
     '-Werror',
@@ -554,6 +559,32 @@ describe.runIf(process.platform === 'win32')('Windows handle-bound secure file s
 
 describe.runIf(process.platform === 'darwin')('Darwin handle-bound secure file system', () => {
   testRenameWithoutReplacing(buildDarwinHelper)
+
+  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EPERM'] as const)('排他改名遇到 %s 时保留原稿且不降级覆盖', async code => {
+    const root = fixtureRoot()
+    const system = createWindowsSafeFileSystem({ helperPath: buildDarwinHelper(root, code) })
+    const output = capability(root, 'book.txt')
+    fs.writeFileSync(path.join(root, 'book.txt'), '手改稿')
+    const before = fs.readdirSync(root).sort()
+    await expect(system.writeTextAtomically(output, '导出稿', undefined, 'create'))
+      .rejects.toThrow(code === 'EPERM' ? 'SECURE_FS_WRITE_FAILED' : 'SECURE_FS_CREATE_UNSUPPORTED')
+    await expect(system.readText(output)).resolves.toBe('手改稿')
+    expect(fs.readdirSync(root).sort()).toEqual(before)
+    await system.writeTextAtomically(output, '受管更新')
+    await expect(system.readText(output)).resolves.toBe('受管更新')
+  })
+
+  it('排他新建保留同名符号链接及其指向的手稿', async () => {
+    const root = fixtureRoot()
+    const system = createWindowsSafeFileSystem({ helperPath: buildDarwinHelper(root) })
+    const target = path.join(root, 'book.txt')
+    fs.writeFileSync(path.join(root, 'draft.txt'), '手改稿')
+    fs.symlinkSync('draft.txt', target)
+    await expect(system.writeTextAtomically(capability(root, 'book.txt'), '新稿', undefined, 'create'))
+      .rejects.toThrow('SECURE_FS_ALREADY_EXISTS')
+    expect(fs.readlinkSync(target)).toBe('draft.txt')
+    expect(fs.readFileSync(target, 'utf8')).toBe('手改稿')
+  })
 
   it('rejects read, list, and write after the selected root is replaced by an ordinary directory', async () => {
     const fixture = fixtureRoot()

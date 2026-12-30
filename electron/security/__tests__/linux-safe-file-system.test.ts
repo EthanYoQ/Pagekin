@@ -17,7 +17,7 @@ vi.mock('node:fs/promises', async importOriginal => {
     disk.beforeChange()
     return call(...args)
   }
-  return { ...actual, open: watched(actual.open), link: vi.fn(watched(actual.link)), rename: watched(actual.rename), unlink: watched(actual.unlink), rm: watched(actual.rm) }
+  return { ...actual, open: vi.fn(watched(actual.open)), link: vi.fn(watched(actual.link)), rename: watched(actual.rename), unlink: watched(actual.unlink), rm: watched(actual.rm) }
 })
 
 describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
@@ -116,10 +116,30 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     expect(fs.statSync(target).nlink).toBe(1)
   })
 
+  it.each(['create', 'replace'] as const)('%s 暂存时父目录不可用仍报路径错误', async mode => {
+    for (const parent of ['missing', 'secret.txt']) {
+      await expect(system().writeTextAtomically(capability(`${parent}/book.txt`), '新稿', undefined, mode))
+        .rejects.toThrow('SECURE_FS_NOT_FOUND')
+    }
+    expect(fs.readFileSync(path.join(root, 'secret.txt'), 'utf8')).toBe('secret')
+  })
+
+  it('临时文件名冲突不当成目标同名，也不删除已有的临时文件', async () => {
+    vi.mocked(fsp.open).mockImplementationOnce(async file => {
+      fs.writeFileSync(file, '其他任务')
+      return fs.promises.open(file, 'wx')
+    })
+    await expect(system().writeTextAtomically(capability('book.txt'), '新稿', undefined, 'create'))
+      .rejects.toThrow('SECURE_FS_WRITE_FAILED')
+    const temporary = listTemporaryDirectory(root).find(entry => entry.name.startsWith('.pagekin-'))
+    expect(fs.readFileSync(path.join(root, temporary!.name), 'utf8')).toBe('其他任务')
+    expect(fs.existsSync(path.join(root, 'book.txt'))).toBe(false)
+  })
+
   it.each([
     ['EOPNOTSUPP', 'SECURE_FS_CREATE_UNSUPPORTED'],
     ['ENOTSUP', 'SECURE_FS_CREATE_UNSUPPORTED'],
-    ['EPERM', 'SECURE_FS_WRITE_FAILED'],
+    ['EPERM', 'SECURE_FS_CREATE_BLOCKED'],
     ['EACCES', 'SECURE_FS_WRITE_FAILED'],
   ])('导出新建遇到 %s 时区分不支持和权限不足，清理临时文件', async (code, expected) => {
     vi.mocked(fsp.link).mockRejectedValueOnce(Object.assign(new Error(code), { code }))

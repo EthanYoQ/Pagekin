@@ -182,10 +182,13 @@ describe('文件助手用不了时说清原因和办法', () => {
 })
 
 describe('无法在所选目录新建导出文件', () => {
-  it('不支持排他新建时建议改选本地文件夹', async () => {
-    registerExternalFileGrantController(exportGrant(), failing(new Error('SECURE_FS_CREATE_UNSUPPORTED')))
+  it.each([
+    ['SECURE_FS_CREATE_UNSUPPORTED', '这里无法安全新建文件。请改选本地文件夹。'],
+    ['SECURE_FS_CREATE_BLOCKED', '未能安全新建文件。请检查权限或改选本地文件夹。'],
+  ])('%s 给出可操作的提示', async (code, expected) => {
+    registerExternalFileGrantController(exportGrant(), failing(new Error(code)))
     const result = await mocks.handlers.get('fs:grant-write-file')!({ sender: { id: 17 } }, 'grant', 'book.md', 'new')
-    await expect(shown(Promise.resolve(result))).resolves.toBe('这里无法安全新建文件。请改选本地文件夹。')
+    await expect(shown(Promise.resolve(result))).resolves.toBe(expected)
     expect(result).toMatchObject({ success: false, commitState: 'not_committed' })
   })
 
