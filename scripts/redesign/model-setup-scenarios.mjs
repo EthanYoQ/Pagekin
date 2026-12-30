@@ -22,8 +22,8 @@ const COPY = {
     noBalance: '残高または利用枠が足りません。チャージするか、別の API Key を使ってください。', notice: 'デフォルトの検索モデルが未設定です' },
 }
 
-const withoutDefaults = context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-  for (const model of [SPARE, RETRIEVAL, RERANK]) assert.equal((await invoke(page, 'llm:save-model', model)).success, true)
+const withoutDefaults = context => seedStageSample(context, { withModel: true, beforeReload: async ({ page, invoke }) => {
+  for (const model of [SPARE, RETRIEVAL, RERANK]) assert.equal((await invoke(page, 'llm:save-model', model, { deferAutoProbe: true })).success, true)
   assert.equal((await invoke(page, 'llm:delete-model', FAKE_MODEL.id)).success, true)
 } })
 

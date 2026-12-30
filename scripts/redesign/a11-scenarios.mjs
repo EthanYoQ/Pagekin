@@ -76,8 +76,8 @@ export const A11_SCENARIOS = {
     const chapter5 = await writeChapter()
     const contract5 = contractOf(chapter5)
     assert.deepEqual(contract5, [
-      '- 本章推进或回收：灯塔的回声（作者指定本章推进；作者意图：后文交代回声的来源。）',
-      '- 本章推进或回收：青铜钥匙（已逾期 3 章；作者意图：第二章揭示钥匙能打开灯室。）',
+      '- 本章推进或回收：灯塔的回声（作者指定本章推进；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：后文交代回声的来源。</director_foreshadowing_only>）',
+      '- 本章推进或回收：青铜钥匙（已逾期 3 章；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第二章揭示钥匙能打开灯室。</director_foreshadowing_only>）',
     ], '第 5 章合同：指定的在最前，延后的旧信不在')
     const prompt5 = chapter5.messages.map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n')
     const letterLine = prompt5.split('\n').find(text => text.startsWith('- 父亲的旧信 ')) ?? ''
@@ -100,8 +100,8 @@ export const A11_SCENARIOS = {
     }
     const contract6 = contractOf(fake.chats.filter(chat => chat.kind === 'prose')[proseBefore])
     assert.deepEqual(contract6, [
-      '- 本章推进或回收：青铜钥匙（已逾期 4 章；作者意图：第二章揭示钥匙能打开灯室。）',
-      '- 本章推进或回收：父亲的旧信（本章到期；作者意图：第五章林岚读到父亲的旧信。）',
+      '- 本章推进或回收：青铜钥匙（已逾期 4 章；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第二章揭示钥匙能打开灯室。</director_foreshadowing_only>）',
+      '- 本章推进或回收：父亲的旧信（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第五章林岚读到父亲的旧信。</director_foreshadowing_only>）',
     ], '第 6 章旧信重新到期，指定只管第 5 章')
 
     await refs.open(page, 'plot')
@@ -199,9 +199,9 @@ export const A11_SCENARIOS = {
     assert.equal(prose.length, 1, '写第 5 章只发一次正文请求')
     const contract = promptOf(prose[0]).split('\n').filter(text => text.startsWith('- 本章推进或回收：'))
     assert.deepEqual(contract, [
-      '- 本章推进或回收：青铜钥匙（已逾期 3 章；作者意图：第二章揭示钥匙能打开灯室。）',
-      '- 本章推进或回收：父亲的旧信（本章到期；作者意图：第五章林岚读到父亲的旧信。）',
-      '- 本章推进或回收：父亲的地图（本章到期；作者意图：林岚对照父亲的地图找到灯塔。）',
+      '- 本章推进或回收：青铜钥匙（已逾期 3 章；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第二章揭示钥匙能打开灯室。</director_foreshadowing_only>）',
+      '- 本章推进或回收：父亲的旧信（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第五章林岚读到父亲的旧信。</director_foreshadowing_only>）',
+      '- 本章推进或回收：父亲的地图（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：林岚对照父亲的地图找到灯塔。</director_foreshadowing_only>）',
     ], '执行合同按逾期在前列出三条线索硬任务')
 
     fake.replyReview(prompt => {

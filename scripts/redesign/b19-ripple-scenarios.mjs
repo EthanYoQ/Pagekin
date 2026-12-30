@@ -65,6 +65,13 @@ function installRippleFakeHandler(fake) {
   })
 }
 
+async function discardDirtyTab(page, name) {
+  await stage.closeTabButton(page, name).click()
+  const confirm = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+  await confirm.getByRole('button', { name: '放弃并关闭', exact: true }).click()
+  await confirm.waitFor({ state: 'hidden' })
+}
+
 export const B19_RIPPLE_SCENARIOS = {
   'b19-ripple-all': {
     model: true,
@@ -142,6 +149,10 @@ export const B19_RIPPLE_SCENARIOS = {
         updatedChapter4Purpose: updatedCh4Purpose,
         updatedChapter4Hook: updatedCh4Hook,
       }
+    },
+    after: async ({ page }) => {
+      await discardDirtyTab(page, '设定')
+      await discardDirtyTab(page, '角色名单')
     },
   },
 }

@@ -12,7 +12,7 @@ const Database = createRequire(import.meta.url)('better-sqlite3')
 const settle = page => page.waitForTimeout(400)
 
 const NEW_BOOK = '雾港清空续导'
-const GLOBAL_PROMPT = '逆向推演出这部小说的完整设定体系'
+const STYLE_PROMPT = '【风格档案】与【仿写指南】'
 const LAST_BATCH = '本批必须且只能完整返回以下 chapterNumber：7。'
 const dbFile = roots => path.join(roots.projects, NEW_BOOK, '.ai-novel', 'project.db')
 
@@ -50,24 +50,25 @@ async function continueImport(page, runId) {
 
 async function clearAllBlueprintsThenContinue(context) {
   const { page, roots, fake, shoot } = context
-  let globalBroken = true
+  let styleBroken = true
   let lastBatchBroken = true
+  fake.stopAtLength(prompt => styleBroken && prompt.includes(STYLE_PROMPT))
   fake.replyReview(prompt => {
-    if (prompt.includes(GLOBAL_PROMPT) && globalBroken) return '{"novelConfig":'
     if (prompt.includes(LAST_BATCH) && lastBatchBroken) return '{"blueprints":'
     return inferenceReply(prompt)
   })
   await importSevenChapters(context)
-  const globalFailed = await untilRunStatus(roots, ['failed'])
-  assert.equal(globalFailed.stage, 'global', `第一次停在全局反推：${JSON.stringify(globalFailed)}`)
+  const styleFailed = await untilRunStatus(roots, ['failed'])
+  assert.equal(styleFailed.stage, 'style', `第一次停在文风反推：${JSON.stringify(styleFailed)}`)
 
   withBook(roots, db => db.prepare("INSERT INTO blueprints (chapter_number, title, purpose) VALUES (1, '作者自拟第1章', '作者自己写的蓝图')").run(), {})
-  globalBroken = false
-  await continueImport(page, globalFailed.id)
-  const blueprintFailed = await untilRunStatus(roots, ['failed'], globalFailed)
+  styleBroken = false
+  fake.stopAtLength(null)
+  await continueImport(page, styleFailed.id)
+  const blueprintFailed = await untilRunStatus(roots, ['failed'], styleFailed)
   assert.equal(blueprintFailed.stage, 'blueprints', `第二次停在蓝图反推：${JSON.stringify(blueprintFailed)}`)
   assert.deepEqual(blueprintRows(roots).map(row => [row.chapter_number, row.title]),
-    [[1, '作者自拟第1章'], ...[2, 3, 4, 5, 6].map(number => [number, `反推第${number}章`])], '第 2 到 6 章一批已提交，第 1 章是作者的，第 7 章没有')
+    [[1, '作者自拟第1章'], ...[2, 3, 4].map(number => [number, `反推第${number}章`])], '第 2 到 4 章第一批已提交，第 1 章是作者的，第 5 到 7 章未提交')
 
   await blueprint.open(page)
   await blueprint.pageMenu(page, '清空全部蓝图…')
@@ -87,7 +88,7 @@ async function clearAllBlueprintsThenContinue(context) {
   const blueprints = blueprintRows(roots)
   assert.deepEqual(blueprints.map(row => [row.chapter_number, row.title]),
     [1, 2, 3, 4, 5, 6, 7].map(number => [number, `反推第${number}章`]), '7 章都按导入结果重新有了蓝图')
-  return { globalFailed, blueprintFailed, finishedRun: done, blueprints: blueprints.map(row => [row.chapter_number, row.title]) }
+  return { styleFailed, blueprintFailed, finishedRun: done, blueprints: blueprints.map(row => [row.chapter_number, row.title]) }
 }
 
 async function importSevenChapters(context) {
@@ -127,12 +128,12 @@ async function cancelThenClearAllThenContinue(context) {
   await importSevenChapters(context)
   const failed = await untilRunStatus(roots, ['failed'])
   assert.equal(failed.stage, 'blueprints', `先停在蓝图反推：${JSON.stringify(failed)}`)
-  assert.equal(blueprintRows(roots).length, 5, '第 1 到 5 章一批已提交')
+  assert.equal(blueprintRows(roots).length, 6, '前两批第 1 到 6 章已提交')
 
   fake.gate.hold()
   await continueImport(page, failed.id)
   for (const deadline = Date.now() + 60_000; fake.gate.waiting === 0; await page.waitForTimeout(200)) {
-    assert.ok(Date.now() < deadline, '续导入的第 6、7 章请求没有到假模型')
+    assert.ok(Date.now() < deadline, '续导入的第 7 章请求没有到假模型')
   }
   await runSheet.waitUntilOpen(page)
   await runSheet.sheet(page).getByRole('button', { name: /^取消「/ }).first().click()

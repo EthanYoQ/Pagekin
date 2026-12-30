@@ -29,7 +29,7 @@ const layout = page => page.evaluate(() => {
 })
 
 export const SETTINGS_NAV_SCENARIOS = {
-  'settings-nav-narrow': { model: false, setup: seedStageSample, run: async ({ page, shoot }) => {
+  'settings-nav-narrow': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async ({ page, shoot }) => {
     await stage.openSettings(page)
     const groups = await stage.settingsGroups(page)
     const names = groups.flatMap(group => group.pages)

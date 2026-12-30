@@ -22,15 +22,17 @@ async function stubOpenDialog(app, selected) {
   }, selected)
 }
 
-async function seedSample({ app, page, roots, invoke, reload }, { withDraft }) {
+async function seedSample({ app, page, roots, invoke, reload, fake }, { withDraft, withModel = Boolean(fake) }) {
   const created = await invoke(page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(app, page, roots.projects)).grantId,
     name: SAMPLE.name, genre: '悬疑', targetAudience: '成年读者', writingLanguage: 'zh-CN' }, randomUUID(), null)
   assert.equal(created.success, true, created.error)
   const opened = await invoke(page, 'project:open', created.projectPath, randomUUID(), null)
   assert.equal(opened.success, true, opened.error)
   const session = { projectId: created.projectId, projectPath: created.projectPath, leaseId: opened.project.sessionLease }
-  assert.equal((await invoke(page, 'llm:save-model', FAKE_MODEL)).success, true)
-  assert.equal((await invoke(page, 'llm:set-default-model', FAKE_MODEL.id)).success, true)
+  if (withModel) {
+    assert.equal((await invoke(page, 'llm:save-model', FAKE_MODEL, fake ? undefined : { deferAutoProbe: true })).success, true)
+    assert.equal((await invoke(page, 'llm:set-default-model', FAKE_MODEL.id)).success, true)
+  }
   const roster = await invoke(page, 'db:character-roster-read', created.projectPath, session)
   assert.equal((await invoke(page, 'db:character-roster-commit', { operationId: randomUUID(), expectedRevision: roster.revision,
     expectedIdentityRevision: roster.identityRevision, schemaVersion: 1, intent: 'manual_edit',
@@ -194,8 +196,8 @@ export async function afterIpc(app, page, channel, action) {
 }
 
 export async function seedStageSample(context,
-  { totalChapters = STAGE_SAMPLE.totalChapters, beforeReload, withModel = true, landOnChapter3 = true, open = true } = {}) {
-  const { app, page, roots, invoke, reload } = context
+  { totalChapters = STAGE_SAMPLE.totalChapters, beforeReload, withModel = Boolean(context.fake), landOnChapter3 = true, open = true } = {}) {
+  const { app, page, roots, invoke, reload, fake } = context
   const created = await invoke(page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(app, page, roots.projects)).grantId,
     name: STAGE_SAMPLE.name, genre: '悬疑', targetAudience: '成年读者', writingLanguage: 'zh-CN' }, randomUUID(), null)
   assert.equal(created.success, true, created.error)
@@ -205,7 +207,7 @@ export async function seedStageSample(context,
   context.samplePath = path
   const session = { projectId: created.projectId, projectPath: path, leaseId: opened.project.sessionLease }
   if (withModel) {
-    assert.equal((await invoke(page, 'llm:save-model', FAKE_MODEL)).success, true)
+    assert.equal((await invoke(page, 'llm:save-model', FAKE_MODEL, fake ? undefined : { deferAutoProbe: true })).success, true)
     assert.equal((await invoke(page, 'llm:set-default-model', FAKE_MODEL.id)).success, true)
   }
   const roster = await invoke(page, 'db:character-roster-read', path, session)
@@ -675,7 +677,7 @@ export const STAGE_SCENARIOS = {
     await stage.settingsNav(page).waitFor({ state: 'detached' })
     await stage.waitForProse(page, firstLine(STAGE_SAMPLE.drafts[3].text))
   } },
-  'stage-settings-required': { model: false, setup: seedStageSample, run: async ({ page, shoot }) => {
+  'stage-settings-required': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async ({ page, shoot }) => {
     await stage.openSettings(page)
     const mark = name => stage.settingsLink(page, name).locator('.stage-set-required').innerText()
     assert.deepEqual([await mark('AI 模型'), await mark('检索模型')], ['必需', '未配置'], '导航标出必需页，检索模型还没配默认')
@@ -718,7 +720,7 @@ export const STAGE_SCENARIOS = {
     assert.equal(await page.getByRole('radio', { name: /^深色/ }).getAttribute('aria-checked'), 'true')
     assert.deepEqual(await chromeContrastFailures(page), [], '深色设置页文字对比度不足')
   } },
-  'stage-settings-model': { model: false, setup: seedStageSample, run: async ({ page }) => {
+  'stage-settings-model': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async ({ page }) => {
     await stage.openSettings(page)
     const models = page.getByRole('list', { name: 'AI 模型' })
     await models.getByText(FAKE_MODEL.name, { exact: true }).waitFor({ state: 'visible' })
@@ -827,7 +829,7 @@ export const STAGE_SCENARIOS = {
     }
     return measured
   } },
-  'stage-settings-legacy': { model: false, setup: seedStageSample, run: async context => {
+  'stage-settings-legacy': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async context => {
     const { page } = context
     await stage.openSettings(page)
     await page.getByRole('button', { name: `编辑「${FAKE_MODEL.name}」` }).click()
@@ -845,7 +847,7 @@ export const STAGE_SCENARIOS = {
     const solid = await stage.settingsBody(page).locator(stage.PRIMARY_BUTTON).evaluateAll(buttons => buttons.map(button => button.textContent.trim()))
     assert.deepEqual(solid, ['导出本地存档'], '项目备份页只有一个实心主按钮')
   } },
-  'stage-settings-leave': { model: false, setup: seedStageSample, run: async ({ page }) => {
+  'stage-settings-leave': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async ({ page }) => {
     await stage.openSettings(page)
     await page.getByRole('button', { name: `编辑「${FAKE_MODEL.name}」` }).click()
     const name = stage.root(page).getByPlaceholder('如：DeepSeek 主力 / GPT-4o 备用')
@@ -872,7 +874,7 @@ export const STAGE_SCENARIOS = {
     await stage.settingsNav(page).waitFor({ state: 'detached' })
     await stage.tab(page, '角色').and(page.locator('[aria-selected="true"]')).waitFor({ state: 'visible' })
   } },
-  'stage-settings-leave-work': { model: false, setup: seedStageSample, run: async context => {
+  'stage-settings-leave-work': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async context => {
     const { page } = context
     await stage.stageButton(page, '蓝图').click()
     await stage.tab(page, '蓝图').waitFor({ state: 'visible' })
@@ -902,7 +904,7 @@ export const STAGE_SCENARIOS = {
     await discardChanges(page)
     await stage.shelf(page).waitFor({ state: 'visible' })
   } },
-  'stage-settings-leave-library': { model: false, setup: context => seedStageSample(context, { open: false }), run: async context => {
+  'stage-settings-leave-library': { model: false, setup: context => seedStageSample(context, { open: false, withModel: true }), run: async context => {
     const { app, page } = context
     const entries = [
       ['命令面板打开作品', () => pickFromPalette(page, STAGE_SAMPLE.name, new RegExp(`打开《${STAGE_SAMPLE.name}》`)), null],

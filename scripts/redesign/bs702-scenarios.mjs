@@ -115,12 +115,12 @@ export const BS702_SCENARIOS = {
   }, run: async context => {
     const source = path.join(context.roots.projects, BOOK)
     const written = proofs(source)
-    assert.deepEqual([written.userVersion, written.versions], [CURRENT_PROJECT_SCHEMA_VERSION, [2]], JSON.stringify(written))
+    assert.deepEqual([written.userVersion, written.versions], [CURRENT_PROJECT_SCHEMA_VERSION, [3]], JSON.stringify(written))
     assert.equal(written.count, 36, '12 章各有审稿、修稿、复核三次带证明的运行')
     const first = await exportAndRestore(context, source, 'bs702-round-1')
     const second = await exportAndRestore(context, first, 'bs702-round-2')
     const restored = [proofs(first), proofs(second)]
-    for (const copy of restored) assert.deepEqual([copy.userVersion, copy.versions, copy.count], [CURRENT_PROJECT_SCHEMA_VERSION, [2], 36], JSON.stringify(copy))
+    for (const copy of restored) assert.deepEqual([copy.userVersion, copy.versions, copy.count], [CURRENT_PROJECT_SCHEMA_VERSION, [3], 36], JSON.stringify(copy))
     await openInUi(context, second)
     await chapterView.open(context.page, 12)
     await context.shoot('bs702-cycle12-restored')
@@ -148,7 +148,7 @@ export const BS702_SCENARIOS = {
     const reviewMs = Math.round(performance.now() - reviewStartedAt)
     await context.shoot('bs702-upgrade-review')
     const after = proofs(path.join(context.roots.projects, BOOK))
-    assert.equal(after.last, 2, '新开的审稿写的是 v2 证明')
+    assert.equal(after.last, 3, '新开的审稿写的是 v3 证明')
     return { upgrade, reviewMs, proofs: after }
   } },
   'bs702-upgrade-perf': { model: true, requires: NEEDS_UPGRADABLE, setup: async context => {
@@ -177,14 +177,14 @@ export const BS702_SCENARIOS = {
     for (const chapter of [old + 1, old + 2]) await reviewCycleChapter(context, chapter, sent)
     installReplies(context.fake)
     const written = proofs(source)
-    assert.deepEqual([written.userVersion, written.kinds[2]], [CURRENT_PROJECT_SCHEMA_VERSION, 6], JSON.stringify(written))
+    assert.deepEqual([written.userVersion, written.kinds[3]], [CURRENT_PROJECT_SCHEMA_VERSION, 6], JSON.stringify(written))
     assert.ok(written.kinds.sealed > 0, `打开时没有封存任何老证明：PERF702_FIXTURE 要指向审修循环造的书，批量造的书没有审修运行。${JSON.stringify(written)}`)
     const v1Total = (kinds) => (kinds.sealed ?? 0) + (kinds[1] ?? 0)
     const first = await exportAndRestore(context, source, 'bs702-seal-1')
     const second = await exportAndRestore(context, first, 'bs702-seal-2')
     const restored = [proofs(first), proofs(second)]
     for (const copy of restored) {
-      assert.equal(copy.kinds[2], 6, JSON.stringify(copy))
+      assert.equal(copy.kinds[3], 6, JSON.stringify(copy))
       assert.equal(v1Total(copy.kinds), v1Total(written.kinds), JSON.stringify(copy))
       assert.ok((copy.kinds.sealed ?? 0) >= written.kinds.sealed, `副本的封存条数不少于源：${JSON.stringify(copy)}`)
     }
@@ -199,7 +199,7 @@ export const BS702_SCENARIOS = {
     assert.equal(await failed.count(), 0, '恢复出的书里第 3 章的 AI 审稿没有完成')
     await context.shoot('bs702-seal-rereview')
     const after = proofs(second)
-    assert.equal(after.kinds[2], restored[1].kinds[2] + 1, '重新审稿新写了一条 v2 证明')
+    assert.equal(after.kinds[3], restored[1].kinds[3] + 1, '重新审稿新写了一条 v3 证明')
     return { written, restored, after }
   } },
   'real-bs702-112': { real: true, requires: NEEDS_UPGRADABLE, setup: async context => { await copyFixtureThenRevert(context, { real: true }) }, run: async context => {
@@ -210,7 +210,7 @@ export const BS702_SCENARIOS = {
     const review = await reviewReviseMerge(page, next, confirmations, modelWait)
     await context.shoot('real-bs702-merged')
     const after = proofs(path.join(context.roots.projects, BOOK))
-    assert.equal(after.last, 2, JSON.stringify(after))
+    assert.equal(after.last, 3, JSON.stringify(after))
     return { upgrade, write, review, proofs: after, confirmations }
   } },
 }

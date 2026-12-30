@@ -256,7 +256,7 @@ export const I1260_SCENARIOS = {
     assert.ok(files[0].includes('蓝图页改的章名'), `定稿文件用蓝图里的新章名：${files[0]}`)
     return { files }
   } },
-  'i1260-own-finalize': { setup, run: async context => {
+  'i1260-own-finalize': { setup: async context => { await trackOpenedSession(context.app); await seedStageSample(context, { withModel: true }) }, run: async context => {
     const { page, invoke, reload } = context
     assert.equal((await invoke(page, 'llm:delete-model', FAKE_MODEL.id)).success, true)
     await reload()

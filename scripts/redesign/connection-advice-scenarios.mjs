@@ -89,8 +89,8 @@ const translated = locale => ({ model: true, setup: seedStageSample, run: async 
 const MISSING = '没有可用模型，请到「设置 → AI 模型」添加或设为默认。'
 
 export const CONNECTION_ADVICE_SCENARIOS = {
-  'connection-advice-no-default': { model: false, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-    assert.equal((await invoke(page, 'llm:save-model', { ...FAKE_MODEL, id: 'advice-spare', name: '备用模型' })).success, true)
+  'connection-advice-no-default': { model: false, setup: context => seedStageSample(context, { withModel: true, beforeReload: async ({ page, invoke }) => {
+    assert.equal((await invoke(page, 'llm:save-model', { ...FAKE_MODEL, id: 'advice-spare', name: '备用模型' }, { deferAutoProbe: true })).success, true)
     assert.equal((await invoke(page, 'llm:delete-model', FAKE_MODEL.id)).success, true)
   } }), run: async ({ page, shoot }) => {
     await stage.stageButton(page, '设定').click()
@@ -106,7 +106,7 @@ export const CONNECTION_ADVICE_SCENARIOS = {
     assert.deepEqual([measured.row.includes('设为默认'), measured.form], [true, 0], JSON.stringify(measured))
     return measured
   } },
-  'connection-advice-no-model': { model: false, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
+  'connection-advice-no-model': { model: false, setup: context => seedStageSample(context, { withModel: true, beforeReload: async ({ page, invoke }) => {
     assert.equal((await invoke(page, 'llm:delete-model', FAKE_MODEL.id)).success, true)
   } }), run: async ({ page, shoot }) => {
     await stage.stageButton(page, '设定').click()

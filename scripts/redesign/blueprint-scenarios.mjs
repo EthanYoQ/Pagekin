@@ -311,7 +311,7 @@ export const BLUEPRINT_SCENARIOS = {
     assert.deepEqual(await contrastFailures(page, PAGE_CONTRAST), [], '蓝图页文字对比度不足')
   } },
 
-  'blueprint-popover': { model: false, setup: seedStageSample, run: async ({ page }) => {
+  'blueprint-popover': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async ({ page }) => {
     await blueprint.open(page)
     await blueprint.openWriteOptions(page)
     const popover = blueprint.popover(page)

@@ -29,8 +29,8 @@ async function setInterfaceLocale(page, locale) {
   await settingsNav(page).waitFor({ state: 'detached' })
 }
 
-const withSecondModel = context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-  assert.equal((await invoke(page, 'llm:save-model', SECOND_MODEL)).success, true)
+const withSecondModel = context => seedStageSample(context, { withModel: true, beforeReload: async ({ page, invoke }) => {
+  assert.equal((await invoke(page, 'llm:save-model', SECOND_MODEL, { deferAutoProbe: true })).success, true)
 } })
 
 async function defaultModelFails({ app, page, shoot }, locale, expected) {
