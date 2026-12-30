@@ -1,3 +1,4 @@
+import { findChapterMarker } from './chapter-ordinal'
 import { titleIsOwnChapterNumber } from './chapter-number-title'
 
 export interface LeadingChapterHeadingTarget {
@@ -14,7 +15,6 @@ interface ParsedChapterPrefix {
 const FIRST_NON_BLANK_LINE = /^(?:[^\S\r\n]*\r?\n)*([^\r\n]*)/u
 const TRAILING_BLANK_LINES = /^\r?\n(?:[^\S\r\n]*\r?\n)*/u
 const ATX_OPENING = /^#{1,6}[ \t]+/u
-const CHINESE_CHAPTER_PREFIX = /^第[ \t]*([0-9零〇一二两三四五六七八九十百千万]+)[ \t]*章(.*)$/u
 const ENGLISH_CHAPTER_PREFIX = /^chapter[ \t]+(.+)$/iu
 const CANONICAL_ROMAN = /^m{0,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/u
 const STANDALONE_TRAILING = /^(?:[:\-–—]|——)?$/u
@@ -23,27 +23,6 @@ const PUNCTUATION_SEPARATOR = /^[:\-–—]+[ \t]*/u
 const MAX_ENGLISH_NUMBER_WORDS = 11
 const ENGLISH_WORD_SEPARATOR = /[ \t]+|-/yu
 const ENGLISH_WORD = /[a-z]+/iyu
-
-const CHINESE_DIGITS: Readonly<Record<string, number>> = {
-  零: 0,
-  〇: 0,
-  一: 1,
-  二: 2,
-  两: 2,
-  三: 3,
-  四: 4,
-  五: 5,
-  六: 6,
-  七: 7,
-  八: 8,
-  九: 9,
-}
-
-const CHINESE_SECTION_UNITS: Readonly<Record<string, number>> = {
-  十: 10,
-  百: 100,
-  千: 1000,
-}
 
 const ROMAN_VALUES: Readonly<Record<string, number>> = {
   i: 1,
@@ -113,71 +92,6 @@ function parsePositiveInteger(raw: string): number | null {
   if (!/^\d+$/u.test(raw)) return null
   const value = Number(raw)
   return Number.isSafeInteger(value) && value >= 1 ? value : null
-}
-
-function parseChineseUnder10000(raw: string, allowLeadingZero: boolean): number | null {
-  if (!raw) return null
-  let text = raw
-  let sawLeadingZero = false
-  if (allowLeadingZero && text.startsWith('零')) {
-    sawLeadingZero = true
-    text = text.slice(1)
-    if (!text) return null
-  }
-  let total = 0
-  let currentDigit: number | null = null
-  let lastUnit = 10000
-  let sawZero = sawLeadingZero
-  for (const ch of text) {
-    if (ch === '零') {
-      if (currentDigit !== null || sawZero || total === 0) return null
-      sawZero = true
-      continue
-    }
-    const digit = CHINESE_DIGITS[ch]
-    if (digit !== undefined) {
-      if (currentDigit !== null) return null
-      currentDigit = digit
-      continue
-    }
-    const unit = CHINESE_SECTION_UNITS[ch]
-    if (unit === undefined || unit >= lastUnit) return null
-    if (currentDigit === null) {
-      if (unit !== 10 || (total !== 0 && !sawZero)) return null
-      currentDigit = 1
-    }
-    total += currentDigit * unit
-    currentDigit = null
-    lastUnit = unit
-    sawZero = false
-  }
-  if (sawZero && currentDigit === null) return null
-  if (currentDigit !== null) {
-    if (!sawZero && lastUnit !== 10 && lastUnit !== 10000) return null
-    total += currentDigit
-  }
-  return total
-}
-
-function parseChineseNumber(raw: string): number | null {
-  const digits = parsePositiveInteger(raw)
-  if (digits !== null) return digits
-  const normalized = raw.replaceAll('〇', '零').replaceAll('两', '二')
-  if (/^[零一二三四五六七八九]+$/u.test(normalized)) {
-    const positional = Number(Array.from(normalized, ch => String(CHINESE_DIGITS[ch])).join(''))
-    return Number.isSafeInteger(positional) && positional >= 1 ? positional : null
-  }
-  const wanParts = normalized.split('万')
-  if (wanParts.length > 2) return null
-  if (wanParts.length === 2) {
-    const high = parseChineseUnder10000(wanParts[0]!, false)
-    if (high === null || high < 1) return null
-    if (!wanParts[1]) return high * 10000
-    const low = parseChineseUnder10000(wanParts[1], true)
-    return low !== null && low >= 1 ? high * 10000 + low : null
-  }
-  const parsed = parseChineseUnder10000(normalized, false)
-  return parsed !== null && parsed >= 1 ? parsed : null
 }
 
 function parseRomanNumber(raw: string): number | null {
@@ -269,10 +183,10 @@ function parseEnglishWordPrefixes(tail: string): ParsedChapterPrefix[] {
 }
 
 function parseChapterPrefixes(line: string): ParsedChapterPrefix[] {
-  const chineseMatch = CHINESE_CHAPTER_PREFIX.exec(line)
-  if (chineseMatch) {
-    const parsedNumber = parseChineseNumber(chineseMatch[1]!)
-    return parsedNumber !== null ? [{ parsedNumber, afterPrefix: chineseMatch[2]! }] : []
+  if (line.startsWith('第')) {
+    const marker = findChapterMarker(line)
+    if (marker?.index !== 0 || !Number.isSafeInteger(marker.number) || marker.number < 1) return []
+    return [{ parsedNumber: marker.number, afterPrefix: line.slice(marker.end) }]
   }
   const englishMatch = ENGLISH_CHAPTER_PREFIX.exec(line)
   if (!englishMatch) return []

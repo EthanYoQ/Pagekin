@@ -68,6 +68,9 @@ import {
   isImportRunDirectCheckpointStage,
 } from '../../src/shared/import-run'
 import { ImportSourceIdentityRepository } from '../repositories/import-source-identity-repository'
+import { randomUUID } from 'node:crypto'
+import type { AuthorImportAction, AuthorImportChoice, AuthorImportDecision } from '../../src/shared/author-manuscript-import'
+import { composeManuscript } from '../services/manuscript-sections'
 import { importInspectionStore } from '../services/import-inspection-store'
 import { loadApplicationImportSourceSecret } from '../services/import-source-identity-secret'
 import { RevisionRepository } from '../repositories/revision-repository'
@@ -96,6 +99,7 @@ const MUTATING_DATABASE_CHANNELS = new Set([
   'db:import-global-facts-commit',
   'db:project-clear-generated-data',
   'db:import-run-prepare-inspection',
+  'db:import-run-save-material',
   'db:import-run-configure-options',
   'db:import-run-finalize-parsing',
   'db:import-run-start-resume',
@@ -317,6 +321,14 @@ export function registerDatabaseController() {
     const webContentsId = (event as IpcMainInvokeEvent).sender.id
     const inspected = importInspectionStore.peek(request.inspectionId, webContentsId, request.purpose)
     if (request.purpose === 'author-manuscript') {
+      if (inspected.author) {
+        const { selection, session, saved } = inspected.author
+        projectAccess.assertCurrentSession(session)
+        if (!selection?.ready || selection.token !== request.selectionToken || !inspected.author.sourcesCurrent()
+          || [...selection.materials.keys()].some(id => !saved.has(id))) {
+          return { success: false as const, failure: { code: AUTHOR_IMPORT_PREVIEW_STALE } }
+        }
+      }
       const preview = FinalizedDraftImportRepository.preview(inspected.chapters.map(chapter => ({
         chapterNumber: chapter.number,
         title: chapter.title,
@@ -427,6 +439,7 @@ export function registerDatabaseController() {
     event,
     inspectionId: string,
     expectedProjectPath: string,
+    decisions?: AuthorImportDecision[],
   ) => {
     assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
     const inspection = importInspectionStore.peek(
@@ -434,12 +447,112 @@ export function registerDatabaseController() {
       (event as IpcMainInvokeEvent).sender.id,
       'author-manuscript',
     )
-    return FinalizedDraftImportRepository.preview(inspection.chapters.map(chapter => ({
+    const { author } = inspection
+    const compare = (chapters: typeof inspection.chapters) => FinalizedDraftImportRepository.preview(chapters.map(chapter => ({
       chapterNumber: chapter.number,
       title: chapter.title,
       content: chapter.content,
       wordCount: chapter.wordCount,
-    })))
+    })), Boolean(author))
+    if (!author) return compare(inspection.chapters)
+    projectAccess.assertCurrentSession(author.session)
+    const project = (changes = decisions) => {
+      const result = composeManuscript(author.sections, changes, { maxChapters: author.maxChapters })
+      return { ...result, preview: compare(result.chapters) }
+    }
+    let projected = project()
+    const openings = projected.choices.filter(choice => !choice.number && !choice.attachTo && (choice.kind === 'zero' || choice.kind === 'front'))
+    if (openings.length && !projected.preview.newChapterNumbers.includes(1)) {
+      const ids = new Set(openings.map(choice => choice.id))
+      const baseDecisions = (decisions ?? []).filter(item => !ids.has(item.id))
+      const chosen = new Map((decisions ?? []).filter(item => ids.has(item.id)).map(item => [item.id, item.action]))
+      const isAttach = (action?: AuthorImportAction) => action === 'append' || action === 'keep'
+      const attachFor = (choice: AuthorImportChoice): AuthorImportDecision => ({
+        id: choice.id,
+        action: choice.kind === 'zero' ? 'append' : 'keep',
+      })
+      const unattached = chosen.size ? project(baseDecisions) : projected
+      const offerable = new Set<number>()
+      if (unattached.preview.conflictChapterNumbers.includes(1)) {
+        const candidates: AuthorImportChoice[][] = []
+        if (openings.length <= 6) {
+          for (let mask = 1; mask < (1 << openings.length); mask++) {
+            candidates.push(openings.filter((_, idx) => (mask & (1 << idx)) !== 0))
+          }
+        } else {
+          candidates.push(openings)
+          const selectedAttach = openings.filter(choice => isAttach(chosen.get(choice.id)))
+          if (selectedAttach.length && selectedAttach.length < openings.length) candidates.push(selectedAttach)
+          for (const choice of openings) candidates.push([choice])
+        }
+        for (const subset of candidates) {
+          if (project([...baseDecisions, ...subset.map(attachFor)]).preview.duplicateChapterNumbers.includes(1)) {
+            for (const choice of subset) offerable.add(choice.id)
+          }
+        }
+      }
+      const hasInvalidAttach = [...chosen.entries()].some(([id, action]) => isAttach(action) && !offerable.has(id))
+      if (hasInvalidAttach) {
+        const remaining = [...chosen.entries()]
+          .filter(([id, action]) => !isAttach(action) || offerable.has(id))
+          .map(([id, action]) => ({ id, action }))
+        projected = project([...baseDecisions, ...remaining])
+      }
+      for (const choice of projected.choices) {
+        if (ids.has(choice.id) && !offerable.has(choice.id)) {
+          choice.actions = choice.actions.filter(action => action !== 'append' && action !== 'keep')
+        }
+      }
+    }
+    const { preview, choices, materials, chapters } = projected
+    for (const choice of choices) choice.savedName = author.saved.get(choice.id)?.fileName
+    const requiresDecision = choices.some(choice => choice.requiresDecision || choice.problem)
+    const token = randomUUID()
+    author.selection = {
+      token, materials,
+      ready: !requiresDecision && preview.classification !== 'conflict' && chapters.length > 0,
+    }
+    inspection.chapters = chapters
+    return { ...preview, choices, requiresDecision, selectionToken: token }
+  })
+
+  importRuns.handle('db:import-run-save-material', async (
+    event,
+    request: { inspectionId: string; selectionToken: string; id: number },
+    expectedProjectPath: string,
+  ) => {
+    const { inspectionId, selectionToken, id } = request
+    const webContentsId = (event as IpcMainInvokeEvent).sender.id
+    const inspected = importInspectionStore.peek(inspectionId, webContentsId, 'author-manuscript')
+    const author = inspected.author
+    const text = author?.selection?.materials.get(id)
+    const section = author?.sections.find(section => section.choice.id === id)
+    if (!author || !text || !section || author.selection?.token !== selectionToken || !author.sourcesCurrent()) {
+      return { success: false, failure: { code: AUTHOR_IMPORT_PREVIEW_STALE } }
+    }
+    const assertActive = () => {
+      assertRequiredExpectedProjectPath(getCurrentProjectPath(), expectedProjectPath)
+      projectAccess.assertCurrentSession(author.session)
+      importInspectionStore.peek(inspectionId, webContentsId, 'author-manuscript')
+      if (author.selection?.token !== selectionToken) throw new Error(AUTHOR_IMPORT_PREVIEW_STALE)
+    }
+    const { savePlanningMaterial } = await import('./kb-controller')
+    const { knowledgeBaseLoader } = await import('../services/knowledge-base-loader')
+    assertActive()
+    const fileName = inspected.sources[section.choice.sourceIndex].displayName.replace(/\.epub$/iu, '.txt')
+    const result = await savePlanningMaterial(text, fileName, expectedProjectPath, [], undefined, assertActive)
+    if (!result.success || !result.docId) return { success: false }
+    const docId = result.docId
+    const saved = await knowledgeBaseLoader.run(async kb => {
+      const copy = await kb.readDocumentCopy(docId, expectedProjectPath)
+      if (copy.content !== text || copy.indexStatus !== 'current') return
+      const document = (await kb.listDocuments(expectedProjectPath)).find(row => row.id === docId)
+      if (document) return { docId, fileName: document.fileName }
+    })
+    if (!saved || !('docId' in saved)) return { success: false }
+    assertActive()
+    author.saved.set(id, saved)
+    return { success: true, ...saved }
   })
 
   importRuns.handle('db:import-run-get', async (_event, runId: string, expectedProjectPath: string) => {

@@ -20,6 +20,7 @@ import {
 } from '../shared/project-session-context'
 import type { WritingLanguage } from '../shared/writing-language'
 import { pluralEn } from '../shared/plural-en'
+import { titleIsOwnChapterNumber } from '../shared/chapter-number-title'
 import { stripLeadingDuplicateChapterHeading } from '../shared/manuscript-heading-dedup'
 
 
@@ -210,9 +211,10 @@ function renderMarkdownChapter(
   content: string,
   writingLanguage: WritingLanguage,
 ): string {
+  const subtitle = titleIsOwnChapterNumber(chapterNumber, title) ? '' : title
   const chapterTitle = writingLanguage === 'en-US'
-    ? `Chapter ${chapterNumber}${title ? ` ${title}` : ''}`
-    : `第${chapterNumber}章${title ? ` ${title}` : ''}`
+    ? `Chapter ${chapterNumber}${subtitle ? ` ${subtitle}` : ''}`
+    : `第${chapterNumber}章${subtitle ? ` ${subtitle}` : ''}`
   const heading = `# ${chapterTitle}`
   const body = stripLeadingDuplicateChapterHeading({
     chapterNumber,

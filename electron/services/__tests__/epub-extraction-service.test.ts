@@ -101,7 +101,7 @@ describe('EPUB chapter extraction', () => {
     })
 
     await expect(extractEpubChapters(archive)).resolves.toEqual([
-      { title: 'chapter', content: '合法无 DRM 正文。' },
+      { title: 'chapter', titleFromPath: true, content: '合法无 DRM 正文。' },
     ])
   })
 
@@ -121,7 +121,7 @@ describe('EPUB chapter extraction', () => {
     })
 
     await expect(extractEpubChapters(archive)).resolves.toEqual([
-      { title: 'chapter', content: 'Legacy font book.' },
+      { title: 'chapter', titleFromPath: true, content: 'Legacy font book.' },
     ])
   })
 
@@ -202,5 +202,21 @@ describe('EPUB chapter extraction', () => {
       maxEntryBytes: 1_000,
       maxExtractedBytes: Buffer.byteLength(container) + Buffer.byteLength(opf) - 1,
     })).rejects.toMatchObject({ code: 'EPUB_EXPANSION_LIMIT' })
+  })
+
+  it.each([
+    { name: 'A-T1: double-quoted > in self-closing script', body: '<script data-note="a > b" src="a.js"/><p>正文甲</p>', expected: '正文甲' },
+    { name: 'A-T2: single-quoted > in self-closing style', body: "<style data-note='a > b'/><p>正文乙</p>", expected: '正文乙' },
+    { name: 'A-T3: hyphenated script-custom element', body: '<script-custom>甲</script-custom><p>乙</p>', expected: '甲\n\n乙' },
+    { name: 'A-T4: quoted > in normal paragraph attribute', body: '<p title="a > b">正文丙</p>', expected: '正文丙' },
+    { name: 'A-T5: paired script with quoted > attribute', body: '<script data-note="a > b">隐藏脚本</script><p>正文丁</p>', expected: '正文丁' },
+    { name: 'A-T6: hyphenated style-custom alongside real style', body: '<style-custom>甲</style-custom><style>隐藏样式</style><p>乙</p>', expected: '甲\n\n乙' },
+  ])('handles $name without dropping or leaking text', async ({ body, expected }) => {
+    const archive = simpleBook({
+      'chapter.xhtml': `<html><head><title>Arrival</title></head><body>${body}</body></html>`,
+    })
+    await expect(extractEpubChapters(archive)).resolves.toEqual([
+      { title: 'Arrival', content: expected },
+    ])
   })
 })

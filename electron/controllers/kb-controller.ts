@@ -152,6 +152,27 @@ function requireProjectPath(expectedProjectPath: string): string {
   return expectedProjectPath
 }
 
+export async function savePlanningMaterial(
+  text: string,
+  fileName: string,
+  projectPath: string,
+  replaces: readonly PlanningReplacement[],
+  signal?: AbortSignal,
+  assertActive = () => { requireProjectPath(projectPath) },
+) {
+  const embConfig = getEmbeddingConfig()
+  return knowledgeBaseLoader.run(kb => kb.importPlanningMaterial(
+    text,
+    fileName,
+    projectPath,
+    embConfig?.protocol ?? 'openai',
+    embConfig?.model ?? UNCONFIGURED_EMBEDDING_MODEL,
+    FinalizationRepository.knowledgeDocumentChapters(),
+    replaces,
+    { assertActive, signal, configured: getEmbeddingConfig },
+  ))
+}
+
 type KnowledgeBaseHandler<Args extends unknown[] = unknown[]> = (
   event: IpcMainInvokeEvent,
   ...args: Args
@@ -221,19 +242,7 @@ export function registerKBController() {
 
   registerKnowledgeBaseHandler('kb:import-planning-text', async (_event, text: string, fileName: string, expectedProjectPath: string, replaces: readonly PlanningReplacement[] = [], importId?: string) => {
     const projectPath = requireProjectPath(expectedProjectPath)
-    const embConfig = getEmbeddingConfig()
-    const protocol = embConfig?.protocol ?? 'openai'
-    const model = embConfig?.model ?? UNCONFIGURED_EMBEDDING_MODEL
-    return cancellablePlanningImport(importId, signal => knowledgeBaseLoader.run((kb) => kb.importPlanningMaterial(
-      text,
-      fileName,
-      projectPath,
-      protocol,
-      model,
-      FinalizationRepository.knowledgeDocumentChapters(),
-      replaces,
-      { assertActive: () => requireProjectPath(projectPath), signal, configured: getEmbeddingConfig },
-    )))
+    return cancellablePlanningImport(importId, signal => savePlanningMaterial(text, fileName, projectPath, replaces, signal))
   })
 
   registerKnowledgeBaseHandler('kb:cancel-planning-import', (_event, expectedProjectPath: string, importId: string) => {

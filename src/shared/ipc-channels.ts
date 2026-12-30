@@ -1068,7 +1068,7 @@ import type {
   FinalizedDraftImportReceipt,
   FinalizedDraftImportRequest,
 } from './finalized-draft-import'
-import type { AuthorManuscriptImportPreview } from './author-manuscript-import'
+import type { AuthorImportDecision, AuthorManuscriptImportPreview } from './author-manuscript-import'
 import type { AuthoritativeChapterSequence } from './chapter-sequence'
 import type { FinalizedChapterWithoutBlueprint } from './finalized-blueprint-inference'
 import type {
@@ -1116,8 +1116,12 @@ export interface DatabaseChannels {
     args: [runId: string, options: import('./import-run').ImportRunModuleOptions, expectedProjectPath: string]
     return: { success: boolean; run?: ImportRunSnapshot; preparation?: ImportRunPreparationResult; failure?: Failure }
   }
+  'db:import-run-save-material': {
+    args: [request: { inspectionId: string; selectionToken: string; id: number }, expectedProjectPath: string]
+    return: { success: true; fileName: string; docId: string } | { success: false; failure?: Failure }
+  }
   'db:import-run-author-preview': {
-    args: [inspectionId: string, expectedProjectPath: string]
+    args: [inspectionId: string, expectedProjectPath: string, decisions?: AuthorImportDecision[]]
     return: AuthorManuscriptImportPreview
   }
   'db:import-run-finalize-parsing': {
@@ -1469,6 +1473,7 @@ export interface ImportChannels {
     args: [request?: ImportPurpose | ImportNovelFileSelectionRequest, projectSession?: ProjectSessionContext]
     return: {
       success: boolean
+      displayName?: string
       inspection?: ImportInspectionSummary
       preparation?: ImportRunPreparationResult
       failure?: Failure
