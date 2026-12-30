@@ -736,7 +736,9 @@ export async function probeModelReasoning(
     if (signal?.aborted && !baseline && attempts.every(attempt => attempt.httpStatus === null)) {
       return { status: 'error', attempts, error: 'PROBE_CANCELLED' }
     }
-    const error = failure ?? (candidateError === 'PROBE_TIMEOUT' ? candidateError : undefined)
+    const error = failure === 'PROBE_NO_BALANCE' ? failure
+      : candidateError === 'PROBE_TIMEOUT' ? candidateError
+      : failure
     if (error && !signal?.aborted) return { status: 'error', baseline, attempts, error }
     return { status: 'inconclusive', baseline, attempts }
   }

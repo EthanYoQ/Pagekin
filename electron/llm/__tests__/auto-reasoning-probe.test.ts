@@ -584,6 +584,7 @@ describe('first use readiness', () => {
     ['混合 502 与 504 走到候选汇总', 502, 200],
     ['首轮 504 且基线思考不足提前退出', 504, 20],
     ['首轮 504 且基线零思考返回', 504, 0],
+    ['首轮 504 后基线返回 502', 504, -502],
   ] as const)('%s且最终无可用映射时，不落盘负记录且预热退避后转入后台重试', async (_label, firstStatus, tokens) => {
     vi.useFakeTimers()
     const model = modelProfile()
@@ -606,6 +607,7 @@ describe('first use readiness', () => {
       if (body.reasoning_effort !== undefined || body.enable_thinking !== undefined || body.thinking !== undefined) {
         return new Response('rejected', { status: 400 })
       }
+      if (tokens === -502) return new Response('bad gateway', { status: 502 })
       const chunks = tokens === 200 ? `data: ${reasoning}\n\ndata: ${content}\n\ndata: [DONE]\n\n` : `data: ${content}\n\ndata: [DONE]\n\n`
       return new Response(chunks, { headers: { 'Content-Type': 'text/event-stream' } })
     })
