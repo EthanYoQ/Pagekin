@@ -121,6 +121,19 @@ describe('ProjectAccessService project session seam', () => {
     expect(neighbor.projectId).not.toBe(project.projectId)
   })
 
+  it.each([
+    ['星夜', '星夜\u3000...'],
+    ['星夜\u00a0...', '星夜'],
+    ['COM1.\u3000..', '_OM1'],
+  ])('先建 %s 后再建 %s 时拒绝第二次创建并保留第一部作品', (first, second) => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
+    temporaryRoots.push(parent)
+    const access = new ProjectAccessService()
+    const original = access.createProject(parent, first)
+    expect(() => access.createProject(parent, second)).toThrow('PROJECT_DIRECTORY_EXISTS')
+    expect(access.probeExistingProject(original.rootPath)).toEqual(original)
+  })
+
   it('标题生成的目录重名时保留原作品', () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
     temporaryRoots.push(parent)
@@ -131,12 +144,12 @@ describe('ProjectAccessService project session seam', () => {
     expect(access.probeExistingProject(created.rootPath)).toEqual(created)
   })
 
-  it('按选中的旧目录识别清单，即使同名的新目录已经存在', () => {
+  it.each(['旧书...', '旧书\u3000'])('按选中的旧目录 %s 识别清单，即使同名的新目录已经存在', oldDirectory => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-name-'))
     temporaryRoots.push(parent)
     const access = new ProjectAccessService()
     const oldBook = access.createProject(parent, '旧书')
-    const oldPath = path.join(parent, '旧书...')
+    const oldPath = path.join(parent, oldDirectory)
     fs.renameSync(oldBook.rootPath, oldPath)
     const newBook = access.createProject(parent, '旧书')
     expect(access.probeExistingProject(oldPath)).toMatchObject({
