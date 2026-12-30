@@ -168,6 +168,7 @@ interface ProbeStreamOutcome {
   finishReason: string | null
   sawDone: boolean
   abortedEarly: boolean
+  timedOut?: boolean
   error?: string
 }
 
@@ -253,6 +254,7 @@ async function runProbeCall(
       finishReason: null,
       sawDone: false,
       abortedEarly: false,
+      timedOut: !callerSignal?.aborted,
       error: callerSignal?.aborted ? 'PROBE_CANCELLED' : 'PROBE_TIMEOUT',
     }
   }
@@ -322,6 +324,7 @@ async function runProbeCall(
       const error = timedOut ? 'PROBE_TIMEOUT'
         : callerSignal?.aborted ? 'PROBE_CANCELLED'
         : noBalance ? 'PROBE_NO_BALANCE'
+        : httpStatus === 504 ? 'PROBE_TIMEOUT'
         : withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT) || `HTTP ${httpStatus}`
       return {
         httpStatus,
@@ -333,6 +336,7 @@ async function runProbeCall(
         finishReason: null,
         sawDone: false,
         abortedEarly: false,
+        timedOut,
         error,
       }
     }
@@ -540,6 +544,7 @@ async function runProbeCall(
       finishReason,
       sawDone,
       abortedEarly: false,
+      timedOut,
       error: timedOut
         ? 'PROBE_TIMEOUT'
         : callerSignal?.aborted ? 'PROBE_CANCELLED' : sanitizeError(error, model),
@@ -556,7 +561,9 @@ async function runProbeCall(
 }
 
 function candidateFailure(call: ProbeStreamOutcome): ReasoningProbeOutcome | null {
-  if (call.error === 'PROBE_NO_BALANCE') return 'error'
+  if (call.timedOut || call.error === 'PROBE_NO_BALANCE' || call.error === 'PROBE_TIMEOUT' || call.error === 'PROBE_CANCELLED') {
+    return 'error'
+  }
   if (call.httpStatus === 400 || call.httpStatus === 422) return 'rejected'
   return call.httpStatus !== 200 || call.error ? 'error' : null
 }
@@ -674,6 +681,7 @@ interface ProbeOptions {
   onProvisionalSuppressed?: (directive: ProviderReasoningDirective) => void
   onProvisionalReady?: (directive: ProviderReasoningDirective, mapping: VerifiedReasoningMapping) => void
   onNumericFallbackStateChange?: (active: boolean) => void
+  onTimeoutObserved?: () => void
 }
 
 export async function probeModelReasoning(
@@ -705,18 +713,19 @@ export async function probeModelReasoning(
     ), candidate.directive)) return null
     remaining--
     const call = await runProbeCall(model, candidate, task, limit, callTimeoutMs, deadlineAt, signal)
+    if (call.error === 'PROBE_TIMEOUT') options?.onTimeoutObserved?.()
     if (call.error === 'PROBE_NO_BALANCE') {
       failure = call.error
       return call
     }
     if (candidate && candidateFailure(call) === 'rejected') options?.onRejected?.(candidate.directive)
     const isCandidateErr = candidate !== undefined && candidateFailure(call) === 'error'
-    if (isCandidateErr) {
-      candidateError ??= call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
+    if (isCandidateErr && (!candidateError || call.error === 'PROBE_TIMEOUT')) {
+      candidateError = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
     const candidateServerError = call.httpStatus !== null
       && call.httpStatus >= 500 && call.httpStatus <= 599
-      && call.error !== 'PROBE_TIMEOUT' && call.error !== 'PROBE_CANCELLED'
+      && !call.timedOut && call.error !== 'PROBE_CANCELLED'
     if (fatal && ((isCandidateErr && !candidateServerError) || (!candidate && (call.httpStatus !== 200 || call.error)))) {
       failure = call.error ?? `HTTP ${call.httpStatus ?? 'UNKNOWN'}`
     }
@@ -731,7 +740,10 @@ export async function probeModelReasoning(
     if (signal?.aborted && !baseline && attempts.every(attempt => attempt.httpStatus === null)) {
       return { status: 'error', attempts, error: 'PROBE_CANCELLED' }
     }
-    if (failure && !signal?.aborted) return { status: 'error', baseline, attempts, error: failure }
+    const error = failure === 'PROBE_NO_BALANCE' ? failure
+      : candidateError === 'PROBE_TIMEOUT' ? candidateError
+      : failure
+    if (error && !signal?.aborted) return { status: 'error', baseline, attempts, error }
     return { status: 'inconclusive', baseline, attempts }
   }
   const recordLow = (candidate: ProbeCandidate, call: ProbeStreamOutcome, task: ProbeTask) => {
@@ -757,7 +769,8 @@ export async function probeModelReasoning(
   const answered = validAnswer(base, PRIMARY)
   if (!base.abortedEarly && base.finishReason !== 'length' && !answered) return incomplete(baseline)
   if (!base.reasoningTokens && !base.reasoningChars) {
-    if (!answered || low.reasoningTokens || low.reasoningChars || initialAttempt.outcome === 'invalid-output') {
+    if (!answered || low.reasoningTokens || low.reasoningChars || initialAttempt.outcome === 'invalid-output'
+      || Boolean(candidateError)) {
       return incomplete(baseline)
     }
     const opaque = base.reasoningTokens === null && (base.firstVisibleMs ?? base.elapsedMs) >= UNOBSERVABLE_TTFT_MS

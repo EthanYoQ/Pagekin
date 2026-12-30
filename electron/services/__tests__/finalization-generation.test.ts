@@ -1062,14 +1062,23 @@ it("ADR-0030 跨记录认运行只看身份键：点击号同槽位、操作不�
 
 it('#569 请求超时把根阻断后又取消了后处理：作者重试另开新根，真正发出请求并可提交', async () => {
  const f = fixture()
+ const defaultDispatch = f.dispatch.getMockImplementation()!
+ let hangFirstAttempt = true
+ f.dispatch.mockImplementation((request, options) => hangFirstAttempt
+  ? new Promise((_resolve, reject) => {
+   options.signal.addEventListener('abort', () => reject(new Error('synthetic provider aborted')), { once: true })
+  })
+  : defaultDispatch(request, options))
  const slot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
- f.dispatch.mockImplementationOnce((_request, options) => new Promise((_resolve, reject) => {
-  options.signal.addEventListener('abort', () => reject(new Error('synthetic provider aborted')), { once: true })
- }))
  const handle = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic' }).view.handle
- f.db.prepare("UPDATE generation_roots SET active_elapsed_ms=json_extract(budget_json,'$.maxActiveElapsedMs')-5 WHERE root_action_id=?").run(handle.rootActionId)
- await f.owner.executeFinalizationGeneration({ handle }).catch(() => undefined)
- expect(f.db.prepare('SELECT blocked_code FROM generation_roots WHERE root_action_id=?').pluck().get(handle.rootActionId)).toBe('ROOT_BUDGET_EXHAUSTED')
+ f.db.prepare("UPDATE generation_roots SET active_elapsed_ms=json_extract(budget_json,'$.maxActiveElapsedMs')-300 WHERE root_action_id=?").run(handle.rootActionId)
+ try {
+  await f.owner.executeFinalizationGeneration({ handle }).catch(() => undefined)
+  expect(f.dispatch).toHaveBeenCalledTimes(1)
+  expect(f.db.prepare('SELECT blocked_code FROM generation_roots WHERE root_action_id=?').pluck().get(handle.rootActionId)).toBe('ROOT_BUDGET_EXHAUSTED')
+ } finally {
+  hangFirstAttempt = false
+ }
  f.owner.cancelFinalizationGeneration({ handle })
  const retry = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic', retryRunId: handle.runId })
  expect(retry.view.handle.rootActionId).not.toBe(handle.rootActionId)

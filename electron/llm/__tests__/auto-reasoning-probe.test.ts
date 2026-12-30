@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
+import { resolveReasoningPolicy } from '../../../src/shared/reasoning-policy'
 import type {
   ReasoningAutoProbeEvent,
   ReasoningProbeResult,
@@ -50,11 +51,11 @@ describe('applyLearnedReasoning', () => {
     probedAt: '2020-01-01T00:00:00.000Z', mapping: LOW_MAPPING } as const
   const learned = { ...model, reasoningAutoProbe: record }
 
-  it.each(['retryable', 'backoff', 'wait-timeout'])('keeps matching evidence during %s', reason => {
+  it.each(['refreshing', 'retryable', 'backoff', 'wait-timeout'])('keeps matching evidence during %s', reason => {
     expect(applyLearnedReasoning(learned, { kind: 'uncontrolled', reason }).reasoningAutoProbe).toEqual(record)
   })
 
-  it.each(['credentials-changed', 'quarantined'])('drops invalidated evidence on %s', reason => {
+  it.each(['credentials-changed', 'quarantined', 'non-reasoning', 'unobservable', 'uncontrollable'])('drops invalidated evidence on %s', reason => {
     expect(applyLearnedReasoning(learned, { kind: 'uncontrolled', reason }).reasoningAutoProbe).toBeUndefined()
   })
 
@@ -424,11 +425,498 @@ describe('first use readiness', () => {
     }
   })
 
+  it.each(['medium', 'high', 'xhigh', 'max'] as const)('显式选择 %s 时，保存和顺序写作都不启动无法验证该档位的探测', async reasoningOverride => {
+    const probe = vi.fn(async (): Promise<ReasoningProbeResult> => ({ status: 'inconclusive', attempts: [] }))
+    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride }))
+    expect(gate.schedule(stored().id)).toEqual({ started: false })
+    for (let i = 0; i < 2; i++) {
+      expect(await ready()).toMatchObject({ kind: 'uncontrolled' })
+    }
+    expect(probe).not.toHaveBeenCalled()
+    expect(stored().reasoningAutoProbe).toBeUndefined()
+  })
+
+  it('手选关闭已有内置映射时沿用预设，未知端点仍需探测', async () => {
+    const probe = vi.fn(async (): Promise<ReasoningProbeResult> => ({ status: 'inconclusive', attempts: [] }))
+    const preset = modelProfile({ provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1',
+      modelName: 'Qwen/Qwen3.8-27B', reasoningOverride: 'off' })
+    const { ready, gate } = setup(probe, preset)
+    expect(gate.schedule(preset.id).started).toBe(false)
+    const applied = applyLearnedReasoning(preset, await ready())
+    expect(resolveReasoningPolicy({ model: applied })).toMatchObject({ effective: 'off', status: 'mapped' })
+    expect(probe).not.toHaveBeenCalled()
+    await setup(probe, modelProfile({ reasoningOverride: 'off' })).ready()
+    expect(probe).toHaveBeenCalledOnce()
+  })
+
+  it('等满首轮后探测失败，退避期后后台重试，顺序写作不再等待，刷新成功后使用新结果', async () => {
+    vi.useFakeTimers()
+    const first = deferred<ReasoningProbeResult>()
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise).mockReturnValueOnce(first.promise)
+    const { gate, ready, stored } = setup(probe)
+    try {
+      const writing = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await writing).toMatchObject({ kind: 'provisional' })
+      first.resolve({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ kind: 'uncontrolled' }))
+      expect(probe).toHaveBeenCalledTimes(2)
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      pending.resolve({ status: 'probed', attempts: [], mapping: LOW_MAPPING,
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor: resolveAutoProbeFingerprint(stored())! } })
+      await pending.promise
+      expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    [10_000, 75_000, 'provisional'],
+    [20_000, 75_000, 'uncontrolled'],
+    [10_000, 60_000, 'uncontrolled'],
+  ] as const)('预热 %i 毫秒后加入写作，第 %i 毫秒超时后的重试不再阻塞', async (delay, timeout, initial) => {
+    vi.useFakeTimers()
+    const fetch = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+    }))
+    vi.stubGlobal('fetch', fetch)
+    const { gate, ready, stored } = setup(probeModelReasoning, modelProfile(), timeout === 60_000 ? { timeoutMs: timeout } : {})
+    try {
+      expect(gate.schedule(stored().id).started).toBe(true)
+      await vi.advanceTimersByTimeAsync(delay)
+      const writing = ready()
+      await vi.advanceTimersByTimeAsync(timeout - delay)
+      expect((await writing).kind).toBe(initial)
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('同指纹无推理记录到期后不等刷新也不试发低档，新验证完成后才采用', async () => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = { version: 2, status: 'non-reasoning', probedFor, probedAt: '2020-01-01T00:00:00.000Z' }
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise)
+    const { gate, ready } = setup(probe, model)
+    try {
+      const received = vi.fn()
+      const write = () => ready().then(result => received(resolveReasoningPolicy({ model: applyLearnedReasoning(model, result) })))
+      void write()
+      await vi.advanceTimersByTimeAsync(0)
+      expect.soft(received).toHaveBeenCalledWith(expect.objectContaining({ status: 'unsupported' }))
+      await vi.advanceTimersByTimeAsync(60_000)
+      await write()
+      expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'unsupported' }))
+      expect(probe).toHaveBeenCalledOnce()
+      pending.resolve({ status: 'probed', mapping: LOW_MAPPING, attempts: [],
+        provenance: { source: 'probed', probedFor, probedAt: new Date().toISOString() } })
+      await pending.promise
+      await write()
+      expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ effective: 'low' }))
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('无推理记录不适用于新模型，等待新指纹的探测结果', async () => {
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = { version: 2, status: 'non-reasoning',
+      probedFor: { ...probedFor, modelName: 'different' }, probedAt: '2020-01-01T00:00:00.000Z' }
+    const { ready } = setup(async () => ({ status: 'probed', mapping: LOW_MAPPING, attempts: [],
+      provenance: { source: 'probed', probedFor, probedAt: new Date().toISOString() } }), model)
+    expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+  })
+
+  it.each([504, 502, 401])('网关返回 %i 后，仅超时允许重试转入后台，成功后使用新结果', async status => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => pending.promise)
+      .mockImplementationOnce(probeModelReasoning)
+    const { gate, ready } = setup(probe, model)
+    vi.stubGlobal('fetch', async () => new Response('upstream unavailable', { status }))
+    try {
+      expect(await ready()).toMatchObject({ reason: 'retryable' })
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      expect(probe).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledTimes(status === 504 ? 1 : 0)
+      expect(probe).toHaveBeenCalledTimes(2)
+      pending.resolve({ status: 'probed', attempts: [], mapping: LOW_MAPPING,
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor } })
+      await pending.promise
+      expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['混合 502 与 504 走到候选汇总', 502, 200, true],
+    ['首轮 504 且基线思考不足提前退出', 504, 20, true],
+    ['首轮 504 且基线零思考返回', 504, 0, true],
+    ['首轮 502 且基线零思考返回', 502, 0, false],
+    ['首轮 504 后基线返回 502', 504, -502, true],
+  ] as const)('%s且最终无可用映射时，不落盘负记录且按预期处理退避后重试', async (_label, firstStatus, tokens, backgroundAfterBackoff) => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => pending.promise)
+      .mockImplementationOnce(probeModelReasoning)
+    const { gate, ready, stored } = setup(probe, model)
+    const reasoning = JSON.stringify({ choices: [{ delta: { reasoning_content: '思'.repeat(200) } }] })
+    const content = JSON.stringify({
+      choices: [{ delta: {
+        content: JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 }),
+      }, finish_reason: 'stop' }],
+      ...(tokens === 20 ? { usage: { prompt_tokens: 10, completion_tokens: 30, total_tokens: 40,
+        completion_tokens_details: { reasoning_tokens: 20 } } } : {}),
+    })
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      if (body.reasoning_effort === 'low') return new Response('gateway failure', { status: firstStatus })
+      if (body.thinking_budget !== undefined) return new Response('gateway timeout', { status: 504 })
+      if (body.reasoning_effort !== undefined || body.enable_thinking !== undefined || body.thinking !== undefined) {
+        return new Response('rejected', { status: 400 })
+      }
+      if (tokens === -502) return new Response('bad gateway', { status: 502 })
+      const chunks = tokens === 200 ? `data: ${reasoning}\n\ndata: ${content}\n\ndata: [DONE]\n\n` : `data: ${content}\n\ndata: [DONE]\n\n`
+      return new Response(chunks, { headers: { 'Content-Type': 'text/event-stream' } })
+    })
+    try {
+      expect(gate.schedule(model.id).started).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      if (backgroundAfterBackoff) {
+        expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+      } else {
+        expect(received).not.toHaveBeenCalled()
+        pending.resolve({
+          status: 'probed', attempts: [], mapping: LOW_MAPPING,
+          provenance: { source: 'probed', probedFor: resolveAutoProbeFingerprint(model)!, probedAt: new Date().toISOString() },
+        })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(received).toHaveBeenCalledWith({ kind: 'verified', mapping: LOW_MAPPING })
+      }
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('后台低档初步可用但基线未完成时，保留上次实测的关闭指令', async () => {
+    const model = modelProfile({ reasoningOverride: 'off' })
+    model.reasoningAutoProbe = { version: 2, status: 'probed', probedFor: resolveAutoProbeFingerprint(model)!,
+      probedAt: '2020-01-01T00:00:00.000Z', mapping: {
+        adapter: 'openai-thinking-budget', supportedEfforts: ['off'], providerValues: { off: 0 },
+      } }
+    const { gate, ready } = setup((_model, _signal, options) => {
+      options?.onProvisionalReady?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, LOW_MAPPING)
+      return new Promise(() => {})
+    }, model)
+    try {
+      expect(gate.schedule(model.id).started).toBe(true)
+      const policy = resolveReasoningPolicy({ model: applyLearnedReasoning(model, await ready()) })
+      expect(policy.providerDirective).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
+      expect(gate.schedule(model.id).started).toBe(false)
+    } finally {
+      gate.cancelAll()
+    }
+  })
+
+  const OFF_DIRECTIVE = { adapter: 'openai-thinking-budget', thinkingBudget: 0 } as const
+  const LOW_DIRECTIVE = { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' } as const
+  const BUDGET_LOW_DIRECTIVE = { adapter: 'openai-thinking-budget', thinkingBudget: 256 } as const
+  const COMBINED_MAPPING: VerifiedReasoningMapping = {
+    adapter: 'openai-reasoning-effort',
+    supportedEfforts: ['off', 'low'],
+    providerValues: { off: 0, low: 'low' },
+    adapterByEffort: { off: 'openai-thinking-budget' },
+  }
+
+  it.each([
+    ['off', COMBINED_MAPPING, LOW_DIRECTIVE, OFF_DIRECTIVE, ['off'], { off: 0 }],
+    ['low', COMBINED_MAPPING, OFF_DIRECTIVE, LOW_DIRECTIVE, ['low'], { low: 'low' }],
+    ['off', COMBINED_MAPPING, OFF_DIRECTIVE, undefined, ['low'], { low: 'low' }],
+    ['low', COMBINED_MAPPING, LOW_DIRECTIVE, undefined, ['off'], { off: 0 }],
+    ['low', LOW_MAPPING, LOW_DIRECTIVE, undefined, undefined, undefined],
+  ] as const)('隔离组合或单档映射指令后，%s 保留剩余有效证据且后台重探发现新低档后切换', async (
+    reasoningOverride, initialMapping, rejectedDirective, expectedDirective, remainingEfforts, remainingValues,
+  ) => {
+    vi.useFakeTimers()
+    const model = modelProfile({ reasoningOverride })
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = {
+      version: 2, status: 'probed', probedFor, probedAt: new Date().toISOString(), mapping: initialMapping,
+    }
+    const first = deferred<ReasoningProbeResult>()
+    const second = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>((_model, _signal, options) => {
+      options?.onProvisionalReady?.(LOW_DIRECTIVE, LOW_MAPPING)
+      return second.promise
+    }).mockReturnValueOnce(first.promise)
+    const { gate, ready, stored } = setup(probe, model)
+    const dispatch = async (target: ModelProfile) =>
+      resolveReasoningPolicy({ model: applyLearnedReasoning(target, await ready()) }).providerDirective
+    try {
+      gate.quarantineDirective(model.id, probedFor, rejectedDirective, model.apiKey)
+      if (remainingEfforts) {
+        expect(stored().reasoningAutoProbe).toMatchObject({
+          status: 'probed',
+          mapping: { supportedEfforts: remainingEfforts, providerValues: remainingValues },
+        })
+      } else {
+        expect(stored().reasoningAutoProbe).toBeUndefined()
+      }
+      first.resolve({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await dispatch({ ...model, reasoningAutoProbe: stored().reasoningAutoProbe })).toEqual(expectedDirective)
+      expect(await dispatch(model)).toEqual(expectedDirective)
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void dispatch({ ...model, reasoningAutoProbe: stored().reasoningAutoProbe }).then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expectedDirective)
+      expect(await dispatch(model)).toEqual(expectedDirective)
+      expect(probe).toHaveBeenCalledTimes(2)
+      const replacement: VerifiedReasoningMapping = {
+        adapter: 'openai-thinking-budget',
+        supportedEfforts: ['off', 'low'],
+        providerValues: { off: 0, low: 256 },
+      }
+      second.resolve({
+        status: 'probed', attempts: [], mapping: replacement,
+        provenance: { source: 'probed', probedFor, probedAt: new Date().toISOString() },
+      })
+      await second.promise
+      const expectedAfterRediscovery = reasoningOverride === 'off'
+        ? (rejectedDirective === OFF_DIRECTIVE ? undefined : OFF_DIRECTIVE)
+        : BUDGET_LOW_DIRECTIVE
+      expect(await dispatch({ ...model, reasoningAutoProbe: stored().reasoningAutoProbe })).toEqual(expectedAfterRediscovery)
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('部分内置预设模型隔离已探测低档后，生产重载与旧租约均不再发送被拒低档且保留提取关闭档', async () => {
+    vi.useFakeTimers()
+    const model = modelProfile({
+      provider: 'siliconflow',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      modelName: 'Qwen/Qwen3.8-27B',
+    })
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = {
+      version: 2, status: 'probed', probedFor, probedAt: new Date().toISOString(), mapping: COMBINED_MAPPING,
+    }
+    const first = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => new Promise<ReasoningProbeResult>(() => {})).mockReturnValueOnce(first.promise)
+    const { gate, ready, stored } = setup(probe, model)
+    try {
+      gate.quarantineDirective(model.id, probedFor, LOW_DIRECTIVE, model.apiKey)
+      first.resolve({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(0)
+      for (const delay of [0, 60_000]) {
+        if (delay) await vi.advanceTimersByTimeAsync(delay)
+        const readiness = await ready()
+        const reloaded = applyLearnedReasoning({ ...model, reasoningAutoProbe: stored().reasoningAutoProbe }, readiness)
+        const staleLease = applyLearnedReasoning(model, readiness)
+        expect(resolveReasoningPolicy({ model: reloaded, stage: 'drafting' }).providerDirective).not.toEqual(LOW_DIRECTIVE)
+        expect(resolveReasoningPolicy({ model: staleLease, stage: 'drafting' }).providerDirective).toBeUndefined()
+        expect(resolveReasoningPolicy({ model: reloaded, stage: 'extraction' }).providerDirective).toEqual(OFF_DIRECTIVE)
+        expect(resolveReasoningPolicy({ model: staleLease, stage: 'extraction' }).providerDirective).toEqual(OFF_DIRECTIVE)
+      }
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('重探仅产出已被隔离的低档且关闭候选均返回 504 时，保留超时证据使退避后重试转入后台', async () => {
+    vi.useFakeTimers()
+    const valid = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+    const sse = (reasoningTokens: number) => new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: valid }, finish_reason: 'stop' }], usage: { completion_tokens_details: { reasoning_tokens: reasoningTokens } } })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        reasoning_effort?: string
+        enable_thinking?: boolean
+        thinking?: { type?: string }
+      }
+      if (body.reasoning_effort === 'low') return Promise.resolve(sse(200))
+      if (body.reasoning_effort === undefined && body.enable_thinking === undefined && !body.thinking) {
+        return Promise.resolve(sse(900))
+      }
+      if (fetchMock.mock.calls.length <= 5) {
+        return Promise.resolve(new Response('gateway timeout', { status: 504 }))
+      }
+      return new Promise<Response>(() => {})
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const model = modelProfile({ baseUrl: 'https://relay.example', reasoningOverride: 'low' })
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    model.reasoningAutoProbe = {
+      version: 2, status: 'probed', probedFor, probedAt: new Date().toISOString(), mapping: LOW_MAPPING,
+    }
+    const { gate, ready, stored } = setup(probeModelReasoning, model)
+    try {
+      gate.quarantineDirective(model.id, probedFor, LOW_DIRECTIVE, model.apiKey)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(readiness => received({
+        readiness,
+        directive: resolveReasoningPolicy({ model: applyLearnedReasoning(stored(), readiness) }).providerDirective,
+      }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith({
+        readiness: { kind: 'uncontrolled', reason: 'refreshing' },
+        directive: undefined,
+      })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['non-reasoning', 'unobservable', 'uncontrollable'] as const)('同指纹的低档记录到期后先用旧值，后台刷新为 %s 后原有租约改用新结论', async status => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    model.reasoningAutoProbe = { version: 2, status: 'probed', mapping: LOW_MAPPING,
+      probedFor: resolveAutoProbeFingerprint(model)!, probedAt: '2020-01-01T00:00:00.000Z' }
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise)
+    const { gate, ready, stored } = setup(probe, model)
+    try {
+      const received = vi.fn()
+      const write = () => ready().then(result => received(resolveReasoningPolicy({ model: applyLearnedReasoning(model, result) })))
+      void write()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith(expect.objectContaining({ effective: 'low' }))
+      expect(probe).toHaveBeenCalledOnce()
+      pending.resolve({ status, attempts: [] })
+      await pending.promise
+      await write()
+      expect(stored().reasoningAutoProbe?.status).toBe(status)
+      expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'unsupported', effective: null }))
+      expect(received.mock.calls.at(-1)?.[0].providerDirective).toBeUndefined()
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('后台重试运行期间连通测试成功不恢复阻塞等待，也不会把临时低档发给写作', async () => {
+    vi.useFakeTimers()
+    const first = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>((_model, _signal, options) => {
+      options?.onProvisionalReady?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, LOW_MAPPING)
+      return new Promise(() => {})
+    }).mockReturnValueOnce(first.promise)
+    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride: 'off' }))
+    try {
+      first.resolve({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' })
+      expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(gate.schedule(stored().id).started).toBe(true)
+      gate.connectionSucceeded(stored())
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['更换模型', { modelName: 'acme/replacement' }],
+    ['更换服务地址', { baseUrl: 'https://replacement.example/v1' }],
+  ] as const)('%s后同时存在旧版和自动探测记录时，等待新验证且只使用新参数', async (_name, change) => {
+    vi.useFakeTimers()
+    const old = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(old)!
+    const probedAt = '2020-01-01T00:00:00.000Z'
+    const model = modelProfile({
+      ...change,
+      reasoningMapping: LOW_MAPPING,
+      reasoningMappingProvenance: { source: 'probed', probedFor, probedAt },
+      reasoningAutoProbe: { version: 2, status: 'probed', probedFor, probedAt, mapping: LOW_MAPPING },
+    })
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => pending.promise)
+    const { gate, ready, stored } = setup(probe, model)
+    try {
+      expect(resolveReasoningPolicy({ model }).providerDirective).toBeUndefined()
+      const accepted = vi.fn()
+      const result = ready().then(readiness => accepted(resolveReasoningPolicy({ model: applyLearnedReasoning(model, readiness) })))
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(probe).toHaveBeenCalledOnce()
+      expect(accepted).not.toHaveBeenCalled()
+      const mapping: VerifiedReasoningMapping = { adapter: 'openai-thinking-budget', supportedEfforts: ['low'], providerValues: { low: 256 } }
+      const current = resolveAutoProbeFingerprint(model)!
+      pending.resolve({ status: 'probed', mapping, attempts: [],
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor: current } })
+      await result
+      expect(accepted).toHaveBeenCalledWith(expect.objectContaining({
+        providerDirective: { adapter: 'openai-thinking-budget', thinkingBudget: 256 },
+      }))
+      expect(stored().reasoningAutoProbe).toMatchObject({ probedFor: current, mapping })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
   it('同一探测只从首次等待起计时，重叠和后续调用不重开窗口', async () => {
     vi.useFakeTimers()
     const pending = deferred<ReasoningProbeResult>()
     const probe = vi.fn(() => pending.promise)
-    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride: 'max' }))
+    const { gate, ready, stored } = setup(probe, modelProfile({ reasoningOverride: 'low' }))
     try {
       gate.schedule(stored().id)
       await vi.advanceTimersByTimeAsync(10_000)

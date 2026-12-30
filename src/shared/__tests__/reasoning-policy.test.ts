@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { resolveReasoningPolicy } from '../reasoning-policy'
+import {
+  REJECTED_REASONING_DIRECTIVES,
+  resolveReasoningPolicy,
+} from '../reasoning-policy'
 import { resolveReasoningRequestFingerprint } from '../openai-compatible-endpoint'
 import { reasoningAdapterFitsProtocol } from '../reasoning-types'
 import type { ModelProfile } from '../ipc-channels'
@@ -694,6 +697,53 @@ describe('定稿后整理要点与角色状态（extraction）', () => {
       effective: 'high',
       status: 'mapped',
       providerDirective: { adapter: 'openai-reasoning-effort', reasoningEffort: 'high' },
+    })
+  })
+
+  it('执行副本携带已拒绝指令列表时，仅拦截命中的具体参数并保留其他阶段与预设的有效指令', () => {
+    const mixed: ModelProfile = {
+      ...geminiModel,
+      provider: 'custom',
+      protocol: 'openai',
+      baseUrl: 'https://example.test/v1',
+      reasoningMapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['off', 'low'],
+        providerValues: { off: 0, low: 'low' },
+        adapterByEffort: { off: 'openai-thinking-budget' },
+      },
+    }
+    const withRejectedLow = {
+      ...mixed,
+      [REJECTED_REASONING_DIRECTIVES]: [{ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }] as const,
+    }
+    expect(resolveReasoningPolicy({ model: withRejectedLow, stage: 'drafting' })).toEqual({
+      requested: 'low',
+      effective: null,
+      status: 'unsupported',
+      source: 'project-strategy',
+    })
+    expect(resolveReasoningPolicy({ model: withRejectedLow, stage: 'extraction' })).toEqual({
+      requested: 'off',
+      effective: 'off',
+      status: 'mapped',
+      source: 'project-strategy',
+      providerDirective: { adapter: 'openai-thinking-budget', thinkingBudget: 0 },
+    })
+    const siliconExtractionRejected = {
+      ...silicon('deepseek-ai/DeepSeek-V4-Flash'),
+      [REJECTED_REASONING_DIRECTIVES]: [{ adapter: 'siliconflow-v4-thinking', reasoningEffort: 'off' }] as const,
+    }
+    expect(resolveReasoningPolicy({ model: siliconExtractionRejected, stage: 'extraction' })).toEqual({
+      requested: 'off',
+      effective: null,
+      status: 'unsupported',
+      source: 'project-strategy',
+    })
+    expect(resolveReasoningPolicy({ model: { ...siliconExtractionRejected, reasoningOverride: 'high' } })).toMatchObject({
+      effective: 'high',
+      status: 'mapped',
+      providerDirective: { adapter: 'siliconflow-v4-thinking', reasoningEffort: 'high' },
     })
   })
 })

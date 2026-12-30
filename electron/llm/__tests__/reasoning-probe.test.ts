@@ -265,12 +265,12 @@ describe('probeOpenAIReasoning', () => {
     })
   })
 
-  it('discards a provisional winner when a later candidate runs out of funds', async () => {
+  it.each([500, 504])('discards a provisional winner when a later candidate runs out of funds on HTTP %i', async status => {
     const onRejected = vi.fn()
     const fetch = vi.fn()
       .mockResolvedValueOnce(eventStream(normalEvents({ reasoning: '短'.repeat(50), reasoningTokens: 60 })))
       .mockResolvedValueOnce(eventStream(normalEvents({ reasoning: '长'.repeat(800), reasoningTokens: 700 })))
-      .mockResolvedValueOnce(new Response('NO_FUNDS', { status: 500 }))
+      .mockResolvedValueOnce(new Response('NO_FUNDS', { status }))
     vi.stubGlobal('fetch', fetch)
     const result = await probeModelReasoning(makeModel('https://relay.example'), undefined, { onRejected })
     expect(result).toMatchObject({ status: 'error', error: 'PROBE_NO_BALANCE' })
@@ -903,7 +903,7 @@ describe('universal reasoning discovery', () => {
     expect(result.mapping?.supportedEfforts).toEqual(['off', 'low'])
   })
 
-  it.each([500, 502])('continues probing alternate wire formats when one candidate returns HTTP %i', async status => {
+  it.each([500, 502, 504])('continues probing alternate wire formats when one candidate returns HTTP %i', async status => {
     const baseUrl = await startServer(async (body, _req, res) => {
       if (body.reasoning_effort === 'low' || body.reasoning_effort === 'none') {
         res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -982,18 +982,20 @@ describe('universal reasoning discovery', () => {
     expect(result.mapping).toBeUndefined()
   })
 
-  it('stops with PROBE_TIMEOUT without extra requests when a 502 error body stalls until timeout', async () => {
+  it.each([400, 422, 502] as const)('stops with PROBE_TIMEOUT without extra requests or false rejection when a %i error body stalls until timeout', async status => {
     vi.useFakeTimers()
     let calls = 0
+    const onRejected = vi.fn()
     vi.stubGlobal('fetch', async () => {
       calls += 1
-      return new Response(new ReadableStream(), { status: 502 })
+      return new Response(new ReadableStream(), { status })
     })
     try {
-      const pending = probeModelReasoning(makeModel('https://relay.example.test/v1'))
+      const pending = probeModelReasoning(makeModel('https://relay.example.test/v1'), undefined, { onRejected })
       await vi.advanceTimersByTimeAsync(75_000)
       const result = await pending
       expect(calls).toBe(1)
+      expect(onRejected).not.toHaveBeenCalled()
       expect(result).toMatchObject({ status: 'error', error: 'PROBE_TIMEOUT' })
     } finally {
       vi.useRealTimers()

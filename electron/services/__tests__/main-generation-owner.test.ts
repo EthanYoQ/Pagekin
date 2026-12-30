@@ -1,6 +1,6 @@
 import { tokenLiability } from '../../../src/shared/generation-contract'
 import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
-import type { ReasoningReadiness, ReadinessResult } from '../../llm/auto-reasoning-probe'
+import { createAutoReasoningProbeCoordinator, type ReasoningReadiness, type ReadinessResult } from '../../llm/auto-reasoning-probe'
 import { planBlueprintGenerationCost } from '../../../src/services/workflows/blueprint-batch-policy'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -6446,6 +6446,53 @@ describe('reasoning readiness before dispatch', () => {
     ensureReady: vi.fn(ensureReady), quarantineDirective: vi.fn(), invalidateNegativeCache: vi.fn(),
   })
 
+  it.each(['预热超时', '无推理记录过期'])('%s 后，后台验证不阻塞正文，只有探测发低档', async mode => {
+    vi.useFakeTimers()
+    const fetch = syntheticStream()
+    const prose = fetch.getMockImplementation()!
+    const readiness = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => [f.model], saveModels: vi.fn(), emit: vi.fn(),
+    })
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    const probes: string[] = []
+    const drafts: unknown[] = []
+    fetch.mockImplementation((url, init) => {
+      const body = JSON.parse(String(init.body))
+      if (body.max_tokens === 1536) {
+        probes.push(body.reasoning_effort)
+        return new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        })
+      }
+      drafts.push(body.reasoning_effort)
+      return prose(url, init)
+    })
+    try {
+      if (mode === '预热超时') {
+        expect(readiness.schedule(f.model.id).started).toBe(true)
+        await vi.advanceTimersByTimeAsync(75_000)
+        expect(readiness.schedule(f.model.id).started).toBe(false)
+        await vi.advanceTimersByTimeAsync(60_000)
+      } else {
+        f.model.reasoningAutoProbe = { version: 2, status: 'non-reasoning',
+          probedFor: resolveAutoProbeFingerprint(f.model)!, probedAt: '2020-01-01T00:00:00.000Z' }
+      }
+      const { handle } = f.owner.begin(f.begin)
+      const writing = f.owner.execute({ handle, invocationNonce: 'background', task })
+      await vi.advanceTimersByTimeAsync(0)
+      expect.soft(drafts).toEqual([undefined])
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await writing
+      expect(result.outcome.status).toBe('completed')
+      expect(result.run.ledger?.physicalRequests).toBe(1)
+      expect(drafts).toEqual([undefined])
+      expect(probes).toEqual(mode === '预热超时' ? ['low', 'low'] : ['low'])
+    } finally {
+      readiness.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
   it('uses a newly learned low setting without changing the lease and skips readiness for duplicates and replay', async () => {
     const fetch = syntheticStream()
     let release!: (result: ReadinessResult) => void
@@ -6564,6 +6611,38 @@ describe('reasoning readiness before dispatch', () => {
     expect(f.owner.readLegacyRosterGeneration({ handle })).toMatchObject({
       attemptCount: 2, view: { ledger: { physicalRequests: 3 } },
     })
+  })
+
+  it.each([
+    ['off', 'enable_thinking', false, 1],
+    ['low', 'reasoning_effort', 'low', 1],
+    ['medium', 'reasoning_effort', 'medium', 0],
+    ['high', 'reasoning_effort', 'high', 0],
+  ] as const)('预设 %s 被拒后仅复验关闭或低档，兼容重试不带被拒指令', async (reasoningOverride, param, wire, probes) => {
+    const fetch = syntheticStream()
+    fetch.mockResolvedValueOnce(Response.json({ error: { param, code: 'unsupported_parameter' } }, { status: 400 }))
+    const probe = vi.fn(() => new Promise<never>(() => {}))
+    const readiness = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => [f.model], saveModels: vi.fn(), probe, emit: vi.fn(),
+    })
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    Object.assign(f.model, reasoningOverride === 'off'
+      ? { provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1', modelName: 'Qwen/Qwen3.8-27B', reasoningOverride }
+      : { provider: 'xai', baseUrl: 'https://api.x.ai/v1', modelName: 'grok-4.5', reasoningOverride })
+    try {
+      const { handle } = f.owner.begin(f.begin)
+      const result = await f.owner.execute({ handle, invocationNonce: 'rejected-preset', task })
+      expect(result.outcome.status).toBe('completed')
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(JSON.parse(String(fetch.mock.calls[0][1].body))[param]).toBe(wire)
+      expect(JSON.parse(String(fetch.mock.calls[1][1].body))).not.toHaveProperty(param)
+      expect(probe).toHaveBeenCalledTimes(probes)
+      expect(await readiness.ensureReady(f.model, { signal: new AbortController().signal, waitMs: 60_000 }))
+        .toEqual({ kind: 'uncontrolled', reason: 'quarantined' })
+      expect(f.model.reasoningOverride).toBe(reasoningOverride)
+    } finally {
+      readiness.cancelAll()
+    }
   })
 
   it.each([400, 422])('quarantines a %i rejection and records exactly one compatibility retry', async status => {

@@ -5,6 +5,7 @@ import {
   hasRequiredApiKey,
   isMatchingProbedMapping,
   resolveModelProfileReasoningMapping,
+  resolveModelProfileReasoningSource,
 } from './provider-presets'
 import { resolveReasoningPolicy } from './reasoning-policy'
 import {
@@ -26,7 +27,7 @@ export function sameReasoningFingerprint(a: ReasoningMappingFingerprint, b: Reas
     && a.modelName === b.modelName
 }
 
-export function isTerminalAutoProbeStatus(status: ReasoningProbeResult['status']): status is ReasoningAutoProbeTerminalStatus {
+export function isTerminalAutoProbeStatus(status: string): status is ReasoningAutoProbeTerminalStatus {
   return status === 'non-reasoning' || status === 'uncontrollable' || status === 'unobservable'
 }
 
@@ -111,6 +112,11 @@ export function isAutoReasoningProbeEligible(model: ModelProfile, nowMs = Date.n
   const provenance = model.reasoningMappingProvenance
   if (provenance !== undefined && !isReasoningMappingProvenance(provenance)) return false
   if (!rediscover && model.reasoningMapping !== undefined && (provenance?.source !== 'probed' || isMatchingProbedMapping(model))) return false
+  const policy = resolveReasoningPolicy({ model })
+  if (policy.source === 'model-override') {
+    if (policy.requested !== 'off' && policy.requested !== 'low') return false
+    if (!rediscover && policy.providerDirective && resolveModelProfileReasoningSource(model) === 'preset') return false
+  }
   if (model.reasoningAutoProbe && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(model.reasoningAutoProbe, nowMs)) return false
   return rediscover || !hasControlledReasoningPreset(model)
 }

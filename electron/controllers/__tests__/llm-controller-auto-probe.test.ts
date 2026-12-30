@@ -93,7 +93,83 @@ beforeEach(() => {
   mocks.failModelsWrite.current = false
 })
 
+const configChanges = [
+  ['更换凭据', { apiKey: 'replacement' }],
+  ['更换模型', { modelName: 'acme/replacement' }],
+  ['更换服务地址', { baseUrl: 'https://replacement.example/v1' }],
+  ['更换供应商', { provider: 'openai' }],
+  ['更换协议', { protocol: 'gemini' }],
+] as const
+
 describe('llm-controller auto reasoning probe', () => {
+  it.each(configChanges)('%s时清除超时退避，新请求等待新配置的验证', async (_label, change) => {
+    vi.useFakeTimers()
+    const first = deferred<ReasoningProbeResult>()
+    const next = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => next.promise).mockReturnValueOnce(first.promise)
+    const { reasoningReadiness: gate, cancelAllAutoProbes } = registerLLMController({ emitAutoProbe: vi.fn(), probe })
+    const ready = () => gate.ensureReady(stored(), { signal: new AbortController().signal, waitMs: 60_000 })
+    try {
+      const writing = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await writing).toMatchObject({ kind: 'provisional' })
+      first.resolve({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      expect(await call('llm:save-model', { ...stored(), ...change })).toEqual({ success: true })
+      const received = vi.fn()
+      const result = ready().then(received)
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(probe).toHaveBeenCalledTimes(2)
+      expect(received).not.toHaveBeenCalled()
+      next.resolve({ status: 'non-reasoning', attempts: [] })
+      await result
+      expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'non-reasoning' })
+      expect(stored().reasoningAutoProbe).toMatchObject({ probedFor: resolveAutoProbeFingerprint(stored()) })
+    } finally {
+      cancelAllAutoProbes()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(configChanges)('%s时清除自动记录，迟到的旧探测不放行首次新请求', async (_label, change) => {
+    vi.useFakeTimers()
+    const original = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(original)!
+    original.reasoningAutoProbe = { version: 2, status: 'probed', mapping: LOW_MAPPING,
+      probedAt: '2020-01-01T00:00:00.000Z', probedFor }
+    mocks.models.current = [original]
+    const old = deferred<ReasoningProbeResult>()
+    const next = deferred<ReasoningProbeResult>()
+    const probe = vi.fn(() => next.promise).mockReturnValueOnce(old.promise)
+    const { reasoningReadiness: gate, cancelAllAutoProbes } = registerLLMController({ emitAutoProbe: vi.fn(), probe })
+    const ready = () => gate.ensureReady(stored(), { signal: new AbortController().signal, waitMs: 60_000 })
+    try {
+      const initial = vi.fn()
+      void ready().then(initial)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(initial).toHaveBeenCalledOnce()
+      expect(probe).toHaveBeenCalledOnce()
+      expect(await call('llm:save-model', { ...original, ...change })).toEqual({ success: true })
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      const received = vi.fn()
+      const result = ready().then(received)
+      old.resolve({ status: 'probed', attempts: [], mapping: LOW_MAPPING,
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(probe).toHaveBeenCalledTimes(2)
+      expect(stored().reasoningAutoProbe).toBeUndefined()
+      expect(received).not.toHaveBeenCalled()
+      next.resolve({ status: 'non-reasoning', attempts: [] })
+      await result
+      expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'non-reasoning' })
+      expect(stored().reasoningAutoProbe).toMatchObject({ status: 'non-reasoning', probedFor: resolveAutoProbeFingerprint(stored()) })
+    } finally {
+      cancelAllAutoProbes()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps a rejected manual directive across a rename until the request configuration changes', async () => {
     const model = modelProfile({ reasoningMapping: LOW_MAPPING, reasoningMappingProvenance: { source: 'manual' } })
     mocks.models.current = [model]

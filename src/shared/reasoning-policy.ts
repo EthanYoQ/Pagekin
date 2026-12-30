@@ -98,7 +98,28 @@ function closestEffectiveEffort(
     : null
 }
 
-export function resolveReasoningPolicy(input: {
+export const REJECTED_REASONING_DIRECTIVES = Symbol('rejected-reasoning-directives')
+
+export function sameProviderDirective(a: ProviderReasoningDirective, b: ProviderReasoningDirective): boolean {
+  if (a.adapter !== b.adapter) return false
+  switch (a.adapter) {
+    case 'openai-reasoning-effort':
+    case 'siliconflow-v4-thinking':
+      return a.reasoningEffort === (b as typeof a).reasoningEffort
+    case 'openai-thinking-budget':
+    case 'gemini-thinking-budget':
+      return a.thinkingBudget === (b as typeof a).thinkingBudget
+    case 'gemini-thinking-level':
+      return a.thinkingLevel === (b as typeof a).thinkingLevel
+    case 'deepseek-v4-thinking': {
+      const other = b as Extract<ProviderReasoningDirective, { adapter: 'deepseek-v4-thinking' }>
+      return a.thinking === other.thinking
+        && (a.thinking === 'disabled' || other.thinking === 'disabled' || a.reasoningEffort === other.reasoningEffort)
+    }
+  }
+}
+
+function resolveReasoningPolicyCore(input: {
   model: ModelProfile
   creativeStrategy?: CreativeStrategy
   stage?: GenerationReasoningStage
@@ -147,5 +168,23 @@ export function resolveReasoningPolicy(input: {
     status: resolved.status,
     source,
     providerDirective: directive,
+  }
+}
+
+export function resolveReasoningPolicy(input: {
+  model: ModelProfile & { [REJECTED_REASONING_DIRECTIVES]?: readonly ProviderReasoningDirective[] }
+  creativeStrategy?: CreativeStrategy
+  stage?: GenerationReasoningStage
+}): ReasoningPolicyResolution {
+  const result = resolveReasoningPolicyCore(input)
+  const directive = result.providerDirective
+  if (!directive) return result
+  const rejected = input.model[REJECTED_REASONING_DIRECTIVES]
+  if (!rejected?.some(item => sameProviderDirective(item, directive))) return result
+  return {
+    requested: result.requested,
+    effective: null,
+    status: 'unsupported',
+    source: result.source,
   }
 }
