@@ -5,6 +5,7 @@ import type { StoreApi } from 'zustand'
 
 import { copyLocale } from '../../../../i18n/core'
 import type { InterfaceLocale } from '../../../../i18n/types'
+import { globalEventBus } from '../../../../shared/event-bus'
 import type { KnowledgeRebuildProgress, KnowledgeRebuildUpdate, ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { followKnowledgeRebuild, useKnowledgeRebuildStore } from '../../../../stores/knowledge-rebuild-store'
@@ -127,8 +128,165 @@ it('停下后不报失败，按钮变成继续；再点接着做', async () => {
   await act(async () => finish({ success: true, processed: 16_800, failed: 0 }))
 })
 
-it('重建途中才打开设置，也看得到进度和停止', async () => {
+it.each([
+  ['补全完成', idle, { success: true, processed: 18_000, failed: 0 }, { vectorlessCount: 0 }, '检查当前模型的向量索引'],
+  ['无需重建', { ...idle, vectorlessCount: 0 }, { success: true, processed: 0, failed: 0 }, { vectorlessCount: 0 }, '检查当前模型的向量索引'],
+  ['部分失败', idle, { success: false, processed: 1_200, failed: 16_800, errorCode: 'EMBEDDING_NO_BALANCE' }, { vectorlessCount: 16_800, resumable: true }, '已完成 1,200 / 18,000 段'],
+] as const)('手动检查没有进度通知时，%s 后只读取一次最新索引状态', async (_label, before, result, changes, expected) => {
+  status = before
+  await act(async () => root.render(<KnowledgeIndexSection />))
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  const initial = reads()
+  await act(async () => button('检查并重建向量索引')!.click())
+  status = { ...idle, ...changes }
+  await act(async () => finish(result))
+  expect(section().textContent).toContain(expected)
+  expect(reads() - initial).toBe(1)
+})
+
+it.each([
+  ['已补全', { success: true, processed: 18_000, failed: 0 }, { vectorlessCount: 0 }, '检查当前模型的向量索引'],
+  ['部分失败', { success: false, processed: 1_200, failed: 16_800, errorCode: 'EMBEDDING_NO_BALANCE' },
+    { vectorlessCount: 16_800, resumable: true }, '已完成 1,200 / 18,000 段'],
+  ['用户停止', { success: true, stopped: true, processed: 1_200, failed: 16_800 },
+    { vectorlessCount: 16_800, resumable: true }, '继续重建'],
+] as const)('手动检查收到进度通知后，%s 由回填结束刷新索引状态', async (_label, result, changes, expected) => {
+  await act(async () => root.render(<KnowledgeIndexSection />))
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  const initial = reads()
+  await act(async () => button('检查并重建向量索引')!.click())
+  await reported(running)
+  expect(button('停止')).toBeTruthy()
+  if ('stopped' in result) await act(async () => button('停止')!.click())
+  status = { ...idle, ...changes }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await act(async () => finish(result))
+  expect(section().textContent).toContain(expected)
+  expect(button('停止')).toBeUndefined()
+  expect(reads() - initial).toBe(1)
+})
+
+it('重建开始前发出的空闲状态读取迟到返回时，不抹掉进行中的进度与停止按钮', async () => {
+  await act(async () => root.render(<><RunCapsule /><RunSheet sheet={{ kind: 'run', tab: 'active' }} /><KnowledgeIndexSection /></>))
+  await vi.waitFor(() => expect(button('检查并重建向量索引')).toBeTruthy())
+
+  let releaseStaleIdle!: () => void
+  const base = vi.mocked(window.aiNovelAPI!.invoke).getMockImplementation()!
+  let holdNextRead = true
+  vi.mocked(window.aiNovelAPI!.invoke).mockImplementation(async (channel, ...args) => {
+    if (channel === 'kb:get-vector-rebuild-status' && holdNextRead) {
+      holdNextRead = false
+      const snapshot = status
+      await new Promise<void>(resolve => { releaseStaleIdle = resolve })
+      return snapshot
+    }
+    return base(channel, ...args)
+  })
+
+  await act(async () => {
+    globalEventBus.emit('REFRESH_RESOURCE', { resources: ['fileTree'], projectPath: session.projectPath, projectSession: session })
+  })
+  await act(async () => button('检查并重建向量索引')!.click())
+  await reported(running)
+  expect(host.querySelector('.stage-capsule')?.textContent).toContain('1,200 / 18,000')
+  expect(host.querySelector('.run-card')?.textContent).toContain('1,200 / 18,000')
+  expect(button('停止')).toBeTruthy()
+
+  await act(async () => releaseStaleIdle())
+  expect(host.querySelector('.stage-capsule')?.textContent).toContain('1,200 / 18,000')
+  expect(host.querySelector('.run-card')?.textContent).toContain('1,200 / 18,000')
+  expect(host.querySelector('.run-card button')?.textContent).toBe('停止')
+  expect(button('停止')).toBeTruthy()
+
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  const beforeEnd = reads()
+  status = { ...idle, vectorlessCount: 0 }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await act(async () => finish({ success: true, processed: 18_000, failed: 0 }))
+  expect(section().textContent).toContain('检查当前模型的向量索引')
+  expect(button('停止')).toBeUndefined()
+  expect(host.querySelector('.run-card')).toBeNull()
+  expect(reads() - beforeEnd).toBe(1)
+})
+
+it('重建途中才打开设置，也看得到进度和停止，已收到实时进度时打开与结束各只读一次状态', async () => {
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  await reported(running)
+  await act(async () => root.render(<KnowledgeIndexSection />))
+  await vi.waitFor(() => expect(button('停止')).toBeTruthy())
+  expect(reads()).toBe(1)
+
+  status = { ...idle, vectorlessCount: 0 }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await vi.waitFor(() => expect(section().textContent).toContain('检查当前模型的向量索引'))
+  expect(button('停止')).toBeUndefined()
+  expect(reads()).toBe(2)
+})
+
+it('还没有实时进度时打开设置，核实一次快照状态后停住，并在结束后刷新一次', async () => {
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
   status = { ...idle, rebuilding: running }
   await act(async () => root.render(<KnowledgeIndexSection />))
   await vi.waitFor(() => expect(button('停止')).toBeTruthy())
+  await vi.waitFor(() => expect(reads()).toBe(2))
+
+  status = { ...idle, vectorlessCount: 0 }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await vi.waitFor(() => expect(section().textContent).toContain('检查当前模型的向量索引'))
+  expect(button('停止')).toBeUndefined()
+  expect(reads()).toBe(3)
+})
+
+it('空闲或读状态失败后，外部发起的重建仅凭进度结束通知也会刷新一次最新状态', async () => {
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  await act(async () => root.render(<KnowledgeIndexSection />))
+  const afterMount = reads()
+  await reported(running)
+  expect(button('停止')).toBeTruthy()
+  expect(reads() - afterMount).toBe(0)
+
+  status = { ...idle, vectorlessCount: 0 }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await vi.waitFor(() => expect(section().textContent).toContain('检查当前模型的向量索引'))
+  expect(button('停止')).toBeUndefined()
+  expect(reads() - afterMount).toBe(1)
+
+  await act(async () => root.render(null))
+  const base = vi.mocked(window.aiNovelAPI!.invoke).getMockImplementation()!
+  let failOnce = true
+  vi.mocked(window.aiNovelAPI!.invoke).mockImplementation(async (channel, ...args) => {
+    if (channel === 'kb:get-vector-rebuild-status' && failOnce) {
+      failOnce = false
+      throw new Error('EMBEDDING_SPACE_REGISTRY_INVALID')
+    }
+    return base(channel, ...args)
+  })
+  await act(async () => root.render(<KnowledgeIndexSection />))
+  await vi.waitFor(() => expect(section().querySelector('[role="alert"]')).not.toBeNull())
+  const afterFailedMount = reads()
+  await reported(running)
+  expect(button('停止')).toBeTruthy()
+  status = { ...idle, vectorlessCount: 0 }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await vi.waitFor(() => expect(section().textContent).toContain('检查当前模型的向量索引'))
+  expect(section().querySelector('[role="alert"]')).toBeNull()
+  expect(reads() - afterFailedMount).toBe(1)
+})
+
+it('手动回填期间收到资源刷新事件，不会在进度结束时产生重复状态读取', async () => {
+  await act(async () => root.render(<KnowledgeIndexSection />))
+  const reads = () => vi.mocked(window.aiNovelAPI!.invoke).mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+  const initial = reads()
+  await act(async () => button('检查并重建向量索引')!.click())
+  await reported(running)
+  await act(async () => {
+    globalEventBus.emit('REFRESH_RESOURCE', { resources: ['fileTree'], projectPath: session.projectPath, projectSession: session })
+  })
+  expect(reads() - initial).toBe(1)
+
+  status = { ...idle, vectorlessCount: 0 }
+  await reported({ projectPath: session.projectPath, ended: true })
+  await act(async () => finish({ success: true, processed: 18_000, failed: 0 }))
+  expect(section().textContent).toContain('检查当前模型的向量索引')
+  expect(reads() - initial).toBe(2)
 })

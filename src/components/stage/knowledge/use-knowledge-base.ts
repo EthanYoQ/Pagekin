@@ -17,11 +17,19 @@ import type { ReferenceArchiveSummary } from '../../../shared/import-run'
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import type { PlanningImportConflict, PlanningImportOutcome, PlanningReplacement, SameNameChoice } from '../../../shared/planning-import'
-import { sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
+import { projectPathKey, sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { knowledgeDraftDirty, type KnowledgeDraft } from '../../../stores/editor-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { routeModelId } from '../../../services/model-routing'
-import { showKnowledgeRebuild, useKnowledgeRebuild } from '../../../stores/knowledge-rebuild-store'
+import {
+  getKnowledgeRebuild,
+  isKnowledgeBackfillRunning,
+  knowledgeRebuildRevision,
+  setKnowledgeBackfillRunning,
+  showKnowledgeRebuild,
+  useKnowledgeRebuild,
+  useKnowledgeRebuildStore,
+} from '../../../stores/knowledge-rebuild-store'
 import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { useProjectStore } from '../../../stores/project-store'
@@ -48,27 +56,49 @@ function isUnconfiguredArchiveChannelError(error: unknown): boolean {
 
 export type KnowledgeDraftSlot = readonly [KnowledgeDraft, (next: KnowledgeDraft) => void, () => KnowledgeDraft]
 
+function onKnowledgeChange(refresh: () => void) {
+  const refreshCurrent = ({ projectSession }: { projectSession: ProjectSessionContext }) => {
+    const current = captureProjectSession(useProjectStore.getState().currentProject)
+    if (current && sameProjectSessionContext(current, projectSession)) refresh()
+  }
+  const offRefresh = globalEventBus.on('REFRESH_RESOURCE', payload => {
+    if (payload.resources.includes('all') || payload.resources.includes('fileTree')) refreshCurrent(payload)
+  })
+  const offFinalize = globalEventBus.on('FINALIZE_COMPLETE', refreshCurrent)
+  return () => { offRefresh(); offFinalize() }
+}
+
 export function useKnowledgeIndex() {
   const text = useLocaleStore(s => s.text)
   const [status, setStatus] = useState<VectorRebuildStatus | null>(null)
   const [statusError, setStatusError] = useState('')
   const [backfilling, setBackfilling] = useState(false)
   const statusReads = useRef(new LatestRequestGate())
+  const refreshStatus = useRef<() => void>(() => {})
 
   const loadStatus = useCallback(async () => {
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
     if (!projectSession) return
     const request = statusReads.current.begin()
+    const progressRevision = knowledgeRebuildRevision(projectSession.projectPath)
     const latest = () => statusReads.current.isLatest(request) && isProjectSessionCurrent(projectSession)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:get-vector-rebuild-status', projectSession.projectPath)
       if (!latest()) return
       const next = unwrapKnowledgeValue(result)
       setStatus(next)
-      showKnowledgeRebuild(next.rebuilding ?? { projectPath: projectSession.projectPath, ended: true })
       setStatusError('')
+      if (knowledgeRebuildRevision(projectSession.projectPath) === progressRevision) {
+        const hadProgress = getKnowledgeRebuild(projectSession.projectPath) !== undefined
+        showKnowledgeRebuild(next.rebuilding ?? { projectPath: projectSession.projectPath, ended: true })
+        if (next.rebuilding !== undefined && !hadProgress) refreshStatus.current()
+      } else if (getKnowledgeRebuild(projectSession.projectPath) === undefined && !isKnowledgeBackfillRunning(projectSession)) {
+        refreshStatus.current()
+      }
     } catch (error) {
-      if (latest()) setStatusError(appErrorMessage(currentInterfaceLocale(), error))
+      if (!latest()) return
+      setStatus(null)
+      setStatusError(appErrorMessage(currentInterfaceLocale(), error))
     }
   }, [])
 
@@ -77,15 +107,52 @@ export function useKnowledgeIndex() {
   const models = useLLMStore(s => s.models)
   const embeddingModelId = useLLMStore(s => s.defaultEmbeddingModelId)
   const rebuilding = useKnowledgeRebuild()
-  const rebuildRunning = rebuilding !== undefined
   useEffect(() => {
-    Promise.resolve().then(() => loadStatus())
-  }, [loadStatus, projectPath, sessionLease, models, embeddingModelId, rebuildRunning])
+    const reads = statusReads.current
+    const key = projectPathKey(projectPath)
+    let reading = false
+    let pending = false
+    async function refresh() {
+      if (reading) {
+        pending = true
+        return
+      }
+      reading = true
+      do {
+        pending = false
+        await loadStatus()
+      } while (pending)
+      reading = false
+    }
+    refreshStatus.current = () => { void refresh() }
+    const unsubscribe = onKnowledgeChange(refresh)
+    const offProgress = useKnowledgeRebuildStore.subscribe((next, prev) => {
+      if (!key) return
+      if (next.revisions.get(key) === prev.revisions.get(key)) return
+      if (!prev.byProject.has(key) || next.byProject.has(key)) return
+      const session = captureProjectSession(useProjectStore.getState().currentProject)
+      if (!session || session.leaseId !== sessionLease || projectPathKey(session.projectPath) !== key) return
+      if (!isKnowledgeBackfillRunning(session)) refreshStatus.current()
+    })
+    void refresh()
+    return () => {
+      unsubscribe()
+      offProgress()
+      pending = false
+      refreshStatus.current = () => {}
+      reads.begin()
+    }
+  }, [loadStatus, projectPath, sessionLease, models, embeddingModelId])
+
+  const refreshIndexStatus = useCallback(() => {
+    refreshStatus.current()
+  }, [])
 
   const backfill = useCallback(async () => {
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
     if (!projectSession) return
     const expectedProjectPath = projectSession.projectPath
+    setKnowledgeBackfillRunning(projectSession, true)
     setBackfilling(true)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:backfill-vectors', expectedProjectPath)
@@ -103,6 +170,7 @@ export function useKnowledgeIndex() {
       if (!isProjectSessionCurrent(projectSession)) return
       toast.error(appErrorMessage(currentInterfaceLocale(), error))
     } finally {
+      setKnowledgeBackfillRunning(projectSession, false)
       if (isProjectSessionCurrent(projectSession)) {
         setBackfilling(false)
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
@@ -116,7 +184,7 @@ export function useKnowledgeIndex() {
     setBackfilling(false)
   }, [])
 
-  return { status, statusError, backfilling, rebuilding, loadStatus, backfill, reset }
+  return { status, statusError, backfilling, rebuilding, loadStatus, refreshIndexStatus, backfill, reset }
 }
 
 export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
@@ -124,7 +192,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   const sessionLease = useProjectStore(s => s.currentProject?.sessionLease)
   const text = useLocaleStore(s => s.text)
   const index = useKnowledgeIndex()
-  const { loadStatus, reset: resetIndex } = index
+  const { loadStatus, refreshIndexStatus, reset: resetIndex } = index
   const [documents, setDocuments] = useState<KBDocument[]>([])
   const [referenceArchives, setReferenceArchives] = useState<ReferenceArchiveSummary[]>([])
   const [archiveError, setArchiveError] = useState('')
@@ -288,27 +356,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     return () => { mounted = false }
   }, [projectPath, sessionLease, loadData, resetIndex, setDraft, clearResults])
 
-  useEffect(() => {
-    const current = () => captureProjectSession(useProjectStore.getState().currentProject)
-    const offRefresh = globalEventBus.on('REFRESH_RESOURCE', (payload) => {
-      const projectSession = current()
-      if (
-        projectSession
-        && sameProjectSessionContext(projectSession, payload.projectSession)
-        && (payload.resources.includes('all') || payload.resources.includes('fileTree'))
-      ) {
-        void loadData()
-        void loadStatus()
-      }
-    })
-    const offFinalize = globalEventBus.on('FINALIZE_COMPLETE', ({ projectSession: eventSession }) => {
-      const projectSession = current()
-      if (!projectSession || !sameProjectSessionContext(projectSession, eventSession)) return
-      void loadData()
-      void loadStatus()
-    })
-    return () => { offRefresh(); offFinalize() }
-  }, [loadData, loadStatus])
+  useEffect(() => onKnowledgeChange(loadData), [loadData])
 
   const dirty = knowledgeDraftDirty(draft)
   const setDraftContent = (content: string) => setDraft({ ...draft, content })
@@ -319,7 +367,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   const fillDocumentVectors = async (session: ProjectSessionContext, docId: string) => {
     await ignoreFailure('Saved material is searchable by words only; its passages stay counted as missing', () =>
       ipc.invokeWithProjectSession(session, 'kb:fill-document-vectors', docId, session.projectPath))
-    if (isProjectSessionCurrent(session)) void loadStatus()
+    if (isProjectSessionCurrent(session)) refreshIndexStatus()
   }
 
   const saveDocument = async () => {

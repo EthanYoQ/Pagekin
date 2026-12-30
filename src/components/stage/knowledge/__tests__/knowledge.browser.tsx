@@ -13,7 +13,7 @@ import { globalEventBus } from '../../../../shared/event-bus'
 import type { ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { saveDirtyEditorChangesForExit, useEditorStore } from '../../../../stores/editor-store'
-import { useKnowledgeRebuildStore } from '../../../../stores/knowledge-rebuild-store'
+import { reportKnowledgeRebuild, useKnowledgeRebuildStore } from '../../../../stores/knowledge-rebuild-store'
 import { useLayoutStore } from '../../../../stores/layout-store'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
@@ -39,7 +39,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [useProjectStore, useLocaleStore, useLayoutStore, useEditorStore, useStageStore, useLLMStore, useWorkflowStore].map(store => snapshot(store as StoreApi<unknown>))
+const restores = [useProjectStore, useLocaleStore, useLayoutStore, useEditorStore, useStageStore, useLLMStore, useWorkflowStore, useKnowledgeRebuildStore].map(store => snapshot(store as StoreApi<unknown>))
 
 const copies: Record<string, string> = {
   station: '本报讯 三月十二日深夜，北郊车站三号站台发生一起列车事故。',
@@ -161,6 +161,119 @@ function wordCollector() {
   const pages: string[] = []
   return { snap: () => { pages.push(visibleWords()) }, all: () => [...pages, ...toasts].join('\n'), toasts }
 }
+
+describe('当前作品的检索索引', () => {
+  const emptyIndex = { embeddingConfigured: true, canRebuild: false, totalChunks: 0, vectorlessCount: 0, activeVectorDimension: 0 }
+  const refresh = (resource: 'all' | 'fileTree' | 'drafts', projectSession = session) =>
+    globalEventBus.emit('REFRESH_RESOURCE', { resources: [resource], projectPath: projectSession.projectPath, projectSession })
+
+  it('设置页停留时响应当前作品的资料导入，合并在途刷新，关闭后停止监听', async () => {
+    invoke.mockResolvedValueOnce(emptyIndex)
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    expect(document.body.textContent).toContain('当前作品还没有可建立索引的内容')
+    await act(async () => {
+      refresh('all', { ...session, leaseId: '上次打开' })
+      refresh('drafts')
+    })
+    expect(invoke).toHaveBeenCalledTimes(1)
+
+    let finish!: () => void
+    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(emptyIndex) }))
+    await act(async () => refresh('all'))
+    expect(invoke).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      refresh('fileTree')
+      refresh('fileTree')
+    })
+    expect(invoke).toHaveBeenCalledTimes(2)
+    await act(async () => finish())
+    expect(button('检查并重建向量索引')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('当前作品还没有可建立索引的内容')
+    await act(async () => root!.render(null))
+    await act(async () => refresh('all'))
+    expect(invoke).toHaveBeenCalledTimes(3)
+  })
+
+  it('切换作品后，旧作品延迟返回的索引状态不能覆盖新作品', async () => {
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    let finish!: () => void
+    invoke.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(emptyIndex) }))
+    await act(async () => refresh('fileTree'))
+    expect(invoke).toHaveBeenCalledTimes(2)
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) }))
+    await act(async () => finish())
+    expect(button('检查并重建向量索引')).toBeTruthy()
+  })
+
+  it.each([
+    ['zh-CN', true, '当前作品还没有可建立索引的内容'],
+    ['zh-CN', false, '配置并启用检索模型'],
+    ['en-US', true, 'This book has no content to index yet.'],
+    ['ja-JP', true, 'この作品にはまだインデックスを作成できる内容がありません。'],
+  ] as const)('空书在 %s 下按检索模型启用状态（%s）给出说明', async (interfaceLocale, embeddingConfigured, expected) => {
+    useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) })
+    invoke.mockResolvedValue({ ...emptyIndex, embeddingConfigured })
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    const section = document.querySelector('section')!
+    expect(section.textContent).toContain(expected)
+    expect(section.querySelector('button')).toBeNull()
+  })
+
+  it('读取期间、首次读取失败及启用模型后刷新失败时均不保留配置模型提示或旧操作按钮', async () => {
+    let fail!: () => void
+    invoke.mockImplementationOnce(() => new Promise((_, reject) => {
+      fail = () => reject(new Error('读取失败'))
+    }))
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    expect(document.querySelector('.stage-set-row-desc')?.textContent).toBe('正在读取检索索引状态…')
+    expect(document.body.textContent).not.toContain('配置并启用检索模型')
+    await act(async () => fail())
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(document.querySelector('.stage-set-row-desc')).toBeNull()
+    expect(document.body.textContent).not.toContain('配置并启用检索模型')
+    expect(document.querySelector('section button')).toBeNull()
+
+    invoke.mockResolvedValueOnce({ ...emptyIndex, embeddingConfigured: false })
+    await act(async () => useLLMStore.setState({ models: [], defaultEmbeddingModelId: null }))
+    expect(document.body.textContent).toContain('配置并启用检索模型')
+
+    invoke.mockRejectedValueOnce(new Error('EMBEDDING_SPACE_REGISTRY_INVALID'))
+    await act(async () => useLLMStore.setState({ models: [], defaultEmbeddingModelId: 'bge' }))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(document.querySelector('.stage-set-row-desc')).toBeNull()
+    expect(document.body.textContent).not.toContain('配置并启用检索模型')
+    expect(document.querySelector('section button')).toBeNull()
+
+    await act(async () => refresh('fileTree'))
+    expect(button('检查并重建向量索引')).toBeTruthy()
+    invoke.mockRejectedValueOnce(new Error('EMBEDDING_SPACE_REGISTRY_INVALID'))
+    await act(async () => refresh('fileTree'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(document.querySelector('.stage-set-row-desc')).toBeNull()
+    expect(document.querySelector('section button')).toBeNull()
+  })
+
+  it('首次读取失败后，同一渲染批次内连续到达的外部进度与结束通知仍只刷新一次状态', async () => {
+    const statusReads = () => invoke.mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+    invoke.mockRejectedValueOnce(new Error('EMBEDDING_SPACE_REGISTRY_INVALID'))
+    invoke.mockResolvedValue({ ...emptyIndex, canRebuild: true, totalChunks: 9, activeVectorDimension: 768 })
+    await act(async () => root!.render(<KnowledgeIndexSection />))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    const before = statusReads()
+
+    await act(async () => {
+      reportKnowledgeRebuild({ projectPath: session.projectPath, done: 3, total: 9, waiting: false })
+      reportKnowledgeRebuild({ projectPath: session.projectPath, ended: true })
+    })
+    await vi.waitFor(() => expect(statusReads() - before).toBe(1))
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(document.body.textContent).toContain('检查当前模型的向量索引')
+    expect(button('停止')).toBeUndefined()
+    expect(useKnowledgeRebuildStore.getState().byProject.size).toBe(0)
+  })
+})
 
 describe('知识库', () => {
   for (const locale of ['zh-CN', 'en-US'] as Locale[]) {
@@ -786,6 +899,34 @@ describe('知识库', () => {
       expect(document.querySelector('textarea')?.disabled).toBe(false)
       await type(await editorArea(), `${copies.station}站台重新开放。`)
       expect(button('保存副本')?.disabled).toBe(false)
+    })
+
+    it('保存资料并关闭知识库后，异步向量补全完成不会再次读取索引状态或写回旧进度', async () => {
+      let finishFill!: () => void
+      const plain = invoke.getMockImplementation()!
+      invoke.mockImplementation((channel, ...args) => {
+        if (channel === 'kb:fill-document-vectors') {
+          return new Promise(resolve => { finishFill = () => resolve({ success: true }) })
+        }
+        return plain(channel, ...args)
+      })
+      await renderPage()
+      await click(/车站档案/)
+      await type(await editorArea(), `${copies.station}站台已封闭。`)
+      await click('保存副本')
+      await vi.waitFor(() => expect(fills()).toEqual(['station']))
+
+      await act(async () => root!.render(null))
+      const statusReads = () => invoke.mock.calls.filter(([channel]) => channel === 'kb:get-vector-rebuild-status').length
+      const before = statusReads()
+      invoke.mockImplementation(async (channel, ...args) => channel === 'kb:get-vector-rebuild-status'
+        ? { embeddingConfigured: true, canRebuild: true, totalChunks: 9, vectorlessCount: 0, activeVectorDimension: 768,
+            rebuilding: { projectPath: session.projectPath, done: 5, total: 9, waiting: false } }
+        : plain(channel, ...args))
+
+      await act(async () => finishFill())
+      expect(statusReads() - before).toBe(0)
+      expect(useKnowledgeRebuildStore.getState().byProject.size).toBe(0)
     })
 
     it('文字存住了但没更新成：列表标出这一份，点重试就好', async () => {
