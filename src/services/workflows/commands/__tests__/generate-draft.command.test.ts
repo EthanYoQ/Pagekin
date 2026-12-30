@@ -3394,6 +3394,7 @@ ${headingPrefix}第3章：潮门
       ['zh-CN', '- 试开门锁。\n- 归还钥匙。'],
       ['en-US', '- Test the lock.\n- Return the key.'],
       ['en-US', 'Verify the U.S. Army ledger.'],
+      ['en-US', '- Compare “Closed.” vs. “Open.”\n- Keep ‘It’s time.’ on the board.'],
       ['en-US', '- Meet Dr. Smith. Bring the letter.'],
       ['zh-CN', '- 比较“走。”、“停。”\n- 比较“有。”、“无。”'],
     ] as const)('短细纲只规划本章，%s 正文和续写仍使用写作 Skill 与文风 %#', async (writingLanguage, plan) => {
@@ -3421,6 +3422,7 @@ ${headingPrefix}第3章：潮门
     })
     it.each(['- 她说「走。」他说「好。」她喊「等等！」他问「怎么了？」她说「没事。」',
       '- 她说“走！”他说“好！”\n- 她问“谁？”他答“我！”', 'I saw Alice. She saw Bob. He ran.',
+      '- 林岚说：“别走”\n- 小陈说：“我得走”', '- ‘Don’t wait.’\n- ‘Don’t go.’', '- “走。”',
       '窗下传来三声渔鼓。她抬起头。'.repeat(200), '- The drum sounded. She looked up.'.repeat(100), '无标点小说'.repeat(600),
       '窗下传来'.repeat(1000) + '。', '- ' + '窗下传来'.repeat(1000), 'Drums '.repeat(600) + 'stopped.'])(
       '短细纲误返成篇小说时按原任务继续，首稿和续写均不带小说 %#', async prose => {

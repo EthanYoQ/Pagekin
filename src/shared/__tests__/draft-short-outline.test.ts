@@ -2,6 +2,18 @@ import { expect, it } from 'vitest'
 import { DRAFT_SHORT_OUTLINE_UNITS, draftShortOutlineBlock, stripDraftShortOutlineBlock } from '../draft-short-outline'
 
 it.each([
+  '- 对比“甲”和“乙”。\n- 将“甲”改为“丙”。',
+  '- “旧港”',
+  '- 行动：“找回账簿。”',
+  '- Goal: “Find the key.”',
+  '- 比较‘入口。’和‘出口。’再离场。\n- 在门旁写下“请绕行。”',
+  '- Compare “A.” vs. “B.”\n- Compare “Closed.” versus “Open.”',
+  '- Compare “Closed.” vs “Open.” vs. “Locked.”',
+  '- Check “Keep out.” i.e. the warning above.',
+  '- Recall “Keep out.” e.g. the door sign.',
+  '- Contrast ‘Don’t move.’ vs. ‘Go now.’\n- Keep ‘It’s time.’ on the board.',
+  "- Replace 'don’t' with 'do not'\n- Compare 'won't' and 'will not'",
+  '- 核实第3.2节的版本1.5.6。\n- Read the U.S. report at 3 p.m.',
   'Verify the U.S. Army ledger.',
   'Read 2 U.S. Army reports.',
   'Meet J. K. Hale at the archive.',
@@ -113,6 +125,19 @@ it.each([
 })
 
 it.each([
+  '- She said ‘Don’t go. Please stay’.',
+  '- 他说“走”。\n- 她说“留”。',
+  '- “走。”',
+  '- 「请离开」！',
+  '- “你是谁”？\n- “我是守门人”。',
+  '- 林岚说：“别走”\n- 小陈说：“我得走”',
+  '- 彼は言った：「行くな」\n- 彼女は答えた：「行かないと」',
+  '- ‘Don’t wait.’\n- ‘Don’t go.’',
+  "- 'Don't wait.'\n- 'Don't go.'",
+  '- She said ‘Don’t go. Please stay.’',
+  "- She said 'Don't go. Please stay.'",
+  '- Dr. Kelly says ‘It’s fine.’\n- M. Li replies ‘I’ll wait.’',
+  '- 她走了.他留了.灯灭了.',
   '灯'.repeat(DRAFT_SHORT_OUTLINE_UNITS) + '。',
   '- ' + 'a'.repeat(DRAFT_SHORT_OUTLINE_UNITS * 3 - 1),
   '- ' + ' '.repeat(4000) + '进门。',
