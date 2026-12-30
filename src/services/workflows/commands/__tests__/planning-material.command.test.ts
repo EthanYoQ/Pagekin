@@ -10,8 +10,10 @@ import {
   CommitPlanningMaterialCharactersCommand,
   ExtractPlanningMaterialCharactersCommand as RuntimeCommand,
 } from '../planning-material.command'
-import { useFakeModelStream } from './workflow-generation-runtime.fixture'
+import { fakeRuntimeDependencies, useFakeModelStream } from './workflow-generation-runtime.fixture'
+import { GenerationHarnessError } from '../../../generation/generation-harness'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
+import { copyLocale } from '../../../../i18n/core'
 
 class ExtractPlanningMaterialCharactersCommand extends RuntimeCommand {
   constructor(...args: ConstructorParameters<typeof RuntimeCommand>) {
@@ -447,7 +449,7 @@ describe('planning material character extraction', () => {
 
     expect(failure).toBeInstanceOf(Error)
     expect((failure as Error).message).toBe(
-      'Character-card extraction failed.',
+      "Character-card extraction failed. The model's output could not be read.",
     )
     expect((failure as Error).message).not.toContain('PRIVATE_INVALID_OUTPUT')
     expect((failure as Error).message).not.toContain('PRIVATE_PROSE')
@@ -486,7 +488,7 @@ describe('planning material character extraction', () => {
     ])
 
     await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow(
-      '角色卡提取失败。',
+      '角色卡提取失败：模型返回的内容格式不对',
     )
     expect(invoke).not.toHaveBeenCalledWith(
       'db:character-roster-commit',
@@ -570,11 +572,79 @@ describe('planning material character extraction', () => {
     await expect(new ExtractPlanningMaterialCharactersCommand([
       { fileName: '人物设定.md', text: '林晓是十八岁的主角，认识周岚。' },
     ]).execute({ step: {}, context, callbacks })).rejects.toThrow(
-      '角色卡提取失败。',
+      '角色卡提取失败：模型返回的内容格式不对',
     )
 
     expect(generateStream).toHaveBeenCalledOnce()
     expect(context.data).not.toHaveProperty('planningMaterialCharacterCandidates')
+  })
+
+  it.each([
+    ['zh-CN', '角色卡提取失败：内容太长写不下。请到设置调大最大输出，或换个模型。'],
+    ['en-US', 'Character-card extraction failed. Too long for the model. In Settings, raise its max output or use another model.'],
+    ['ja-JP', 'キャラクターカードを抽出できませんでした。長すぎて書ききれません。設定で最大出力を増やすか、別のモデルを使ってください。'],
+  ] as const)('单片截断时用 %s 说明原因，保留资料且不提交候选', async (locale, message) => {
+    const complete = vi.fn(async () => ({ content: 'PRIVATE_PARTIAL_REPLY', finishReason: 'length' as const }))
+    const materials = [{ fileName: '资料.md', text: 'PRIVATE_MATERIAL' }]
+    const command = new RuntimeCommand(materials, proposalRuntimeFixture(fakeRuntimeDependencies(complete)))
+
+    await expect(command.execute({
+      step: {}, context: { ...context, uiLocale: copyLocale(locale), interfaceLocale: shown(locale) }, callbacks,
+    })).rejects.toMatchObject({ message })
+
+    expect(complete).toHaveBeenCalledOnce()
+    expect(materials[0].text).toBe('PRIVATE_MATERIAL')
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterCandidates')
+  })
+
+  it.each([
+    ['zh-CN', '角色卡提取失败：生成超过了时限，请重试。'],
+    ['en-US', 'Character-card extraction failed. Generation ran past its time limit. Try again.'],
+    ['ja-JP', 'キャラクターカードを抽出できませんでした。生成の制限時間を超えました。もう一度お試しください。'],
+  ] as const)('超时只显示 %s 安全说明，不显示服务诊断', async (locale, message) => {
+    const complete = vi.fn(async () => { throw new GenerationHarnessError('DEADLINE_EXHAUSTED', 'PRIVATE_DIAGNOSTIC') })
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], {
+      async createRuntime() {
+        return { execute: operation => operation({ session: { complete } }), close: async () => {} }
+      },
+    })
+    await expect(command.execute({
+      step: {}, context: { ...context, uiLocale: copyLocale(locale), interfaceLocale: shown(locale) }, callbacks,
+    })).rejects.toMatchObject({ message })
+    expect(complete).toHaveBeenCalledOnce()
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+  })
+
+  it('整批截断后首片成功、次片仍截断，不提交部分候选', async () => {
+    const truncated = { content: 'PRIVATE_PARTIAL_REPLY', finishReason: 'length' as const }
+    const complete = vi.fn()
+      .mockResolvedValueOnce(truncated)
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ results: [{ sourceId: '1:1', characterCards: [{ name: '林晓', role: 'supporting' }] }] }),
+        finishReason: 'stop',
+      })
+      .mockResolvedValueOnce(truncated)
+    const command = new RuntimeCommand([
+      { fileName: '甲.md', text: '林晓守塔。' },
+      { fileName: '乙.md', text: '周岚访客。' },
+    ], proposalRuntimeFixture(fakeRuntimeDependencies(complete)))
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('内容太长写不下')
+    expect(complete).toHaveBeenCalledTimes(3)
+    expect(context.data).not.toHaveProperty('characterProposalBatch')
+    expect(context.data).not.toHaveProperty('planningMaterialCharacterRecords')
+  })
+
+  it('只有已登记错误码时显示对应说明，不透出原始诊断', async () => {
+    const command = new RuntimeCommand([{ fileName: '资料.md', text: '林晓守塔。' }], {
+      async createRuntime() {
+        const complete = async () => { throw Object.assign(new Error('private storage details'), { code: 'GENERATION_STORAGE_FAILED' }) }
+        return { execute: operation => operation({ session: { complete } }), close: async () => {} }
+      },
+    })
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toMatchObject({
+      message: '角色卡提取失败：生成的内容没存下来，请检查磁盘空间和文件夹权限再试。',
+    })
   })
 
   it('runs the 16-call minimum boundary and includes the final material chunk', async () => {
