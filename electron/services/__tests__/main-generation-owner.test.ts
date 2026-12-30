@@ -3487,6 +3487,24 @@ describe('main draft persistence and batch lineage', () => {
     expect(tree(f, generated.run.handle.rootActionId)).toMatchObject({ unsettled: false, runs: [{ status: 'paused' }] })
     expect(reopened.listRecovery().drafts.map(entry => entry.view.handle.runId)).toEqual([generated.run.handle.runId])
   })
+  it('偏短草稿保存后重开批次，等待采用；作者改稿后不沿原批次自动定稿', async () => {
+    const f = drafting('她关上灯，回家了。')
+    const batch = f.owner.beginBatch({ mode: 'auto_finalize', range: { startChapter: 1, endChapter: 1 }, targetUnits: 20,
+      uiActionNonce: 'batch', modelId: f.model.id, authorInputs, promptKeys: f.begin.promptKeys, skillStages: [] })
+    const generated = await generate(f, { ...f.begin, authorInputs, batchId: batch.batchId, parentRootActionId: batch.rootHandle.rootActionId })
+    const saved = f.owner.commitDraft(generated.request)
+    const reopened = f.reopen()
+    expect(reopened.listRecovery().batches).toMatchObject([{ batchId: batch.batchId, nextChapterNumber: 1, shortDraftChapter: 1 }])
+    f.modelSource.load = () => null
+    expect(reopened.listRecovery().batches).toMatchObject([{ batchId: batch.batchId, shortDraftChapter: 1,
+      stalled: { cause: 'model-missing', chapterNumber: 1, stage: 'finalization' } }])
+    const edited = '她关上灯，在路灯亮起前踏上回家路。'
+    DraftRepository.updateContent(saved.id, edited, edited.length)
+    expect(reopened.listRecovery().batches).toEqual([])
+    expect(() => reopened.readBatch(batch.batchId)).toThrow('GENERATION_BATCH_DRAFT_REPLACED')
+    expect(DraftRepository.getFull(saved.id)?.content).toBe(edited)
+    expect(f.dispatch).toHaveBeenCalledTimes(1)
+  })
   it('批量写完其中一章时，批次的根仍是进行中，下一章接着写', async () => {
     const f = drafting()
     f.db.exec("INSERT INTO blueprints(chapter_number,title) VALUES(2,'第二章')")
@@ -4645,7 +4663,7 @@ describe('main draft persistence and batch lineage', () => {
     expect(f.owner.readVisibleComposition(generated.run.handle)?.text).toBe(draftText)
   })
   it.each([
-    [1399, 'GENERATION_DRAFT_INCOMPLETE'],
+    [1399, null],
     [1400, null],
     [2600, null],
     [2601, null],

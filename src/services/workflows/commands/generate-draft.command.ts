@@ -413,29 +413,13 @@ function recoveryFailureCode(error: unknown): string {
 
 type DraftCandidate = { text: string; finishReason: 'stop' | 'length' }
 
-function draftTooShortError(
-  context: CommandExecuteParams['context'],
-  units: number,
-  targetUnits: number,
-): Error {
-  return authorError(context.interfaceLocale, { note: workflowWritingLanguage(context) === 'en-US'
-    ? note(
-      '只写了 {units}/{targetUnits} 词，没有保存。请到设置调大最大输出或换模型。',
-      'Only {units} of {targetUnits} words were written, so nothing was saved. In Settings, raise the max output or change the model.',
-      '{targetUnits}語のうち{units}語しか書けず、保存していません。設定で最大出力を増やすか、モデルを替えてください。', { units, targetUnits })
-    : note(
-      '只写了 {units}/{targetUnits} 字，没有保存。请到设置调大最大输出或换模型。',
-      'Only {units} of {targetUnits} characters were written, so nothing was saved. In Settings, raise the max output or change the model.',
-      '{targetUnits}字のうち{units}字しか書けず、保存していません。設定で最大出力を増やすか、モデルを替えてください。', { units, targetUnits }) })
-}
-
-function chapterLengthContractText(writingLanguage: WritingLanguage, targetUnits: number): string {
+function chapterLengthContractText(writingLanguage: WritingLanguage, targetUnits: number, legacy = false): string {
   const { minimum, maximum } = draftTargetUnitRange(targetUnits)
   const aimLow = Math.round(targetUnits * 0.85)
   return promptLanguageText(
     writingLanguage,
-    `【本章篇幅合同】\n目标 ${targetUnits} 字（按汉字计，不含标点）；请写到约 ${aimLow}–${targetUnits} 字。${maximum} 字是参考上限，超出时只提示并保留完整正文；少于 ${minimum} 字会被退回。篇幅紧张时，压缩描写与过渡、减少场景数量，而不是删掉必需事件；本章蓝图中的全部作者任务和必需事件都要落实，不得删除、改写或截断，也不要为凑字数增加无关内容。`,
-    `[Chapter length contract]\nTarget: ${targetUnits} words (counted as words, excluding punctuation); aim for about ${aimLow}-${targetUnits} words. ${maximum} words is a reference maximum; longer complete drafts are kept with a notice. Drafts under ${minimum} words are rejected. When space is tight, compress description and transitions and use fewer scenes rather than dropping required events; realize every author task and required event in the chapter blueprint without deleting, rewriting, or truncating them, and do not add unrelated content to fill space.`,
+    `【本章篇幅合同】\n目标 ${targetUnits} 字（按汉字计，不含标点）；请写到约 ${aimLow}–${targetUnits} 字。${maximum} 字是参考上限，超出时只提示并保留完整正文；${legacy ? `少于 ${minimum} 字会被退回。` : `若预计不足 ${minimum} 字，请在原有场景内补足细节，结尾后不再续写。`}篇幅紧张时，压缩描写与过渡、减少场景数量，而不是删掉必需事件；本章蓝图中的全部作者任务和必需事件都要落实，不得删除、改写或截断，也不要为凑字数增加无关内容。`,
+    `[Chapter length contract]\nTarget: ${targetUnits} words (counted as words, excluding punctuation); aim for about ${aimLow}-${targetUnits} words. ${maximum} words is a reference maximum; longer complete drafts are kept with a notice. ${legacy ? `Drafts under ${minimum} words are rejected.` : `If the draft would fall below ${minimum} words, develop existing scenes without writing past the ending.`} When space is tight, compress description and transitions and use fewer scenes rather than dropping required events; realize every author task and required event in the chapter blueprint without deleting, rewriting, or truncating them, and do not add unrelated content to fill space.`,
   )
 }
 
@@ -682,6 +666,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       }
     }
     const castMentionTexts = blueprintCastMentionTexts(this.chapterInfo)
+    const legacyLength = Boolean(this.resumeHandle && !earlyRecovery?.authorInputs.some(item => item.id === 'draft:length-guidance'))
     const outputOverrides = draftShortOutlineOverrides()
     const prepareFromCurrentRoster = async () => {
       const characterMaterial = await readCharacterProfiles(
@@ -698,6 +683,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       const authorInputs = [{ id: 'draft:chapter-info', text: JSON.stringify(writerChapterInfo) },
         { id: 'draft:author-config', text: JSON.stringify(novelConfig) },
         { id: 'draft:target-units', text: String(targetChars) },
+        ...(legacyLength ? [] : [{ id: 'draft:length-guidance', text: '2' }]),
         ...(Object.keys(characterMaterial.timeline).length ? [{ id: CHARACTER_TIMELINE_INPUT_ID, text: JSON.stringify(characterMaterial.timeline) }] : [])]
       const lookingUp = !this.resumeHandle
       if (lookingUp) callbacks.setActivityText?.(selectCopy(context.interfaceLocale, '正在查资料', 'Looking up reference material', '資料を調べています'))
@@ -800,7 +786,7 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       ))
     }
     const knowledgeReferences = knowledgeMaterials(knowledgeSnapshot, writingLanguage)
-    const chapterLengthContract = chapterLengthContractText(writingLanguage, targetChars)
+    const chapterLengthContract = chapterLengthContractText(writingLanguage, targetChars, legacyLength)
     const promptBuilder = new ChapterPromptBuilder(template, writingLanguage)
       .withArchitecture(architecture)
       .withGlobalGuidance(mergedGuidance)
@@ -1349,10 +1335,8 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       }
       showReplaced(acknowledgedReplaced)
       this.assertNotCancelled(context)
-      if (!alreadySaved) {
-        const units = countDraftUnits(cleanDraftText)
-        const range = draftTargetUnitRange(targetChars)
-        if (units < range.minimum) throw draftTooShortError(context, units, targetChars)
+      if (!alreadySaved && !countDraftUnits(cleanDraftText)) {
+        throw authorError(context.interfaceLocale, { note: note('没有生成有效正文，未保存草稿。', 'No usable prose was generated. No draft was saved.', '有効な本文が生成されず、草稿を保存しませんでした。') })
       }
       if (!alreadySaved && hasSubstantialPreviousChapterReuse(previousEnding, cleanDraftText, writingLanguage)) {
         throw authorError(context.interfaceLocale, { note: note('开头重复了上一章结尾，没有保存。请重新生成。', 'The opening repeats the last chapter’s ending, so it was not saved. Generate it again.', '冒頭が前章の結末の繰り返しだったため、保存していません。もう一度生成してください。') })
@@ -1502,8 +1486,12 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     context.data.mergedGuidance = mergedGuidance
     context.data.shortSummary = ''
 
+    const units = countDraftUnits(cleanDraftText), { minimum, maximum } = draftTargetUnitRange(targetChars)
     await ignoreFailure('draft list refresh failed after saving', async () => {
       const { useDraftStore } = await import('../../../stores/draft-store')
+      if (units < minimum && sameProjectSessionContext(projectSession, projectSessionContextFromProject(useProjectStore.getState().currentProject))) {
+        useDraftStore.getState().setShortDraftTarget(id, targetChars)
+      }
       await useDraftStore.getState().loadAllDrafts(expectedProjectPath, projectSession)
     })
 
@@ -1525,7 +1513,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
       })
     })
 
-    const units = countDraftUnits(cleanDraftText), { maximum } = draftTargetUnitRange(targetChars)
     const unit = DRAFT_UNIT_NAMES[workflowWritingLanguage(context)]
     callbacks.log(uiText(
       `草稿已自动入库保存为版本 v${nextVersion}（${units} ${unit.zh}）`,
@@ -1547,9 +1534,6 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
     if (rounds >= MAX_AUTO_CONTINUE_ROUNDS) return false
     const currentChars = countDraftUnits(currentText)
     if (currentChars > draftTargetUnitRange(targetChars).maximum) return false
-    if (finishReason === 'stop') {
-      return currentChars < draftTargetUnitRange(targetChars).minimum
-    }
     return finishReason === 'length'
   }
 
@@ -1773,10 +1757,6 @@ ${visibleDraft}`,
         ) } : {}),
       })
     }
-
-    const lowerBound = draftTargetUnitRange(params.targetChars).minimum
-    const draftUnits = countDraftUnits(draft)
-    if (draftUnits < lowerBound) throw draftTooShortError(params.context, draftUnits, params.targetChars)
 
     return { text: draft, finishReason: lastFinishReason }
   }

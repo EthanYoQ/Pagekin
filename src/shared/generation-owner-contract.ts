@@ -264,6 +264,7 @@ export interface GenerationBatchProgress extends GenerationBatchIntent {
   currentChapterRunHandle?: MainGenerationRunHandle
   currentChapterRun?: { modelId: string; composed: boolean }
   nextChapterNumber: number | null
+  shortDraftChapter?: number
   authorInputs: GenerationAuthorInput[]
 }
 export interface GenerationBatchHistory extends GenerationBatchProgress {

@@ -811,6 +811,7 @@ describe('batch-chapter-workflow 写稿与自动定稿双阶段 ROOT_BUDGET_EXHA
       projectSession: SESSION,
       startChapterNumber: 1,
       chapterCount: 2,
+      chapterWordsTarget: 1000,
       locale: locale === 'en-US' ? 'en-US' : 'zh-CN',
       generationModelId: 'model-a',
       completionMode: 'auto_finalize',

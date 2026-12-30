@@ -95,7 +95,7 @@ export interface BatchEntry {
   key: string
   title: string
   batchId: string
-  batch: Pick<GenerationBatchHistory, 'models' | 'stalled'>
+  batch: Pick<GenerationBatchHistory, 'models' | 'stalled' | 'shortDraftChapter' | 'completedChapters'>
   range: { startChapter: number; endChapter: number }
   handle: MainGenerationRunHandle
 }

@@ -1717,7 +1717,7 @@ ${heading}${sourced}`)
     })
     it.each([undefined, '批次一'])('续写里的自言自语和先写的一遍不进草稿、不进后面的请求，也不触发压缩；批次：%s', async batchId => {
       expect(planning.length).toBeGreaterThan(3)
-      const f = writing([{ after: opening }, { before: rewritten, after: final }], { batchId })
+      const f = writing([{ after: opening, finish: 'length' }, { before: rewritten, after: final }], { batchId })
       const draft = await f.run()
       expect(draft).toBe(composeDraftVisibleContinuation(opening, final))
       for (const line of planning) expect(draft).not.toContain(line)
@@ -1725,7 +1725,7 @@ ${heading}${sourced}`)
       expect(f.replaced()).toEqual([rewritten.trim()])
     })
     it('显示的文字从不为空，只在换成定稿时缩短一次；那一行同时出现', async () => {
-      const f = writing([{ after: opening }, { before: rewritten, after: final }])
+      const f = writing([{ after: opening, finish: 'length' }, { before: rewritten, after: final }])
       await f.run()
       const texts = f.shown.map(item => item.text)
       expect(texts.every(text => text.trim())).toBe(true)
@@ -1740,7 +1740,7 @@ ${heading}${sourced}`)
       }
     })
     it('没换过时，从头到尾不报', async () => {
-      const f = writing([{ after: opening }, { after: final }])
+      const f = writing([{ after: opening, finish: 'length' }, { after: final }])
       await f.run()
       expect(vi.mocked(f.callbacks.setReplacedReplies!).mock.calls).toEqual([[undefined]])
     })
@@ -1763,7 +1763,7 @@ ${heading}${sourced}`)
       expect(first.shown.at(-1)!.text).toContain(final.slice(0, 100))
       expect(first.replaced()).toEqual([rewritten.trim()])
       expect(first.requests).toHaveLength(1)
-      const second = writing([{ before: '先写的一遍。', after: opening }, broken(() => second), { after: opening }])
+      const second = writing([{ before: '先写的一遍。', after: opening, finish: 'length' }, broken(() => second), { after: opening }])
       await expect(second.run()).rejects.toThrow()
       expect(second.shown.at(-1)!.text).toContain(final.slice(0, 100))
       expect(second.replaced()).toEqual(['先写的一遍。', rewritten.trim()])
@@ -1880,12 +1880,21 @@ ${heading}${sourced}`)
     )
   })
 
-  it('persists a quality-short candidate and never promotes it to drafts', async () => {
-    const runtime = fakeRuntime(() => outcome('正文太短。', 'stop'))
+  it.each([undefined, '批次一'])('正常结束偏短时只保留原稿，不从结尾续写，批次 %s', async batchId => {
+    const content = '回'.repeat(1397) + '家了。'
+    const runtime = fakeOutcomes(outcome(content, 'stop', 1), outcome('新的结尾。', 'stop', 2))
+    const { invoke, context, callbacks, command } = setup({ runtime, wordsTarget: 2000, batchId })
+    await expect(command.execute({ step: {}, context, callbacks })).resolves.toBe(content)
+    expect(runtime.complete).toHaveBeenCalledTimes(1)
+    expect(invoke).toHaveBeenCalledWith('db:draft-create', expect.objectContaining({ content, wordCount: 1399 }), expect.anything(), expect.anything())
+  })
+
+  it('keeps a truncated low-progress candidate out of drafts', async () => {
+    const runtime = fakeRuntime(() => outcome('正文太短。', 'length'))
     const { invoke, context, callbacks, command } = setup({ runtime, wordsTarget: 500 })
 
     await expect(command.execute({ step: { id: 'draft-step' }, context, callbacks }))
-      .rejects.toThrow(/没有保存。请到设置调大最大输出/u)
+      .rejects.toThrow(/续写没写出多少新内容，没有保存/u)
 
     expect(invoke).toHaveBeenCalledWith(
       'db:recovery-candidate-record',
@@ -1897,7 +1906,7 @@ ${heading}${sourced}`)
   })
 
   it('keeps the in-memory text and reports when candidate persistence fails', async () => {
-    const runtime = fakeRuntime(() => outcome('正文太短。', 'stop'))
+    const runtime = fakeRuntime(() => outcome('正文太短。', 'length'))
     const { invoke, context, callbacks, command } = setup({ runtime, wordsTarget: 500 })
     const baseInvoke = invoke.getMockImplementation()!
     invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
@@ -1916,7 +1925,7 @@ ${heading}${sourced}`)
     ['zh-CN', '恢复候选没有可见正文，没有保存。请写入正文后再保存。'],
     ['en-US', 'The recovery candidate has no visible text, so it was not saved. Add text, then save.'],
   ] as const)('explains a registered code thrown while saving the recovery candidate in %s (#484)', async (uiLocale, expected) => {
-    const runtime = fakeRuntime(() => outcome('正文太短。', 'stop'))
+    const runtime = fakeRuntime(() => outcome('正文太短。', 'length'))
     const { invoke, context, callbacks, command } = setup({ runtime, wordsTarget: 500, uiLocale })
     const baseInvoke = invoke.getMockImplementation()!
     invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
@@ -2023,7 +2032,7 @@ ${heading}${sourced}`)
 
     const user = observedTask?.messages.find(message => message.role === 'user')?.content ?? ''
     expect(user).toContain('【本章篇幅合同】')
-    expect(user).toContain(`【本章篇幅合同】\n目标 ${target} 字（按汉字计，不含标点）；请写到约 ${aimLow}–${target} 字。${upperBound} 字是参考上限，超出时只提示并保留完整正文；少于 ${lowerBound} 字会被退回。`)
+    expect(user).toContain(`【本章篇幅合同】\n目标 ${target} 字（按汉字计，不含标点）；请写到约 ${aimLow}–${target} 字。${upperBound} 字是参考上限，超出时只提示并保留完整正文；若预计不足 ${lowerBound} 字，请在原有场景内补足细节，结尾后不再续写。`)
     expect(user).toContain('篇幅紧张时，压缩描写与过渡、减少场景数量，而不是删掉必需事件')
     expect(user).not.toContain('可接受范围')
     expect(user).toContain(requiredEvent)
@@ -2074,7 +2083,7 @@ ${heading}${sourced}`)
     await command.execute({ step: {}, context, callbacks })
 
     const user = observedTask?.messages.find(message => message.role === 'user')?.content ?? ''
-    expect(user).toContain('[Chapter length contract]\nTarget: 900 words (counted as words, excluding punctuation); aim for about 765-900 words. 1170 words is a reference maximum; longer complete drafts are kept with a notice. Drafts under 630 words are rejected.')
+    expect(user).toContain('[Chapter length contract]\nTarget: 900 words (counted as words, excluding punctuation); aim for about 765-900 words. 1170 words is a reference maximum; longer complete drafts are kept with a notice. If the draft would fall below 630 words, develop existing scenes without writing past the ending.')
     expect(user).toContain('compress description and transitions and use fewer scenes rather than dropping required events')
     expect(user).not.toContain('acceptable range')
   })
@@ -2793,7 +2802,7 @@ ${heading}${sourced}`)
       'Later prose. 后续正文。'.repeat(200),
       'She stops at the end of the corridor. 她停在走廊尽头。',
     ].join('\n\n')
-    const runtime = fakeOutcomes(outcome('初'.repeat(2000), 'stop', 1), outcome(`${'续'.repeat(1700)}。`, 'stop', 2))
+    const runtime = fakeOutcomes(outcome('初'.repeat(2000), 'length', 1), outcome(`${'续'.repeat(1700)}。`, 'stop', 2))
     const { invoke, context, callbacks, command } = setup({
       runtime, writingLanguage, chapterNumber: 2,
       ...(source === 'finalized'
@@ -3764,7 +3773,7 @@ ${headingPrefix}第3章：潮门
     }
     it.each([
       ['首稿', [] as GenerationOutcome[], 500],
-      ['自动续写', [outcome('初'.repeat(1000), 'stop', 1)], 2000],
+      ['自动续写', [outcome('初'.repeat(1000), 'length', 1)], 2000],
       ['压缩修订', [outcome(`${'长'.repeat(2700)}。`, 'stop', 1)], 2000],
     ] as const)('%s：带失败码照常记失败并带原码，没有失败码才记取消', async (_stage, before, wordsTarget) => {
       for (const failureCode of ['GENERATION_STORAGE_FAILED', 'ROOT_BUDGET_EXHAUSTED', undefined] as const) {
@@ -5073,9 +5082,9 @@ ${headingPrefix}第3章：潮门
     )
   })
 
-  it('continues a 1399-unit result before persisting the completed draft', async () => {
+  it('continues a truncated 1399-unit result before persisting the completed draft', async () => {
     const runtime = fakeOutcomes(
-      outcome('初'.repeat(1399), 'stop', 1),
+      outcome('初'.repeat(1399), 'length', 1),
       outcome('续', 'stop', 2),
     )
     const { invoke, context, callbacks, command } = setup({
@@ -5271,7 +5280,7 @@ ${headingPrefix}第3章：潮门
     { uiLocale: 'zh-CN' as const, continued: '  自动续写第 1 段：当前约 1000/2000 词', saved: '草稿已自动入库保存为版本 v1（1900 词）' },
     { uiLocale: 'en-US' as const, continued: '  Auto-continuation 1: currently about 1000/2000 words', saved: 'Draft saved automatically as version v1 (1900 words)' },
   ])('counts English manuscripts in words in the $uiLocale continuation and save logs', async ({ uiLocale, continued, saved }) => {
-    const runtime = fakeOutcomes(outcome('word '.repeat(1000).trim(), 'stop', 1), outcome(` ${'more '.repeat(900).trim()}.`, 'stop', 2))
+    const runtime = fakeOutcomes(outcome('word '.repeat(1000).trim(), 'length', 1), outcome(` ${'more '.repeat(900).trim()}.`, 'stop', 2))
     const { context, callbacks, command } = setup({ runtime, writingLanguage: 'en-US', uiLocale, wordsPerChapter: 2000, wordsTarget: 2000 })
 
     await command.execute({ step: {}, context, callbacks })
@@ -5293,12 +5302,12 @@ ${headingPrefix}第3章：潮门
     expect(callbacks.log).toHaveBeenLastCalledWith('第1章词数超过约定')
   })
 
-  it('counts English manuscripts in words when a too-short draft is rejected in Chinese', async () => {
+  it('counts a short English manuscript in words and keeps it on a normal stop', async () => {
     const runtime = fakeRuntime(() => outcome('Too short.', 'stop'))
     const { context, callbacks, command } = setup({ runtime, writingLanguage: 'en-US', wordsTarget: 500 })
 
-    await expect(command.execute({ step: { id: 'draft-step' }, context, callbacks }))
-      .rejects.toThrow(/^只写了 \d+\/500 词，没有保存/u)
+    await expect(command.execute({ step: { id: 'draft-step' }, context, callbacks })).resolves.toBe('Too short.')
+    expect(callbacks.log).toHaveBeenLastCalledWith(expect.stringContaining('2 词'))
   })
 
   it.each([
@@ -5334,7 +5343,7 @@ ${headingPrefix}第3章：潮门
   })
 
   it('does not request a condense revision for a short draft that is continued into range', async () => {
-    const runtime = fakeOutcomes(outcome('初'.repeat(1000), 'stop', 1), outcome(`${'续'.repeat(900)}。`, 'stop', 2))
+    const runtime = fakeOutcomes(outcome('初'.repeat(1000), 'length', 1), outcome(`${'续'.repeat(900)}。`, 'stop', 2))
     const { context, callbacks, command } = setup({ runtime, wordsPerChapter: 2000, wordsTarget: 2000 })
 
     await expect(command.execute({ step: {}, context, callbacks })).resolves.toContain('续')
@@ -5354,7 +5363,7 @@ ${headingPrefix}第3章：潮门
   })
 
   it('asks a below-target continuation for the remaining units under the reference maximum and repeats the length contract', async () => {
-    const runtime = fakeOutcomes(outcome(`${'初'.repeat(1000)}。`, 'stop', 1), outcome(`${'续'.repeat(900)}。`, 'stop', 2))
+    const runtime = fakeOutcomes(outcome(`${'初'.repeat(1000)}。`, 'length', 1), outcome(`${'续'.repeat(900)}。`, 'stop', 2))
     const { context, callbacks, command } = setup({ runtime, wordsPerChapter: 2000, wordsTarget: 2000 })
 
     await expect(command.execute({ step: {}, context, callbacks })).resolves.toContain('续')
@@ -5557,7 +5566,7 @@ ${headingPrefix}第3章：潮门
     const recovered = `${closing.repeat(1600).trim()}。`
     const discarded = 'DISCARDED_LOW_PROGRESS'
     const runtime = fakeOutcomes(
-      outcome(`<think>HIDDEN_REASONING</think>\n${initial}\n\n未完待续`, 'stop', 1),
+      outcome(`<think>HIDDEN_REASONING</think>\n${initial}\n\n未完待续`, 'length', 1),
       outcome(accepted, 'length', 2),
       outcome(discarded, 'length', 3),
       outcome(recovered, 'stop', 4),
@@ -5728,11 +5737,11 @@ ${headingPrefix}第3章：潮门
     },
   )
 
-  it('正文过短、内容拦截、长度截断三种失败的说明不变', async () => {
+  it('空正文、内容拦截、长度截断三种失败的说明', async () => {
     const cases = [
-      ['正文过短', () => fakeRuntime(() => outcome('正文太短。', 'stop')),
-        '只写了 8/500 字，没有保存。请到设置调大最大输出或换模型。',
-        'Only 8 of 500 characters were written, so nothing was saved. In Settings, raise the max output or change the model.'],
+      ['无有效正文', () => fakeRuntime(() => outcome('……！！', 'stop')),
+        '没有生成有效正文，未保存草稿。',
+        'No usable prose was generated. No draft was saved.'],
       ['内容拦截', () => fakeOutcomes(outcome(`${'正文'.repeat(2500)}。`, 'content_filter')),
         'AI 输出因内容限制而未完成，结果未被保存。',
         'AI output was stopped by content restrictions, so the result was not saved.'],
@@ -5751,15 +5760,11 @@ ${headingPrefix}第3章：潮门
     }
   })
 
-  it('日文界面的正文过短说明按写作语言写单位', async () => {
-    for (const [writingLanguage, content, expected] of [
-      ['zh-CN', '正文太短。', '500字のうち8字'],
-      ['en-US', 'Too short.', '500語のうち4語'],
-    ] as const) {
-      const { context, callbacks, command } = setup({ runtime: fakeRuntime(() => outcome(content, 'stop')), wordsTarget: 500, uiLocale: 'en-US', interfaceLocale: 'ja-JP', writingLanguage })
-      const error = await command.execute({ step: {}, context, callbacks }).then(() => undefined, (value: unknown) => value)
-      expect((error as Error | undefined)?.message).toContain(expected)
-    }
+  it('日文界面拒收纯标点，绝不自动续写', async () => {
+    const runtime = fakeRuntime(() => outcome('……。', 'stop'))
+    const { context, callbacks, command } = setup({ runtime, wordsTarget: 500, uiLocale: 'en-US', interfaceLocale: 'ja-JP' })
+    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('有効な本文が生成されず、草稿を保存しませんでした。')
+    expect(runtime.complete).toHaveBeenCalledOnce()
   })
 
   it('surfaces a main-owned safe provider failure code without saving a draft', async () => {
@@ -5786,15 +5791,14 @@ ${headingPrefix}第3章：潮门
     expect(error.message).not.toContain('synthetic-private-key')
   })
 
-  it('rejects a no-progress continuation and leaves no draft residue', async () => {
+  it('截断后续写正常结束，虽仍偏短也不再追加', async () => {
     const runtime = fakeOutcomes(
-      outcome('初'.repeat(200), 'stop', 1),
-      outcome('无有效增量。', 'stop', 2),
+      outcome('初'.repeat(200), 'length', 1),
+      outcome('走到家了。', 'stop', 2),
     )
-    const { invoke, context, callbacks, command } = setup({ runtime })
-
-    await expect(command.execute({ step: {}, context, callbacks })).rejects.toThrow('没有保存。请到设置调大最大输出')
-    expectNoDraftPersistence(invoke)
+    const { context, callbacks, command } = setup({ runtime, wordsTarget: 500 })
+    await expect(command.execute({ step: {}, context, callbacks })).resolves.toBe('初'.repeat(200) + '\n\n走到家了。')
+    expect(runtime.complete).toHaveBeenCalledTimes(2)
   })
 
   it('uses at most seven continuations and leaves a still-truncated chapter uncommitted', async () => {
