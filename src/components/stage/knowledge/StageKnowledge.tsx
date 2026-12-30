@@ -548,11 +548,15 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           onOpenChange={setClearOpen}
           title={text('清空知识库？', 'Clear the knowledge base?', 'ナレッジベースを空にしますか？')}
           consequence={text(
-            '会删除这部作品已导入的全部资料和检索记录。正文、蓝图和故事架构不受影响。',
-            'All imported material and search records of this book are removed. The manuscript, blueprint and story architecture are kept.',
-            'この作品にインポートしたすべての資料と検索記録を削除します。本文、ブループリント、物語の構成には影響しません。',
+            '将删除库内创作资料、定稿章节副本、拆书参考原文和检索记录。保留原文件、正文（含定稿）、蓝图、故事架构和参考书档案。',
+            'This clears planning material, copies of final chapters, reference texts and search records from this book’s knowledge base. You keep the original files, manuscript (including final chapters), blueprint, story architecture and reference archives.',
+            'この作品のナレッジベースから創作資料、定稿済みの章のコピー、参考書の原文、検索記録を削除します。元のファイル、定稿を含む本文、ブループリント、物語の構成、参考書のアーカイブは残ります。',
           )}
-          recoverability={text('清空后无法恢复，资料需要重新导入。', 'This cannot be undone. Material must be imported again.', '消去後は復元できません。資料を再度インポートしてください。')}
+          recoverability={text(
+            '清空无法撤销。重新导入原文件找不回仅存于副本的修改。写作时库中查不到这些定稿，重建索引也无法恢复前文检索。',
+            'This cannot be undone. Reimporting the originals cannot recover edits made only here. Even after rebuilding the index, AI cannot look up these earlier chapters in the knowledge base while drafting.',
+            '削除は取り消せません。元のファイルを再度インポートしても、コピーだけに加えた変更は戻りません。インデックスを再構築しても、執筆時に前の章をこのナレッジベースから検索できません。',
+          )}
           confirmLabel={text('清空知识库', 'Clear knowledge base', 'ナレッジベースを空にする')}
           cancelLabel={text('取消', 'Cancel', 'キャンセル')}
           onConfirm={() => {
