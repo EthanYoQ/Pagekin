@@ -71,7 +71,7 @@ import { readPortableRuntimeFreeze } from './portable-runtime-freeze'
 import { readLegacyRosterSource, adoptLegacyCards } from './legacy-roster-source'
 import { buildLegacyRosterJsonRepairTask, buildLegacyRosterReplacementTask, parseLegacyRosterJson } from '../../src/shared/legacy-roster-generation-pure'
 import { finalizedChapters, graphGenerationOperations, validateGraphGenerationInput, readGraphGenerationContext } from './graph-generation-source'
-import { PLOT_OUTLINE_RECOVERY_FAILURE_CODES, planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
+import { plotOutlineFailureDetails, planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineFailure, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
 import { ProjectCoreRepository, type ProjectCoreSynopsisExpected, type ProjectCoreSynopsisCommitRequest } from '../repositories/project-core-repository'
 const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
 const graphOperations = graphGenerationOperations
@@ -1032,7 +1032,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
     const { receipts, candidates } = readRunOutputs(run)
     const latest = candidates.reverse().find(candidate => currentAttempts.includes(candidate.attemptId))
-    const failure: Pick<PlotOutlineRecovery, 'failureCode' | 'httpStatus'> = {}
+    let failure: PlotOutlineFailure = {}
     let draft = plotOutlineRecoveryDraft(outline)
     let writeState: PlotOutlineRecovery['writeState'] = { kind: 'blocked', reason: 'source-changed' }
     ignoreFailureSync(`Failed to check outline write access for run ${run.runId}, keeping frozen proposal read-only`, () => {
@@ -1049,9 +1049,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const attemptId = currentAttempts.at(-1)
         if (busy || !attemptId || run.status === 'cancelled' || cursor.kind !== 'stopped' || cursor.reason !== 'unknown-completion') return
         const receipt = receipts.find(item => item.attempt.attemptId === attemptId)
-        const code = PLOT_OUTLINE_RECOVERY_FAILURE_CODES.find(value => value === receipt?.failureCode)
-        if (code) failure.failureCode = code
-        if (code === 'GENERATION_PROVIDER_NO_BALANCE' && receipt?.diagnostics?.httpStatus === 402) failure.httpStatus = 402
+        failure = plotOutlineFailureDetails(receipt?.failureCode, receipt?.diagnostics?.httpStatus)
       }
     })
     return { sourceHandle: handleOf(run), leaseEpoch: deps.epoch, draft, rejectedReply: latest?.text.trim() || null, inFormalOutline: plotOutlineBatchInFormalOutline(outline),
