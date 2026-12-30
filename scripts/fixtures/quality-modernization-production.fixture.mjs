@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { isDeepStrictEqual } from 'node:util'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -193,6 +195,58 @@ const syntheticReview = chapter => JSON.stringify({
     : { id: `ch${chapter.number}:keyEvents:${index + 1}`, evidence: [{ quote: REVIEW_DEFECT }],
         description: `${event}被正文明确否定。`, status: 'unmet' }),
 })
+async function registerEarlyBudgetProbe(request, registeredModel, load, receipt) {
+  if (!request.development || request.mode !== 'synthetic' || request.action !== 'execute'
+    || request.target.arm !== 'candidate' || request.protocolRevision !== CANDIDATE_ONLY_PROTOCOL_REVISION
+    || request.phase !== 'early-budget' || request.milestone !== 'early' || request.chapterNumber !== 1
+    || request.forwardReasoning || !isDeepStrictEqual(request.operations.map(item => item.kind), ['directory', 'draft'])) return null
+  const parameters = registeredModel()
+  const probes = await load('electron/llm/reasoning-probe.ts')
+  const probe = probes.probeModelReasoning
+  const context = new AsyncLocalStorage()
+  const spy = vi.spyOn(probes, 'probeModelReasoning').mockImplementation((model, ...args) =>
+    context.run(model, () => probe(model, ...args)))
+  const baseUrl = `https://${parameters.endpointHost}/v1`
+  const endpoint = resolveOpenAIChatCompletionsUrl(baseUrl, parameters.provider)
+  const content = [
+    'The recorded inventory, entries, exits and movements are complete. Each item is unique. Only the witness claim may be false. Return exactly one JSON object, no explanation. Use a boolean for consistency, a name for the holder and integer locker numbers.',
+    '08:00 Lin deposits the brass key in locker 7. 08:10 Chen takes the silver key from locker 3.',
+    '08:15 Lin leaves. 08:20 Mei enters. A witness claims Lin handed Mei the brass key at 08:25.',
+    '08:30 Chen takes the brass key from locker 7. 08:35 Chen deposits it in locker 3.',
+    '08:40 Mei retrieves the brass key from locker 3. 08:45 Lin returns.',
+    '08:50 Mei returns the brass key to locker 7. 08:55 Chen returns the silver key to locker 3.',
+    'Report witnessConsistent, holder0842 (brass key at 08:42), brass0852 (locker at 08:52), silverFinal (final locker).',
+  ].join('\n')
+  const answer = { witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 }
+  let next = 'low'
+  receipt.syntheticValidationProbes = []
+  return {
+    active: () => context.getStore() !== undefined,
+    complete: () => next === null,
+    dispose: () => spy.mockRestore(),
+    respond(url, method, body, operationKind, preflight) {
+      const model = context.getStore()
+      const expected = { model: parameters.modelName, messages: [{ role: 'user', content }], max_tokens: 1536,
+        stream: true, stream_options: { include_usage: true }, ...(next === 'low' ? { reasoning_effort: 'low' } : {}) }
+      preflight(next && operationKind === 'directory' && model?.id === 'quality-preregistered-model'
+        && model.baseUrl === baseUrl && model.modelName === parameters.modelName && model.provider === parameters.provider
+        && model.protocol === parameters.protocol && String(url) === endpoint && method === 'POST'
+        && isDeepStrictEqual(body, expected), 'UNREGISTERED_SYNTHETIC_PROBE')
+      receipt.syntheticValidationProbes.push(next)
+      if (next === 'low') {
+        next = 'baseline'
+        return Response.json({ error: { param: 'reasoning_effort', code: 'unsupported_parameter',
+          message: 'Unsupported parameter: reasoning_effort' } }, { status: 400 })
+      }
+      next = null
+      const events = [{ choices: [{ delta: { content: JSON.stringify(answer) }, finish_reason: 'stop' }] },
+        { choices: [], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, completion_tokens_details: { reasoning_tokens: 0 } } }]
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } })
+    },
+  }
+}
+
 const restoreGrantIssuer = (externalFileGrants, webContentsId) => (operation, filePath) => externalFileGrants[
   operation === 'read' ? 'issueFile' : 'issueNewChild']({ webContentsId, filePath, operations: [operation],
   ttlMs: 10 * 60 * 1_000, maxUses: 1 }).grantId
@@ -253,13 +307,14 @@ test('isolated production commands persist the selected phase operations', async
   const continuityRun = request.phase === 'c16-c18'
   const evidenceRoot = request.evidenceRoot ?? target.isolationRoot
   const source = json(request.semanticPath)
-  const registeredForward = forwardReasoningFor(json(path.join(ROOT, 'docs/research/novel-quality-modernization/protocol.json')),
+  const protocol = json(path.join(ROOT, 'docs/research/novel-quality-modernization/protocol.json'))
+  const registeredForward = forwardReasoningFor(protocol,
     request.phase, request.milestone, boundedSource?.inputHash)
   assert.deepEqual(request.forwardReasoning ?? null, registeredForward, 'FORWARD_REGISTRATION_MISMATCH')
   const stageProfiles = planningRun ? PLANNING_STAGE_MODELS.profiles : savedRun ? { saved: copiedPolicy.modelProfile } : registeredForward?.stageModels?.profiles
   const modelForOperation = operationId => planningRun ? PLANNING_NATIVE_DIAGNOSTIC.modelProfile : savedRun ? copiedPolicy.modelProfile : r3Run ? r3ModelForOperation(operationId)
     : qualificationModelForOperation(request.phase, request.milestone, operationId)
-  const registeredWindow = forwardQualificationWindowFor(json(path.join(ROOT, 'docs/research/novel-quality-modernization/protocol.json')),
+  const registeredWindow = forwardQualificationWindowFor(protocol,
     request.phase, request.milestone)
   assert.deepEqual(request.forwardQualificationWindow ?? null, registeredWindow, 'FORWARD_QUALIFICATION_WINDOW_REGISTRATION_MISMATCH')
   const windows = qualificationBridgeWindows(request)
@@ -283,6 +338,7 @@ test('isolated production commands persist the selected phase operations', async
     : source.scenes.find(value => value.id === request.sceneId)
   assert.ok(scene, 'SCENE_NOT_REGISTERED')
   const chapter = scene.chapters[request.chapterNumber - 1]
+  let syntheticOutline
   assert.ok(chapter, 'CHAPTER_NOT_REGISTERED')
   const authorityFacts = planningRun ? [] : Object.values(chapter.oracle ?? {}).flatMap(value => Array.isArray(value) ? value : [value])
   const chapterGuidance = planningRun ? '' : `${source.template}\n本章时点：${chapter.oracle.time}`
@@ -327,6 +383,7 @@ test('isolated production commands persist the selected phase operations', async
   let davFetch = null
   globalThis.fetch = async (...args) => davFetch ? davFetch(...args) : rejectOutsidePhysicalBoundary(receipt)
   let database, projectAccess, currentContext, sourceParity, countUnits, recoveryRows, localDispatchGateRejection, capturePlanningEvidence, planningDb
+  let earlyProbe
   let secrets = []
   const safeDiagnostic = value => safeReceiptDiagnostic(value, request.mode)
   const streamSettlements = []
@@ -337,6 +394,7 @@ test('isolated production commands persist the selected phase operations', async
       const locator = await load('electron/services/app-data-locator.ts')
       locator.installGlobalDataLocator(target.roots.config, 'quality-isolated-generation-v1', target.roots.legacySource)
     }
+    earlyProbe = await registerEarlyBudgetProbe(request, () => json(path.join(ROOT, protocol.fixturePath)).modelParameters, load, receipt)
     database = await load('electron/database.ts')
     ;({ countDraftUnits: countUnits } = await load('src/shared/draft-units.ts'))
     ;({ projectAccess } = await load('electron/services/project-access.ts'))
@@ -636,7 +694,11 @@ test('isolated production commands persist the selected phase operations', async
         save(request.templatesPath, { sourceArm: target.arm, sourceSha: target.codeSha, templates })
       } else templates = json(request.templatesPath).templates
       fs.mkdirSync(path.join(target.roots.config, 'prompts'), { recursive: true })
-      for (const template of templates) save(path.join(target.roots.config, 'prompts', `${template.key}.json`), template)
+      const localized = request.development && request.mode === 'synthetic' && request.protocolRevision === CANDIDATE_ONLY_PROTOCOL_REVISION
+      for (const template of templates) {
+        const name = localized ? `${template.key}.${template.writingLanguage}.json` : `${template.key}.json`
+        save(path.join(target.roots.config, 'prompts', name), template)
+      }
       if (planningRun) {
         (await load('electron/repositories/project-core-repository.ts')).ProjectCoreRepository.init(scene.title, config.writingLanguage)
         const saved = await invoke('db:project-core-update', { ...config, projectName: scene.title,
@@ -1176,7 +1238,9 @@ test('isolated production commands persist the selected phase operations', async
         'UNREGISTERED_PROVIDER_PATH')
       const body = JSON.parse(options.body)
       preflight(body.model === effectiveModelParameters.modelName, 'UNREGISTERED_PROVIDER_MODEL')
+      if (earlyProbe?.active()) return earlyProbe.respond(url, options.method, body, operationKind, preflight)
       preflight(body.temperature === effectiveModelParameters.temperature, 'UNREGISTERED_PROVIDER_TEMPERATURE')
+      if (earlyProbe) preflight(earlyProbe.complete(), 'SYNTHETIC_PROBE_INCOMPLETE')
       let forwardReasoningEvidence = null
       if (request.forwardReasoning) {
         try { forwardReasoningEvidence = assertForwardReasoning(request.forwardReasoning, { arm: target.arm,
@@ -1289,6 +1353,8 @@ test('isolated production commands persist the selected phase operations', async
         preflight(promptText.includes(item.content), 'R3_NATIVE_FULL_PREDECESSOR_NOT_SENT')
       if (operationKind === 'draft') preflight(draftPromptIncludesCommittedBlueprint(userMessages.length === 1 ? userMessages[0].content : '',
         readCommittedDraftChapterInfo(db, chapter, project.rootPath, chapterGuidance), (actual ?? observedIpc).purpose), 'OUTBOUND_DRAFT_BLUEPRINT_MISSING')
+      if (request.mode === 'synthetic' && actual?.purpose === 'chapter-draft' && request.attemptPolicy?.shortOutline?.operationIds.includes(operationId))
+        preflight(Boolean(syntheticOutline) && userMessages[0].content.includes(syntheticOutline), 'OUTBOUND_SYNTHETIC_OUTLINE_MISSING')
       if (continuityRun && operationKind === 'draft') {
         const text = userMessages.length === 1 ? userMessages[0].content : ''
         preflight(!text.includes('【本章与定稿对账') && !text.includes('[Reconciliation with finalized chapters'), 'DRAFT_GENERATED_PLAN_INJECTED')
@@ -1620,7 +1686,8 @@ test('isolated production commands persist the selected phase operations', async
           }
         }
         if ((actual ?? observedIpc).purpose === 'chapter-draft-short-outline') {
-          text = `本章写作短细纲：依据本章既定目标展开具体行动和结果，先前已经完成的事件只作背景。${chapter.requiredEvents.join('；')}。保留作者时点、身份和约束，结尾停在本章结果。`
+          text = `- 依据本章既定目标展开具体行动和结果，先前已经完成的事件只作背景。\n- ${chapter.requiredEvents.join('；')}。\n- 保留作者时点、身份和约束，结尾停在本章结果。`
+          syntheticOutline = text
           syntheticFinish = 'stop'
         }
         const promptTokens = Math.max(1, Math.ceil(Buffer.byteLength(JSON.stringify(body.messages), 'utf8') / 4))
@@ -2369,6 +2436,7 @@ test('isolated production commands persist the selected phase operations', async
     throw request.mode === 'real' ? new Error('REAL_PRODUCTION_BRIDGE_FAILED') : error
   } finally {
     await Promise.allSettled(streamSettlements)
+    earlyProbe?.dispose()
     supervisor.dispose()
     globalThis.fetch = originalFetch
     try {

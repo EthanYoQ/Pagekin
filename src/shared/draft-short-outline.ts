@@ -47,43 +47,38 @@ const chineseLabel = /^(?:第\d+章[:：])?(?:本章原目标|原?目标|前驱|
 const englishLabel = /^(?:(?:original )?goals?|predecessor|previous chapter|timing and constraints|actions?(?: and results)?|results?|constraints?|ending(?: state)?)[:：]/iu
 const listMark = /^(?:[-*]\s+|•\s*|\d+(?:\.(?!\d)|[)、])\s*)/u
 const quotedText = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"|(?<!\p{L})'[^']*'/gu
-const terminal = /[。！？!?.]$/u
 const initials = /\b[A-Za-z]\.(?:\s*[A-Za-z]\.)+|\b[A-Z]\.(?=\s+\p{Lu})/gu
-const nameLink = /\b\p{Lu}\p{Ll}+\.\s+\p{Lu}[\p{L}’'-]*/gu
+const abbreviation = /\b(?:Mr|Mrs|Ms|Dr|Prof|Rev|Capt|Col|Gen|St|(?<!\d\s+)Ft|Vol|No|Ex)\.(?=\s+[\p{Lu}\d])|\bvs\.(?=\s+\S)/gu
+const citationLink = /^(?:[、，,；;]|和|与|及|或|改成|改为|替换为|and|or|with)$/iu
 
-function fitsSentences(text: string, allowed: number): boolean {
-  const normalized = text.replace(initials, 'X')
-  const parts = normalized.replace(/[。！？!?.]+$/u, '').split(/(?:[。！？!?]+|\.+(?=\s))\s*/u)
-  if (parts.length <= allowed) return true
-  if (parts.length > 3) return false
-  const [name, second] = normalized.matchAll(nameLink)
-  if (!name) return false
-  if (second) return !parts.every(part => /\s\p{Lu}\p{Ll}+$/u.test(part))
-  if (parts.length > allowed + 1) return false
-  if (parts.length === 2 && normalized !== text) return true
-  const after = normalized.slice(name.index + name[0].length)
-  return name.index === 0 ? /^\s/u.test(after) : /^[。！？!?.]*$/u.test(after)
+function sentenceCount(text: string): number {
+  return text.replace(/[。！？!?.]+$/u, '').split(/(?:[。！？!?]+|\.+(?=\s))\s*/u).length
 }
 
-function outlineItemShape(text: string, marked: boolean) {
+function outlineItemShape(item: string, marked: boolean) {
+  const text = item.replace(abbreviation, 'X').replace(initials, 'X')
   let cursor = 0
-  let quotations = 0
+  let turns = 0
   let endsInSpeech = false
   for (const match of text.matchAll(quotedText)) {
     const before = text.slice(cursor, match.index).trim()
     cursor = match.index + match[0].length
     const after = text.slice(cursor).trimStart()
     const quote = match[0].slice(1, -1).trim()
-    const complete = terminal.test(quote.replace(initials, 'X')) || /[，,]$/u.test(quote)
-    if (!fitsSentences(quote, complete || !before ? 1 : 2)) return null
+    const complete = /[。！？!?.，,]$/u.test(quote)
+    if (sentenceCount(quote) > (complete || !before ? 1 : 2)) return null
+    if (!before && !after) return 'speech'
+    if (/^[“‘"'「『]/u.test(after)) return null
     if (!complete) continue
-    if (!before || terminal.test(before.replace(initials, 'X'))) return null
-    if (!/^[、，,；;]$/u.test(before) && ++quotations > 2) return null
-    endsInSpeech = !after && quotations === 1
+    if (!before || /[。！？!?.]$/u.test(before)) return null
+    const linked = turns > 0 && citationLink.test(before)
+    if (!linked) turns++
+    if (turns > 2) return null
+    endsInSpeech = !linked && /^[。！？!?.]*$/u.test(after)
     if (!after || /^[。！？!?.]/u.test(after)) continue
-    if (!marked || /[：:]$/u.test(before) || /^[“‘"'「『\p{Lu}]/u.test(after)) return null
+    if (!marked || /[：:]$/u.test(before) || /^\p{Lu}/u.test(after)) return null
   }
-  if (!fitsSentences(text.replace(quotedText, '◇'), marked ? 2 : 1)) return null
+  if (sentenceCount(text.replace(quotedText, '◇')) > (marked ? 2 : 1)) return null
   return endsInSpeech ? 'speech' : 'point'
 }
 
