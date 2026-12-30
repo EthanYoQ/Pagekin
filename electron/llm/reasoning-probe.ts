@@ -319,7 +319,7 @@ async function runProbeCall(
       if (httpStatus === 402 && body) void ignoreFailure('Failed to discard probe response body', () => body.cancel())
       const text = httpStatus === 402 ? '' : await readErrorPrefix(response, callController.signal)
       const noBalance = isInsufficientBalance({ status: httpStatus, body: text, contentType: response.headers.get('content-type') ?? undefined })
-      const error = timedOut ? 'PROBE_TIMEOUT'
+      const error = timedOut || httpStatus === 504 ? 'PROBE_TIMEOUT'
         : callerSignal?.aborted ? 'PROBE_CANCELLED'
         : noBalance ? 'PROBE_NO_BALANCE'
         : withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT) || `HTTP ${httpStatus}`

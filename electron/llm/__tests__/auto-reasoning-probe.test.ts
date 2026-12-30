@@ -550,6 +550,56 @@ describe('first use readiness', () => {
     expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
   })
 
+  it.each([504, 502, 401])('网关返回 %i 后，仅超时允许重试转入后台，成功后使用新结果', async status => {
+    vi.useFakeTimers()
+    const model = modelProfile()
+    const probedFor = resolveAutoProbeFingerprint(model)!
+    const pending = deferred<ReasoningProbeResult>()
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>(() => pending.promise)
+      .mockImplementationOnce(probeModelReasoning)
+    const { gate, ready } = setup(probe, model)
+    vi.stubGlobal('fetch', async () => new Response('upstream unavailable', { status }))
+    try {
+      expect(await ready()).toMatchObject({ reason: 'retryable' })
+      expect(await ready()).toMatchObject({ reason: 'backoff' })
+      expect(probe).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(60_000)
+      const received = vi.fn()
+      void ready().then(received)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(received).toHaveBeenCalledTimes(status === 504 ? 1 : 0)
+      expect(probe).toHaveBeenCalledTimes(2)
+      pending.resolve({ status: 'probed', attempts: [], mapping: LOW_MAPPING,
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor } })
+      await pending.promise
+      expect(await ready()).toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it('后台低档初步可用但基线未完成时，保留上次实测的关闭指令', async () => {
+    const model = modelProfile({ reasoningOverride: 'off' })
+    model.reasoningAutoProbe = { version: 2, status: 'probed', probedFor: resolveAutoProbeFingerprint(model)!,
+      probedAt: '2020-01-01T00:00:00.000Z', mapping: {
+        adapter: 'openai-thinking-budget', supportedEfforts: ['off'], providerValues: { off: 0 },
+      } }
+    const { gate, ready } = setup((_model, _signal, options) => {
+      options?.onProvisionalReady?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' }, LOW_MAPPING)
+      return new Promise(() => {})
+    }, model)
+    try {
+      expect(gate.schedule(model.id).started).toBe(true)
+      const policy = resolveReasoningPolicy({ model: applyLearnedReasoning(model, await ready()) })
+      expect(policy.providerDirective).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
+      expect(gate.schedule(model.id).started).toBe(false)
+    } finally {
+      gate.cancelAll()
+    }
+  })
+
   it('同指纹的低档记录到期后先用旧值，后台刷新不阻塞写作', async () => {
     vi.useFakeTimers()
     const model = modelProfile()

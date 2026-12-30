@@ -184,7 +184,7 @@ export function createAutoReasoningProbeCoordinator(
     const id = run.model.id
     const previous = backoff.get(id)
     const count = previous?.count ?? 0
-    const background = previous?.background || run.waitUntil !== undefined && (timedOut || performance.now() >= run.waitUntil)
+    const background = previous?.background || timedOut || run.waitUntil !== undefined && performance.now() >= run.waitUntil
     backoff.set(id, { count: count + 1, until: clock() + delays[Math.min(count, delays.length - 1)], background })
     finish(run, 'settled', { kind: 'uncontrolled', reason: 'retryable' })
   }
@@ -347,7 +347,7 @@ export function createAutoReasoningProbeCoordinator(
     const run = start(model)
     if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
     if (record?.status === 'non-reasoning') return { kind: 'uncontrolled', reason: record.status }
-    if (!run.resolved && (backoff.get(model.id)?.background || source === 'probed' && mapping)) {
+    if (backoff.get(model.id)?.background || source === 'probed' && mapping) {
       return { kind: 'uncontrolled', reason: supportsRejected(model.id, mapping) ? 'quarantined' : 'refreshing' }
     }
     const startedAt = performance.now()

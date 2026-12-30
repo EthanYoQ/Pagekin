@@ -6067,6 +6067,53 @@ describe('reasoning readiness before dispatch', () => {
     ensureReady: vi.fn(ensureReady), quarantineDirective: vi.fn(), invalidateNegativeCache: vi.fn(),
   })
 
+  it.each(['预热超时', '无推理记录过期'])('%s 后，后台验证不阻塞正文，只有探测发低档', async mode => {
+    vi.useFakeTimers()
+    const fetch = syntheticStream()
+    const prose = fetch.getMockImplementation()!
+    const readiness = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => [f.model], saveModels: vi.fn(), emit: vi.fn(),
+    })
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    const probes: string[] = []
+    const drafts: unknown[] = []
+    fetch.mockImplementation((url, init) => {
+      const body = JSON.parse(String(init.body))
+      if (body.max_tokens === 1536) {
+        probes.push(body.reasoning_effort)
+        return new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
+        })
+      }
+      drafts.push(body.reasoning_effort)
+      return prose(url, init)
+    })
+    try {
+      if (mode === '预热超时') {
+        expect(readiness.schedule(f.model.id).started).toBe(true)
+        await vi.advanceTimersByTimeAsync(75_000)
+        expect(readiness.schedule(f.model.id).started).toBe(false)
+        await vi.advanceTimersByTimeAsync(60_000)
+      } else {
+        f.model.reasoningAutoProbe = { version: 2, status: 'non-reasoning',
+          probedFor: resolveAutoProbeFingerprint(f.model)!, probedAt: '2020-01-01T00:00:00.000Z' }
+      }
+      const { handle } = f.owner.begin(f.begin)
+      const writing = f.owner.execute({ handle, invocationNonce: 'background', task })
+      await vi.advanceTimersByTimeAsync(0)
+      expect.soft(drafts).toEqual([undefined])
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await writing
+      expect(result.outcome.status).toBe('completed')
+      expect(result.run.ledger?.physicalRequests).toBe(1)
+      expect(drafts).toEqual([undefined])
+      expect(probes).toEqual(mode === '预热超时' ? ['low', 'low'] : ['low'])
+    } finally {
+      readiness.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
   it('uses a newly learned low setting without changing the lease and skips readiness for duplicates and replay', async () => {
     const fetch = syntheticStream()
     let release!: (result: ReadinessResult) => void
