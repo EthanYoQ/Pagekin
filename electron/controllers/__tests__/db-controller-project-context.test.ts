@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   projectClearGeneratedData: vi.fn(() => ({ cleared: [] })),
   blueprintGetAll: vi.fn(() => []),
   blueprintCount: vi.fn(() => 2),
+  latestOperationId: vi.fn(() => 'batch-one'),
   blueprintUpsert: vi.fn(),
   blueprintUpsertMany: vi.fn(),
   blueprintCommitRange: vi.fn(),
@@ -145,6 +146,7 @@ vi.mock('../../repositories/blueprint-repository', () => ({
   BlueprintRepository: {
     getAll: mocks.blueprintGetAll,
     count: mocks.blueprintCount,
+    latestOperationId: mocks.latestOperationId,
     upsert: mocks.blueprintUpsert,
     upsertMany: mocks.blueprintUpsertMany,
     commitRange: mocks.blueprintCommitRange,
@@ -1021,6 +1023,7 @@ describe('database controller project context guard', () => {
     )
     await expect(handler('db:blueprint-get-all')({}, 'C:/projects/A'))
       .rejects.toThrow('PROJECT_CONTEXT_CHANGED')
+    await expect(handler('db:blueprint-latest-operation')({}, 'C:/projects/A')).rejects.toThrow()
     await expect(handler('db:blueprint-count')({}, 'run-1', 'C:/projects/A'))
       .rejects.toThrow('PROJECT_CONTEXT_CHANGED')
     const blueprintUpsert = await handler('db:blueprint-upsert')(
@@ -1046,6 +1049,7 @@ describe('database controller project context guard', () => {
     expect(mocks.authorRosterCommit).not.toHaveBeenCalled()
     expect(mocks.blueprintGetAll).not.toHaveBeenCalled()
     expect(mocks.blueprintCount).not.toHaveBeenCalled()
+    expect(mocks.latestOperationId).not.toHaveBeenCalled()
     expect(mocks.blueprintUpsert).not.toHaveBeenCalled()
     expect(mocks.blueprintDelete).not.toHaveBeenCalled()
     expect(mocks.blueprintClearAll).not.toHaveBeenCalled()
@@ -1065,6 +1069,10 @@ describe('database controller project context guard', () => {
     await expect(handler('db:blueprint-get-all')({}, 'C:/projects/A')).resolves.toEqual([])
     await expect(handler('db:blueprint-count')({}, 'run-1', 'C:/projects/A')).resolves.toBe(2)
     expect(mocks.blueprintCount).toHaveBeenCalledWith('run-1')
+    await expect(handler('db:blueprint-latest-operation')({}, 'C:/projects/A')).resolves.toBe('batch-one')
+    const pending = { runId: 'run-1', throughOperationId: 'batch-one' }
+    await expect(handler('db:blueprint-count')({}, pending, 'C:/projects/A')).resolves.toBe(2)
+    expect(mocks.blueprintCount).toHaveBeenCalledWith(pending)
     expect(await handler('db:blueprint-upsert')(
       {},
       blueprint(),

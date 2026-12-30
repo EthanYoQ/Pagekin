@@ -254,6 +254,64 @@ describe('作者原稿运行的反推阶段', () => {
     expect(BlueprintRepository.count(RUN_ID)).toBe(1)
   })
 
+  it.each([1, 7])('手改后删除第 %i 章旧蓝图，继续导入只剩新建蓝图', chapter => {
+    const active = authorRunAt('blueprints')
+    ImportRunRepository.requestCancel(RUN_ID, active)
+    ImportRunRepository.cancelAtBoundary(RUN_ID, active)
+    BlueprintRepository.upsert(blueprint(chapter))
+    ProjectCoreRepository.update({ coreOutline: '作者保存的新大纲' })
+    expect(BlueprintRepository.count()).toBe(1)
+    const throughOperationId = BlueprintRepository.latestOperationId()
+    expect(throughOperationId).toBeNull()
+    BlueprintRepository.delete(chapter)
+    expect(BlueprintRepository.count()).toBe(0)
+    const { execution } = ImportRunRepository.startOrResume(RUN_ID, 'resume')
+    const batchId = prepareBlueprintRange(execution)
+    ImportRunRepository.commitEffectReceipt(RUN_ID, 'blueprints', batchId, execution)
+    ImportRunRepository.advanceStage(RUN_ID, 'blueprints', 'global', execution)
+    commitGlobal(execution)
+    expect(ProjectCoreRepository.get()).toMatchObject({ coreOutline: '作者保存的新大纲', worldSetting: '民国上海' })
+    expect(BlueprintRepository.count()).toBe(3)
+    expect(BlueprintRepository.count({ runId: RUN_ID, throughOperationId })).toBe(0)
+  })
+
+  it('只核对手改前已提交且仍在的批次，清理游标后不会凭空确定归属', () => {
+    let execution = authorRunAt('blueprints')
+    const commitChapter = (chapter: number) => {
+      const batchId = createImportRunChapterBatchCheckpointId([CHAPTERS[chapter - 1]])
+      ImportRunRepository.prepareEffectReceipt({
+        runId: RUN_ID, stage: 'blueprints', batchId, effectKey: `blueprints:${batchId}`, kind: 'chapter-blueprint-range',
+        payload: {
+          mode: 'replace-range', operationId: `import-blueprints-${RUN_ID}-${chapter}-${chapter}`,
+          startChapter: chapter, endChapter: chapter, blueprints: [blueprint(chapter)],
+        },
+      }, execution)
+      ImportRunRepository.commitEffectReceipt(RUN_ID, 'blueprints', batchId, execution)
+    }
+    commitChapter(1)
+    const throughOperationId = BlueprintRepository.latestOperationId()
+    expect(throughOperationId).toBe(`import-blueprints-${RUN_ID}-1-1`)
+    const pending = { runId: RUN_ID, throughOperationId }
+    for (const chapter of [2, 3]) {
+      ImportRunRepository.requestCancel(RUN_ID, execution)
+      ImportRunRepository.cancelAtBoundary(RUN_ID, execution)
+      execution = ImportRunRepository.startOrResume(RUN_ID, 'resume').execution
+      commitChapter(chapter)
+      expect(BlueprintRepository.count(pending)).toBe(1)
+    }
+    expect(BlueprintRepository.count(RUN_ID)).toBe(0)
+    BlueprintRepository.delete(1)
+    expect(BlueprintRepository.count(pending)).toBe(0)
+    const missing = { runId: RUN_ID, throughOperationId: 'removed' }
+    expect(() => BlueprintRepository.count(missing)).toThrow()
+    expect(() => BlueprintRepository.count({ runId: RUN_ID, throughOperationId: undefined })).toThrow()
+    BlueprintRepository.upsert({ ...blueprint(2), title: '作者改写' })
+    expect(BlueprintRepository.count(missing)).toBe(1)
+    BlueprintRepository.delete(2)
+    BlueprintRepository.delete(3)
+    expect(BlueprintRepository.count(missing)).toBe(0)
+  })
+
   function prepareBlueprintRange(execution: ImportRunExecutionLease) {
     const batchId = createImportRunChapterBatchCheckpointId(CHAPTERS)
     ImportRunRepository.prepareEffectReceipt({

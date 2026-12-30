@@ -586,9 +586,16 @@ describe('设定保存后核对已有内容', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const core = vi.fn<() => Promise<Core>>()
       .mockResolvedValue(typeof architecture === 'object' ? architecture : { premise: architecture ? '岛上靠潮汐计时。'.repeat(9) : '' })
-    const count = vi.fn<(runId: string | null) => Promise<number>>()
-    const source = { core, blueprint, count }
-    count.mockImplementation(async runId => !runId && source.blueprint ? 1 : 0)
+    const count = vi.fn<(query: string | null | { runId: string; throughOperationId?: string | null }) => Promise<number>>()
+    const cursor = vi.fn<() => Promise<string | null>>().mockResolvedValue('first')
+    const source = { core, blueprint, count, cursor }
+    count.mockImplementation(async query => {
+      if (!source.blueprint) return 0
+      if (!query) return 1
+      if (typeof query === 'string') return 0
+      if (query.throughOperationId === undefined) throw new Error('unknown boundary')
+      return query.throughOperationId === 'first' ? 1 : 0
+    })
     project({ coreOutline: outline, genre: '悬疑', targetAudience: '全龄' })
     useProjectStore.setState({ saveProject: useProjectStore.getInitialState().saveProject })
     dirtyConfigTab()
@@ -599,6 +606,7 @@ describe('设定保存后核对已有内容', () => {
           case 'db:project-core-get': return source.core()
           case 'db:character-roster-read': return { status: 'empty', entries: [] }
           case 'db:blueprint-count': return count(_id)
+          case 'db:blueprint-latest-operation': return cursor()
           case 'db:blueprint-get-all': return source.blueprint ? [{ chapterNumber: 1, title: '第四日涨潮' }] : []
           case 'generation:list':
           case 'db:draft-list-all':
@@ -642,6 +650,8 @@ describe('设定保存后核对已有内容', () => {
     ))
   }
 
+  const pendingCount = { runId: 'resume', throughOperationId: 'first' }
+
   it.each([true, false])('续导补空不吞掉手改后尚未确认的蓝图提醒，已有架构 %s', async architecture => {
     const source = await openBook(architecture)
     await revise()
@@ -650,7 +660,46 @@ describe('设定保存后核对已有内容', () => {
     expect(prior).toEqual([expect.stringContaining('蓝图不会自动更新')])
     await resumeImport(architecture)
     expect(reminders()).toEqual(prior)
-    expect(source.count.mock.calls).toEqual([[null], ['resume'], [null]])
+    expect(source.count.mock.calls).toEqual([[null], [pendingCount]])
+  })
+
+  it.each(['手改前已有', '删除后新建', '无蓝图', '游标失败'] as const)('首次计数失败后续导，按实际来源核对：%s', async state => {
+    const source = await openBook(false)
+    source.count.mockRejectedValueOnce(new Error('count failed'))
+    if (state === '删除后新建') source.cursor.mockResolvedValueOnce(null)
+    if (state === '游标失败') source.cursor.mockRejectedValueOnce(new Error('cursor failed'))
+    await revise()
+    await click(byName(/^保存/))
+    expect(reminders()).toEqual([expect.stringContaining('未能核实是否已有蓝图')])
+    if (state === '无蓝图') source.blueprint = false
+    await resumeImport()
+    const notice = state === '手改前已有' ? '已有蓝图不会自动更新' : state === '游标失败' ? '未能核实是否已有蓝图' : ''
+    expect(reminders()).toEqual(notice ? [expect.stringContaining(notice)] : [])
+    expect(source.cursor).toHaveBeenCalledTimes(1)
+  })
+
+  it('删除手改时唯一旧蓝图后，续导生成的三章不继承旧提醒', async () => {
+    const source = await openBook(false)
+    source.cursor.mockResolvedValueOnce(null)
+    await revise()
+    await click(byName(/^保存/))
+    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
+    source.count.mockImplementation(async query => query ? 0 : 3)
+    await resumeImport()
+    expect(reminders()).toEqual([])
+    expect(source.count.mock.calls).toEqual([[null], [{ runId: 'resume', throughOperationId: null }]])
+  })
+
+  it('手改计数尚未完成时续导仍以手改时的批次为界', async () => {
+    const source = await openBook(false)
+    let resolve!: (value: number) => void
+    source.count.mockReturnValueOnce(new Promise<number>(finish => { resolve = finish }))
+    await revise()
+    await click(byName(/^保存/))
+    await resumeImport()
+    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
+    await act(async () => resolve(0))
+    expect(reminders()).toEqual([expect.stringContaining('已有蓝图不会自动更新')])
   })
 
   it.each(['已确认', '已删除', '读取失败'] as const)('续导时按当前蓝图和确认情况核实提醒：%s', async state => {
@@ -659,10 +708,10 @@ describe('设定保存后核对已有内容', () => {
     await click(byName(/^保存/))
     if (state === '已确认') await act(async () => userEvent.click(byName('知道了')!))
     if (state === '已删除') source.blueprint = false
-    if (state === '读取失败') source.count.mockResolvedValueOnce(0).mockRejectedValueOnce(new Error('read failed'))
+    if (state === '读取失败') source.count.mockRejectedValueOnce(new Error('read failed'))
     await resumeImport()
     expect(reminders()).toEqual(state === '读取失败' ? [expect.stringContaining('未能核实是否已有蓝图')] : [])
-    expect(source.count.mock.calls).toEqual(state === '已确认' ? [[null], ['resume']] : [[null], ['resume'], [null]])
+    expect(source.count.mock.calls).toEqual([[null], [state === '已确认' ? 'resume' : pendingCount]])
   })
 
   it.each(['确认', '重开'] as const)('续导核实期间%s后，迟到的蓝图计数不恢复提醒', async action => {
@@ -671,9 +720,9 @@ describe('设定保存后核对已有内容', () => {
     await click(byName(/^保存/))
     let resolve!: (value: number) => void
     const pending = new Promise<number>(done => { resolve = done })
-    source.count.mockResolvedValueOnce(0).mockReturnValueOnce(pending)
+    source.count.mockReturnValueOnce(pending)
     await resumeImport()
-    expect(source.count.mock.calls).toEqual([[null], ['resume'], [null]])
+    expect(source.count.mock.calls).toEqual([[null], [pendingCount]])
     if (action === '确认') await act(async () => userEvent.click(byName('知道了')!))
     else await act(async () => reopen())
     await act(async () => resolve(1))
@@ -686,6 +735,7 @@ describe('设定保存后核对已有内容', () => {
     const scroll = host!.querySelector<HTMLElement>('.stage-setup-scroll')!
     const line = '大潮将至。\n'
     await revise(line.repeat(48) + '最后一行。')
+    await document.fonts.ready
     input.focus()
     const height = parseFloat(getComputedStyle(input).lineHeight)
     const row = position === '末行' ? 48 : 20
@@ -710,6 +760,35 @@ describe('设定保存后核对已有内容', () => {
     await act(async () => userEvent.click(byName('知道了')!))
     expect(reminders()).toEqual([])
     expect(Math.abs(y(row) - scrolled)).toBeLessThan(1)
+  })
+
+  it.each(['核心大纲', '主角人设'])('输入框顶部仍可见时保存%s，底部当前行和直接关闭后的位置不变', async label => {
+    await openBook()
+    const input = field(new RegExp('^' + label)) as HTMLTextAreaElement
+    const scroll = host!.querySelector<HTMLElement>('.stage-setup-scroll')!
+    const line = '大潮将至。\n'
+    await write(input, line.repeat(48))
+    await document.fonts.ready
+    input.focus()
+    const height = parseFloat(getComputedStyle(input).lineHeight)
+    const clip = scroll.getBoundingClientRect()
+    const row = Math.floor(clip.height / height) - 2
+    input.setSelectionRange(row * line.length, row * line.length)
+    const y = () => input.getBoundingClientRect().top + height * (row + 0.5) - input.scrollTop
+    const hit = () => document.elementFromPoint(input.getBoundingClientRect().left + 12, y())
+    scroll.scrollTop += y() - clip.bottom + height
+    const before = y()
+    expect(input.getBoundingClientRect().top).toBeGreaterThan(clip.top)
+    expect(hit()).toBe(input)
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ...COMMAND, bubbles: true, cancelable: true })) })
+    expect(reminders()).toHaveLength(1)
+    expect(document.activeElement).toBe(input)
+    expect(input.selectionStart).toBe(row * line.length)
+    expect(hit()).toBe(input)
+    expect(Math.abs(y() - before)).toBeLessThan(1)
+    await act(async () => userEvent.click(byName('知道了')!))
+    expect(hit()).toBe(input)
+    expect(Math.abs(y() - before)).toBeLessThan(1)
   })
 
   it('提醒不遮住核心大纲和下一步按钮，光标仍可移动到文字中间', async () => {
