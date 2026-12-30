@@ -101,7 +101,7 @@ describe('EPUB chapter extraction', () => {
     })
 
     await expect(extractEpubChapters(archive)).resolves.toEqual([
-      { title: 'chapter', content: '合法无 DRM 正文。' },
+      { title: 'chapter', titleFromPath: true, content: '合法无 DRM 正文。' },
     ])
   })
 
@@ -121,7 +121,7 @@ describe('EPUB chapter extraction', () => {
     })
 
     await expect(extractEpubChapters(archive)).resolves.toEqual([
-      { title: 'chapter', content: 'Legacy font book.' },
+      { title: 'chapter', titleFromPath: true, content: 'Legacy font book.' },
     ])
   })
 

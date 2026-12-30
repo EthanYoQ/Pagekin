@@ -252,6 +252,16 @@ describe('novel import external-file capability', () => {
 
   it.each([
     ['雨城 第0章 雨夜.txt', '雨城 第1章 晨曦.txt', '暂不支持序章'],
+    ['雨城 第1章 晨曦.txt', '雨城 第2章 的士司机.txt', [1, 2]],
+    ['雨城 第11章 晨曦.md', '雨城 第12章 的士司机.md', [11, 12]],
+    ['雨城 第2章 的确如此.txt', '雨城 第2章 晨曦.txt', '重复的第 2 章'],
+    ['雨城 第0章 的士司机.txt', '雨城 第2章 车站.txt', '暂不支持序章'],
+    ['雨城第0章 的士司机.txt', '雨城第1章 车站.txt', '暂不支持序章'],
+    ['[雨城 第0章 的士司机].md', '[雨城 第1章 车站].md', '暂不支持序章'],
+    ['雨城 序章 的确如此.txt', '雨城 第1章 车站.txt', '暂不支持序章'],
+    ['《第12章》雨城 第0章 的士司机.txt', '《第12章》雨城 第1章 黎明.txt', '暂不支持序章'],
+    ['[雨城 第0章 的士司机] 第12章 天亮了.txt', '[雨城 第1章 的士司机] 第13章 天亮了.txt', [12, 13]],
+    ['Book Chapter 1 序章.txt', 'Book Chapter 2 终章.txt', [1, 2]],
     ['《第 12 章》第1章 晨曦.txt', '《第 12 章》第2章 黄昏.txt', [1, 2]],
     ['01-《第 12 章》第1章 晨曦.txt', '02-《第 12 章》第2章 黄昏.txt', [1, 2]],
     ['01-《第12章》第1章.txt', '02-《第12章》第1章.txt', '重复的第 1 章'],
@@ -302,6 +312,8 @@ describe('novel import external-file capability', () => {
     ['原稿.txt', '第〇章雨夜\n旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', '第 0 章雨夜\n旧案。\n第1章 晨曦\n次日。'],
     ['原稿.txt', '序章 雨夜\n旧案。\n第1章 晨曦\n次日。'],
+    ['原稿.txt', '序章 雨夜\n甲。\n第 5 章 明明还在这里\n第1章 晨曦\n乙。'],
+    ['序章 的士司机.txt', '旧案。'],
     ['原稿.txt', '序章 雨夜\n甲。\n第5章 是她唯一没写完的章节。\n乙。\n第1章 晨曦\n天亮了。'],
     ['原稿.md', '## 第0章 的士司机\n乘客下车。\n## 第1章 失踪\n天亮了。'],
     ['原稿.txt', '第零章起火了！\n序。\n第一章风起\n甲。\n第二章云涌\n乙。'],
@@ -401,6 +413,37 @@ describe('novel import external-file capability', () => {
   })
 
   it.each([
+    ['author-manuscript', '0', '', 1],
+    ['author-manuscript', '第0章', '', 1],
+    ['author-manuscript', '第12章', '', 1],
+    ['author-manuscript', '第12章', '第12章', 12],
+    ['author-manuscript', '第0章', '第0章', 0],
+    ['author-manuscript', 'Book Chapter 1', '', 1],
+    ['reference', '第0章', '', 1],
+    ['reference', '第12章', '第12章', 1],
+  ] as const)('EPUB 包内文件名只用作展示，不参与标号或系列判断（%s，%s，%s）', async (purpose, stem, title, number) => {
+    const file = path.join(temporaryRoot, '正文.epub')
+    fs.writeFileSync(file, storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': '<package><manifest><item id="a" href="' + stem + '.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>',
+      [stem + '.xhtml']: '<html><head>' + (title ? '<title>' + title + '</title>' : '') + '</head><body><p>天亮了。</p></body></html>',
+      'b.xhtml': '<html><head><title>Book Chapter 0</title></head><body><p>次日。</p></body></html>',
+    }))
+    mocks.showOpenDialog.mockResolvedValue({ canceled: false, filePaths: [file] })
+    const result = await handler('dialog:select-novel-files')(event(), purpose) as { inspection: { inspectionId: string } }
+    if (number === 0) {
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining('暂不支持序章') })
+      return
+    }
+    expect(result).toMatchObject({ success: true })
+    const { chapters } = inspections.consume(result.inspection.inspectionId, 29)
+    expect(chapters).toMatchObject([
+      { number, title: stem, content: '天亮了。' },
+      { number: 2, title: 'Book Chapter 0', content: '次日。' },
+    ])
+  })
+
+  it.each([
     ['序章', '<p>旧案。</p>', /序章.*重选/],
     ['【00-序章】雨夜', '<p>旧案。</p>', /序章.*重选/],
     ['《雨城》0', '<p>旧案。</p>', /序章.*重选/],
@@ -409,6 +452,7 @@ describe('novel import external-file capability', () => {
     ['Rain City Chapter 12 (draft)', '<p>正文。</p>', { number: 1 }],
     ['[Rain City Chapter 12]', '<p>正文。</p>', { number: 1 }],
     ['第12章 的士司机', '<p>正文。</p>', { number: 12 }],
+    ['雨城 第12章 的士司机', '<p>正文。</p>', { number: 12 }],
     ['《Prologue》', '<p>旧案。</p>', /序章.*重选/],
     ['《第0章 序》', '<p>旧案。</p>', /序章.*重选/],
     ['雨城 第0章 雨夜', '<p>旧案。</p>', /序章.*重选/],
@@ -472,6 +516,9 @@ describe('novel import external-file capability', () => {
 
   it.each([
     ['rain city chapter 0', 'rain city chapter 1', '暂不支持序章'],
+    ['雨城 第0章 的士司机', '雨城 第2章 车站', '暂不支持序章'],
+    ['Book Chapter 1 序章', 'Book Chapter 2 终章', [1, 2]],
+    ['[Book Chapter 11 - Prologue]', '[Book Chapter 12 - Chapter 0]', [11, 12]],
     ['Rain City Chapter 0', 'Rain City Chapter 1', '暂不支持序章'],
     ['01.Rain City Chapter 0', '02.Rain City Chapter 1', '暂不支持序章'],
     ['01-Rain City Chapter 2', '02-Rain City Chapter 12', [2, 12]],
@@ -678,6 +725,9 @@ describe('novel import external-file capability', () => {
 
   it.each([
     '雨城-第12章 晨曦.txt', '《雨城》第12章 晨曦.txt', '《第12章》晨曦.txt', '雨城-第 12 章.txt',
+    '雨城 第12章 的士司机.txt', '《第0章》雨城 第12章 的士司机.txt',
+    'Rain City Chapter 12 - Prologue.txt', 'Rain City Chapter 12 - Chapter 2.md',
+    'Rain City Chapter 12 序章.txt', 'Rain City Chapter 12 第0章.txt',
     '雨城第12章 晨曦.txt', '雨城 第12章 晨曦.txt', '雨城第12章晨曦.txt',
     '《第12章 晨曦》.txt', '《第0章》第12章 晨曦.txt',
     '01-第12章 晨曦.txt', '第12章-序章.txt', 'Chapter 12 - Chapter 0.txt',
