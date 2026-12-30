@@ -95,6 +95,22 @@ function skipCoveredFocus(event: FocusEvent<HTMLElement>, slot: HTMLElement | nu
   moveFocusOffSheet(event.currentTarget, target, sheetSlot, backward)
 }
 
+type OutlineRange = { getBoundingClientRect(): DOMRect; disconnect(): void }
+
+function outlineCaret(input: HTMLTextAreaElement & { createValueRange?: (start: number, end: number) => OutlineRange }) {
+  const end = input.selectionDirection === 'backward' ? input.selectionStart : input.selectionEnd
+  let range: OutlineRange | undefined
+  try {
+    range = input.createValueRange?.(end, end)
+    const rect = range?.getBoundingClientRect()
+    return rect?.height ? rect : null
+  } catch {
+    return null
+  } finally {
+    range?.disconnect()
+  }
+}
+
 function StoryFactsNotice({ architecture, blueprints, dismiss }: NonNullable<ReturnType<typeof useStoryFactsReminder>>) {
   const { text } = useLocaleStore()
   const materials = (arch: boolean, plans: boolean) => {
@@ -109,16 +125,20 @@ function StoryFactsNotice({ architecture, blueprints, dismiss }: NonNullable<Ret
   useLayoutEffect(() => {
     const notice = action.current?.closest('.pi-notice')
     const scroll = document.getElementById(STAGE_CONTENT_ID)?.querySelector<HTMLElement>('.stage-setup-scroll')
-    if (!notice || !scroll?.scrollTop) return
+    if (!notice || !scroll) return
     const focused = document.activeElement
     const height = notice.getBoundingClientRect().height
-    const room = focused && scroll.contains(focused)
-      ? focused.getBoundingClientRect().top - scroll.getBoundingClientRect().top
-      : height
-    const before = scroll.scrollTop
-    scroll.scrollTop += Math.max(0, Math.min(height, room))
-    const shift = scroll.scrollTop - before
-    return () => { scroll.scrollTop -= shift }
+    let shift = scroll.scrollTop ? height : 0
+    if (shift && focused && scroll.contains(focused)) {
+      const clip = scroll.getBoundingClientRect()
+      const box = focused.getBoundingClientRect()
+      const caret = box.top < clip.top && focused instanceof HTMLTextAreaElement && focused.matches('.stage-setup-outline-input')
+        ? outlineCaret(focused) : null
+      if (caret && caret.bottom - height <= clip.bottom) shift = Math.max(height, Math.ceil(caret.bottom - clip.bottom))
+      shift = Math.max(0, Math.min(shift, Math.floor((caret ?? box).top - clip.top)))
+    }
+    scroll.scrollTop += shift
+    return () => { scroll.scrollTop -= height }
   }, [existing, unknown])
   const close = () => {
     dismiss()

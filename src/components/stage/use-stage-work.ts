@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { checkArchConfirmed, getBlueprintCount, readArchitecturePresence } from '../../services/architecture-service'
 import { ipc } from '../../services/ipc-client'
 import { globalEventBus } from '../../shared/event-bus'
@@ -95,6 +95,7 @@ interface StoryFactsReminder {
 
 export function useStoryFactsReminder(session: ProjectSessionContext | null) {
   const [reminder, setReminder] = useState<StoryFactsReminder | null>(null)
+  const currentReminder = useEffectEvent(() => reminder)
   useEffect(() => {
     const reads = new LatestRequestGate()
     const off = globalEventBus.on('STORY_FACTS_SAVED', async ({ projectSession, sourceImport }) => {
@@ -105,8 +106,15 @@ export function useStoryFactsReminder(session: ProjectSessionContext | null) {
         getBlueprintCount(projectSession, sourceImport?.runId),
       ])
       if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
-      const blueprints = count === undefined ? undefined : count > 0
-      setReminder(architecture === false && blueprints === false ? null : { projectSession, architecture, blueprints })
+      const prior = currentReminder()
+      const verify = sourceImport && count === 0 && prior?.blueprints && sameProjectSessionContext(prior.projectSession, projectSession)
+      const total = verify ? await getBlueprintCount(projectSession) : count
+      if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
+      setReminder(current => {
+        const plans = current === prior ? total : count
+        const blueprints = plans === undefined ? undefined : plans > 0
+        return architecture === false && blueprints === false ? null : { projectSession, architecture, blueprints }
+      })
     })
     return () => {
       off()
