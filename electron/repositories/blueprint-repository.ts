@@ -9,6 +9,8 @@ import { findCharacterProposalEvidence } from '../services/character-proposal-se
 import { proveCharacterProposal } from '../services/generation-character-proposal-proof'
 import { GenerationRunRepository } from './generation-run-repository'
 import { importBlueprintBatchCommitted, prepareImportsForBlueprintClearWithinTransaction, shouldRetireImportGlobalOnBlueprintClear } from './import-run-repository'
+import { readRunOption } from './import-run-module-options'
+import { IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION, parseImportRunChapterBatchCheckpointId } from '../../src/shared/import-run'
 import type { BlueprintNewCharacterCandidate } from '../../src/shared/blueprint-semantic-contract'
 import { BLUEPRINT_BRIDGE_FIELDS, filledBlueprintBridge, withFilledBlueprintBridge, withSettledBridge, type BlueprintBridge, type BridgeOrigins } from '../../src/shared/blueprint-bridge-fields'
 import type { FinalizedBlueprintSourceExpectation } from '../../src/shared/finalized-blueprint-inference'
@@ -424,6 +426,45 @@ function planningContent(blueprint: BlueprintData): BlueprintData {
     return { ...blueprint, notes: '', notesUpdatedAt: '' }
 }
 
+function importedBlueprints(db: ReturnType<typeof requireProjectDb>, runId: string): Map<number, BlueprintData> {
+    const run = db.prepare('SELECT purpose, effect_namespace FROM import_runs WHERE id = ?')
+        .get(runId) as { purpose: string; effect_namespace: string } | undefined
+    if (!run || (run.purpose === 'reference' && (readRunOption(db, runId, 'referenceIsolated') || readRunOption(db, runId, 'styleOnly')))) {
+        throw new Error('IMPORT_RUN_NOT_FOUND')
+    }
+    const invalid = 'BLUEPRINT_COMMIT_RECEIPT_INVALID'
+    if (run.effect_namespace !== `import:${run.purpose}:${runId}`) throw new Error(invalid)
+    const commits = db.prepare<[number, string, string], { batch_id: string; operation_id: string | null; input: string | null }>(`
+      SELECT r.batch_id, o.operation_id,
+        CASE WHEN o.operation_id IS NOT NULL AND r.schema_version = ? AND r.effect_namespace = ?
+          AND r.effect_key = 'blueprints:' || r.batch_id
+          AND o.payload_hash = json_extract(r.effect_receipt_json, '$.payloadHash')
+          AND o.character_sync_input = json_extract(r.effect_receipt_json, '$.characterSyncInput')
+        THEN o.character_sync_input END AS input
+      FROM import_run_receipts r
+      LEFT JOIN blueprint_commit_operations o ON o.operation_id =
+        CASE WHEN json_valid(r.effect_receipt_json) THEN json_extract(r.effect_receipt_json, '$.operationId') END
+      WHERE r.run_id = ? AND r.stage = 'blueprints' AND r.kind = 'chapter-blueprint-range' AND r.state = 'committed'
+      ORDER BY o.rowid
+    `).iterate(IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION, run.effect_namespace, runId)
+    const written = new Map<number, BlueprintData>()
+    for (const { batch_id, operation_id, input } of commits) {
+        const range = parseImportRunChapterBatchCheckpointId(batch_id)
+        if (!input || !range || operation_id !== `import-blueprints-${runId}-${range.startChapter}-${range.endChapter}`) throw new Error(invalid)
+        const batch = parseSyncInput(input, invalid)
+        const seen = new Set<number>()
+        for (const item of batch) {
+            const chapter = item?.chapterNumber
+            if (!Number.isSafeInteger(chapter) || chapter < range.startChapter || chapter > range.endChapter
+                || (item.retainedByFillEmpty !== undefined && item.retainedByFillEmpty !== true)) throw new Error(invalid)
+            seen.add(chapter)
+            if (!item.retainedByFillEmpty) written.set(chapter, item)
+        }
+        if (seen.size !== batch.length || seen.size !== range.endChapter - range.startChapter + 1) throw new Error(invalid)
+    }
+    return written
+}
+
 function commitRangeTransaction(options: {
     db: NonNullable<ReturnType<typeof getProjectDb>>
     request: BlueprintRangeCommitRequest
@@ -634,26 +675,13 @@ export class BlueprintRepository {
     static count(excludeImportRunId: string | null = null): number {
         const db = requireProjectDb()
         if (excludeImportRunId === null) return db.prepare('SELECT COUNT(*) FROM blueprints').pluck().get() as number
-        if (!db.prepare('SELECT 1 FROM import_runs WHERE id = ?').get(excludeImportRunId)) return 0
-        const existing = new Set(db.prepare('SELECT chapter_number FROM blueprints').pluck().all() as number[])
-        if (!existing.size) return 0
-        const inputs = db.prepare(`
-          SELECT json_extract(effect_receipt_json, '$.characterSyncInput')
-          FROM import_run_receipts
-          WHERE run_id = ? AND stage = 'blueprints' AND kind = 'chapter-blueprint-range' AND state = 'committed'
-        `).pluck().iterate(excludeImportRunId)
-        for (const input of inputs) {
-            const batch = parseSyncInput(input as string, 'BLUEPRINT_COMMIT_RECEIPT_INVALID')
-            if (!batch.length) throw new Error('BLUEPRINT_COMMIT_RECEIPT_INVALID')
-            for (const item of batch) {
-                if (!Number.isSafeInteger(item?.chapterNumber) || item.chapterNumber < 1
-                    || (item.retainedByFillEmpty !== undefined && item.retainedByFillEmpty !== true)) {
-                    throw new Error('BLUEPRINT_COMMIT_RECEIPT_INVALID')
-                }
-                if (!item.retainedByFillEmpty) existing.delete(item.chapterNumber)
-            }
+        const written = importedBlueprints(db, excludeImportRunId)
+        let existing = 0
+        for (const row of db.prepare<[], BlueprintRow>('SELECT * FROM blueprints').iterate()) {
+            const original = written.get(row.chapter_number)
+            if (!original || !samePersistedBlueprint(rowToData(row), original)) existing++
         }
-        return existing.size
+        return existing
     }
 
     static upsert(data: BlueprintData, db = requireProjectDb()): void {

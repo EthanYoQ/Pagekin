@@ -108,7 +108,7 @@ export function useStageWorkRefresh(): void {
         getBlueprintCount(projectSession, sourceImport?.runId),
       ])
       if (!reads.isLatest(request) || !isProjectSessionCurrent(projectSession)) return
-      const blueprints = count > 0
+      const blueprints = count !== undefined && count > 0
       if (!architecture && !blueprints) return
       const text = useLocaleStore.getState().text
       const materials = architecture && blueprints

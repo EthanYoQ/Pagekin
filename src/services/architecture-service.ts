@@ -94,18 +94,13 @@ export function hasArchitectureText(core: ProjectCoreData | null | undefined): b
   return [core?.premise, core?.worldbuilding, core?.charactersArch, core?.synopsis].some(value => value?.trim())
 }
 
-export async function readArchitecturePresence(session: ProjectSessionContext): Promise<boolean> {
+export async function readArchitecturePresence(session: ProjectSessionContext): Promise<boolean | undefined> {
   const core = await ignoreFailure('saved architecture unavailable', () =>
     ipc.invokeWithProjectSession(session, 'db:project-core-get', session.projectPath))
-  return hasArchitectureText(core)
+  return core === undefined ? undefined : hasArchitectureText(core)
 }
 
-export async function getBlueprintCount(projectSession: ProjectSessionContext, excludeImportRunId?: string): Promise<number> {
-  try {
-    return await ipc.invokeWithProjectSession(
-      projectSession, 'db:blueprint-count', excludeImportRunId ?? null, projectSession.projectPath,
-    )
-  } catch {
-    return 0
-  }
+export async function getBlueprintCount(projectSession: ProjectSessionContext, excludeImportRunId?: string): Promise<number | undefined> {
+  return ignoreFailure('saved blueprints unavailable', () =>
+    ipc.invokeWithProjectSession(projectSession, 'db:blueprint-count', excludeImportRunId ?? null, projectSession.projectPath))
 }

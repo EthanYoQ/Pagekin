@@ -2,7 +2,7 @@ import type { ProjectSessionContext } from './ipc-channels'
 
 export interface StoryFactsImport {
   runId: string
-  hadArchitecture: boolean | Promise<boolean>
+  hadArchitecture: boolean | Promise<boolean | undefined>
 }
 
 export type GlobalEventType =
