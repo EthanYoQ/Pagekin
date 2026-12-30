@@ -47,6 +47,7 @@ async function rowByRow(query: string, documentIds?: readonly string[]) {
   const table = await db.openTable('chunks')
   try {
     const terms = knowledgeTerms(textKnowledgeQuery(query)), scope = documentIds ? `\`docId\` IN (${documentIds.map(id => `'${id}'`).join(', ')})` : "`corpusKind` NOT IN ('reference')"
+    if (!terms.length) return []
     const rows = (await table.query().where(`${fullTextFilter(terms)} AND ${scope}`).toArray()).map(row => ({ id: row.id as string, docId: row.docId as string, text: row.text as string, fileName: row.fileName as string }))
     return rankFullText(rows, terms, await table.countRows(scope)).map(({ row }) => row)
   } finally { table.close() }
@@ -112,6 +113,30 @@ describe.each([['短书', 0], ['长书', 6_000]])('字词查找的名次和逐�
         .toEqual(expected.map(({ id, docId, text }) => ({ chunkId: id, documentId: docId, text })))
     }
   }, 60_000)
+})
+
+it('仅按字词查找时，纯符号既不命中资料也不读回正文', async () => {
+  await write('资料', ['渡口', 'A-7', '霧の夜', '雾灯'])
+  const table = await db.openTable('chunks'), textsRead = countTextsRead(table)
+  try {
+    const found = await search(projectPath, '???', undefined, 1)
+    expect.soft({ found, read: textsRead() }).toEqual({ found: [], read: 0 })
+    for (const [query, text] of [['雾', '雾灯'], ['-', 'A-7'], ['7', 'A-7'], ['霧の夜', '霧の夜'], ['渡口???', '渡口']] as const) {
+      expect((await search(projectPath, query, undefined, 1)).map(hit => hit.text)).toEqual([text])
+    }
+    expect(textsRead()).toBeGreaterThan(0)
+  } finally { table.close() }
+})
+
+it('纯符号可以按意思查找，模型不匹配时不补入无关段落', async () => {
+  const embeddingSpace = { modelFingerprint: 'model-a', distanceMetric: 'l2' }
+  expect(await addChunks(projectPath, '资料', '资料.txt', ['灯塔', '渡口'], {
+    vectors: [[1, 0], [0, 1]], embeddingSpace,
+  })).toMatchObject({ success: true })
+  const queryVector = [1, 0]
+  const hits = await search(projectPath, '——', { queryVector, embeddingSpace }, 1)
+  expect(hits).toEqual([expect.objectContaining({ text: '灯塔', score: 1 })])
+  expect(await search(projectPath, '——', { queryVector, embeddingSpace: { ...embeddingSpace, modelFingerprint: 'model-b' } }, 1)).toEqual([])
 })
 
 it('只读回可能排进前几名的段落，不把命中的全部读回来', async () => {
