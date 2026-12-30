@@ -136,7 +136,7 @@ export function createAutoReasoningProbeCoordinator(
   } = options
   const active = new Map<string, ActiveRun>()
   const epochs = new Map<string, number>()
-  const backoff = new Map<string, { count: number; until: number }>()
+  const backoff = new Map<string, { count: number; until: number; background: boolean }>()
   const quarantined = new Set<string>()
   const rejected = new Map<string, ProviderReasoningDirective[]>()
   const clock = () => now ? Date.parse(now()) : Date.now()
@@ -182,8 +182,10 @@ export function createAutoReasoningProbeCoordinator(
   const transient = (run: ActiveRun) => {
     if (!current(run)) return
     const id = run.model.id
-    const count = backoff.get(id)?.count ?? 0
-    backoff.set(id, { count: count + 1, until: clock() + delays[Math.min(count, delays.length - 1)] })
+    const previous = backoff.get(id)
+    const count = previous?.count ?? 0
+    const background = previous?.background || run.waitUntil !== undefined && performance.now() >= run.waitUntil
+    backoff.set(id, { count: count + 1, until: clock() + delays[Math.min(count, delays.length - 1)], background })
     finish(run, 'settled', { kind: 'uncontrolled', reason: 'retryable' })
   }
 
@@ -342,6 +344,9 @@ export function createAutoReasoningProbeCoordinator(
     if (fresh) return { kind: 'uncontrolled', reason: record.status }
     const run = start(model)
     if (!run) return { kind: 'uncontrolled', reason: backoff.has(model.id) ? 'backoff' : 'ineligible' }
+    if (!run.resolved && (backoff.get(model.id)?.background || source === 'probed' && mapping)) {
+      return { kind: 'uncontrolled', reason: supportsRejected(model.id, mapping) ? 'quarantined' : 'refreshing' }
+    }
     const startedAt = performance.now()
     const modelWaitMs = readinessWaitMs(model)
     run.waitUntil ??= startedAt + modelWaitMs
