@@ -229,6 +229,8 @@ export const zhCN = {
   'error.generationUnreachable': '连不上 AI 模型，请检查网络或「设置 → 网络代理」。',
   'error.generationConnectionInterrupted': 'AI 模型中途断开，请检查网络或「设置 → 网络代理」。',
   'error.generationNoResponse': 'AI 模型没有回应，请检查网络或「设置 → 网络代理」。',
+  'error.plotOutlineContextLengthExceeded': '内容太长。请先保存已写好的章节，再换上下文更长的模型。',
+  'error.plotOutlineRateLimited': '请求受限（HTTP 429），请稍后再试。',
   'error.generationContextLengthExceeded': '内容太长，请到「设置 → AI 模型」换上下文更长的模型。',
   'error.generationStorageFailed': '生成的内容没存下来，请检查磁盘空间和文件夹权限再试。',
   'error.generationLedgerUnreadable': '正文没有受影响。这条 AI 生成记录已损坏，已停用。',

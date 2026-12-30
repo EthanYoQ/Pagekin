@@ -229,6 +229,8 @@ export const jaJP = {
   'error.generationUnreachable': 'AIモデルに接続できません。ネットワークか「設定 → ネットワークプロキシ」を確認してください。',
   'error.generationConnectionInterrupted': 'AIモデルとの接続が途中で切れました。ネットワークか「設定 → ネットワークプロキシ」を確認してください。',
   'error.generationNoResponse': 'AIモデルが応答しません。ネットワークか「設定 → ネットワークプロキシ」を確認してください。',
+  'error.plotOutlineContextLengthExceeded': '内容が長すぎます。書けた章を保存してから、より長い入力に対応するモデルに変えてください。',
+  'error.plotOutlineRateLimited': 'リクエストが制限されています（HTTP 429）。しばらくしてから再試行してください。',
   'error.generationContextLengthExceeded': '内容が長すぎます。「設定 → AIモデル」で、より長い入力に対応するモデルに変えてください。',
   'error.generationStorageFailed': '生成した内容を保存できませんでした。ディスクの空きとフォルダーの権限を確認してお試しください。',
   'error.generationLedgerUnreadable': '本文は影響を受けていません。この AI 生成記録は破損していたため無効にしました。',

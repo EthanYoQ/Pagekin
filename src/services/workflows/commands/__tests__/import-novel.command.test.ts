@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useProjectStore } from '../../../../stores/project-store'
+import { globalEventBus } from '../../../../shared/event-bus'
 import { decodeBlueprintSemanticPayload } from '../../../../shared/blueprint-semantic-contract'
 import { buildManuscriptCastIndex } from '../../../../shared/import-cast-index'
 import { useLLMStore } from '../../../../stores/llm-store'
@@ -1577,6 +1578,29 @@ describe('M02 text-import proposal receipts', () => {
       expect(context.data.importGlobalInferenceCandidate).toBe(JSON.stringify(validInference()))
     },
   )
+  it.each(['', '旧前提'])('原稿反推发布设定，不触发作者手改提醒，原前提为 %s', async premise => {
+    arrange()
+    const context = createContext()
+    const slot = { runId: 'author-run', stage: 'global', batchId: 'done' }
+    context.data.importGenerationSlot = slot
+    context.data.importRunExecution = { owner: 'author', epoch: 1 }
+    context.data.importGenerationContext = {
+      slot, chapters: context.data.chapters, totalChapters: 1, totalWords: 18, core: { premise },
+      prompts: { infer_novel_config_with_vectors: { content: '按原稿反推设定 {{sample_text}}', systemRole: '编辑' } },
+    }
+    const saved = vi.fn()
+    const off = globalEventBus.on('STORY_FACTS_SAVED', saved)
+    try {
+      await new RuntimeInferGlobalSettingsCommand(workflowRuntimeDependencies, async request => ({
+        ...proposalReceipt(request), mode: 'fill-empty', suggestions: [],
+      }), true).execute({ step: {}, context, callbacks })
+      expect(useProjectStore.getState().currentProject?.novelConfig.coreOutline).toBe(validInference().novelConfig.coreOutline)
+      expect(saved).not.toHaveBeenCalled()
+    } finally {
+      off()
+    }
+  })
+
   it('作者原稿补空收据保留已有设定：命令接受它，界面显示实际保存的值并提示建议数', async () => {
     arrange(receipt => {
       Object.assign(receipt, {

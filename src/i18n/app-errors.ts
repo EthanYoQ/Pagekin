@@ -1,5 +1,6 @@
 import { localize, messages, translate, type MessageKey } from './core'
 import type { ErrorDisplayLocale, InterfaceLocale, Locale } from './types'
+import type { PlotOutlineFailure } from '../shared/plot-outline-contract'
 import type { DamagedReviewCycle } from '../shared/damaged-review-cycle'
 import {
   AuthorError, AuthorNote, authorOwned, catalogKeyNote, codeOf, failureCode, failureOf, note, PROMPT_FILE_NAME,
@@ -774,6 +775,12 @@ function codeText(locale: ErrorDisplayLocale, code: string): string | undefined 
 export function failureKey(failure: Failure): MessageKey | undefined {
   if (failure.note) return failure.note.key as MessageKey | undefined
   return isKnownCode(failure.code) ? ERROR_KEYS[failure.code] : undefined
+}
+
+export function plotOutlineFailureKey(details: PlotOutlineFailure, hasChapters: boolean): MessageKey | undefined {
+  if (hasChapters && details.failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED') return 'error.plotOutlineContextLengthExceeded'
+  if (details.failureCode) return failureKey({ code: details.failureCode })
+  return details.httpStatus === 429 ? 'error.plotOutlineRateLimited' : undefined
 }
 
 function explains(failure: Failure): boolean {
