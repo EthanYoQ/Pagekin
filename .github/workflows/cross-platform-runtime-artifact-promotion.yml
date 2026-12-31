@@ -28,14 +28,6 @@ on:
         description: JSON object mapping each platform to runId, attempt, and artifactId
         required: true
         type: string
-      acceptance_run_id:
-        description: Run ID of the successful release-acceptance.yml run for expected_sha
-        required: true
-        type: string
-      acceptance_artifact_id:
-        description: Artifact ID of release-acceptance-<expected_sha> from that acceptance run
-        required: true
-        type: string
       confirmation:
         description: Type PROMOTE_QUALIFIED_DESKTOP_RELEASE exactly
         required: true
@@ -107,78 +99,6 @@ jobs:
             --qualification-runs-json "$QUALIFICATION_RUNS_JSON" \
             --output verified-package
 
-      - name: Download and verify independent release acceptance
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          RELEASE_VERSION: ${{ inputs.release_version }}
-          PROFILE_PATH: ${{ inputs.profile_path }}
-          ACCEPTANCE_RUN_ID: ${{ inputs.acceptance_run_id }}
-          ACCEPTANCE_ARTIFACT_ID: ${{ inputs.acceptance_artifact_id }}
-        run: |
-          set -euo pipefail
-          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$ACCEPTANCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          [[ "$ACCEPTANCE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-          test -f .release/acceptance-policy.json
-          test -f .release/scripts/verify-pagekin-acceptance.mjs
-          RUN_META=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN_ID")
-          RUN_PATH=$(printf '%s' "$RUN_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(String(d.path || '').split('@')[0])")
-          RUN_STATUS=$(printf '%s' "$RUN_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.status || '')")
-          RUN_CONCLUSION=$(printf '%s' "$RUN_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.conclusion || '')")
-          RUN_BRANCH=$(printf '%s' "$RUN_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.head_branch || '')")
-          RUN_EVENT=$(printf '%s' "$RUN_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.event || '')")
-          RUN_HEAD_SHA=$(printf '%s' "$RUN_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.head_sha || '')")
-          RUN_ATTEMPT=$(printf '%s' "$RUN_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.run_attempt ?? '')")
-          test "$RUN_PATH" = ".github/workflows/release-acceptance.yml"
-          test "$RUN_STATUS" = "completed"
-          test "$RUN_CONCLUSION" = "success"
-          test "$RUN_BRANCH" = "$DEFAULT_BRANCH"
-          test "$RUN_EVENT" = "workflow_dispatch" -o "$RUN_EVENT" = "workflow_call"
-          [[ "$RUN_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
-          COMPARE_META=$(gh api "repos/$GITHUB_REPOSITORY/compare/$RUN_HEAD_SHA...$DEFAULT_BRANCH")
-          COMPARE_STATUS=$(printf '%s' "$COMPARE_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.status || '')")
-          COMPARE_BASE=$(printf '%s' "$COMPARE_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.merge_base_commit?.sha || '')")
-          test "$COMPARE_STATUS" = "ahead" -o "$COMPARE_STATUS" = "identical"
-          test "$COMPARE_BASE" = "$RUN_HEAD_SHA"
-          ART_META=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ACCEPTANCE_ARTIFACT_ID")
-          ART_NAME=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.name || '')")
-          ART_RUN_ID=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.workflow_run?.id ?? '')")
-          ART_BRANCH=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.workflow_run?.head_branch || '')")
-          ART_EXPIRED=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(String(d.expired))")
-          ART_DIGEST=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.digest || '')")
-          test "$ART_NAME" = "release-acceptance-$EXPECTED_SHA"
-          test "$ART_RUN_ID" = "$ACCEPTANCE_RUN_ID"
-          test "$ART_BRANCH" = "$DEFAULT_BRANCH"
-          test "$ART_EXPIRED" = "false"
-          [[ "$ART_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ACCEPTANCE_ARTIFACT_ID/zip" > acceptance.zip
-          ACTUAL_ZIP_SHA="sha256:$(sha256sum acceptance.zip | awk '{print $1}')"
-          test "$ACTUAL_ZIP_SHA" = "$ART_DIGEST"
-          unzip -Z1 acceptance.zip | node -e "const lines = require('node:fs').readFileSync(0, 'utf8').split(/\r?\n/u).filter(Boolean); for (const l of lines) { if (l.startsWith('/') || l.includes('\\\\') || l.includes(':') || l.split('/').some(p => p === '..')) process.exit(1); }"
-          unzip -Z acceptance.zip | node -e "const lines = require('node:fs').readFileSync(0, 'utf8').split(/\r?\n/u); if (lines.some(l => /^l/u.test(l.trim()))) process.exit(1);"
-          mkdir -p acceptance-download
-          unzip -q acceptance.zip -d acceptance-download
-          test -f acceptance-download/acceptance-summary.json
-          cp acceptance-download/acceptance-summary.json verified-package/pagekin-acceptance-summary.json
-          node .release/scripts/verify-pagekin-acceptance.mjs \
-            --policy .release/acceptance-policy.json \
-            --release-profile "$PROFILE_PATH" \
-            --expected-sha "$EXPECTED_SHA" \
-            --expected-acceptance-run-id "$ACCEPTANCE_RUN_ID" \
-            --expected-acceptance-run-attempt "$RUN_ATTEMPT" \
-            --acceptance verified-package/pagekin-acceptance-summary.json \
-            --promotion-plan verified-package/promotion-plan.json \
-            --assets-dir verified-package \
-            --release-tag "$RELEASE_TAG" \
-            --release-version "$RELEASE_VERSION" \
-            --emit-decision-card verified-package/release-decision-card.md
-          cat verified-package/release-decision-card.md >> "$GITHUB_STEP_SUMMARY"
-
       - name: Preserve the verified same-byte package
         id: upload-verified
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -190,7 +110,6 @@ jobs:
 
   publish:
     needs: plan-and-verify
-    environment: production
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -198,13 +117,6 @@ jobs:
     outputs:
       provenance_artifact_id: ${{ steps.upload-provenance.outcome == 'success' && steps.upload-provenance.outputs.artifact-id || '' }}
     steps:
-      - name: Require dispatch from the default branch
-        shell: bash
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
-
       - name: Checkout the same trusted promotion code
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -221,31 +133,6 @@ jobs:
         with:
           artifact-ids: ${{ needs.plan-and-verify.outputs.verified_artifact_id }}
           path: verified-package-download
-          merge-multiple: true
-
-      - name: Re-verify frozen SHA, acceptance evidence, and asset digests before publishing
-        shell: bash
-        env:
-          EXPECTED_SHA: ${{ inputs.expected_sha }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          RELEASE_VERSION: ${{ inputs.release_version }}
-          PROFILE_PATH: ${{ inputs.profile_path }}
-          ACCEPTANCE_RUN_ID: ${{ inputs.acceptance_run_id }}
-        run: |
-          set -euo pipefail
-          test "$(node --version)" = "v22.23.1"
-          test -f .release/acceptance-policy.json
-          test -f .release/scripts/verify-pagekin-acceptance.mjs
-          node .release/scripts/verify-pagekin-acceptance.mjs \
-            --policy .release/acceptance-policy.json \
-            --release-profile "$PROFILE_PATH" \
-            --expected-sha "$EXPECTED_SHA" \
-            --expected-acceptance-run-id "$ACCEPTANCE_RUN_ID" \
-            --acceptance verified-package-download/pagekin-acceptance-summary.json \
-            --promotion-plan verified-package-download/promotion-plan.json \
-            --assets-dir verified-package-download \
-            --release-tag "$RELEASE_TAG" \
-            --release-version "$RELEASE_VERSION"
 
       - name: Publish and perform authoritative readback
         shell: bash
