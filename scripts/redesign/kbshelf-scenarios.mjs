@@ -11,15 +11,16 @@ import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const REFERENCE_CHAPTERS = [[1, '匿名信'], [2, '茶馆']]
 const WORDS = {
-  'zh-CN': { shelves: '资料书架', labels: ['创作资料 2', '定稿章节 1', '拆书参考 2'],
-    uses: ['写作、审稿、修稿时会查这里', '定稿后自动收进来，写后面的章时会查', '拆书得来的参考，写作、审稿、修稿都不引用'] },
-  'ja-JP': { shelves: '資料の本棚', labels: ['創作資料 2件', '定稿済みの章 1件', '分析した小説 2件'],
-    uses: ['執筆・レビュー・改稿時に参照します', '定稿時に自動で追加され、後の章の執筆時に参照します', '小説の分析で得た資料で、執筆・レビュー・改稿には使いません'] },
-  'en-US': { shelves: 'Material shelves', labels: ['Planning material 2', 'Final chapters 1', 'Analyzed novels 2'],
-    uses: ['Looked up while drafting, reviewing and revising', 'Added when finalized, looked up for later chapters', 'From novel breakdowns, never used for drafting, reviewing or revising'] },
+  'zh-CN': { shelves: '资料书架', labels: ['创作资料 2', '定稿章节 1', '拆书参考 3'],
+    uses: ['写作、审稿、修稿时会查这里', '定稿后自动收进来，写后面的章时会查', '拆书得来的参考档案与原文，写作、审稿、修稿都不引用'] },
+  'ja-JP': { shelves: '資料の本棚', labels: ['創作資料 2件', '定稿済みの章 1件', '分析した小説 3件'],
+    uses: ['執筆・レビュー・改稿時に参照します', '定稿時に自動で追加され、後の章の執筆時に参照します', '小説の分析アーカイブと資料です。執筆・レビュー・改稿には使いません'] },
+  'en-US': { shelves: 'Material shelves', labels: ['Planning material 2', 'Final chapters 1', 'Analyzed novels 3'],
+    uses: ['Looked up while drafting, reviewing and revising', 'Added when finalized, looked up for later chapters', 'Saved reference archives and texts, never used for drafting, reviewing or revising'] },
 }
 
-const shelvesIn = (page, locale) => page.getByRole('group', { name: WORDS[locale].shelves })
+const shelvesIn = (page, locale) => page.getByRole('radiogroup', { name: WORDS[locale].shelves })
+const shelfTexts = async locator => (await locator.allInnerTexts()).map(text => text.replace(/\s+/gu, ' ').trim())
 const listed = page => page.locator('.stage-kb-doc').allInnerTexts()
 
 export async function importReferenceNovel({ app, page, roots, fake }) {
@@ -40,15 +41,15 @@ export async function importReferenceNovel({ app, page, roots, fake }) {
 }
 
 async function assertNamesFit(page, locale) {
-  const fits = await shelvesIn(page, locale).getByRole('button').evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth))
+  const fits = await shelvesIn(page, locale).getByRole('radio').evaluateAll(items => items.every(item => item.scrollWidth <= item.clientWidth))
   assert.ok(fits, `${locale} 书架名没有被截断`)
 }
 
 async function checkShelves(page, locale) {
   const { labels, uses } = WORDS[locale]
-  const buttons = shelvesIn(page, locale).getByRole('button')
-  await buttons.filter({ hasText: labels[2] }).waitFor({ state: 'visible', timeout: 30_000 })
-  assert.deepEqual(await buttons.allInnerTexts(), labels)
+  const buttons = shelvesIn(page, locale).getByRole('radio')
+  await shelvesIn(page, locale).getByRole('radio', { name: labels[2] }).waitFor({ state: 'visible', timeout: 30_000 })
+  assert.deepEqual(await shelfTexts(buttons), labels)
   const contents = []
   for (const [index, use] of uses.entries()) {
     await buttons.nth(index).click()
@@ -64,7 +65,7 @@ export const KBSHELF_SCENARIOS = {
     const { page, shoot } = context
     await refs.open(page, 'knowledge')
     await page.getByRole('heading', { name: '知识库里还没有资料' }).waitFor({ state: 'visible' })
-    assert.deepEqual(await shelvesIn(page, 'zh-CN').getByRole('button').allInnerTexts(), ['创作资料 0', '定稿章节 0'], '没有拆书参考时不出现这个书架')
+    assert.deepEqual(await shelfTexts(shelvesIn(page, 'zh-CN').getByRole('radio')), ['创作资料 0', '定稿章节 0'], '没有拆书参考时不出现这个书架')
     await shoot('kbshelf-empty')
 
     await stage.openChapter(page, 3)
@@ -79,17 +80,17 @@ export const KBSHELF_SCENARIOS = {
     assert.deepEqual([...materials].sort(), ['守塔人小传', '沉船名录'])
     assert.equal(chapters.length, 1)
     assert.match(chapters[0], /第\s*3\s*章/u)
-    assert.equal(references.length, REFERENCE_CHAPTERS.length)
-    await page.locator('.stage-kb-doc').first().click()
-    await page.getByText('完整原文不可用').waitFor({ state: 'visible' })
+    assert.equal(references.length, REFERENCE_CHAPTERS.length + 1)
+    await page.locator('.stage-kb-doc:not([data-testid^="kb-reference-archive-"])').first().click()
+    await page.getByText('拆书参考 · 只保存要点，不保存原文').waitFor({ state: 'visible' })
     await shoot('kbshelf-references-zh')
 
-    await shelvesIn(page, 'zh-CN').getByRole('button', { name: WORDS['zh-CN'].labels[1] }).click()
+    await shelvesIn(page, 'zh-CN').getByRole('radio', { name: WORDS['zh-CN'].labels[1] }).click()
     await page.locator('.stage-kb-doc').first().click()
     await page.getByText('这一章由定稿自动收入').waitFor({ state: 'visible' })
     await shoot('kbshelf-chapters-zh')
 
-    await shelvesIn(page, 'zh-CN').getByRole('button', { name: WORDS['zh-CN'].labels[0] }).click()
+    await shelvesIn(page, 'zh-CN').getByRole('radio', { name: WORDS['zh-CN'].labels[0] }).click()
     await refs.materialButton(page, '守塔人小传').click()
     await refs.copyEditor(page).waitFor({ state: 'visible' })
     await shoot('kbshelf-materials-zh')

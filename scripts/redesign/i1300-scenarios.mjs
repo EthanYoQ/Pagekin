@@ -142,7 +142,7 @@ export const I1300_SCENARIOS = {
     await closeSheet(page)
     await chapterView.hint(page).filter({ hasText: '复查没跑成，不影响定稿。' }).waitFor({ state: 'visible', timeout: 30_000 })
     if (!await chapterView.reviewSheet(page).isVisible()) await chapterView.more(page, '审稿报告')
-    assert.equal(await chapterView.reviewSheet(page).locator('.pi-notice-text').innerText(), slow)
+    assert.equal(await chapterView.reviewSheet(page).locator('.pi-notice').first().locator('.pi-notice-text').innerText(), slow)
     const reviewAgain = chapterView.view(page).getByRole('button', { name: '整章重审', exact: true })
     assert.equal(await reviewAgain.isEnabled(), true)
     await shoot('i1300-followup-too-slow')

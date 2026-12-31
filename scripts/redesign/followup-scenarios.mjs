@@ -160,7 +160,7 @@ export const FOLLOWUP_SCENARIOS = {
     await chapterView.hint(page).filter({ hasText: '复查没跑成，不影响定稿。' }).waitFor({ state: 'visible', timeout: 90_000 })
     await idle(page)
     if (!await chapterView.reviewSheet(page).isVisible()) await chapterView.more(page, '审稿报告')
-    const notice = chapterView.reviewSheet(page).locator('.pi-notice')
+    const notice = chapterView.reviewSheet(page).locator('.pi-notice').filter({ hasText: '复查没跑成，不影响定稿。' })
     await notice.waitFor({ state: 'visible' })
     const measured = { hint: await chapterView.hint(page).innerText(), title: await notice.locator('.pi-notice-title').innerText(),
       reason: await notice.locator('.pi-notice-text').innerText(), retry: await notice.getByRole('button', { name: '重新复查' }).count(),

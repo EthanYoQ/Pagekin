@@ -12,13 +12,14 @@ async function crashSkillsPage(page) {
     const fiberKey = inside && Object.keys(inside).find(key => key.startsWith('__reactFiber$'))
     if (!fiberKey) return false
     for (let fiber = inside[fiberKey]; fiber; fiber = fiber.return) {
-      for (let hook = typeof fiber.type === 'function' ? fiber.memoizedState : null; hook; hook = hook.next) {
-        const [skills, bindings, sourceUrl] = [hook.memoizedState, hook.next?.memoizedState, hook.next?.next?.memoizedState]
-        const skillList = Array.isArray(skills) && skills.every(item => item && typeof item.skillId === 'string')
-        const bindingMap = bindings !== null && typeof bindings === 'object' && !Array.isArray(bindings)
-        if (skillList && bindingMap && typeof sourceUrl === 'string' && hook.queue?.dispatch) {
-          hook.queue.dispatch([null])
-          return true
+      for (const candidate of [fiber, fiber.alternate]) {
+        for (let hook = typeof candidate?.type === 'function' ? candidate.memoizedState : null; hook; hook = hook.next) {
+          const skills = hook.memoizedState
+          const skillList = Array.isArray(skills) && skills.length > 0 && skills.every(item => item && typeof item.skillId === 'string')
+          if (skillList && hook.queue?.dispatch) {
+            hook.queue.dispatch([null])
+            return true
+          }
         }
       }
     }
@@ -57,6 +58,7 @@ export const ERRBOUND_SCENARIOS = {
     const { page } = context
     await stage.openSettings(page)
     await stage.showSettingsPage(page, '写作 Skills')
+    await page.locator('[data-skill-card]').first().waitFor({ state: 'visible', timeout: 10_000 })
     assert.equal(await crashSkillsPage(page), true, '能让技能设置页渲染出错')
     const result = await observe(page, settingsBody(page), {
       heading: '设置页渲染失败', retry: '重试', copy: '复制诊断信息', copied: '已复制', name: 'errbound-settings-crash', shoot: context.shoot,
@@ -74,6 +76,7 @@ export const ERRBOUND_SCENARIOS = {
     const nav = stage.root(page).getByRole('navigation', { name: 'Settings sections' })
     await nav.getByRole('button', { name: 'Writing skills', exact: true }).click()
     await stage.root(page).getByRole('heading', { level: 1, name: 'Writing skills', exact: true }).waitFor({ state: 'visible' })
+    await page.locator('[data-skill-card]').first().waitFor({ state: 'visible', timeout: 10_000 })
     assert.equal(await crashSkillsPage(page), true, '能让技能设置页渲染出错')
     const result = await observe(page, settingsBody(page), {
       heading: 'Settings failed to render', retry: 'Retry', copy: 'Copy diagnostics', copied: 'Copied', name: 'errbound-settings-crash-en', shoot: context.shoot,

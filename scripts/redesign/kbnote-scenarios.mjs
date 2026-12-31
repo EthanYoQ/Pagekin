@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import { switchInterface } from './err914-scenarios.mjs'
 import { FAKE_MODEL } from './fake-model.mjs'
-import { BELL, crowdText, CULTIVATION, FERRY, finishWriting, measure, seed, SHORT_EVENTS, startWriting, STREETS, UNRELATED } from './kbuse-scenarios.mjs'
+import { BELL, crowdText, FERRY, finishWriting, measure, seed, SHORT_EVENTS, startWriting, STREETS, UNRELATED } from './kbuse-scenarios.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
@@ -72,13 +72,13 @@ const cell = (name, options, expected) => ({ model: true, setup: seed({ chapter:
 } })
 
 export const KBNOTE_SCENARIOS = {
-  'kbnote-used': cell('kbnote-used', { materials: [FERRY, BELL] }, /^用了 2 段创作资料$/u),
+  'kbnote-used': cell('kbnote-used', { keyEvents: `${SHORT_EVENTS}远处雾钟又响了。`, materials: [FERRY, BELL] }, /^用了 2 段创作资料$/u),
   'kbnote-many': cell('kbnote-many', { materials: [BELL, LORE, ...UNRELATED.slice(0, 6).map(([material]) => material)] }, /^用了 \d+ 段创作资料$/u),
-  'kbnote-partial': cell('kbnote-partial', { materials: [FERRY, LORE], prepare: smallWindow(10_500) }, /^用了 \d+ 段资料，另 \d+ 段因篇幅不够没用上$/u),
+  'kbnote-partial': cell('kbnote-partial', { materials: [FERRY, LORE], prepare: smallWindow(9_800) }, /^用了 \d+ 段资料，另 \d+ 段因篇幅不够没用上$/u),
   'kbnote-left-out': cell('kbnote-left-out', { materials: [LORE], prepare: smallWindow(9_000) }, /^找到 \d+ 段创作资料，因篇幅不够没用上$/u),
   'kbnote-no-material': cell('kbnote-no-material', { materials: [] }, /^还没有创作资料，可到知识库页导入$/u),
   'kbnote-no-match': cell('kbnote-no-match', { materials: STREETS }, /^创作资料里没找到相关内容$/u),
   'kbnote-stale': cell('kbnote-stale', { materials: [FERRY], prepare: leaveSearchBehind(FERRY[0]) }, /^有 1 份创作资料还查不到，请到知识库页重试$/u),
-  'kbnote-used-stale': cell('kbnote-used-stale', { materials: [FERRY, CULTIVATION], prepare: leaveSearchBehind(CULTIVATION[0]) }, /^用了 1 段创作资料；有 1 份还查不到，请到知识库页重试$/u),
+  'kbnote-used-stale': cell('kbnote-used-stale', { keyEvents: `${SHORT_EVENTS}远处雾钟又响了。`, materials: [FERRY, BELL], prepare: leaveSearchBehind(BELL[0]) }, /^用了 1 段创作资料；有 1 份还查不到，请到知识库页重试$/u),
   'kbnote-in-chapters': cell('kbnote-in-chapters', { materials: [['旧稿.txt', STAGE_SAMPLE.drafts[4]?.text ?? crowdText(4)]] }, /^找到的创作资料，前文里已经有了$/u),
 }

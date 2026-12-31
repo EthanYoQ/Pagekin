@@ -9,7 +9,7 @@ import { countUnits, STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
 const CHAPTER = 5
 const PLAN = { title: '父亲的旧信', type: '伏笔', targetStartChapter: 3, targetEndChapter: CHAPTER, authorIntent: '第五章林岚读到父亲的旧信。' }
 const COMPLETE = '本章目标已逐项检查；覆盖完整不代表全部完成。'
-const INCOMPLETE = '本章目标检查不完整，尚有待核实项。'
+const INCOMPLETE = '本章目标还没全部核对完，请你自己核对。'
 
 const seed = context => seedStageSample(context, { landOnChapter3: false, beforeReload: async ({ page, invoke, path, session }) => {
   const imported = await invoke(page, 'db:draft-import-finalized-batch', { operationId: randomUUID(), chapters: [3, 4].map(number => {

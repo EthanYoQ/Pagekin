@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 
 import * as arch from './pages/architecture.mjs'
+import * as stage from './pages/stage.mjs'
 import { seedArch } from './arch-scenarios.mjs'
 
 const LONG_WORLDBUILDING = Array.from(
@@ -90,5 +91,6 @@ export const I1480_SCENARIOS = {
 
       return { pinnedAttr, deferredAndReopened: true, updated }
     },
+    after: ({ page }) => stage.saveWithCtrlS(page),
   },
 }

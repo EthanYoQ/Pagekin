@@ -4,7 +4,15 @@ import { parseBlueprintContinuityCheck } from '../../../src/shared/blueprint-con
 import { parseBlueprintRipplePatchResult } from '../../../src/shared/blueprint-ripple-patch.ts'
 import { sanitizeCoverSvg } from '../../../src/shared/safe-cover-svg.ts'
 import { parsePatchFieldOutcome } from '../../../src/services/workflows/commands/patch-field.command.ts'
-import { FAKE_MODEL, startFakeModel, streamingProse } from '../fake-model.mjs'
+import {
+  FAKE_MODEL,
+  REASONING_PROBE_MARKER,
+  REASONING_PROBE_PRIMARY,
+  REASONING_PROBE_SECONDARY,
+  REASONING_PROBE_SECONDARY_MARKER,
+  startFakeModel,
+  streamingProse,
+} from '../fake-model.mjs'
 
 let fake
 afterEach(async () => { await fake?.close() })
@@ -137,5 +145,24 @@ it('内置默认分类器为封面 Route A/B、蓝图联动微调、单栏局部
   })
   const overridden = JSON.parse(await completeChat('你是长篇小说的连续性与视角信息差校对。'))
   assert.equal(overridden.overridden, true)
+})
+
+it('推理能力探测返回合法 JSON、绕过门闸与上下文超长拒绝且不污染业务 chats 与 requests', async () => {
+  fake = await startFakeModel([])
+  fake.gate.hold()
+  fake.rejectContextLength(true, { times: 1 })
+  try {
+    const primary = JSON.parse(await completeChat(`${REASONING_PROBE_MARKER}\nReport witnessConsistent, holder0842, brass0852, silverFinal.`))
+    const secondary = JSON.parse(await completeChat(`${REASONING_PROBE_MARKER}\nReport witnessConsistent, ${REASONING_PROBE_SECONDARY_MARKER}, blue1042, redFinal.`))
+    assert.deepEqual(primary, JSON.parse(REASONING_PROBE_PRIMARY))
+    assert.deepEqual(secondary, JSON.parse(REASONING_PROBE_SECONDARY))
+    assert.deepEqual(fake.chats, [])
+    assert.deepEqual(fake.requests, [])
+    assert.equal(fake.probes.length, 2)
+    assert.equal(fake.gate.waiting, 0)
+  } finally {
+    fake.gate.release()
+    fake.rejectContextLength(false)
+  }
 })
 

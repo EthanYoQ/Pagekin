@@ -73,7 +73,11 @@ export const PRH2JA_SCENARIOS = {
     assert.doesNotMatch(shown.join(' '), NO_CODE_NO_HAN, '不露码也不夹中文')
     await shoot('prh2ja-blueprint-save-failed')
     return { shown }
-  }, after: ({ samplePath }) => withBook(samplePath, database => database.exec('DROP TRIGGER prh2ja_fail_update; DROP TRIGGER prh2ja_fail_insert;')) },
+  }, after: async ({ page, samplePath }) => {
+    withBook(samplePath, database => database.exec('DROP TRIGGER prh2ja_fail_update; DROP TRIGGER prh2ja_fail_insert;'))
+    await page.getByRole('button', { name: 'この章を保存' }).click()
+    await stage.saveStatus(page).filter({ hasText: /^保存済み$/ }).waitFor({ state: 'visible' })
+  } },
   'prh2ja-clear-failed': { model: false, setup: seedStageSample, run: async ({ app, page, shoot }) => {
     await replaceHandler(app, 'db:project-clear-generated-data', { success: false, failure: { code: 'PROJECT_CLEAR_FAILED', note: { key: 'error.projectClearFailed' } } })
     await toJapanese(page)

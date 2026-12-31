@@ -84,7 +84,9 @@ export const THINKREST_SCENARIOS = {
     assert.ok(writingStyle.endsWith(STYLE.trim()))
     assert.doesNotMatch(writingStyle, /That's about|No markdown/u)
     assert.deepEqual(startsOf((await uiSession(context.app)).projectPath).map(([purpose]) => purpose), ['generate-field-writing-style'])
-    await generate.scrollIntoViewIfNeeded()
+    const refine = page.getByRole('button', { name: 'AI 微调「文风」' })
+    await refine.waitFor({ state: 'visible' })
+    await refine.scrollIntoViewIfNeeded()
     await shoot('thinkrest-field')
     return { writingStyle }
   } },

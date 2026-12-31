@@ -196,7 +196,7 @@ async function seed(context, sample, { afterShelf, beforeLocale } = {}) {
   const shelf = await createBook(context, sample.locale, sample.shelfBook)
   await afterShelf?.(context, shelf)
   const { path, session } = await createBook(context, sample.locale, sample.book)
-  assert.equal((await invoke(page, 'llm:save-model', { ...FAKE_MODEL, name: sample.model })).success, true)
+  assert.equal((await invoke(page, 'llm:save-model', { ...FAKE_MODEL, name: sample.model }, context.fake ? undefined : { deferAutoProbe: true })).success, true)
   assert.equal((await invoke(page, 'llm:set-default-model', FAKE_MODEL.id)).success, true)
   const roster = await invoke(page, 'db:character-roster-read', path, session)
   const blank = { gender: '', age: '', appearance: '', personality: '', abilities: '', relationships: [], arc: '', notes: '' }

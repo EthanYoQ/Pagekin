@@ -55,5 +55,9 @@ export const M33DB910_SCENARIOS = {
     assert.doesNotMatch(shown.join(' '), /malformed|SqliteError|SQLITE_/u)
     assert.equal(chapterTitle(samplePath, 3), before, '第 3 章蓝图标题没有被改')
     return { shown, title: before }
-  }, after: ({ samplePath }) => withBook(samplePath, database => database.exec('DROP TRIGGER m33db910_fail_update; DROP TRIGGER m33db910_fail_insert;')) },
+  }, after: async ({ page, samplePath }) => {
+    withBook(samplePath, database => database.exec('DROP TRIGGER m33db910_fail_update; DROP TRIGGER m33db910_fail_insert;'))
+    await page.getByRole('button', { name: 'Save chapter' }).click()
+    await stage.saveStatus(page).filter({ hasText: /^Saved$/ }).waitFor({ state: 'visible' })
+  } },
 }

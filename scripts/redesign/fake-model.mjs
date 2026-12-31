@@ -147,7 +147,16 @@ export const FIXTURE_COVER_ROUTE_B = Object.freeze({
   motifSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><circle cx="60" cy="60" r="36" fill="none" stroke="currentColor" stroke-width="3"/></svg>',
 })
 
+export const REASONING_PROBE_MARKER = 'The recorded inventory, entries, exits and movements are complete.'
+export const REASONING_PROBE_SECONDARY_MARKER = 'holder1037'
+export const REASONING_PROBE_PRIMARY = JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
+export const REASONING_PROBE_SECONDARY = JSON.stringify({ witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 })
+
+export const isReasoningProbePrompt = prompt => typeof prompt === 'string' && prompt.includes(REASONING_PROBE_MARKER)
+export const reasoningProbeReply = prompt => prompt.includes(REASONING_PROBE_SECONDARY_MARKER) ? REASONING_PROBE_SECONDARY : REASONING_PROBE_PRIMARY
+
 function responseFor(prompt, { extraction, plotTree, review, revision, followUp, characterState, stateCheck, importInference, directoryBlueprints }) {
+  if (isReasoningProbePrompt(prompt)) return { kind: 'reasoning-probe', content: reasoningProbeReply(prompt) }
   const followed = followUpReply(prompt, followUp)
   if (followed) return followed
   const imported = importInference ? importReply(prompt) : null
@@ -208,6 +217,7 @@ export function streamingProse(chunks, chunkChars) {
 export async function startFakeModel(diagnostics) {
   const requests = []
   const chats = []
+  const probes = []
   let held = null
   let holdEmbeddings = false
   let waiting = 0
@@ -284,12 +294,18 @@ export async function startFakeModel(diagnostics) {
     if (request.method === 'POST' && request.url.endsWith('/v1/messages')) {
       if (request.headers['x-api-key'] !== FAKE_MODEL.apiKey) { response.writeHead(401).end(); return }
       const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString('utf8'))
-      await pass()
       const prompt = [body.system ?? '', ...(body.messages ?? []).map(message => message.content)].join('\n')
+      const probe = isReasoningProbePrompt(prompt)
+      if (!probe) await pass()
       const { kind, content } = responseFor(prompt, { extraction, plotTree, review, revision, followUp, characterState, stateCheck, importInference, directoryBlueprints })
-      chats.push({ kind, model: body.model, messages: body.messages, protocol: 'anthropic',
-        anthropicVersion: request.headers['anthropic-version'] ?? null, system: body.system ?? null, maxTokens: body.max_tokens, stream: body.stream === true })
-      record(kind, `anthropic ${prompt.slice(0, 100).replace(/\s+/g, ' ')}`)
+      if (probe) {
+        probes.push({ kind, model: body.model, protocol: 'anthropic', stream: body.stream === true })
+        diagnostics.push(`[fake-model] ${kind} <- anthropic ${prompt.slice(0, 100).replace(/\s+/g, ' ')}`)
+      } else {
+        chats.push({ kind, model: body.model, messages: body.messages, protocol: 'anthropic',
+          anthropicVersion: request.headers['anthropic-version'] ?? null, system: body.system ?? null, maxTokens: body.max_tokens, stream: body.stream === true })
+        record(kind, `anthropic ${prompt.slice(0, 100).replace(/\s+/g, ' ')}`)
+      }
       const usage = { input_tokens: 400, output_tokens: 200 }
       if (body.stream !== true) {
         response.writeHead(200, { 'Content-Type': 'application/json' })
@@ -329,12 +345,18 @@ export async function startFakeModel(diagnostics) {
       return
     }
     if (request.url === '/v1/responses') {
-      await pass()
       const prompt = [body.instructions ?? '', ...(body.input ?? []).map(message => message.content)].join('\n')
+      const probe = isReasoningProbePrompt(prompt)
+      if (!probe) await pass()
       const { kind, content } = responseFor(prompt, { extraction, plotTree, review, revision, followUp, characterState, stateCheck, importInference, directoryBlueprints })
-      chats.push({ kind, model: body.model, messages: body.input, protocol: 'openai-responses', instructions: body.instructions ?? null,
-        store: body.store, maxTokens: body.max_output_tokens, stream: body.stream === true })
-      record(kind, `responses ${prompt.slice(0, 100).replace(/\s+/g, ' ')}`)
+      if (probe) {
+        probes.push({ kind, model: body.model, protocol: 'openai-responses', stream: body.stream === true })
+        diagnostics.push(`[fake-model] ${kind} <- responses ${prompt.slice(0, 100).replace(/\s+/g, ' ')}`)
+      } else {
+        chats.push({ kind, model: body.model, messages: body.input, protocol: 'openai-responses', instructions: body.instructions ?? null,
+          store: body.store, maxTokens: body.max_output_tokens, stream: body.stream === true })
+        record(kind, `responses ${prompt.slice(0, 100).replace(/\s+/g, ' ')}`)
+      }
       const usage = { input_tokens: 400, output_tokens: 200, total_tokens: 600, output_tokens_details: { reasoning_tokens: 0 } }
       const message = { type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: content, annotations: [] }] }
       if (body.stream !== true) {
@@ -352,18 +374,26 @@ export async function startFakeModel(diagnostics) {
       return
     }
     if (request.url !== '/v1/chat/completions') { response.writeHead(404).end(); return }
-    await pass()
-    if (contextLengthRejection && contextLengthRejectionsLeft-- > 0) {
-      record('context-length', `${Buffer.byteLength(JSON.stringify(body.messages ?? []))} 字节`)
-      response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify(contextLengthRejection))
-      return
-    }
     const prompt = (body.messages ?? []).map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n')
+    const probe = isReasoningProbePrompt(prompt)
+    if (!probe) {
+      await pass()
+      if (contextLengthRejection && contextLengthRejectionsLeft-- > 0) {
+        record('context-length', `${Buffer.byteLength(JSON.stringify(body.messages ?? []))} 字节`)
+        response.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify(contextLengthRejection))
+        return
+      }
+    }
     const reply = responseFor(prompt, { extraction, plotTree, review, revision, followUp, characterState, stateCheck, importInference, directoryBlueprints })
     const { kind } = reply
     const content = kind === 'character-state' && brokenCharacterState ? '角色状态暂时无法整理。' : reply.content
-    chats.push({ kind, model: body.model, messages: body.messages, maxTokens: body.max_tokens ?? body.max_completion_tokens })
-    record(kind, prompt.slice(0, 120).replace(/\s+/g, ' '))
+    if (probe) {
+      probes.push({ kind, model: body.model, messages: body.messages, maxTokens: body.max_tokens ?? body.max_completion_tokens })
+      diagnostics.push(`[fake-model] ${kind} <- ${prompt.slice(0, 120).replace(/\s+/g, ' ')}`)
+    } else {
+      chats.push({ kind, model: body.model, messages: body.messages, maxTokens: body.max_tokens ?? body.max_completion_tokens })
+      record(kind, prompt.slice(0, 120).replace(/\s+/g, ' '))
+    }
     if (body.stream !== true) {
       response.writeHead(200, { 'Content-Type': 'application/json' })
         .end(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }))
@@ -376,7 +406,7 @@ export async function startFakeModel(diagnostics) {
       response.destroy()
       return
     }
-    const finish = kind === 'prose' && failedProse ? 'content_filter' : cutAtLength?.(prompt) ? 'length' : 'stop'
+    const finish = kind === 'prose' && failedProse ? 'content_filter' : !probe && cutAtLength?.(prompt) ? 'length' : 'stop'
     if (kind === 'prose' && stream) {
       for (const [index, chunk] of stream.chunks.entries()) {
         response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: chunk }, finish_reason: null }] })}\n\n`)
@@ -387,11 +417,14 @@ export async function startFakeModel(diagnostics) {
     } else {
       response.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: finish }] })}\n\n`)
     }
-    response.write('data: {"choices":[],"usage":{"prompt_tokens":400,"completion_tokens":200,"total_tokens":600}}\n\n')
+    const usage = probe
+      ? { prompt_tokens: 400, completion_tokens: 200, total_tokens: 600, completion_tokens_details: { reasoning_tokens: 0 } }
+      : { prompt_tokens: 400, completion_tokens: 200, total_tokens: 600 }
+    response.write(`data: ${JSON.stringify({ choices: [], usage })}\n\n`)
     response.end('data: [DONE]\n\n')
   })
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   server.unref()
-  return { port: server.address().port, setScenarioRequestHandler, requests, chats, gate, streamProse, streamLog, replyCharacterCards, breakCharacterState, dropCharacterState, replyPlotTree, failProse, replyReview, replyRevision, replyFollowUp, stopAtLength, replyCharacterState, replyStateCheck, acceptKeylessEmbeddings, failRerank, replyImport, replyDirectoryBlueprints, rejectContextLength, embeddingAuthorizations,
+  return { port: server.address().port, setScenarioRequestHandler, requests, chats, probes, gate, streamProse, streamLog, replyCharacterCards, breakCharacterState, dropCharacterState, replyPlotTree, failProse, replyReview, replyRevision, replyFollowUp, stopAtLength, replyCharacterState, replyStateCheck, acceptKeylessEmbeddings, failRerank, replyImport, replyDirectoryBlueprints, rejectContextLength, embeddingAuthorizations,
     close: () => new Promise(resolve => { server.closeAllConnections(); server.close(() => resolve()) }) }
 }
