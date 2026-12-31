@@ -164,6 +164,15 @@ export function computeLockfileDigest(repoRoot) {
   return sha256File(lockfile)
 }
 
+function isVerbatimPublicCopy(repoRoot, output) {
+  if (!output.path.startsWith('dist/')) return false
+  const pubPath = path.join(repoRoot, 'public', output.path.slice('dist/'.length))
+  try {
+    const stat = fs.lstatSync(pubPath)
+    return stat.isFile() && !stat.isSymbolicLink() && sha256File(pubPath) === output.sha256
+  } catch { return false }
+}
+
 export function generateBuildManifest({
   repoRoot, buildId = randomUUID(), targetKind = 'source-dev-build',
   platform = process.platform, arch = process.arch, extraOutputs = [], gitState = null,
@@ -178,7 +187,9 @@ export function generateBuildManifest({
   const missingReq = validateRequiredOutputs(outputs.map(o => o.path), targetKind, platform)
   if (missingReq.length > 0) throw new Error(`INCOMPLETE_BUILD:${missingReq.join(',')}`)
   if (targetKind === 'source-dev-build') {
-    const core = outputs.filter(o => o.path.startsWith('dist/') || o.path.startsWith('dist-electron/'))
+    const allCore = outputs.filter(o => o.path.startsWith('dist/') || o.path.startsWith('dist-electron/'))
+    const compiled = allCore.filter(o => !isVerbatimPublicCopy(resolvedRoot, o))
+    const core = compiled.length > 0 ? compiled : allCore
     const oldestMtime = Math.min(...core.map(o => fs.statSync(path.join(resolvedRoot, o.path)).mtimeMs))
     if (typeof git.commitSec === 'number' && Math.floor(oldestMtime / 1000) < git.commitSec) throw new Error('STALE_BUILD_OUTPUTS:OLDER_THAN_HEAD_COMMIT')
     if (newestSourceMtimeMs(resolvedRoot) > oldestMtime) throw new Error('STALE_BUILD_OUTPUTS:OLDER_THAN_SOURCE')

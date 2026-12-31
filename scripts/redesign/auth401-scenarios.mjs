@@ -15,6 +15,17 @@ export const deleteChapter3Drafts = async ({ page, invoke, path: projectPath, se
 const setup = context => seedStageSample(context, { landOnChapter3: false, beforeReload: deleteChapter3Drafts })
 
 const chatKinds = (fake, before) => fake.requests.slice(before).filter(kind => kind !== 'embedding' && kind !== 'models')
+const SESSION_SETTLE_MS = 300
+const expectedSessionChats = new WeakMap()
+
+export function assertNoSpuriousAuthRetries({ observed, expected, label }) {
+  assert.equal(
+    observed.length,
+    expected.length,
+    `${label} 会话结束时检测到额外重试请求：期望 ${expected.length} 次（${expected.join('、')}），实际 ${observed.length} 次（${observed.join('、')}）`,
+  )
+  assert.deepEqual(observed, expected, `${label} 会话结束请求序列不一致`)
+}
 
 async function writeAndReadFailure(page) {
   await blueprint.open(page)
@@ -69,7 +80,8 @@ async function saveKey(page, invoke, apiKey) {
 }
 
 export const AUTH401_SCENARIOS = {
-  'real-auth401-invalid-key': { real: true, setup: seedWithInvalidKey, run: async ({ app, page, shoot }) => {
+  'real-auth401-invalid-key': { real: true, setup: seedWithInvalidKey, run: async context => {
+    const { app, page, shoot } = context
     const before = (await chatStatuses(app)).length
     assert.equal(before, 0, '跳过测通保存后写稿前不应提前发探测请求')
     const shown = await writeAndReadFailure(page)
@@ -77,9 +89,17 @@ export const AUTH401_SCENARIOS = {
     assertKeyCopy(shown)
     const statuses = (await chatStatuses(app)).slice(before)
     assert.deepEqual(statuses, [401], `硅基流动只回一次 401，不自动重发：${statuses.join('、')}`)
+    expectedSessionChats.set(context, { before, expected: [401] })
     return { shown, statuses }
+  }, after: async context => {
+    const guard = expectedSessionChats.get(context)
+    assert.ok(guard, '缺少 real-auth401-invalid-key 会话请求基线')
+    await context.page.waitForTimeout(SESSION_SETTLE_MS)
+    const observed = (await chatStatuses(context.app)).slice(guard.before)
+    assertNoSpuriousAuthRetries({ observed, expected: guard.expected, label: 'real-auth401-invalid-key' })
   } },
-  'auth401-draft': { model: true, setup, run: async ({ page, fake, shoot }) => {
+  'auth401-draft': { model: true, setup, run: async context => {
+    const { page, fake, shoot } = context
     fake.setScenarioRequestHandler((request, response) => {
       if (request.url !== '/v1/chat/completions') return false
       fake.requests.push('chat-401')
@@ -92,9 +112,17 @@ export const AUTH401_SCENARIOS = {
     assertKeyCopy(shown)
     const chats = chatKinds(fake, before)
     assert.deepEqual(chats, ['chat-401'], `密钥被拒后不自动重发：${chats.join('、')}`)
+    expectedSessionChats.set(context, { before, expected: ['chat-401'] })
     return { shown, chats }
+  }, after: async context => {
+    const guard = expectedSessionChats.get(context)
+    assert.ok(guard, '缺少 auth401-draft 会话请求基线')
+    await context.page.waitForTimeout(SESSION_SETTLE_MS)
+    const observed = chatKinds(context.fake, guard.before)
+    assertNoSpuriousAuthRetries({ observed, expected: guard.expected, label: 'auth401-draft' })
   } },
-  'auth403-fix-key': { model: true, setup, run: async ({ page, fake, invoke, shoot }) => {
+  'auth403-fix-key': { model: true, setup, run: async context => {
+    const { page, fake, invoke, shoot } = context
     fake.setScenarioRequestHandler((request, response) => {
       if (request.url !== '/v1/chat/completions' || request.headers.authorization === `Bearer ${FAKE_MODEL.apiKey}`) return false
       fake.requests.push('chat-403')
@@ -117,6 +145,13 @@ export const AUTH401_SCENARIOS = {
     const chats = chatKinds(fake, retried)
     assert.deepEqual(chats, ['outline', 'prose'], `改回正确 Key 后重写一次成功：${chats.join('、')}`)
     await shoot('auth403-fix-key-written')
+    expectedSessionChats.set(context, { before, expected: ['chat-403', 'outline', 'prose'] })
     return { shown, rejected, chats }
+  }, after: async context => {
+    const guard = expectedSessionChats.get(context)
+    assert.ok(guard, '缺少 auth403-fix-key 会话请求基线')
+    await context.page.waitForTimeout(SESSION_SETTLE_MS)
+    const observed = chatKinds(context.fake, guard.before)
+    assertNoSpuriousAuthRetries({ observed, expected: guard.expected, label: 'auth403-fix-key' })
   } },
 }
