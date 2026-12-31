@@ -1265,4 +1265,35 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     expect(inferredRanges).toEqual([[6, 7, 8]])
     expect(getRun().completedBatches.blueprints).toHaveLength(2)
   })
+
+  it('splits multi-chapter blueprint batches down to single chapters on split handoff and commits each sub-batch durably', async () => {
+    const { deps, getRun } = harness(3, { stage: 'blueprints', completedBatches: {} })
+    const attemptedBatches: number[][] = []
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      const numbers = batch.map(item => item.number)
+      attemptedBatches.push(numbers)
+      if (batch.length > 1) {
+        const { ImportBlueprintBatchSplitRequestedError } = await import('../import-run-orchestrator')
+        throw new ImportBlueprintBatchSplitRequestedError(Math.floor(batch.length / 2))
+      }
+      await commit({ chapters: numbers })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'test-runner',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(attemptedBatches).toEqual([[1, 2, 3], [1], [2, 3], [2], [3]])
+    expect(deps.fail).not.toHaveBeenCalled()
+    expect(getRun().completedBatches.blueprints).toEqual([
+      createImportRunChapterBatchCheckpointId([chapter(1)]),
+      createImportRunChapterBatchCheckpointId([chapter(2)]),
+      createImportRunChapterBatchCheckpointId([chapter(3)]),
+    ])
+    expect(getRun().stage).toBe('refresh')
+  })
 })

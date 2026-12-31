@@ -572,3 +572,146 @@ it.each([
   expect(blueprintChapters(f)).toEqual([1, 2, 3, 4, 5])
   expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
 }, 60_000)
+
+const lengthTruncated: GenerationRunServiceDependencies['dispatch'] = async (_request, options) => {
+  options.onVisible({ kind: 'delta', text: '{"blueprints":[' })
+  return { finishReason: 'length', usage: null }
+}
+
+it('#1622 多章蓝图批次遇 length 截断时，合规退役该多章槽位并保留同根预算与模型，按更小批次拆批续跑全部落库且不触发重复计费', async () => {
+  const f = importGenerationFixture(cleanup, BATCH)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+  const handle123 = openSlot(f, slot123, execution)
+  const first = await f.owner.executeImportGeneration({ execution, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(first.outcome.finishReason).toBe('length')
+
+  await expect(f.owner.executeImportGeneration({ execution, handle: handle123, ordinal: 1, task: blueprintTask }))
+    .rejects.toThrow('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE')
+  expect(() => openSlot(f, blueprintSlot(RUN, f.chapters.slice(0, 1)), execution))
+    .toThrow('GENERATION_IMPORT_PREVIOUS_EFFECT_REQUIRED')
+
+  expect(f.owner.splitImportBlueprintSlot({ handle: handle123, execution })).toEqual({ retired: true })
+  expect(
+    f.db.prepare(`SELECT json_extract(binding_json,'$."$importRetirement"') FROM generation_runs WHERE run_id=?`).pluck().get(handle123.runId),
+  ).toBe('blueprint-batch-split')
+  await expect(f.owner.executeImportGeneration({ execution, handle: handle123, ordinal: 1, task: blueprintTask }))
+    .rejects.toThrow('GENERATION_IMPORT_EFFECT_STALE')
+  expect(() => ImportRunRepository.prepareEffectReceipt(
+    { runId: RUN, stage: 'blueprints', batchId: slot123.batchId, ...blueprintEffect(RUN, f.chapters)(handle123) },
+    execution, Date.now(), f.owner.assertImportGenerationSources,
+  )).toThrow('GENERATION_IMPORT_EFFECT_STALE')
+
+  f.current.dispatch = stop
+  const slot1 = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  const handle1 = openSlot(f, slot1, execution, f.owner, handle123.rootActionId)
+  expect(handle1.rootActionId).toBe(handle123.rootActionId)
+  expect((await f.owner.executeImportGeneration({ execution, handle: handle1, ordinal: 0, task: blueprintTask })).outcome.status).toBe('completed')
+  commitSlot(f, slot1, execution, blueprintEffect(RUN, f.chapters.slice(0, 1))(handle1))
+
+  const slot23 = blueprintSlot(RUN, f.chapters.slice(1, 3))
+  f.current.dispatch = lengthTruncated
+  const handle23 = openSlot(f, slot23, execution, f.owner, handle123.rootActionId)
+  expect(handle23.rootActionId).toBe(handle123.rootActionId)
+  expect((await f.owner.executeImportGeneration({ execution, handle: handle23, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('length')
+  expect(f.owner.splitImportBlueprintSlot({ handle: handle23, execution })).toEqual({ retired: true })
+
+  fenceProjectSession(f.db)
+  const resumedOwner = f.openOwner('epoch-split-resume')
+  f.spy.mockClear()
+  f.current.dispatch = stop
+  const resumedExecution = ImportRunRepository.startOrResume(RUN, '续跑执行器').execution
+  for (const single of [f.chapters.slice(1, 2), f.chapters.slice(2, 3)]) {
+    const slot = blueprintSlot(RUN, single)
+    const handle = openSlot(f, slot, resumedExecution, resumedOwner)
+    expect(handle.rootActionId).toBe(handle123.rootActionId)
+    expect((await resumedOwner.executeImportGeneration({ execution: resumedExecution, handle, ordinal: 0, task: blueprintTask })).outcome.status).toBe('completed')
+    commitSlot(f, slot, resumedExecution, blueprintEffect(RUN, single)(handle), resumedOwner)
+  }
+
+  expect(f.spy).toHaveBeenCalledTimes(2)
+  expect(blueprintChapters(f)).toEqual([1, 2, 3])
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
+}, 60_000)
+
+it('#1622 splitImportBlueprintSlot 严格校验前置条件：单章、非蓝图阶段、未截断或有失败码均拒绝；清空蓝图仍切断旧根', async () => {
+  const f = importGenerationFixture(cleanup, BATCH)
+  const globalHandle = await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+
+  expect(() => f.owner.splitImportBlueprintSlot({ handle: globalHandle, execution })).toThrow('GENERATION_IMPORT_STAGE_INVALID')
+
+  const singleSlot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  f.current.dispatch = lengthTruncated
+  const singleHandle = openSlot(f, singleSlot, execution)
+  await f.owner.executeImportGeneration({ execution, handle: singleHandle, ordinal: 0, task: blueprintTask })
+  expect(() => f.owner.splitImportBlueprintSlot({ handle: singleHandle, execution })).toThrow('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+
+  f.current.dispatch = stop
+  const singleRetry = openSlot(f, singleSlot, execution, f.owner, singleHandle.rootActionId)
+  expect(singleRetry.runId).not.toBe(singleHandle.runId)
+  expect(singleRetry.rootActionId).toBe(singleHandle.rootActionId)
+  expect((await f.owner.executeImportGeneration({ execution, handle: singleRetry, ordinal: 0, task: blueprintTask })).outcome.status).toBe('completed')
+  commitSlot(f, singleSlot, execution, blueprintEffect(RUN, f.chapters.slice(0, 1))(singleRetry))
+
+  const multiSlot = blueprintSlot(RUN, f.chapters.slice(1, 3))
+  const unattemptedHandle = openSlot(f, multiSlot, execution, f.owner, singleHandle.rootActionId)
+  expect(() => f.owner.splitImportBlueprintSlot({ handle: unattemptedHandle, execution })).toThrow('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+
+  f.current.dispatch = stop
+  await f.owner.executeImportGeneration({ execution, handle: unattemptedHandle, ordinal: 0, task: blueprintTask })
+  expect(() => f.owner.splitImportBlueprintSlot({ handle: unattemptedHandle, execution })).toThrow('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+
+  const rootActionId = singleHandle.rootActionId
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  BlueprintRepository.clearAll()
+  const afterClearExecution = ImportRunRepository.startOrResume(RUN, '清空后续跑').execution
+  const freshSlot = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+  const freshHandle = openSlot(f, freshSlot, afterClearExecution)
+  expect(freshHandle.rootActionId).not.toBe(rootActionId)
+  await f.owner.executeImportGeneration({ execution: afterClearExecution, handle: freshHandle, ordinal: 0, task: blueprintTask })
+  expect(f.owner.splitImportBlueprintSlot({ handle: freshHandle, execution: afterClearExecution })).toEqual({ retired: true })
+
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  BlueprintRepository.clearAll()
+  const postSplitClearExecution = ImportRunRepository.startOrResume(RUN, '拆后清空续跑').execution
+  const postClearHandle = openSlot(f, freshSlot, postSplitClearExecution)
+  expect(postClearHandle.rootActionId).not.toBe(freshHandle.rootActionId)
+}, 60_000)
+
+it('#1622 单章遇 length 截断后在同槽位开新 retryOf 运行完成紧凑重试，提交前崩溃重开直接重放零重复计费', async () => {
+  const f = importGenerationFixture(cleanup, 1)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot = blueprintSlot(RUN, f.chapters)
+
+  f.current.dispatch = lengthTruncated
+  const firstHandle = openSlot(f, slot, execution)
+  expect((await f.owner.executeImportGeneration({ execution, handle: firstHandle, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('length')
+  expect(f.owner.readImportGeneration(slot)).toBeNull()
+
+  f.current.dispatch = stop
+  const retryHandle = openSlot(f, slot, execution, f.owner, firstHandle.rootActionId)
+  expect(retryHandle.runId).not.toBe(firstHandle.runId)
+  expect(retryHandle.rootActionId).toBe(firstHandle.rootActionId)
+  expect((await f.owner.executeImportGeneration({ execution, handle: retryHandle, ordinal: 0, task: blueprintTask })).outcome.status).toBe('completed')
+
+  fenceProjectSession(f.db)
+  const reopenedOwner = f.openOwner('epoch-single-compact-resume')
+  f.spy.mockClear()
+  const resumedExecution = ImportRunRepository.startOrResume(RUN, '续跑执行器').execution
+  const recovered = reopenedOwner.readImportGeneration(slot)
+  expect(recovered?.view.handle.runId).toBe(retryHandle.runId)
+  const replayed = await reopenedOwner.executeImportGeneration({ execution: resumedExecution, handle: recovered!.view.handle, ordinal: 0, task: blueprintTask })
+  expect(replayed.outcome.status).toBe('completed')
+  commitSlot(f, slot, resumedExecution, blueprintEffect(RUN, f.chapters)(recovered!.view.handle), reopenedOwner)
+
+  expect(f.spy).not.toHaveBeenCalled()
+  expect(blueprintChapters(f)).toEqual([1])
+}, 60_000)
