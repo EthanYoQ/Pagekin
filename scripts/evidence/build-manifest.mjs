@@ -164,6 +164,30 @@ export function computeLockfileDigest(repoRoot) {
   return sha256File(lockfile)
 }
 
+function isVerbatimPublicCopy(repoRoot, output) {
+  if (!output.path.startsWith('dist/')) return false
+  const publicRoot = path.join(repoRoot, 'public')
+  const relFromDist = output.path.slice('dist/'.length)
+  if (!relFromDist) return false
+  try {
+    const rootStat = fs.lstatSync(publicRoot)
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false
+    const realPublicRoot = fs.realpathSync.native(publicRoot)
+    let current = publicRoot
+    for (const segment of relFromDist.split('/')) {
+      if (!segment || segment === '.' || segment === '..') return false
+      current = path.join(current, segment)
+      if (fs.lstatSync(current).isSymbolicLink()) return false
+    }
+    const stat = fs.lstatSync(current)
+    if (!stat.isFile() || stat.isSymbolicLink()) return false
+    const realTarget = fs.realpathSync.native(current)
+    const realRel = path.relative(realPublicRoot, realTarget)
+    if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return false
+    return sha256File(realTarget) === output.sha256
+  } catch { return false }
+}
+
 export function generateBuildManifest({
   repoRoot, buildId = randomUUID(), targetKind = 'source-dev-build',
   platform = process.platform, arch = process.arch, extraOutputs = [], gitState = null,
@@ -178,7 +202,9 @@ export function generateBuildManifest({
   const missingReq = validateRequiredOutputs(outputs.map(o => o.path), targetKind, platform)
   if (missingReq.length > 0) throw new Error(`INCOMPLETE_BUILD:${missingReq.join(',')}`)
   if (targetKind === 'source-dev-build') {
-    const core = outputs.filter(o => o.path.startsWith('dist/') || o.path.startsWith('dist-electron/'))
+    const allCore = outputs.filter(o => o.path.startsWith('dist/') || o.path.startsWith('dist-electron/'))
+    const compiled = allCore.filter(o => !isVerbatimPublicCopy(resolvedRoot, o))
+    const core = compiled.length > 0 ? compiled : allCore
     const oldestMtime = Math.min(...core.map(o => fs.statSync(path.join(resolvedRoot, o.path)).mtimeMs))
     if (typeof git.commitSec === 'number' && Math.floor(oldestMtime / 1000) < git.commitSec) throw new Error('STALE_BUILD_OUTPUTS:OLDER_THAN_HEAD_COMMIT')
     if (newestSourceMtimeMs(resolvedRoot) > oldestMtime) throw new Error('STALE_BUILD_OUTPUTS:OLDER_THAN_SOURCE')
@@ -285,6 +311,7 @@ function parseArgs(argv) {
   const reqVal = (flag, value) => { if (!nonEmpty(value) || value.startsWith('--')) throw new Error(`Missing value for ${flag}`); return value }
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]
+    if (arg === '--') continue
     if (arg in valueFlags) {
       const value = reqVal(arg, rest[++i])
       if (arg === '--target-kind' && !TARGET_KINDS.includes(value)) throw new Error(`Invalid --target-kind: ${value}`)

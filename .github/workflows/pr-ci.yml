@@ -56,10 +56,9 @@ jobs:
         run: |
           if git cat-file -e HEAD^1:scripts/check-baseline-shrink.mjs 2>/dev/null; then
             git show HEAD^1:scripts/check-baseline-shrink.mjs > "$RUNNER_TEMP/check-baseline-shrink.mjs"
-          else
-            cp scripts/check-baseline-shrink.mjs "$RUNNER_TEMP/check-baseline-shrink.mjs"
+            node "$RUNNER_TEMP/check-baseline-shrink.mjs" HEAD^1 || exit $?
           fi
-          node "$RUNNER_TEMP/check-baseline-shrink.mjs" HEAD^1
+          node scripts/check-baseline-shrink.mjs HEAD^1
 
   quality-policy:
     name: Quality policy gates
@@ -154,6 +153,9 @@ jobs:
 
       - name: Run quality gate unit tests
         run: node --test scripts/quality/__tests__/quality-gates.test.mjs
+
+      - name: Run evidence verifier tests
+        run: node --test test/evidence/*.test.mjs
 
   desktop-tests:
     name: Windows tests (${{ matrix.unit }})

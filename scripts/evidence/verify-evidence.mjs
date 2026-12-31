@@ -229,6 +229,7 @@ export function parseCliArgs(argv) {
   const reqVal = (flag, value) => { if (typeof value !== 'string' || value.trim().length === 0 || value.startsWith('--')) throw new Error(`Missing value for ${flag}`); return value }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
+    if (arg === '--') continue
     if (arg in valueFlags) {
       const value = reqVal(arg, argv[++i])
       if (arg === '--target-kind' && !TARGET_KINDS.includes(value)) throw new Error(`Invalid --target-kind: ${value}`)

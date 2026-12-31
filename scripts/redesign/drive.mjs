@@ -9,12 +9,18 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { _electron as electron } from 'playwright'
 
+import { generateBuildManifest, readGitState, sha256Text, TARGET_KINDS, verifyBuildManifest } from '../evidence/build-manifest.mjs'
+import { classifyScenarioMode, DEFAULT_CATALOG_DEFAULTS } from '../evidence/scenario-catalog.mjs'
+import { EXTERNAL_REQUEST_STATES } from '../evidence/validate-receipt.mjs'
 import { chooseProjectDirectoryGrant } from '../project-directory-grant.mjs'
 import { startFakeModel } from './fake-model.mjs'
 import { changedFiles, fetchRoute, filesContaining, fileStamps, guardFetch, realModelProfiles, redactSecret, REFUSED_ORIGIN, removeModelConfigs, removePath,
   resolveRealProviderConfig, summarizeModelRequests } from './real-model.mjs'
 import { assertNodeRunsTypeScript } from './node-version.mjs'
 import { dismissCompletionToasts, dismissStartupNotice, firstInteractiveControl, waitForShell } from './pages/shell.mjs'
+import { assertPaperInkDialogVisibility, checkPaperInkDialogVisibility, evaluateSurfaceGeometry } from './ui-visibility-check.mjs'
+
+export { assertPaperInkDialogVisibility, checkPaperInkDialogVisibility, evaluateSurfaceGeometry }
 
 const asEntryPoint = Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (asEntryPoint) try { assertNodeRunsTypeScript(process.version, process.features.typescript) } catch (error) {
@@ -60,18 +66,23 @@ const IDLE_SAMPLES = 5
 const IDLE_SAMPLE_INTERVAL_MS = 1_000
 export const SHELF_BOOKS = 20
 const ALL_SCENARIOS = [...Object.keys(SCENARIOS), 'baseline-all', ...PREPARED_SESSIONS]
-const USAGE = `用法: node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model]
+const SHA1_HEX = /^[0-9a-f]{40}$/u
+const DRIVE_TARGET_KINDS = Object.freeze(['source-dev-build'])
+const USAGE = `用法: node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--allow-dirty] [--host <宿主>] [--check-dialog-visibility] [--require-dialog-visible]
 --real-model 只用于 real-* 场景。REAL_MODEL_PROVIDER 可选 siliconflow（默认）、deepseek 或 gemini。设置 REAL_API_KEY 或对应服务商的密钥环境变量，可用 REAL_GENERATION_MODEL 指定生成模型
 场景: ${ALL_SCENARIOS.join(', ')}`
 
 export function parseArgs(argv) {
   const options = { scenario: null, theme: 'light', out: path.join(repository, '.runtime', 'redesign-baseline'),
-    dumpDom: false, console: false, video: false, appRoot: repository, realModel: false }
+    dumpDom: false, console: false, video: false, appRoot: repository, realModel: false,
+    buildManifest: null, expectedSha: null, verifyBuild: false, targetKind: 'source-dev-build',
+    allowDirty: false, host: null, checkDialogVisibility: false, requireDialogVisible: false }
   const valueOf = (flag, index) => {
     const value = argv[index + 1]
     if (value === undefined || value.startsWith('--')) throw new Error(`${flag} 缺少取值\n${USAGE}`)
     return value
   }
+  let expectedShaProvided = false
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
     if (arg === '--') continue
@@ -79,6 +90,14 @@ export function parseArgs(argv) {
     else if (arg === '--theme') options.theme = valueOf(arg, index++)
     else if (arg === '--out') options.out = path.resolve(valueOf(arg, index++))
     else if (arg === '--app-root') options.appRoot = path.resolve(valueOf(arg, index++))
+    else if (arg === '--build-manifest') options.buildManifest = path.resolve(valueOf(arg, index++))
+    else if (arg === '--expected-sha') { expectedShaProvided = true; options.expectedSha = valueOf(arg, index++) }
+    else if (arg === '--target-kind') options.targetKind = valueOf(arg, index++)
+    else if (arg === '--host') options.host = valueOf(arg, index++)
+    else if (arg === '--verify-build') options.verifyBuild = true
+    else if (arg === '--allow-dirty') options.allowDirty = true
+    else if (arg === '--check-dialog-visibility') options.checkDialogVisibility = true
+    else if (arg === '--require-dialog-visible') { options.checkDialogVisibility = true; options.requireDialogVisible = true }
     else if (arg === '--dump-dom') options.dumpDom = true
     else if (arg === '--console') options.console = true
     else if (arg === '--video') options.video = true
@@ -87,10 +106,163 @@ export function parseArgs(argv) {
   }
   if (!ALL_SCENARIOS.includes(options.scenario)) throw new Error(`未知或缺少场景 ${options.scenario}\n${USAGE}`)
   if (!THEMES.includes(options.theme)) throw new Error(`--theme 只接受 ${THEMES.join('|')}`)
+  if (expectedShaProvided && (!options.expectedSha || !SHA1_HEX.test(options.expectedSha))) {
+    throw new Error(`--expected-sha 必须是 40 位十六进制 SHA：${options.expectedSha}`)
+  }
+  if (!DRIVE_TARGET_KINDS.includes(options.targetKind)) {
+    throw new Error(`drive.mjs 仅支持 ${DRIVE_TARGET_KINDS.join('|')}，不支持 --target-kind ${options.targetKind}`)
+  }
+  if (PREPARED_SESSIONS.has(options.scenario) && (options.checkDialogVisibility || options.requireDialogVisible)) {
+    throw new Error(`预置计时/空闲场景 ${options.scenario} 不支持 --check-dialog-visibility / --require-dialog-visible`)
+  }
   if (Boolean(SCENARIOS[options.scenario]?.real) !== options.realModel) {
     throw new Error(options.realModel ? `--real-model 只用于真实模型场景，${options.scenario} 不是` : `${options.scenario} 是真实模型场景，要带 --real-model`)
   }
   return options
+}
+
+export function classifyExternalRequestsState({
+  requests,
+  monitorActive,
+  monitorLostAfterRestart = false,
+  coverageIncomplete = false,
+  earlyCrash = false,
+}) {
+  if (Array.isArray(requests) && requests.length > 0) return EXTERNAL_REQUEST_STATES.DETECTED
+  if (
+    monitorActive !== true
+    || monitorLostAfterRestart === true
+    || coverageIncomplete === true
+    || earlyCrash === true
+    || !Array.isArray(requests)
+  ) {
+    return EXTERNAL_REQUEST_STATES.UNKNOWN
+  }
+  return EXTERNAL_REQUEST_STATES.CLEAR
+}
+
+export function sanitizePathLabel(targetPath, segments = 1) {
+  if (typeof targetPath !== 'string' || targetPath.trim().length === 0) return null
+  const parts = path.resolve(targetPath).split(path.sep).filter(part => part.length > 0 && !part.endsWith(':'))
+  if (parts.length === 0) return null
+  return parts.slice(-segments).join('/')
+}
+
+function bestEffortHeadSha(appRoot, readGit = readGitState) {
+  try {
+    const sha = readGit(appRoot)?.headSha
+    return typeof sha === 'string' && SHA1_HEX.test(sha) ? sha : null
+  } catch { return null }
+}
+
+export function buildSanitizedProvenance({
+  buildContext = null,
+  appRoot,
+  appPath = null,
+  userDataDir = null,
+  targetKind = 'source-dev-build',
+  keySourceLabel = 'none',
+  host = null,
+  platform = process.platform,
+  arch = process.arch,
+  readGit = readGitState,
+}) {
+  const manifest = buildContext?.manifest ?? null
+  const headSha = manifest?.sourceSha && SHA1_HEX.test(manifest.sourceSha) ? manifest.sourceSha : bestEffortHeadSha(appRoot, readGit)
+  const buildId = typeof manifest?.buildId === 'string' && manifest.buildId.trim().length > 0 ? manifest.buildId : null
+  const effectiveKind = manifest?.targetKind && TARGET_KINDS.includes(manifest.targetKind) ? manifest.targetKind : targetKind
+  if (!headSha || !buildId || !TARGET_KINDS.includes(effectiveKind)) return null
+  return {
+    headSha,
+    buildId,
+    targetKind: effectiveKind,
+    buildKind: effectiveKind,
+    manifestFile: buildContext?.manifestFile ?? null,
+    manifestDigest: buildContext?.manifestDigest ?? null,
+    platform,
+    arch,
+    appPath: sanitizePathLabel(appPath ?? appRoot, 1),
+    userDataDir: sanitizePathLabel(userDataDir, 2),
+    keySourceLabel,
+    ...(host ? { host } : {}),
+  }
+}
+
+export function verifyBuildBeforeLaunch(options, deps = {}) {
+  const enabled = Boolean(options.buildManifest || options.verifyBuild || options.expectedSha)
+  if (!enabled) {
+    return { enabled: false, ok: true, code: 'SKIPPED', reasons: [], manifest: null, verification: null, manifestDigest: null, manifestFile: null }
+  }
+  const platform = deps.platform ?? process.platform
+  const arch = deps.arch ?? process.arch
+  const gitState = deps.gitState ?? null
+  const fail = (reasons, manifest = null, manifestDigest = null, manifestFile = null) => ({
+    enabled: true, ok: false, code: 'BUILD_MISMATCH', reasons, manifest,
+    verification: { ok: false, status: 'FAIL', code: 'BUILD_MISMATCH', reasons, details: {} },
+    manifestDigest, manifestFile,
+  })
+  let manifest
+  let manifestDigest = null
+  let manifestFile = null
+  if (options.buildManifest) {
+    manifestFile = path.basename(options.buildManifest)
+    let rawText
+    try { rawText = fs.readFileSync(options.buildManifest, 'utf8') } catch { return fail(['BUILD_MANIFEST_UNREADABLE'], null, null, manifestFile) }
+    manifestDigest = sha256Text(rawText)
+    try { manifest = JSON.parse(rawText) } catch { return fail(['BUILD_MANIFEST_MALFORMED'], null, manifestDigest, manifestFile) }
+  } else {
+    try {
+      manifest = generateBuildManifest({ repoRoot: options.appRoot, targetKind: options.targetKind, platform, arch, gitState })
+      manifestDigest = sha256Text(JSON.stringify(manifest))
+    } catch (error) {
+      return fail([messageOf(error)])
+    }
+  }
+  const verification = verifyBuildManifest({
+    repoRoot: options.appRoot, manifest, expectedSha: options.expectedSha, requireClean: !options.allowDirty,
+    expectedPlatform: platform, expectedArch: arch, expectedTargetKind: options.targetKind, gitState,
+  })
+  return {
+    enabled: true, ok: verification.ok, code: verification.code, reasons: verification.reasons,
+    manifest, verification, manifestDigest, manifestFile,
+  }
+}
+
+export function buildMismatchRecords({ sessions, options, buildCheck, platform = process.platform, arch = process.arch }) {
+  const errorText = `BUILD_MISMATCH: ${buildCheck.reasons.join(', ')}`
+  return sessions.flatMap(([sessionName, names]) => names.map(scenario => {
+    const provenance = buildSanitizedProvenance({
+      buildContext: buildCheck, appRoot: options.appRoot, targetKind: options.targetKind,
+      keySourceLabel: options.realModel ? 'real-env' : SCENARIOS[scenario]?.model ? 'fake-model' : 'none',
+      host: options.host, platform, arch,
+    })
+    return {
+      scenario,
+      theme: options.theme,
+      session: sessionName,
+      platform,
+      architecture: arch,
+      locale: DEFAULT_CATALOG_DEFAULTS.locale,
+      mode: classifyScenarioMode(scenario, SCENARIOS[scenario]),
+      variant: DEFAULT_CATALOG_DEFAULTS.variant,
+      rc: 1,
+      exitCode: 1,
+      code: 'BUILD_MISMATCH',
+      buildMismatch: true,
+      buildVerification: buildCheck.verification,
+      quit: { forced: false },
+      residualProcesses: [],
+      externalWrites: [],
+      externalRequests: null,
+      externalRequestsState: EXTERNAL_REQUEST_STATES.UNKNOWN,
+      externalRequestsMonitorActive: false,
+      monitorLostAfterRestart: false,
+      externalRequestsCoverageIncomplete: true,
+      earlyCrash: false,
+      ...(provenance ? { provenance } : {}),
+      error: errorText,
+    }
+  }))
 }
 
 export function createIsolatedRoots(parent) {
@@ -250,8 +422,22 @@ export function assertBuilt(appRoot) {
   if (!fs.existsSync(main)) throw new Error(`${main} 不存在：先在 ${appRoot} 构建（pnpm build）再跑驱动`)
 }
 
-export function sessionIsClean({ failedAt, sessionErrors, residualProcesses, externalWrites, quit }) {
-  return failedAt === null && sessionErrors.length === 0 && !quit?.forced && residualProcesses?.length === 0 && externalWrites?.length === 0
+export function sessionIsClean({
+  failedAt, sessionErrors, residualProcesses, externalWrites, quit,
+  externalRequestsState, externalRequestsMonitorActive, monitorLostAfterRestart,
+  externalRequestsCoverageIncomplete, earlyCrash, buildMismatch,
+}) {
+  return failedAt === null
+    && sessionErrors.length === 0
+    && !quit?.forced
+    && residualProcesses?.length === 0
+    && externalWrites?.length === 0
+    && !buildMismatch
+    && (externalRequestsState === undefined || externalRequestsState === EXTERNAL_REQUEST_STATES.CLEAR)
+    && externalRequestsMonitorActive !== false
+    && monitorLostAfterRestart !== true
+    && externalRequestsCoverageIncomplete !== true
+    && earlyCrash !== true
 }
 
 async function launch({ roots, appRoot, fetchPolicy = { fakePort: null, realOrigin: null }, diagnostics, failureBase, shelfBooks = 0, renderTiming = false }) {
@@ -261,11 +447,14 @@ async function launch({ roots, appRoot, fetchPolicy = { fakePort: null, realOrig
   const app = await electron.launch({ cwd: appRoot, args: launchArgs(roots), env, timeout: TIMEOUT })
   let page
   try {
-    await app.evaluate((_, { route, guard, policy }) => {
-      const sink = { externalRequests: [], modelRequests: [] }
+    const monitorActive = await app.evaluate((_, { route, guard, policy }) => {
+      const sink = { externalRequests: [], modelRequests: [], modelAttempts: [] }
       globalThis.__driveExternalRequests = sink.externalRequests
       globalThis.__driveModelRequests = sink.modelRequests
+      globalThis.__driveModelAttempts = sink.modelAttempts
       globalThis.fetch = (0, eval)(`(${guard})`)(globalThis.fetch, (0, eval)(`(${route})`), policy, sink)
+      globalThis.__driveExternalMonitorActive = true
+      return globalThis.__driveExternalMonitorActive === true
     }, { route: fetchRoute.toString(), guard: guardFetch.toString(), policy: fetchPolicy })
     app.process().stdout?.on('data', chunk => diagnostics.push(`[main:stdout] ${String(chunk).trimEnd()}`))
     app.process().stderr?.on('data', chunk => diagnostics.push(`[main:stderr] ${String(chunk).trimEnd()}`))
@@ -290,12 +479,13 @@ async function launch({ roots, appRoot, fetchPolicy = { fakePort: null, realOrig
     }
     page.setDefaultTimeout(20_000)
     assert.equal(path.resolve(await app.evaluate(({ app: electronApp }) => electronApp.getPath('userData'))), roots.userData)
+    const appPath = await app.evaluate(({ app: electronApp }) => electronApp.getAppPath())
     await page.setViewportSize(VIEWPORT)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await waitForShell(page, TIMEOUT)
     await dismissStartupNotice(page)
     assert.equal((await invoke(page, 'startup:get-state')).state, 'ready')
-    return { app, page, timing }
+    return { app, page, timing, monitorActive: monitorActive === true, appPath }
   } catch (error) {
     await captureFailure(page, failureBase)
     await quit(app)
@@ -350,12 +540,24 @@ async function applyAppearance(page, theme) {
   await waitForShell(page, TIMEOUT)
 }
 
-async function prepareProfile({ roots, appRoot, diagnostics, failureBase }, theme, shelfBooks = 0) {
-  const prepared = await launch({ roots, appRoot, diagnostics, failureBase })
+async function prepareProfile({ roots, appRoot, fetchPolicy, diagnostics, failureBase }, theme, shelfBooks = 0) {
+  const prepared = await launch({ roots, appRoot, fetchPolicy, diagnostics, failureBase })
+  let monitorLost = prepared.monitorActive !== true
+  let requests = []
+  let forcedQuit = false
   try {
     await applyAppearance(prepared.page, theme)
     if (shelfBooks > 0) await seedShelf(prepared, roots, shelfBooks)
-  } finally { await quit(prepared.app) }
+  } finally {
+    try {
+      const snap = await readExternalMonitorSnapshot(prepared.app)
+      if (snap.active !== true || !Array.isArray(snap.requests)) monitorLost = true
+      else requests = snap.requests
+    } catch { monitorLost = true }
+    const preparedQuit = await quit(prepared.app)
+    forcedQuit = Boolean(preparedQuit?.forced)
+  }
+  return { monitorActive: !monitorLost, monitorLost, requests, forcedQuit }
 }
 
 async function seedShelf({ app, page }, roots, count) {
@@ -484,30 +686,66 @@ export async function installRealModels(context, apiKey, generationOverrides = {
   return { generation: profile.modelName, embedding: embedding?.modelName ?? null }
 }
 
-async function runSession(sessionName, names, options, realKey = null, roots = createIsolatedRoots(scratchParent())) {
+async function readExternalMonitorSnapshot(app) {
+  return app.evaluate(() => ({
+    active: globalThis.__driveExternalMonitorActive === true,
+    requests: Array.isArray(globalThis.__driveExternalRequests) ? [...globalThis.__driveExternalRequests] : null,
+  }))
+}
+
+async function runSession(sessionName, names, options, realKey = null, roots = createIsolatedRoots(scratchParent()), buildContext = null) {
   const before = snapshotRealProfiles()
   const diagnostics = []
   const fake = names.some(name => SCENARIOS[name]?.model) ? await startFakeModel(diagnostics) : null
   const base = name => path.join(options.out, `${name}-${options.theme}`)
   const results = names.map(scenario => ({ scenario, theme: options.theme }))
-  const shared = { session: sessionName, isolationRoot: roots.root }
+  const shared = {
+    session: sessionName,
+    isolationRoot: roots.root,
+    platform: process.platform,
+    architecture: process.arch,
+    locale: DEFAULT_CATALOG_DEFAULTS.locale,
+    variant: DEFAULT_CATALOG_DEFAULTS.variant,
+  }
   const sessionErrors = []
   let failedAt = null
   let current = null
   let launched
   let recording = null
+  let monitorActive = false
+  let monitorLostAfterRestart = false
+  let coverageIncomplete = false
+  let earlyCrash = false
+  let harvestedExternal = false
+  let anyForcedQuit = false
+  let collectedExternalRequests = null
+  let actualAppPath = null
   const restartRequests = []
   const modelLog = []
   const cleanups = []
   const config = realKey ? resolveRealProviderConfig(process.env) : null
+  const keySourceLabel = realKey && config ? `real-env:${config.apiKeyEnv}` : fake ? 'fake-model' : 'none'
   const fetchPolicy = () => ({ fakePort: fake?.port ?? null, realOrigin: config?.origin ?? null,
     realPathPrefix: config?.pathPrefix, refusedOrigin: REFUSED_ORIGIN })
   let currentAppRoot = options.appRoot
   try {
     const shelfBooks = sessionName === 'library-timing' ? SHELF_BOOKS : 0
     const failureBase = base(sessionName)
-    if (PREPARED_SESSIONS.has(sessionName)) await prepareProfile({ roots, appRoot: options.appRoot, diagnostics, failureBase }, options.theme, shelfBooks)
+    if (PREPARED_SESSIONS.has(sessionName)) {
+      const preparedResult = await prepareProfile({ roots, appRoot: options.appRoot, fetchPolicy: fetchPolicy(), diagnostics, failureBase }, options.theme, shelfBooks)
+      restartRequests.push(...preparedResult.requests)
+      if (preparedResult.monitorLost || !preparedResult.monitorActive) {
+        monitorLostAfterRestart = true
+        monitorActive = false
+      }
+      if (preparedResult.forcedQuit) {
+        anyForcedQuit = true
+        throw new Error('预置启动后应用没有正常退出')
+      }
+    }
     launched = await launch({ roots, appRoot: options.appRoot, fetchPolicy: fetchPolicy(), diagnostics, failureBase, shelfBooks, renderTiming: TIMED_SESSIONS.has(sessionName) })
+    monitorActive = !monitorLostAfterRestart && launched.monitorActive === true
+    actualAppPath = launched.appPath ?? options.appRoot
     shared.timing = launched.timing
     const shellShown = page => page.locator('[data-shell-presentation]').first().getAttribute('data-shell-presentation')
     if (PREPARED_SESSIONS.has(sessionName)) {
@@ -521,14 +759,64 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
         shoot: name => shoot(context.page, `${base(name)}.png`),
         reload: () => context.page.reload().then(() => waitForShell(context.page, TIMEOUT)),
         onCleanup: release => { cleanups.push(release) },
+        checkDialogVisibility: checkOptions => checkPaperInkDialogVisibility(context.page, checkOptions),
+        assertDialogVisibility: checkOptions => assertPaperInkDialogVisibility(context.page, checkOptions),
         restart: async ({ appRoot = currentAppRoot, beforeLaunch, killed = false } = {}) => {
-          restartRequests.push(...await launched.app.evaluate(() => globalThis.__driveExternalRequests))
+          try {
+            const snap = await readExternalMonitorSnapshot(launched.app)
+            if (snap.active !== true || !Array.isArray(snap.requests)) {
+              monitorLostAfterRestart = true
+              monitorActive = false
+            } else {
+              restartRequests.push(...snap.requests)
+            }
+          } catch {
+            monitorLostAfterRestart = true
+            monitorActive = false
+          }
           modelLog.push(...await launched.app.evaluate(() => globalThis.__driveModelRequests))
           await recording?.pause()
           if (killed) await kill(launched.app, roots.userData)
-          else assert.equal((await quit(launched.app)).forced, false, '重启前应用没有正常退出')
+          else {
+            const restartQuit = await quit(launched.app)
+            if (restartQuit.forced) anyForcedQuit = true
+            assert.equal(restartQuit.forced, false, '重启前应用没有正常退出')
+          }
           await beforeLaunch?.()
+          if (buildContext?.manifest) {
+            const sameRoot = path.resolve(appRoot) === path.resolve(options.appRoot)
+            if (sameRoot) {
+              const recheck = verifyBuildManifest({
+                repoRoot: appRoot, manifest: buildContext.manifest, expectedSha: options.expectedSha,
+                requireClean: !options.allowDirty, expectedPlatform: process.platform, expectedArch: process.arch,
+                expectedTargetKind: options.targetKind,
+              })
+              if (!recheck.ok) {
+                shared.buildMismatch = true
+                shared.code = 'BUILD_MISMATCH'
+                shared.buildVerification = recheck
+                throw new Error(`BUILD_MISMATCH: ${recheck.reasons.join(', ')}`)
+              }
+            } else {
+              const crossCheck = verifyBuildBeforeLaunch({
+                appRoot, buildManifest: null, verifyBuild: true, expectedSha: null,
+                targetKind: options.targetKind, allowDirty: options.allowDirty,
+              })
+              if (!crossCheck.ok) {
+                shared.buildMismatch = true
+                shared.code = 'BUILD_MISMATCH'
+                shared.buildVerification = crossCheck.verification
+                throw new Error(`BUILD_MISMATCH: ${crossCheck.reasons.join(', ')}`)
+              }
+              shared.crossBuildRestart = true
+            }
+          }
           launched = await launch({ roots, appRoot, fetchPolicy: fetchPolicy(), diagnostics, failureBase })
+          if (launched.monitorActive !== true) {
+            monitorLostAfterRestart = true
+            monitorActive = false
+          }
+          actualAppPath = launched.appPath ?? appRoot
           currentAppRoot = appRoot
           Object.assign(context, launched)
           await recording?.resume(context.page)
@@ -548,14 +836,34 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
         if (recording) results[index].video = await recording.stop(`${base(name)}.mp4`, roots.temp)
         recording = null
         if (measured) results[index].measured = measured
+        if (options.checkDialogVisibility) {
+          const visibilityReport = await assertPaperInkDialogVisibility(context.page, {
+            maxWidth: 1280,
+            requireVisible: options.requireDialogVisible === true,
+          })
+          results[index].dialogVisibility = {
+            checkedCount: visibilityReport.checkedCount,
+            ok: visibilityReport.ok,
+            violations: visibilityReport.violations,
+          }
+        }
         await shoot(context.page, results[index].screenshot)
         if (options.dumpDom) await dumpDom(context.page, base(name))
         await SCENARIOS[name].after?.(context)
       }
       current = null
     }
-    shared.externalRequests = [...restartRequests, ...await launched.app.evaluate(() => globalThis.__driveExternalRequests)]
-    assert.deepEqual(shared.externalRequests, [], fake ? 'fetch 越过夹具访问外部网络' : '无夹具场景发出了 fetch')
+    const finalSnapshot = await readExternalMonitorSnapshot(launched.app)
+    harvestedExternal = true
+    if (finalSnapshot.active !== true || !Array.isArray(finalSnapshot.requests)) {
+      monitorActive = false
+      coverageIncomplete = true
+      collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+      throw new Error('外连监测器未保持激活，无法确认零外连')
+    }
+    collectedExternalRequests = [...restartRequests, ...finalSnapshot.requests]
+    assert.deepEqual(collectedExternalRequests, [], fake ? 'fetch 越过夹具访问外部网络' : '无夹具场景发出了 fetch')
+    if (monitorLostAfterRestart) throw new Error('重启过程中外连监测器丢失，无法确认零外连')
   } catch (error) {
     if (current === null) sessionErrors.push(messageOf(error))
     else {
@@ -567,23 +875,97 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
   } finally {
     for (const release of cleanups.splice(0).reverse()) await Promise.resolve().then(release).catch(error => sessionErrors.push(`场景登记的清理失败：${messageOf(error)}`))
     fake?.gate.release()
+    if (launched) {
+      try {
+        const snap = await readExternalMonitorSnapshot(launched.app)
+        if (snap.active !== true || !Array.isArray(snap.requests)) {
+          monitorActive = false
+          coverageIncomplete = true
+          if (!Array.isArray(collectedExternalRequests) || collectedExternalRequests.length === 0) {
+            collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+          }
+        } else {
+          collectedExternalRequests = [...restartRequests, ...snap.requests]
+          if (harvestedExternal && collectedExternalRequests.length > 0) {
+            sessionErrors.push('收尾清理期间检测到未授权外部请求')
+          } else if (!harvestedExternal && (failedAt !== null || sessionErrors.length > 0)) {
+            coverageIncomplete = true
+          }
+        }
+      } catch {
+        earlyCrash = !harvestedExternal
+        coverageIncomplete = true
+        monitorActive = false
+        if (!harvestedExternal) {
+          collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+        }
+      }
+    } else if (!harvestedExternal) {
+      earlyCrash = true
+      coverageIncomplete = true
+      monitorActive = false
+      collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+    }
     if (options.console) writeConsoleLog(`${base(sessionName)}.console.log`, diagnostics, sessionErrors, realKey)
     if (launched && realKey) await harvestModelLog(launched.app, modelLog, sessionErrors)
-    if (launched) shared.quit = await quit(launched.app).catch(error => { sessionErrors.push(messageOf(error)); return null })
+    if (launched) {
+      const finalQuit = await quit(launched.app).catch(error => { sessionErrors.push(messageOf(error)); return null })
+      shared.quit = finalQuit ? { forced: anyForcedQuit || finalQuit.forced } : (anyForcedQuit ? { forced: true } : null)
+    } else if (anyForcedQuit) {
+      shared.quit = { forced: true }
+    }
     await fake?.close()
     if (fake) shared.modelRequests = fake.requests.length
     if (realKey) finishRealSession({ shared, sessionErrors, modelLog, canonical: roots.canonical, realKey })
   }
+  const externalRequestsState = classifyExternalRequestsState({
+    requests: collectedExternalRequests,
+    monitorActive,
+    monitorLostAfterRestart,
+    coverageIncomplete,
+    earlyCrash,
+  })
+  shared.externalRequests = collectedExternalRequests
+  shared.externalRequestsState = externalRequestsState
+  shared.externalRequestsMonitorActive = monitorActive
+  shared.monitorLostAfterRestart = monitorLostAfterRestart
+  shared.externalRequestsCoverageIncomplete = coverageIncomplete
+  shared.earlyCrash = earlyCrash
+  const provenance = buildSanitizedProvenance({
+    buildContext,
+    appRoot: currentAppRoot,
+    appPath: actualAppPath ?? currentAppRoot,
+    userDataDir: roots.userData,
+    targetKind: options.targetKind ?? 'source-dev-build',
+    keySourceLabel,
+    host: options.host ?? null,
+  })
+  if (provenance) shared.provenance = provenance
   try {
     shared.residualProcesses = await residualProcesses(roots.userData)
     Object.assign(shared, profileWrites(before))
   } catch (error) { sessionErrors.push(messageOf(error)) }
-  const clean = sessionIsClean({ failedAt, sessionErrors, residualProcesses: shared.residualProcesses, externalWrites: shared.externalWrites, quit: shared.quit })
+  const clean = sessionIsClean({
+    failedAt, sessionErrors, residualProcesses: shared.residualProcesses, externalWrites: shared.externalWrites,
+    quit: shared.quit, externalRequestsState, externalRequestsMonitorActive: monitorActive,
+    monitorLostAfterRestart, externalRequestsCoverageIncomplete: coverageIncomplete,
+    earlyCrash, buildMismatch: shared.buildMismatch,
+  })
   releaseSessionRoot(roots.root, clean, sessionErrors)
   return results.map((result, index) => {
     const errors = [result.error, failedAt !== null && index > failedAt ? `未运行：本会话的 ${names[failedAt]} 先失败` : null, ...sessionErrors]
     const error = errors.filter(Boolean).join('\n')
-    return { ...result, ...shared, ...(error ? { error } : {}) }
+    const ok = !error && !shared.quit?.forced && shared.residualProcesses?.length === 0
+      && shared.externalWrites?.length === 0 && externalRequestsState === EXTERNAL_REQUEST_STATES.CLEAR && !shared.buildMismatch
+    const rc = ok ? 0 : 1
+    return {
+      ...result,
+      ...shared,
+      mode: classifyScenarioMode(result.scenario, SCENARIOS[result.scenario]),
+      rc,
+      exitCode: rc,
+      ...(error ? { error } : {}),
+    }
   })
 }
 
@@ -593,14 +975,27 @@ async function main() {
     process.stderr.write(`${error.message}\n`)
     process.exit(2)
   }
-  try { assertBuilt(options.appRoot) } catch (error) {
-    process.stderr.write(`${error.message}\n`)
-    process.exit(2)
-  }
-  fs.mkdirSync(options.out, { recursive: true })
   const sessions = options.scenario === 'baseline-all'
     ? Object.entries(BASELINE_SESSIONS).map(([name, scenarios]) => [`baseline-${name}`, scenarios])
     : [[options.scenario, [options.scenario]]]
+  const buildCheck = verifyBuildBeforeLaunch(options)
+  if (buildCheck.enabled && !buildCheck.ok) {
+    fs.mkdirSync(options.out, { recursive: true })
+    const records = buildMismatchRecords({ sessions, options, buildCheck })
+    const resultFile = path.join(options.out, `${options.scenario}-${options.theme}.json`)
+    fs.writeFileSync(resultFile, JSON.stringify(records, null, 2))
+    process.stderr.write(`BUILD_MISMATCH: ${buildCheck.reasons.join(', ')}\n`)
+    for (const record of records) process.stdout.write(`${JSON.stringify(record)}\n`)
+    process.stdout.write('', () => process.exit(1))
+    return
+  }
+  if (!buildCheck.enabled) {
+    try { assertBuilt(options.appRoot) } catch (error) {
+      process.stderr.write(`${error.message}\n`)
+      process.exit(2)
+    }
+  }
+  fs.mkdirSync(options.out, { recursive: true })
   const config = options.realModel ? resolveRealProviderConfig(process.env) : null
   const realKey = config ? process.env[config.apiKeyEnv]?.trim() : null
   if (options.realModel && !realKey) {
@@ -609,14 +1004,28 @@ async function main() {
   }
   const missing = sessions.flatMap(([, names]) => names.flatMap(name => missingPrerequisites(SCENARIOS[name], options)))
   if (missing.length) {
-    const result = { scenario: options.scenario, theme: options.theme, notRun: missing }
+    const result = {
+      scenario: options.scenario,
+      theme: options.theme,
+      platform: process.platform,
+      architecture: process.arch,
+      locale: DEFAULT_CATALOG_DEFAULTS.locale,
+      mode: classifyScenarioMode(options.scenario, SCENARIOS[options.scenario]),
+      variant: DEFAULT_CATALOG_DEFAULTS.variant,
+      rc: NOT_RUN,
+      exitCode: NOT_RUN,
+      externalRequests: null,
+      externalRequestsState: EXTERNAL_REQUEST_STATES.UNKNOWN,
+      externalRequestsMonitorActive: false,
+      notRun: missing,
+    }
     process.stderr.write(`未跑 ${options.scenario}：\n${missing.join('\n')}\n`)
     process.stdout.write(`${JSON.stringify(result)}\n`)
     fs.writeFileSync(path.join(options.out, `${options.scenario}-${options.theme}.json`), JSON.stringify([result], null, 2))
     process.exitCode = NOT_RUN
     return
   }
-  const code = await driveSessions({ sessions, options, realKey })
+  const code = await driveSessions({ sessions, options, realKey, buildContext: buildCheck.enabled ? buildCheck : null })
   process.stdout.write('', () => process.exit(code))
 }
 
@@ -635,7 +1044,7 @@ function fixtureModelLine(name) {
   return `场景 ${name} 夹具模型：${usage}`
 }
 
-export async function driveSessions({ sessions, options, realKey, run = runSession, makeRoots = () => createIsolatedRoots(scratchParent()) }) {
+export async function driveSessions({ sessions, options, realKey, buildContext = null, run = runSession, makeRoots = () => createIsolatedRoots(scratchParent()) }) {
   const results = []
   const outBefore = realKey ? fileStamps(options.out) : null
   for (const [sessionName, names] of sessions) {
@@ -644,10 +1053,28 @@ export async function driveSessions({ sessions, options, realKey, run = runSessi
     try {
       roots = makeRoots()
       for (const name of names) process.stderr.write(`${fixtureModelLine(name)}\n`)
-      sessionResults = await run(sessionName, names, options, realKey, roots)
+      sessionResults = await run(sessionName, names, options, realKey, roots, buildContext)
     } catch (error) {
-      sessionResults = names.map(scenario => ({ scenario, theme: options.theme, session: sessionName, isolationRoot: roots?.root,
-        error: `会话中途出错，没有正常收尾：${messageOf(error)}` }))
+      sessionResults = names.map(scenario => ({
+        scenario,
+        theme: options.theme,
+        session: sessionName,
+        isolationRoot: roots?.root,
+        platform: process.platform,
+        architecture: process.arch,
+        locale: DEFAULT_CATALOG_DEFAULTS.locale,
+        mode: classifyScenarioMode(scenario, SCENARIOS[scenario]),
+        variant: DEFAULT_CATALOG_DEFAULTS.variant,
+        rc: 1,
+        exitCode: 1,
+        externalRequests: null,
+        externalRequestsState: EXTERNAL_REQUEST_STATES.UNKNOWN,
+        externalRequestsMonitorActive: false,
+        monitorLostAfterRestart: false,
+        externalRequestsCoverageIncomplete: true,
+        earlyCrash: true,
+        error: `会话中途出错，没有正常收尾：${messageOf(error)}`,
+      }))
     }
     for (const raw of sessionResults) {
       const { value: result, redacted } = realKey ? redactSecret(raw, realKey) : { value: raw, redacted: false }
@@ -664,6 +1091,11 @@ export async function driveSessions({ sessions, options, realKey, run = runSessi
     for (const result of results) process.stdout.write(`${JSON.stringify(result)}\n`)
   }
   const failed = results.filter(result => result.error || Boolean(result.quit?.forced) || result.residualProcesses?.length !== 0 || result.externalWrites?.length !== 0
+    || result.buildMismatch === true || result.code === 'BUILD_MISMATCH'
+    || (result.externalRequestsState !== undefined && result.externalRequestsState !== EXTERNAL_REQUEST_STATES.CLEAR)
+    || result.externalRequestsMonitorActive === false || result.monitorLostAfterRestart === true
+    || result.externalRequestsCoverageIncomplete === true || result.earlyCrash === true
+    || (result.externalRequests !== undefined && (!Array.isArray(result.externalRequests) || result.externalRequests.length > 0))
     || result.keyScan?.hits?.length > 0 || result.keyScan?.unreadable?.length > 0 || result.keyScan?.error || result.secretRedacted)
   fs.writeFileSync(resultFile, JSON.stringify(results, null, 2))
   if (realKey && filesContaining([resultFile], realKey).hits.length > 0) {

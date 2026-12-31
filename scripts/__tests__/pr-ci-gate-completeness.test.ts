@@ -141,6 +141,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     expect(qualityBlock).toContain('needs: [changes, quality-policy]')
     expect(qualityBlock).toContain('run-product-contracts.mjs')
     expect(qualityBlock).toContain('node --test scripts/quality/__tests__/quality-gates.test.mjs')
+    expect(qualityBlock).toContain('node --test test/evidence/*.test.mjs')
     expect(qualityBlock.indexOf('run-product-contracts.mjs')).toBeLessThan(qualityBlock.indexOf('quality-gates.test.mjs'))
 
     const unitBlock = jobBlock(workflow, 'desktop-tests')
