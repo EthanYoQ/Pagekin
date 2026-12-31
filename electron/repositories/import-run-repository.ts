@@ -791,55 +791,11 @@ function blueprintLedgerState(
   const hasRuns = db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_runs'").get()
   const hasRoots = db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_roots'").get()
   if (!hasRuns || !hasRoots) return { splitBatches: {} }
-  const rows = db().prepare(`
-    SELECT json_extract(r.binding_json, '$.sourceManifest.importSlot.batchId') AS batch_id,
-           json_extract(r.binding_json, '$."$importRetirement"') AS retirement,
-           json_extract(r.binding_json, '$."$importSplitAt"') AS split_at
-    FROM generation_runs r
-    JOIN generation_roots g ON g.root_action_id = r.root_action_id
-    WHERE g.blocked_code IS NOT 'GENERATION_LEDGER_UNREADABLE'
-      AND json_valid(g.action_json) = 1
-      AND json_extract(g.action_json, '$.status') IS NOT 'sealed'
-      AND json_valid(r.binding_json) = 1
-      AND json_extract(r.binding_json, '$.sourceManifest.operation') = 'import-blueprints'
-      AND json_extract(r.binding_json, '$.sourceManifest.importSlot.runId') = ?
-      AND json_extract(r.binding_json, '$.sourceManifest.importSlot.stage') = 'blueprints'
-    ORDER BY r.rowid ASC
-  `).all(row.id) as { batch_id: unknown; retirement: unknown; split_at: unknown }[]
-  const completedSet = new Set(completedBlueprintBatches)
-  const preparedSet = new Set(preparedBlueprints)
-  const splitBatches: Record<string, number> = {}
-  const activeBatches = new Set<string>()
-  for (const item of rows) {
-    if (typeof item.batch_id !== 'string') continue
-    const parsed = parseImportRunChapterBatchCheckpointId(item.batch_id)
-    if (!parsed) continue
-    if (item.retirement === 'blueprint-batch-split') {
-      activeBatches.delete(item.batch_id)
-      if (parsed.contentFingerprintPrefixes.length > 1) {
-        const splitAt = typeof item.split_at === 'number'
-          && Number.isSafeInteger(item.split_at)
-          && item.split_at > 0
-          && item.split_at < parsed.contentFingerprintPrefixes.length
-          ? item.split_at
-          : Math.floor(parsed.contentFingerprintPrefixes.length / 2)
-        splitBatches[item.batch_id] = splitAt
-      }
-      continue
-    }
-    delete splitBatches[item.batch_id]
-    if (item.retirement != null) {
-      activeBatches.delete(item.batch_id)
-      continue
-    }
-    if (!completedSet.has(item.batch_id) && !preparedSet.has(item.batch_id)) {
-      activeBatches.add(item.batch_id)
-    } else {
-      activeBatches.delete(item.batch_id)
-    }
-  }
-  const activeBatch = [...activeBatches].at(-1)
-  return { splitBatches, ...(activeBatch ? { activeBatch } : {}) }
+  return new GenerationRunRepository(() => db()).importBlueprintLedgerState(
+    row.id,
+    completedBlueprintBatches,
+    preparedBlueprints,
+  )
 }
 
 function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {

@@ -82,6 +82,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
     operation = selection.operation
     const previousRoot = context.mainGenerationRootHandle, previousRun = context.mainGenerationRunHandle
     const previousModelId = context.generationModelId, previousImportContext = context.data.importGenerationContext
+    const previousImportRetryMode = context.data.importBlueprintRetryMode
     const previousImportOrdinal = importOrdinal, previousImportStage = importStage
     importOrdinal = 0
     importStage = !!intent.importSlot
@@ -95,6 +96,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         modelId = importRecovery.modelId
         context.generationModelId = importRecovery.modelId
         context.data.importGenerationContext = importRecovery.frozenContext
+        context.data.importBlueprintRetryMode = importRecovery.blueprintRetryMode
       } else if (resumeHandle) {
         const stored = await transport.read(resumeHandle)
         if (context.mainGenerationRootHandle && context.mainGenerationRootHandle.rootActionId !== resumeHandle.rootActionId)
@@ -132,6 +134,9 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         if (!stored || stored.view.handle.runId !== view.handle.runId) throw new Error('GENERATION_IMPORT_CONTEXT_REQUIRED')
         context.data.importGenerationContext = stored.frozenContext
         context.generationModelId = stored.modelId
+        context.data.importBlueprintRetryMode = stored.blueprintRetryMode
+      } else if (!intent.importSlot) {
+        context.data.importBlueprintRetryMode = undefined
       }
       await onRunOpened?.(context.mainGenerationRunHandle)
       if (context.cancelled) { await cancel(); throw new Error('GENERATION_WORKFLOW_CANCELLED') }
@@ -152,6 +157,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
       context.mainGenerationRunHandle = previousRun
       context.generationModelId = previousModelId
       context.data.importGenerationContext = previousImportContext
+      context.data.importBlueprintRetryMode = previousImportRetryMode
       importOrdinal = previousImportOrdinal
       importStage = previousImportStage
       throw error

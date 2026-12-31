@@ -607,7 +607,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       || Object.hasOwn(selection, 'parentRootActionId') && (typeof selection.parentRootActionId !== 'string' || !selection.parentRootActionId.trim())
       || selection.replacesRunId !== undefined && !selection.batchId
       || typeof selection.uiActionNonce !== 'string' || !selection.uiActionNonce.trim() || selection.uiActionNonce.length > 256
-      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot', 'finalizationRefreshMode'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
+      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', 'importBlueprintRetryMode', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot', 'finalizationRefreshMode'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
     if (selection.operation === 'editor-inline' && !editorInitialization) throw new Error('GENERATION_EDITOR_ADMISSION_REQUIRED')
     if (['finalized-chapter-notes', 'finalized-character-state'].includes(selection.operation) && !finalizationInitialization) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
     if (Object.values(graphOperations).includes(selection.operation as typeof graphOperations[keyof typeof graphOperations]) && !graphInitialization) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
@@ -721,6 +721,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (continuation?.continuationHandle && continuation.continuationHandle.runId !== next.runId) throw new Error('GENERATION_DIRECTORY_CONTINUATION_EXISTS')
       if (batch?.currentChapterRunHandle && !superseding && batch.currentChapterRunHandle.runId !== next.runId) throw new Error('GENERATION_BATCH_RECOVERY_REQUIRED')
       if (continuation && !continuation.continuationHandle) repository.bindDirectoryContinuation(continuation.operationId, handleOf(next))
+      if (importAdmission?.retryOf && selection.importBlueprintRetryMode === 'compact-single') {
+        repository.recordImportBlueprintRetryModeWithinTransaction(next.runId, 'compact-single')
+      }
       return next
       }).immediate()
       if (run.binding.epoch === deps.epoch && !runLeases.has(run.runId)) runLeases.set(run.runId, lease.leaseId)
@@ -1944,9 +1947,16 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       assertCurrent()
       const run = imports.find(slot)
       if (!run) return null
-      if (run.runId === runId) return { view: viewOf(run), modelId: modelReceipt(run.binding).modelId, frozenContext: imports.context(run) }
+      const retryMode = repository.importBlueprintRetryMode(run.runId)
+      const payload = () => ({
+        view: viewOf(run),
+        modelId: modelReceipt(run.binding).modelId,
+        frozenContext: imports.context(run),
+        ...(retryMode ? { blueprintRetryMode: retryMode } : {}),
+      })
+      if (run.runId === runId) return payload()
       if (imports.splitRetired(run) || imports.retryable(run)) return null
-      return { view: viewOf(run), modelId: modelReceipt(run.binding).modelId, frozenContext: imports.context(run) }
+      return payload()
     },
     assertImportGenerationSources: (handle: MainGenerationRunHandle, slot?: ImportGenerationSlot, allowLegacyStyle = false) => {
       const run = requireRun(handle)

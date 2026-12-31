@@ -5,7 +5,7 @@ import type { ImportGenerationContext, ImportGenerationSlot } from '../../src/sh
 import { GenerationRunRepository, type DurableGenerationRun, type GenerationBudgetReceipt } from '../repositories/generation-run-repository'
 import { clickOfRootKey, runIndexOf, type GenerationClick } from '../repositories/generation-run-index'
 import { ImportRunRepository } from '../repositories/import-run-repository'
-import type { ImportRunExecutionAuthority } from '../../src/shared/import-run'
+import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { captureImportGenerationContext, importGenerationSlotKey, importSlotClick, IMPORT_STAGE_OPERATION } from './import-generation-source'
 import { rootBudgetExhausted } from '../../src/shared/generation-contract'
 import { IMPORT_CARD_RECOVERY_PURPOSE } from '../../src/services/workflows/commands/import-inference-contract'
@@ -132,7 +132,7 @@ export class ImportGeneration {
   admit(selection: BeginGenerationRequest): { existing?: DurableGenerationRun; retryOf?: DurableGenerationRun; parentRootActionId?: string; modelId?: string; chapterCount?: number } | undefined {
     const slot = selection.importSlot
     if (!slot) {
-      if (selection.importExecution || ['import-global-facts', 'import-blueprints'].includes(selection.operation)) throw new Error('GENERATION_IMPORT_SLOT_REQUIRED')
+      if (selection.importExecution || selection.importBlueprintRetryMode !== undefined || ['import-global-facts', 'import-blueprints'].includes(selection.operation)) throw new Error('GENERATION_IMPORT_SLOT_REQUIRED')
       return undefined
     }
     const existing = this.find(slot)
@@ -142,6 +142,12 @@ export class ImportGeneration {
       || selection.continueDirectoryOperationId
       || !isDeepStrictEqual(selection.promptKeys, promptKeys) || !isDeepStrictEqual(selection.skillStages, slot.stage === 'style' ? [] : ['planning'])
       || selection.output !== (slot.stage === 'style' ? 'visible-text' : 'structured-data')) throw new Error('GENERATION_IMPORT_STAGE_INVALID')
+    if (selection.importBlueprintRetryMode !== undefined) {
+      const parsed = slot.stage === 'blueprints' ? parseImportRunChapterBatchCheckpointId(slot.batchId) : null
+      if (selection.importBlueprintRetryMode !== 'compact-single' || !parsed || parsed.contentFingerprintPrefixes.length !== 1 || !existing) {
+        throw new Error('GENERATION_IMPORT_STAGE_INVALID')
+      }
+    }
     ImportRunRepository.assertExecutionAuthority(slot.runId, selection.importExecution)
     const modelOf = (run: DurableGenerationRun) => (run.binding.sourceManifest.modelReceipt as { modelId: string }).modelId
     if (existing) {

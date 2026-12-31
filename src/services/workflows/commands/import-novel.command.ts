@@ -951,6 +951,15 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
 
     const execution = this.requireGenerationExecution()
     const planningSession = injectWritingSkillIntoSession(execution.session, context, 'planning')
+    const initialCompactSingle = execution.mainOwned
+      && orderedChapters.length === 1
+      && context.data.importBlueprintRetryMode === 'compact-single'
+    const logLengthSplit = (items: readonly ImportedChapter[]) => {
+      callbacks.log(text(
+        `  第 ${items[0]!.number}–${items.at(-1)!.number} 章输出超出单次上限，正在自动拆分为更小批次继续推演...`,
+        `  Chapters ${items[0]!.number}–${items.at(-1)!.number} exceeded the single-response output limit; splitting into smaller batches to continue...`,
+      ))
+    }
     let handoffSplitAt: number | undefined
     const batch = await createStructuredBatchExecutor({
       contract,
@@ -960,12 +969,6 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       onBeforePostDispatchLengthRecovery: async recovery => {
         this.assertNotCancelled(context)
         const currentImportSelection = importGenerationSelection(context, 'blueprints')
-        if (recovery.kind === 'split') {
-          callbacks.log(text(
-            `  第 ${recovery.items[0]!.number}–${recovery.items.at(-1)!.number} 章输出超出单次上限，正在自动拆分为更小批次继续推演...`,
-            `  Chapters ${recovery.items[0]!.number}–${recovery.items.at(-1)!.number} exceeded the single-response output limit; splitting into smaller batches to continue...`,
-          ))
-        }
         if (execution.mainOwned && currentImportSelection) {
           if (orderedChapters.length > 1) {
             if (this.allowSlotSplitHandoff && context.mainGenerationRunHandle) {
@@ -974,6 +977,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
                 execution: currentImportSelection.importExecution,
               })
               handoffSplitAt = splitResult.splitAt
+              logLengthSplit(recovery.kind === 'split' ? recovery.items : orderedChapters)
               return 'handoff'
             }
             return 'stop'
@@ -984,11 +988,15 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
               promptKeys: ['infer_single_chapter_blueprint'],
               skillStages: ['planning'],
               output: 'structured-data',
+              importBlueprintRetryMode: 'compact-single',
               ...currentImportSelection,
             })
             return 'continue'
           }
           return 'stop'
+        }
+        if (recovery.kind === 'split') {
+          logLengthSplit(recovery.items)
         }
         return 'continue'
       },
@@ -1000,6 +1008,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         maxBatchItems: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
         maxCompactSingleFallbacks: orderedChapters.length,
       },
+      ...(initialCompactSingle ? { initialCompactSingleKeys: [orderedChapters[0]!.number] } : {}),
       signal: execution.signal,
     })
     if (!batch.ok) {

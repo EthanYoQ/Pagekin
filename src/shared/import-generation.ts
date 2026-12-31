@@ -28,6 +28,7 @@ export interface ImportGenerationRecovery {
   view: MainGenerationRunView
   modelId: string
   frozenContext: ImportGenerationContext
+  blueprintRetryMode?: 'compact-single'
 }
 export interface ImportGenerationChannels {
   'import-generation:read': { args: [{ slot: ImportGenerationSlot; runId?: string }]; return: ImportGenerationRecovery | null }

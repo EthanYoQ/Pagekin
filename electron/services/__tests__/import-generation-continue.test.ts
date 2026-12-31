@@ -900,3 +900,83 @@ it('#1622 多章拆批谱系下根预算已耗尽时，禁止另开新根绕过�
   expect(() => openSlot(f, child1, execution)).toThrow('ROOT_BUDGET_EXHAUSTED')
   expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(1)
 }, 60_000)
+
+it('#1622 单章槽位开启 compact-single 替代运行后在首条请求落盘前崩溃重开，恢复读取仍保留 compact-single 模式且拒绝非法模式', async () => {
+  const f = importGenerationFixture(cleanup, BATCH)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const multiSlot = blueprintSlot(RUN, f.chapters)
+  const singleSlot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+
+  expect(() => f.owner.begin({
+    operation: 'import-blueprints',
+    uiActionNonce: 'compact-before-first',
+    modelId: model.id,
+    selectedDraftIds: [],
+    selectedFinalizedDraftIds: [],
+    promptKeys: ['infer_single_chapter_blueprint'],
+    skillStages: ['planning'],
+    output: 'structured-data',
+    importSlot: singleSlot,
+    importExecution: { owner: execution.owner, epoch: execution.epoch },
+    importBlueprintRetryMode: 'compact-single',
+  })).toThrow('GENERATION_IMPORT_STAGE_INVALID')
+
+  expect(() => f.owner.begin({
+    operation: 'import-blueprints',
+    uiActionNonce: 'compact-on-multi',
+    modelId: model.id,
+    selectedDraftIds: [],
+    selectedFinalizedDraftIds: [],
+    promptKeys: ['infer_single_chapter_blueprint'],
+    skillStages: ['planning'],
+    output: 'structured-data',
+    importSlot: multiSlot,
+    importExecution: { owner: execution.owner, epoch: execution.epoch },
+    importBlueprintRetryMode: 'compact-single',
+  })).toThrow('GENERATION_IMPORT_STAGE_INVALID')
+
+  f.current.dispatch = lengthTruncated
+  const initialHandle = openSlot(f, singleSlot, execution)
+  expect((await f.owner.executeImportGeneration({ execution, handle: initialHandle, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('length')
+
+  const compactView = f.owner.begin({
+    operation: 'import-blueprints',
+    uiActionNonce: 'compact-retry-after-length',
+    modelId: model.id,
+    selectedDraftIds: [],
+    selectedFinalizedDraftIds: [],
+    promptKeys: ['infer_single_chapter_blueprint'],
+    skillStages: ['planning'],
+    output: 'structured-data',
+    parentRootActionId: initialHandle.rootActionId,
+    importSlot: singleSlot,
+    importExecution: { owner: execution.owner, epoch: execution.epoch },
+    importBlueprintRetryMode: 'compact-single',
+  })
+  expect(compactView.handle.runId).not.toBe(initialHandle.runId)
+  expect(compactView.handle.rootActionId).toBe(initialHandle.rootActionId)
+  expect(ImportRunRepository.get(RUN)?.activeBlueprintBatch).toBe(singleSlot.batchId)
+
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  fenceProjectSession(f.db)
+  const reopenedOwner = f.openOwner('epoch-after-compact-advance-crash')
+
+  const recovered = reopenedOwner.readImportGeneration(singleSlot)
+  expect(recovered?.view.handle.runId).toBe(compactView.handle.runId)
+  expect(recovered?.blueprintRetryMode).toBe('compact-single')
+
+  const resumedExecution = ImportRunRepository.startOrResume(RUN, '崩溃后续跑').execution
+  f.current.dispatch = stop
+  const completed = await reopenedOwner.executeImportGeneration({
+    execution: resumedExecution,
+    handle: recovered!.view.handle,
+    ordinal: 0,
+    task: blueprintTask,
+  })
+  expect(completed.outcome.status).toBe('completed')
+  commitSlot(f, singleSlot, resumedExecution, blueprintEffect(RUN, f.chapters.slice(0, 1))(completed.run.handle))
+  expect(blueprintChapters(f)).toEqual([1])
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
+}, 60_000)

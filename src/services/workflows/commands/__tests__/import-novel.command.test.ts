@@ -11,6 +11,7 @@ import {
   InferBlueprintsPerChapterCommand as RuntimeInferBlueprintsPerChapterCommand,
   InferGlobalSettingsCommand as RuntimeInferGlobalSettingsCommand,
 } from '../import-novel.command'
+import { ImportBlueprintBatchSplitRequestedError } from '../../import-run-orchestrator'
 import { IMPORT_CARD_RECOVERY_PURPOSE } from '../import-inference-contract'
 import { fakeLeaseModelId, useFakeModelStream, workflowRuntimeDependencies, type FakeGenerateStream } from './workflow-generation-runtime.fixture'
 import { failureText, importStopFailure } from '../../../../i18n/app-errors'
@@ -642,10 +643,12 @@ describe('InferBlueprintsPerChapterCommand', () => {
   }) {
     let totalAttempts = 0
     let advances = 0
+    const advanceSelections: unknown[] = []
     let previousFinishReasons: string[] = []
     return {
       attempts: () => totalAttempts,
       advances: () => advances,
+      advanceSelections: () => [...advanceSelections],
       deps: {
         createRuntime: async (
           runtimeOptions: Parameters<typeof workflowRuntimeDependencies.createRuntime>[0],
@@ -653,13 +656,15 @@ describe('InferBlueprintsPerChapterCommand', () => {
         ) => {
           totalAttempts = 0
           advances = 0
+          advanceSelections.length = 0
           previousFinishReasons = []
           const inner = await workflowRuntimeDependencies.createRuntime(runtimeOptions, main)
           return {
             ...(options?.mainOwned ? {
               mainOwned: true as const,
-              advance: async () => {
+              advance: async (selection?: unknown) => {
                 advances += 1
+                advanceSelections.push(selection)
                 previousFinishReasons = []
                 if (main?.context) {
                   main.context.mainGenerationRunHandle = Object.freeze({
@@ -774,15 +779,276 @@ describe('InferBlueprintsPerChapterCommand', () => {
     }
     context.data.importGenerationContext = frozenGenerationContext
 
+    const standaloneLog = vi.fn()
     await expect(new RuntimeInferBlueprintsPerChapterCommand(deps).execute({
       step: {},
       context,
-      callbacks,
+      callbacks: { ...callbacks, log: standaloneLog },
     })).rejects.toThrow()
 
     expect(requestedChapters).toEqual([[1, 2, 3]])
     expect(attempts()).toBe(1)
     expect(advances()).toBe(0)
+    expect(standaloneLog.mock.calls.flat().join('\n')).not.toContain('正在自动拆分为更小批次继续推演')
+  })
+
+  it('hands off multi-chapter slot split when an internal sub-batch hits length after consuming its compact validation retry', async () => {
+    for (const mode of ['direct-length', 'syntax-repair-length'] as const) {
+      const invoke = stubIpcInvoke(channel => {
+        if (channel === 'import-generation:split-blueprint-slot') return { retired: true, splitAt: 1 }
+        return { success: true }
+      })
+      useLLMStore.setState({ defaultModelId: 'model-a' })
+      let call = 0
+      useFakeModelStream.setState({
+        generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+          call += 1
+          if (call === 1) {
+            streamCallbacks.onDone?.('plain-invalid-non-json', undefined, 'stop')
+            return `stop-invalid-batch-${mode}`
+          }
+          if (call === 2) {
+            streamCallbacks.onDone?.(JSON.stringify({
+              blueprints: [{
+                chapterNumber: 1,
+                title: '启程',
+                role: '建置',
+                purpose: '引出主角目标',
+                keyEvents: '主角发现异常',
+                characters: ['主角', '故人'],
+                relationships: [{ from: '主角', to: '故人' }],
+                suspenseHook: '门外有人',
+              }],
+            }), undefined, 'stop')
+            return `stop-schema-invalid-${mode}`
+          }
+          if (mode === 'syntax-repair-length' && call === 3) {
+            streamCallbacks.onDone?.('{"blueprints":[broken', undefined, 'stop')
+            return `stop-compact-broken-${mode}`
+          }
+          streamCallbacks.onDone?.('{"blueprints":[', undefined, 'length')
+          return `compact-length-${mode}`
+        }),
+      })
+      const slot = { runId: 'import-run-1', stage: 'blueprints' as const, batchId: '1-2-11111111.22222222' }
+      const { deps, attempts, advances } = createImportSlotEnforcingDeps({ mainOwned: true })
+      const context = createContext()
+      context.data.importGenerationSlot = slot
+      context.data.importRunExecution = { owner: 'owner-1', epoch: 1 }
+      context.data.importGenerationContext = {
+        slot,
+        manifestFingerprint: 'a'.repeat(64),
+        totalChapters: 2,
+        totalWords: 14,
+        core: {
+          projectName: '测试书',
+          writingLanguage: 'zh-CN',
+          creativeStrategy: 'balanced',
+          narrativeThreadDormantChapterThreshold: 5,
+          genre: '玄幻',
+          subGenre: '',
+          targetAudience: '',
+          totalChapters: 2,
+          wordsPerChapter: 1000,
+          plotStructure: 'three_act',
+          narrativePov: 'third_limited',
+          writingStyle: '',
+          referenceWorks: '',
+          globalGuidance: '',
+          goldenFinger: '',
+          coreOutline: '',
+          worldSetting: '',
+          protagonistProfile: '',
+          premise: '',
+          worldbuilding: '',
+          charactersArch: '',
+          synopsis: '',
+          characterStates: '',
+        },
+        prompts: {
+          infer_single_chapter_blueprint: {
+            key: 'infer_single_chapter_blueprint',
+            name: '单章蓝图',
+            content: '{{novel_config_summary}}\n{{chapter_content}}',
+            systemRole: '结构分析师',
+            isCustom: false,
+          },
+        },
+        chapters: [
+          { number: 1, title: '启程', content: '主角走出家门。', contentFingerprint: '1'.repeat(64), wordCount: 7 },
+          { number: 2, title: '夜渡', content: '潮水漫过码头。', contentFingerprint: '2'.repeat(64), wordCount: 7 },
+        ],
+      }
+
+      const command = new RuntimeInferBlueprintsPerChapterCommand(deps, undefined, false, true)
+      await expect(command.execute({
+        step: {},
+        context,
+        callbacks,
+      })).rejects.toBeInstanceOf(ImportBlueprintBatchSplitRequestedError)
+
+      expect(invoke).toHaveBeenCalledWith(
+        'import-generation:split-blueprint-slot',
+        expect.objectContaining({
+          handle: expect.objectContaining({ runId: 'import-run-initial' }),
+        }),
+        expect.anything(),
+      )
+      expect(advances()).toBe(0)
+      expect(attempts()).toBe(mode === 'direct-length' ? 3 : 4)
+    }
+  })
+
+  it('persists compact-single retry mode on advanceMainGenerationRun and resumes in compact mode after crash before request 0', async () => {
+    stubIpcInvoke(channel => {
+      if (channel === 'db:blueprint-character-sync-get') {
+        return { status: 'completed', completionReceipt: { operationId: 'sync-1', status: 'committed' } }
+      }
+      return { success: true }
+    })
+    useLLMStore.setState({ defaultModelId: 'model-a' })
+    const slot = { runId: 'import-run-1', stage: 'blueprints' as const, batchId: '1-1-11111111' }
+    const frozenSingleContext = {
+      slot,
+      manifestFingerprint: 'a'.repeat(64),
+      totalChapters: 1,
+      totalWords: 5,
+      core: {
+        projectName: '测试书',
+        writingLanguage: 'zh-CN',
+        creativeStrategy: 'balanced',
+        narrativeThreadDormantChapterThreshold: 5,
+        genre: '悬疑',
+        subGenre: '',
+        targetAudience: '',
+        totalChapters: 1,
+        wordsPerChapter: 1000,
+        plotStructure: 'three_act',
+        narrativePov: 'third_limited',
+        writingStyle: '',
+        referenceWorks: '',
+        globalGuidance: '',
+        goldenFinger: '',
+        coreOutline: '',
+        worldSetting: '',
+        protagonistProfile: '',
+        premise: '',
+        worldbuilding: '',
+        charactersArch: '',
+        synopsis: '',
+        characterStates: '',
+      },
+      prompts: {
+        infer_single_chapter_blueprint: {
+          key: 'infer_single_chapter_blueprint',
+          name: '单章蓝图',
+          content: '{{novel_config_summary}}\n{{chapter_content}}',
+          systemRole: '结构分析师',
+          isCustom: false,
+        },
+      },
+      chapters: [{ number: 1, title: '匿名信', content: '雨夜来信。', contentFingerprint: '1'.repeat(64), wordCount: 5 }],
+    }
+
+    let firstRunCalls = 0
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+        firstRunCalls += 1
+        if (firstRunCalls === 1) {
+          streamCallbacks.onDone?.('{"blueprints":[{"chapterNumber":1', undefined, 'length')
+          return 'length-1'
+        }
+        throw new Error('SIMULATED_CRASH_BEFORE_REPLACEMENT_REQUEST_0')
+      }),
+    })
+    const first = createImportSlotEnforcingDeps({ mainOwned: true })
+    const firstContext = createContext()
+    firstContext.data.importGenerationSlot = slot
+    firstContext.data.importRunExecution = { owner: 'owner-1', epoch: 1 }
+    firstContext.data.importGenerationContext = frozenSingleContext
+
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(first.deps).execute({
+      step: {},
+      context: firstContext,
+      callbacks,
+    })).rejects.toThrow()
+
+    expect(first.advances()).toBe(1)
+    expect(first.advanceSelections()[0]).toMatchObject({
+      operation: 'import-blueprints',
+      importBlueprintRetryMode: 'compact-single',
+    })
+
+    const resumedPrompts: string[] = []
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (messages, streamCallbacks) => {
+        resumedPrompts.push(messages.map(message => message.content).join('\n'))
+        streamCallbacks.onDone?.(JSON.stringify({
+          blueprints: [{
+            chapterNumber: 1,
+            title: '匿名信',
+            role: '起',
+            purpose: '引出悬案',
+            keyEvents: '主角收到雨夜匿名信。',
+            characters: ['主角'],
+            relationships: [],
+            suspenseHook: '门外脚步声停住。',
+          }],
+        }), undefined, 'stop')
+        return 'resumed-compact-stop'
+      }),
+    })
+    const resumed = createImportSlotEnforcingDeps({ mainOwned: true })
+    const resumedContext = createContext()
+    resumedContext.data.importGenerationSlot = slot
+    resumedContext.data.importRunExecution = { owner: 'owner-2', epoch: 2 }
+    resumedContext.data.importGenerationContext = frozenSingleContext
+    resumedContext.data.importBlueprintRetryMode = 'compact-single'
+    const resumedLog = vi.fn()
+    const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>()
+      .mockResolvedValue({
+        operationId: 'op-compact-resumed',
+        startChapter: 1,
+        endChapter: 1,
+        snapshot: [{ chapterNumber: 1, title: '匿名信', role: '起', purpose: '引出悬案', keyEvents: '主角收到雨夜匿名信。', characters: ['主角'], suspenseHook: '门外脚步声停住。', userGuidance: '', notes: '', notesUpdatedAt: '' }],
+        characterSyncOperation: { operationId: 'sync-1', status: 'already-satisfied' },
+      } as unknown as BlueprintRangeCommitReceipt)
+
+    await new RuntimeInferBlueprintsPerChapterCommand(resumed.deps, commit).execute({
+      step: {},
+      context: resumedContext,
+      callbacks: { ...callbacks, log: resumedLog },
+    })
+
+    expect(resumed.attempts()).toBe(1)
+    expect(resumed.advances()).toBe(0)
+    expect(resumedPrompts).toHaveLength(1)
+    expect(resumedPrompts[0]).toContain('【精简输出要求】')
+    expect(resumedLog.mock.calls.flat().join('\n')).toContain('正在为第 1 章执行精简重试')
+    expect(commit).toHaveBeenCalledOnce()
+
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+        streamCallbacks.onDone?.('{"blueprints":[{"chapterNumber":1', undefined, 'length')
+        return 'resumed-compact-still-length'
+      }),
+    })
+    const truncatedResumed = createImportSlotEnforcingDeps({ mainOwned: true })
+    const truncatedContext = createContext()
+    truncatedContext.data.importGenerationSlot = slot
+    truncatedContext.data.importRunExecution = { owner: 'owner-3', epoch: 3 }
+    truncatedContext.data.importGenerationContext = frozenSingleContext
+    truncatedContext.data.importBlueprintRetryMode = 'compact-single'
+
+    const truncatedLog = vi.fn()
+    await expect(new RuntimeInferBlueprintsPerChapterCommand(truncatedResumed.deps).execute({
+      step: {},
+      context: truncatedContext,
+      callbacks: { ...callbacks, log: truncatedLog },
+    })).rejects.toThrow('已导入的都在，还差蓝图')
+    expect(truncatedLog.mock.calls.flat().join('\n')).toContain('内容太长写不下')
+    expect(truncatedResumed.attempts()).toBe(1)
+    expect(truncatedResumed.advances()).toBe(0)
   })
 
   it('hands off multi-chapter slot split instead of advancing same slot when length occurs after internal stop split or syntax repair', async () => {

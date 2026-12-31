@@ -164,6 +164,7 @@ export interface StructuredBatchExecutor<TInput, TOutput> {
     items: readonly TInput[]
     batches?: readonly (readonly TInput[])[]
     limits: StructuredBatchLimits
+    initialCompactSingleKeys?: readonly StructuredItemKey[]
     signal?: AbortSignal
   }): Promise<StructuredBatchResult<TOutput>>
 }
@@ -184,6 +185,7 @@ function incompleteReplyNote(reason: StructuredGenerationFailureReason): AuthorN
 export type StructuredBatchLengthRecoveryEvent<TInput> =
   | { kind: 'split'; items: readonly TInput[]; splitAt: number; validatedCount: number }
   | { kind: 'compact-single'; item: TInput; validatedCount: number }
+  | { kind: 'single-exhausted'; item: TInput; validatedCount: number }
 
 export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   contract: StructuredBatchContract<TInput, TOutput>
@@ -408,29 +410,42 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
           await executeBatch(items.slice(0, midpoint))
           await executeBatch(items.slice(midpoint))
         }
-        const recoverFromLengthCompact = async (): Promise<void> => {
-          const action = await dependencies.onBeforePostDispatchLengthRecovery?.({
-            kind: 'compact-single',
-            item: items[0]!,
-            validatedCount: validated.length,
-          }) ?? 'continue'
-          if (action === 'handoff' || action === 'stop') {
+        const recoverFromLengthSingle = async (): Promise<void> => {
+          if (canUseCompactFallback) {
+            const action = await dependencies.onBeforePostDispatchLengthRecovery?.({
+              kind: 'compact-single',
+              item: items[0]!,
+              validatedCount: validated.length,
+            }) ?? 'continue'
+            if (action === 'handoff' || action === 'stop') {
+              throw new ExecutionFailure({
+                code: 'limit_exceeded',
+                reason: 'output_limit',
+                failure: { note: OUTPUT_TOO_LONG },
+                ...(action === 'handoff' && input.items.length > 1 ? { splitHandoffAt: Math.floor(input.items.length / 2) } : {}),
+              })
+            }
+            await runCompactFallback()
+            return
+          }
+          if (input.items.length > 1) {
+            const action = await dependencies.onBeforePostDispatchLengthRecovery?.({
+              kind: 'single-exhausted',
+              item: items[0]!,
+              validatedCount: validated.length,
+            }) ?? 'stop'
             throw new ExecutionFailure({
               code: 'limit_exceeded',
               reason: 'output_limit',
               failure: { note: OUTPUT_TOO_LONG },
+              ...(action === 'handoff' ? { splitHandoffAt: Math.floor(input.items.length / 2) } : {}),
             })
           }
-          await runCompactFallback()
-        }
-        if (
-          outcome.status === 'incomplete'
-          && outcome.finishReason === 'length'
-          && allowPostDispatchIncompleteRetry
-          && canUseCompactFallback
-        ) {
-          await recoverFromLengthCompact()
-          return
+          throw new ExecutionFailure({
+            code: 'limit_exceeded',
+            reason: 'output_limit',
+            failure: { note: OUTPUT_TOO_LONG },
+          })
         }
         if (outcome.status === 'incomplete') {
           const stop = receiptStop(outcome.receipt, outcome.finishReason === 'error' ? 'finishReason=error' : undefined)
@@ -450,15 +465,21 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               detail: `finishReason=${outcome.finishReason}`,
             })
           }
-          if (items.length <= 1 || !allowPostDispatchIncompleteRetry) {
-            throw new ExecutionFailure({
-              code: 'limit_exceeded',
-              reason: 'output_limit',
-              failure: { note: OUTPUT_TOO_LONG },
-            })
+          if (allowPostDispatchIncompleteRetry) {
+            if (items.length > 1) {
+              await recoverFromLengthSplit()
+              return
+            }
+            if (items.length === 1) {
+              await recoverFromLengthSingle()
+              return
+            }
           }
-          await recoverFromLengthSplit()
-          return
+          throw new ExecutionFailure({
+            code: 'limit_exceeded',
+            reason: 'output_limit',
+            failure: { note: OUTPUT_TOO_LONG },
+          })
         }
 
         let candidateReceipt = outcome.receipt
@@ -509,8 +530,8 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                     await recoverFromLengthSplit()
                     return
                   }
-                  if (canUseCompactFallback) {
-                    await recoverFromLengthCompact()
+                  if (items.length === 1) {
+                    await recoverFromLengthSingle()
                     return
                   }
                 }
@@ -677,15 +698,34 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         acceptedArtifacts.push({ artifact: { ...candidateReceipt.visibleArtifact }, itemKeys: [...expectedKeys] })
       }
 
+      const initialCompactKeySet = new Set(input.initialCompactSingleKeys ?? [])
+      const executePlannedBatch = async (plannedBatch: readonly TInput[]): Promise<void> => {
+        if (plannedBatch.length === 0) return
+        if (
+          plannedBatch.length === 1
+          && contract.buildCompactSingleTask
+          && initialCompactKeySet.has(contract.inputKey(plannedBatch[0]!))
+          && !compactFallbackKeys.has(contract.inputKey(plannedBatch[0]!))
+          && compactFallbackKeys.size < maxCompactSingleFallbacks
+        ) {
+          const key = contract.inputKey(plannedBatch[0]!)
+          compactFallbackKeys.add(key)
+          receipt.compactSingleFallbackCount = compactFallbackKeys.size
+          await executeBatch(plannedBatch, {})
+          return
+        }
+        await executeBatch(plannedBatch)
+      }
+
       try {
         if (input.batches) {
           for (const plannedBatch of input.batches) {
-            if (plannedBatch.length > 0) await executeBatch(plannedBatch)
+            await executePlannedBatch(plannedBatch)
           }
         } else {
           const maxBatchItems = input.limits.maxBatchItems
           for (let offset = 0; offset < input.items.length; offset += maxBatchItems) {
-            await executeBatch(input.items.slice(offset, offset + maxBatchItems))
+            await executePlannedBatch(input.items.slice(offset, offset + maxBatchItems))
           }
         }
         return { ok: true, items: validated, receipt }

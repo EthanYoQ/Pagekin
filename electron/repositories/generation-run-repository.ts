@@ -990,6 +990,74 @@ export class GenerationRunRepository {
     importRetired(runId: string): boolean {
         return this.bindingAt(runId, '$."$importRetirement"')?.type != null;
     }
+    recordImportBlueprintRetryModeWithinTransaction(runId: string, mode: 'compact-single'): void {
+        if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
+        const run = this.get(runId);
+        if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_PLANNING_HISTORY_READ_ONLY');
+        this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importBlueprintRetryMode"',?) WHERE run_id=?`).run(mode, runId);
+    }
+    importBlueprintRetryMode(runId: string): 'compact-single' | null {
+        const entry = this.bindingAt(runId, '$."$importBlueprintRetryMode"');
+        return entry?.type === 'text' && entry.value === 'compact-single' ? 'compact-single' : null;
+    }
+    importBlueprintLedgerState(
+        importRunId: string,
+        completedBlueprintBatches: readonly string[],
+        preparedBlueprints: readonly string[],
+    ): { splitBatches: Record<string, number>; activeBatch?: string } {
+        const runs = this.recognizedRuns(
+            click => click.operation === 'import-blueprints',
+            binding => binding.sourceManifest?.operation === 'import-blueprints',
+        );
+        const completedSet = new Set(completedBlueprintBatches);
+        const preparedSet = new Set(preparedBlueprints);
+        const splitBatches: Record<string, number> = {};
+        const activeBatches = new Set<string>();
+        const rootStatuses = new Map<string, string | null>();
+        const readRootStatus = this.db().prepare(
+            `SELECT CASE WHEN ${readableLedgerJson('action_json')} THEN json_extract(action_json,'$.status') END FROM generation_roots WHERE root_action_id=?`,
+        ).pluck();
+        for (const run of runs) {
+            const slot = run.binding.sourceManifest.importSlot as { runId?: unknown; stage?: unknown; batchId?: unknown } | undefined;
+            if (slot?.runId !== importRunId || slot?.stage !== 'blueprints' || typeof slot.batchId !== 'string') continue;
+            let rootStatus = rootStatuses.get(run.rootActionId);
+            if (rootStatus === undefined) {
+                const raw = readRootStatus.get(run.rootActionId);
+                rootStatus = typeof raw === 'string' ? raw : null;
+                rootStatuses.set(run.rootActionId, rootStatus);
+            }
+            if (rootStatus === null || rootStatus === 'sealed') continue;
+            const parsed = parseImportRunChapterBatchCheckpointId(slot.batchId);
+            if (!parsed) continue;
+            const retirement = this.importRetirementReason(run.runId);
+            if (retirement === 'blueprint-batch-split') {
+                activeBatches.delete(slot.batchId);
+                if (parsed.contentFingerprintPrefixes.length > 1) {
+                    const splitAtValue = this.bindingAt(run.runId, '$."$importSplitAt"')?.value;
+                    const splitAt = typeof splitAtValue === 'number'
+                        && Number.isSafeInteger(splitAtValue)
+                        && splitAtValue > 0
+                        && splitAtValue < parsed.contentFingerprintPrefixes.length
+                        ? splitAtValue
+                        : Math.floor(parsed.contentFingerprintPrefixes.length / 2);
+                    splitBatches[slot.batchId] = splitAt;
+                }
+                continue;
+            }
+            delete splitBatches[slot.batchId];
+            if (this.importRetired(run.runId)) {
+                activeBatches.delete(slot.batchId);
+                continue;
+            }
+            if (!completedSet.has(slot.batchId) && !preparedSet.has(slot.batchId)) {
+                activeBatches.add(slot.batchId);
+            } else {
+                activeBatches.delete(slot.batchId);
+            }
+        }
+        const activeBatch = [...activeBatches].at(-1);
+        return { splitBatches, ...(activeBatch ? { activeBatch } : {}) };
+    }
     recordDirectoryProgress(progress: DirectoryGenerationProgress): void {
         if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
         this.assertBlueprintRecoveryWritable(progress.sourceHandle.runId);
