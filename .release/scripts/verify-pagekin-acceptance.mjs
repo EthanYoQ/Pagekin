@@ -317,13 +317,19 @@ export function buildDefaultDecisionCard({ result, releaseTag = '', releaseVersi
     const knownIssues = Array.isArray(summary.knownIssues) && summary.knownIssues.length > 0
       ? `仍存在的非阻断已知问题：${summary.knownIssues.join('；')}。`
       : '未发现发布阻断问题，未发现影响用户作品安全的问题。'
-    const platformCount = Object.keys(policy?.requiredPlatforms ?? {}).length || 3
+    const requiredPlatforms = Object.keys(policy?.requiredPlatforms ?? {})
+    const allPlatformsVerified = requiredPlatforms.length > 0
+      && Array.isArray(result.verifiedPlatforms)
+      && requiredPlatforms.every(platform => result.verifiedPlatforms.includes(platform))
+    const platformStatusText = allPlatformsVerified
+      ? `全部 ${requiredPlatforms.length} 个目标平台已完成规定验证并核验一致。`
+      : '独立发布验收已通过，待推广阶段完成全部目标平台资格核验后再进入生产发布。'
     return {
       whatToDecide: `是否正式发布书童 ${label} 给所有用户？`,
       beforeExperience: isNonEmptyString(summary.beforeExperience)
         ? summary.beforeExperience.trim()
         : '用户当前继续使用上一个已发布的稳定版本。',
-      afterGainOrLoss: `${improvements}${knownIssues}全部 ${platformCount} 个目标平台已完成规定验证并核验一致。`,
+      afterGainOrLoss: `${improvements}${knownIssues}${platformStatusText}`,
       options: [
         `A．批准在 production 环境中正式发布 ${label}（推荐）`,
         'B．暂缓本次发布，继续保持当前已发布版本',

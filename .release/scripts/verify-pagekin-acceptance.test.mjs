@@ -271,6 +271,9 @@ registerTest('build-summary enforces strict review, digest, bypass-flag, missing
     ])
     assert.equal(passRun.status, EXIT_CODES.PASS, passRun.stderr || passRun.stdout)
     assert.equal(JSON.parse(readFileSync(outPath, 'utf8')).verdict, 'PASS')
+    const summaryCard = readFileSync(cardPath, 'utf8')
+    assert.ok(!summaryCard.includes('全部 3 个目标平台已完成规定验证'), 'summary card must not claim platform verification before qualifications are checked')
+    assert.ok(summaryCard.includes('待推广阶段完成全部目标平台资格核验'))
 
     const bypassRun = runAdapterCli([
       'build-summary', '--policy', POLICY_PATH, '--expected-sha', sha,
@@ -396,6 +399,11 @@ registerTest('workflow static contracts enforce privilege separation, default-br
   assert.ok(!acceptanceWorkflow.includes('ref: ${{ inputs.target_sha }}'), 'checkout must not pass untrusted inputs.target_sha directly')
   assert.ok(acceptanceWorkflow.includes('ref: ${{ github.sha }}'))
   assert.ok(acceptanceWorkflow.includes('merge-base --is-ancestor "$TARGET_SHA" HEAD'))
+  assert.ok(acceptanceWorkflow.includes('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts'))
+  assert.ok(acceptanceWorkflow.indexOf('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts') < acceptanceWorkflow.indexOf('run-product-contracts.mjs'))
+  assert.ok(!acceptanceWorkflow.includes('cp "$RUNNER_TEMP/evidence-bundle/evidence-report.json"'), 'must never skip verify-evidence.mjs via artifact-supplied evidence-report.json')
+  assert.ok(acceptanceWorkflow.includes('node trusted-verifier/scripts/evidence/verify-evidence.mjs'))
+  assert.ok(acceptanceWorkflow.includes('actions/runs/$ART_RUN_ID'))
   assert.ok(acceptanceWorkflow.includes('receipts-only'))
   assert.ok(acceptanceWorkflow.includes('if: always() && steps.validate-sha.outcome == \'success\''))
   assert.ok(acceptanceWorkflow.includes('test "$VERDICT" = "PASS"') && acceptanceWorkflow.includes('test "$SUMMARY_EXIT" = "0"'))

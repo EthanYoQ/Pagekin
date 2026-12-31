@@ -127,7 +127,9 @@ jobs:
 
       - name: Install locked dependencies
         shell: bash
-        run: pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
+        run: |
+          pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts
+          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
 
       - name: Run product behavior contracts
         id: contracts
@@ -176,14 +178,27 @@ jobs:
             [[ "$EVIDENCE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
             ART_META=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EVIDENCE_ARTIFACT_ID")
             ART_EXPIRED=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(String(d.expired))")
+            ART_RUN_ID=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.workflow_run?.id ?? '')")
             ART_BRANCH=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.workflow_run?.head_branch || '')")
             ART_HEAD_SHA=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.workflow_run?.head_sha || '')")
             ART_DIGEST=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.digest || '')")
             test "$ART_EXPIRED" = "false"
+            [[ "$ART_RUN_ID" =~ ^[1-9][0-9]*$ ]]
             test "$ART_BRANCH" = "$DEFAULT_BRANCH"
             [[ "$ART_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
             git -C trusted-verifier merge-base --is-ancestor "$ART_HEAD_SHA" HEAD
             [[ "$ART_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+            EVIDENCE_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ART_RUN_ID")
+            EVIDENCE_RUN_PATH=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(String(d.path || '').split('@')[0])")
+            EVIDENCE_RUN_STATUS=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.status || '')")
+            EVIDENCE_RUN_CONCLUSION=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.conclusion || '')")
+            EVIDENCE_RUN_BRANCH=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.head_branch || '')")
+            EVIDENCE_RUN_EVENT=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.event || '')")
+            [[ "$EVIDENCE_RUN_PATH" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.yml$ ]]
+            test "$EVIDENCE_RUN_STATUS" = "completed"
+            test "$EVIDENCE_RUN_CONCLUSION" = "success"
+            test "$EVIDENCE_RUN_BRANCH" = "$DEFAULT_BRANCH"
+            [[ "$EVIDENCE_RUN_EVENT" =~ ^(workflow_dispatch|workflow_call|schedule|push)$ ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EVIDENCE_ARTIFACT_ID/zip" > "$RUNNER_TEMP/evidence-bundle.zip"
             ACTUAL_ZIP_SHA="sha256:$(sha256sum "$RUNNER_TEMP/evidence-bundle.zip" | awk '{print $1}')"
             test "$ACTUAL_ZIP_SHA" = "$ART_DIGEST"
@@ -200,23 +215,19 @@ jobs:
             if [ -d "$RUNNER_TEMP/evidence-bundle/build-outputs" ]; then
               cp -R "$RUNNER_TEMP/evidence-bundle/build-outputs/." target-checkout/
             fi
-            if [ -f "$RUNNER_TEMP/evidence-bundle/evidence-report.json" ]; then
-              cp "$RUNNER_TEMP/evidence-bundle/evidence-report.json" "$RUNNER_TEMP/evidence-report.json"
-            else
-              VERIFY_ARGS=(--repo "$GITHUB_WORKSPACE/target-checkout" --sha "$TARGET_SHA" --profile "$EVIDENCE_PROFILE" --evidence-dir "$RECEIPTS_DIR" --json)
-              if [ -f "$RUNNER_TEMP/evidence-bundle/build-manifest.json" ]; then
-                MANIFEST_PLATFORM=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.platform || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
-                MANIFEST_ARCH=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.arch || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
-                MANIFEST_KIND=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.targetKind || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
-                VERIFY_ARGS+=(--build-manifest "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
-                if [ -n "$MANIFEST_PLATFORM" ]; then VERIFY_ARGS+=(--platform "$MANIFEST_PLATFORM"); fi
-                if [ -n "$MANIFEST_ARCH" ]; then VERIFY_ARGS+=(--arch "$MANIFEST_ARCH"); fi
-                if [ -n "$MANIFEST_KIND" ]; then VERIFY_ARGS+=(--target-kind "$MANIFEST_KIND"); fi
-              fi
-              set +e
-              node trusted-verifier/scripts/evidence/verify-evidence.mjs "${VERIFY_ARGS[@]}" > "$RUNNER_TEMP/evidence-report.json"
-              set -e
+            VERIFY_ARGS=(--repo "$GITHUB_WORKSPACE/target-checkout" --sha "$TARGET_SHA" --profile "$EVIDENCE_PROFILE" --evidence-dir "$RECEIPTS_DIR" --json)
+            if [ -f "$RUNNER_TEMP/evidence-bundle/build-manifest.json" ]; then
+              MANIFEST_PLATFORM=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.platform || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+              MANIFEST_ARCH=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.arch || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+              MANIFEST_KIND=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.targetKind || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+              VERIFY_ARGS+=(--build-manifest "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+              if [ -n "$MANIFEST_PLATFORM" ]; then VERIFY_ARGS+=(--platform "$MANIFEST_PLATFORM"); fi
+              if [ -n "$MANIFEST_ARCH" ]; then VERIFY_ARGS+=(--arch "$MANIFEST_ARCH"); fi
+              if [ -n "$MANIFEST_KIND" ]; then VERIFY_ARGS+=(--target-kind "$MANIFEST_KIND"); fi
             fi
+            set +e
+            node trusted-verifier/scripts/evidence/verify-evidence.mjs "${VERIFY_ARGS[@]}" > "$RUNNER_TEMP/evidence-report.json"
+            set -e
             EXTRA_ARGS+=(--evidence-report "$RUNNER_TEMP/evidence-report.json")
             if [ -f "$RUNNER_TEMP/evidence-bundle/review.json" ]; then
               EXTRA_ARGS+=(--review "$RUNNER_TEMP/evidence-bundle/review.json")
