@@ -2,31 +2,30 @@ import nodeAssert from 'node:assert'
 import strictAssert from 'node:assert/strict'
 import { assert, beforeEach, expect } from 'vitest'
 
+const WRAPPED = Symbol.for('pagekin.assert.wrapped')
+const retryCountOf = value => (typeof value === 'number' ? value : Number(value?.count ?? 0))
+
 function wrapAssertMethods(target) {
+  if (!target || (typeof target !== 'object' && typeof target !== 'function')) return
   for (const key of Object.keys(target)) {
+    if (key === 'strict' || /^[A-Z]/u.test(key)) continue
     const orig = target[key]
-    if (typeof orig !== 'function') continue
-    try {
-      Object.defineProperty(target, key, {
-        configurable: true,
-        writable: true,
-        value(...args) {
-          expect.getState().assertionCalls += 1
-          return orig.apply(this, args)
-        },
-      })
-    } catch {
-      continue
+    if (typeof orig !== 'function' || orig[WRAPPED]) continue
+    const wrapped = function (...args) {
+      expect.getState().assertionCalls += 1
+      return orig.apply(this, args)
     }
+    wrapped[WRAPPED] = true
+    try { Object.defineProperty(target, key, { configurable: true, writable: true, value: wrapped }) } catch { continue }
   }
 }
 
-wrapAssertMethods(assert)
-wrapAssertMethods(nodeAssert)
-wrapAssertMethods(strictAssert)
+for (const target of [assert, nodeAssert, strictAssert, nodeAssert.strict]) wrapAssertMethods(target)
 
 beforeEach(ctx => {
-  if ((ctx.task.retry ?? 0) > 0 || (ctx.task.repeats ?? 0) > 0) {
-    throw new Error('Product contract tests must not configure retry or repeats.')
+  for (let cur = ctx.task; cur; cur = cur.suite) {
+    if (retryCountOf(cur.retry) > 0 || (cur.repeats ?? 0) > 0) {
+      throw new Error('Product contract tests must not configure retry or repeats.')
+    }
   }
 })

@@ -128,7 +128,9 @@ export function validateMigrationManifest(raw, policy, { expectedBaseCommit = nu
   for (const field of spec.requiredFields) {
     if (!isNonEmptyString(raw[field])) errors.push(`Contract migration manifest missing required non-empty field "${field}".`)
   }
-  if (expectedBaseCommit && isNonEmptyString(raw.boundBaseCommit) && raw.boundBaseCommit.trim().toLowerCase() !== expectedBaseCommit.trim().toLowerCase()) {
+  if (!expectedBaseCommit) {
+    errors.push('Contract migration manifest cannot be verified without an expected merge-base commit SHA (pass --base-sha or run against a git diff).')
+  } else if (isNonEmptyString(raw.boundBaseCommit) && raw.boundBaseCommit.trim().toLowerCase() !== expectedBaseCommit.trim().toLowerCase()) {
     errors.push(`Contract migration manifest boundBaseCommit "${raw.boundBaseCommit}" does not match PR merge-base "${expectedBaseCommit}".`)
   }
   const affectedField = spec.affectedPathsField ?? 'affectedPaths'

@@ -156,6 +156,19 @@ describe('check-change-scope.mjs', () => {
       const missingCommitRes = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--exception-file', validFile, '--json'], { input: numstat })
       assert.equal(missingCommitRes.status, 1)
       assert.ok(JSON.parse(missingCommitRes.stdout).reasons.some(reason => reason.includes('expected commit SHA')))
+
+      const migFile = path.join(temp, 'mig.json')
+      writeFileSync(migFile, JSON.stringify(validMigrationManifest({
+        boundBaseCommit: headSha,
+        affectedPaths: ['contracts/product/import-recovery.json'],
+      })))
+      const mixNumstat = '10\t2\tsrc/components/editor/a.ts\n2\t1\tcontracts/product/import-recovery.json\n'
+      const migNoBaseRes = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--migration-file', migFile, '--json'], { input: mixNumstat })
+      assert.equal(migNoBaseRes.status, 1)
+      assert.ok(JSON.parse(migNoBaseRes.stdout).reasons.some(reason => reason.includes('expected merge-base commit SHA')))
+
+      const migWithBaseRes = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--migration-file', migFile, '--base-sha', headSha, '--json'], { input: mixNumstat })
+      assert.equal(migWithBaseRes.status, 0)
     } finally {
       removeDir(temp)
     }
@@ -597,11 +610,12 @@ describe('run-product-contracts.mjs', () => {
         temp,
         'test/product-contracts/import-recovery.test.mjs',
         [
-          `import nodeAssert from 'node:assert/strict'`,
+          `import nodeAssert from 'node:assert'`,
+          `import strictAssert from 'node:assert/strict'`,
           `import { assert, describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
           "describe('import-recovery', () => {",
-          "  it('[import.multi-chapter-split] shrinks batch', () => { expect(/\\(/.test('(')).toBe(true); expect(2)['toBe'](2) })",
-          "  it('[import.no-duplicate-dispatch] sends once', () => { assert.equal(1, 1); nodeAssert.equal(2, 2) })",
+          "  it('[import.multi-chapter-split] shrinks batch', () => { expect(/\\(/.test('(')).toBe(true); expect(2)['toBe'](2); const err = new nodeAssert.AssertionError({ message: 'x' }); nodeAssert.strict.equal(err instanceof nodeAssert.AssertionError, true) })",
+          "  it('[import.no-duplicate-dispatch] sends once', () => { assert.equal(1, 1); strictAssert.equal(2, 2) })",
           '})',
           '',
         ].join('\n'),
@@ -661,6 +675,22 @@ describe('run-product-contracts.mjs', () => {
       )
       const retryFailRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
       assert.equal(retryFailRes.status, 1)
+
+      writeFile(
+        temp,
+        'test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          "describe('import-recovery', { retry: { count: 1 } }, () => {",
+          "  it('[import.multi-chapter-split] suite obj retry', () => { expect(1).toBe(1) })",
+          "  it('[import.no-duplicate-dispatch] test obj retry', { retry: { count: 1 } }, () => { expect(1).toBe(1) })",
+          '})',
+          '',
+        ].join('\n'),
+      )
+      const objRetryFailRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(objRetryFailRes.status, 1)
+      assert.ok(JSON.parse(objRetryFailRes.stdout).errors.some(e => e.includes('import.multi-chapter-split (failed)') && e.includes('import.no-duplicate-dispatch (failed)')))
 
       writeFile(
         temp,
