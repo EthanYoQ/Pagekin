@@ -1050,11 +1050,14 @@ export class GenerationRunRepository {
                 activeBatches.delete(batchId);
                 if (parsed.contentFingerprintPrefixes.length > 1) {
                     if (splitAtValue === null || splitAtValue === undefined) {
-                        if (splitBatches[batchId] === undefined) missingSplitAtBatches.add(batchId);
+                        missingSplitAtBatches.add(batchId);
                     } else if (typeof splitAtValue === 'number'
                         && Number.isSafeInteger(splitAtValue)
                         && splitAtValue > 0
                         && splitAtValue < parsed.contentFingerprintPrefixes.length) {
+                        if (splitBatches[batchId] !== undefined && splitBatches[batchId] !== splitAtValue) {
+                            fail(GENERATION_LEDGER_UNREADABLE);
+                        }
                         splitBatches[batchId] = splitAtValue;
                         missingSplitAtBatches.delete(batchId);
                     } else {

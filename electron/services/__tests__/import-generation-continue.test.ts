@@ -1339,7 +1339,12 @@ it('#1622 拆批退役链统一持久化 $importSplitAt，兼容旧版仅主运�
   const legacyResumed = ImportRunRepository.startOrResume(RUN, '旧版仅主运行含边界兼容检查')
   expect(legacyResumed.run.splitBlueprintBatches?.[slot123.batchId]).toBe(1)
 
+  f.db.prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importSplitAt"',1) WHERE run_id=?`).run(firstRun.runId)
   f.db.prepare(`UPDATE generation_runs SET binding_json=json_remove(binding_json,'$."$importSplitAt"') WHERE run_id=?`).run(retryRun.runId)
   f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
-  expect(() => ImportRunRepository.startOrResume(RUN, '损坏拆批账本检查')).toThrow('GENERATION_LEDGER_UNREADABLE')
+  expect(() => ImportRunRepository.startOrResume(RUN, '主运行缺失边界检查')).toThrow('GENERATION_LEDGER_UNREADABLE')
+
+  f.db.prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importSplitAt"',2) WHERE run_id=?`).run(retryRun.runId)
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  expect(() => ImportRunRepository.startOrResume(RUN, '链内边界冲突检查')).toThrow('GENERATION_LEDGER_UNREADABLE')
 }, 60_000)
