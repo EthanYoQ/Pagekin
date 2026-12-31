@@ -6,9 +6,11 @@ import { sha256Text } from './build-manifest.mjs'
 export const TIMED_SESSIONS = Object.freeze(['startup-timing', 'library-timing'])
 export const IDLE_SESSIONS = Object.freeze(['idle-memory'])
 export const PREPARED_SESSIONS = Object.freeze([...TIMED_SESSIONS, ...IDLE_SESSIONS])
+export const BUILTIN_PROFILES = Object.freeze(['baseline', 'baseline-all', 'prepared', 'real-model', 'full-mock', 'full'])
 export const DEFAULT_CATALOG_DEFAULTS = Object.freeze({
-  platform: process.platform, architecture: process.arch, locale: 'zh-CN', theme: 'light', variant: 'default',
+  platform: 'win32', architecture: 'x64', locale: 'zh-CN', theme: 'light', variant: 'default',
 })
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 export const isScenarioTable = exportName => /(^|_)SCENARIOS$/u.test(exportName)
 export const scenarioRunKey = ({ scenarioId, platform, architecture, locale, theme, mode, variant }) =>
@@ -24,7 +26,7 @@ export function classifyScenarioMode(scenarioId, definition) {
 
 export async function loadRedesignDefinitions(redesignDir) {
   const resolvedDir = path.resolve(redesignDir)
-  const files = fs.readdirSync(resolvedDir).filter(name => /(^|-)scenarios\.mjs$/u.test(name)).sort()
+  const files = fs.readdirSync(resolvedDir).filter(name => /(^|-)scenarios\.mjs$/u.test(name)).sort(cmp)
   const modules = await Promise.all(files.map(name => import(pathToFileURL(path.join(resolvedDir, name)).href)))
   const scenarios = {}
   const definedIn = new Map()
@@ -64,7 +66,7 @@ export function expandScenarioNames(requestedNames, { scenarios, baselineSession
 }
 
 function selectProfileScenarios(profile, loaded) {
-  const allDefined = Object.keys(loaded.scenarios).sort()
+  const allDefined = Object.keys(loaded.scenarios).sort(cmp)
   if (profile === 'baseline' || profile === 'baseline-all') return expandScenarioNames(['baseline-all'], loaded)
   if (profile === 'prepared') return [...PREPARED_SESSIONS]
   if (profile === 'real-model') return allDefined.filter(name => Boolean(loaded.scenarios[name]?.real))
@@ -79,7 +81,7 @@ function finalizeCatalog(profile, rawEntries) {
     const key = scenarioRunKey(entry)
     if (!byKey.has(key)) byKey.set(key, { ...entry, key })
   }
-  const entries = [...byKey.values()].sort((a, b) => a.key.localeCompare(b.key))
+  const entries = [...byKey.values()].sort((a, b) => cmp(a.key, b.key))
   return { schemaVersion: 1, profile, totalExpected: entries.length, entries, digest: sha256Text(JSON.stringify(entries.map(e => e.key))) }
 }
 
@@ -110,7 +112,7 @@ export async function buildExpectedCatalog({
 
 export function loadCatalogFile(filePath, defaults = DEFAULT_CATALOG_DEFAULTS) {
   const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-  if (!raw || typeof raw !== 'object') throw new Error('CATALOG_FILE_INVALID')
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('CATALOG_FILE_INVALID')
   const profile = typeof raw.profile === 'string' && raw.profile.length > 0 ? raw.profile : 'custom'
   const list = Array.isArray(raw.entries) ? raw.entries : Array.isArray(raw.scenarios) ? raw.scenarios : null
   if (!list) throw new Error('CATALOG_ENTRIES_MISSING')

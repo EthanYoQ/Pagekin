@@ -3,7 +3,7 @@
   "$id": "https://pagekin.local/schemas/evidence/receipt.schema.json",
   "title": "Pagekin Verification Receipt Record",
   "type": "object",
-  "required": ["scenario", "theme"],
+  "required": ["scenario", "theme", "platform", "architecture", "locale", "mode", "variant", "quit", "residualProcesses", "externalWrites", "externalRequests", "externalRequestsMonitorActive"],
   "properties": {
     "scenario": { "type": "string", "minLength": 1 },
     "theme": { "type": "string", "enum": ["light", "dark"] },
@@ -13,6 +13,7 @@
     "mode": { "type": "string", "enum": ["mock", "real-model", "timed", "idle", "static"] },
     "variant": { "type": "string", "minLength": 1 },
     "session": { "type": "string" },
+    "retryOf": { "type": "string", "minLength": 1 },
     "rc": { "type": "integer" },
     "exitCode": { "type": "integer" },
     "code": { "type": "string" },
@@ -33,7 +34,6 @@
     "monitorLostAfterRestart": { "type": "boolean" },
     "externalRequestsCoverageIncomplete": { "type": "boolean" },
     "earlyCrash": { "type": "boolean" },
-    "externalRequestsAllowedHosts": { "type": "array", "items": { "type": "string" } },
     "keyScan": {
       "type": "object",
       "properties": {
@@ -47,6 +47,7 @@
     "secretRedacted": { "type": "boolean" },
     "provenance": {
       "type": "object",
+      "required": ["headSha", "buildId"],
       "properties": {
         "headSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
         "buildId": { "type": "string", "minLength": 1 },

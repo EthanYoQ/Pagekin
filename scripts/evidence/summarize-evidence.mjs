@@ -20,7 +20,10 @@ export const DECISION_CARD_FIELDS = Object.freeze([
   Object.freeze({ key: 'ifNoReply', heading: '不回复会怎样' }),
 ])
 
-const FORBIDDEN_TECHNICAL_TITLES = [/是否批准架构升级/u, /是否同意大规模重构/u, /是否批准重构/u]
+const FORBIDDEN_TECHNICAL_TITLES = [
+  /(?:批准|同意|审批).*(?:架构|重构|迁移|技术方案|数据库|并发|锁|框架|拆分|依赖)/u,
+  /(?:架构升级|大规模重构|数据库迁移方案|技术方案审批)/u,
+]
 
 export function summarizeDispositions(dispositions = []) {
   const counts = Object.fromEntries(Object.keys(DISPOSITION_STATUSES).map(status => [status, 0]))
@@ -29,10 +32,7 @@ export function summarizeDispositions(dispositions = []) {
     counts[item.status] += 1
   }
   return {
-    total: dispositions.length,
-    counts,
-    fixedCount: counts.FIXED,
-    scopeChangedCount: counts.SCOPE_CHANGED,
+    total: dispositions.length, counts, fixedCount: counts.FIXED, scopeChangedCount: counts.SCOPE_CHANGED,
     unresolvedCount: counts.MITIGATED + counts.DEFERRED + counts.UNVERIFIED + counts.FAILED,
   }
 }
@@ -67,7 +67,15 @@ export function renderDecisionCard(card) {
   return lines.join('\n').trimEnd()
 }
 
-export function renderEvidenceSummary(report, { dispositions = [], decisionCards = [] } = {}) {
+export function renderEvidenceSummary(report, { review = null, dispositions = [], decisionCards = [] } = {}) {
+  if (!report || typeof report !== 'object' || !report.coverage || !report.externalRequests) throw new Error('INVALID_EVIDENCE_REPORT')
+  if (review !== null) {
+    if (typeof review !== 'object' || review.schemaVersion !== 1) throw new Error('INVALID_REVIEW_RECORD')
+    if (review.headSha !== report.headSha) throw new Error(`REVIEW_SHA_MISMATCH:${review.headSha}!=${report.headSha}`)
+    if (review.verdict !== report.verdict) throw new Error(`REVIEW_VERDICT_MISMATCH:${review.verdict}!=${report.verdict}`)
+  }
+  const effectiveDispositions = review?.dispositions ?? dispositions
+  const effectiveCards = review?.decisionCards ?? decisionCards
   const percent = report.coverage.expected === 0 ? '0.00%' : `${((report.coverage.passed / report.coverage.expected) * 100).toFixed(2)}%`
   const lines = [
     '# 统一证据核验汇总', '',
@@ -85,8 +93,8 @@ export function renderEvidenceSummary(report, { dispositions = [], decisionCards
   if (report.failed.length > 0) lines.push(`- 明确失败记录：${report.failed.length} 条`)
   if (report.unverified.length > 0) lines.push(`- 证据不足记录：${report.unverified.length} 条`)
 
-  if (dispositions.length > 0) {
-    const summary = summarizeDispositions(dispositions)
+  if (effectiveDispositions.length > 0) {
+    const summary = summarizeDispositions(effectiveDispositions)
     lines.push('', '## 问题处置统计', '',
       `- 计入已修复（FIXED）：${summary.fixedCount}`,
       `- 范围变更（SCOPE_CHANGED，单独统计）：${summary.scopeChangedCount}`,
@@ -96,32 +104,35 @@ export function renderEvidenceSummary(report, { dispositions = [], decisionCards
       lines.push(`| \`${status}\` | ${meta.label} | ${summary.counts[status]} | ${meta.countsAsFixed ? '是' : meta.separateSection ? '单独统计' : '否'} |`)
     }
   }
-  if (decisionCards.length > 0) {
+  if (effectiveCards.length > 0) {
     lines.push('', '## 待维护者决策事项', '')
-    for (const card of decisionCards) lines.push(renderDecisionCard(card), '')
+    for (const card of effectiveCards) lines.push(renderDecisionCard(card), '')
   }
   return `${lines.join('\n').trimEnd()}\n`
 }
 
 function main() {
-  const args = process.argv.slice(2)
-  const options = { report: null, review: null, out: null }
-  for (let i = 0; i < args.length; i += 1) {
-    const value = args[i + 1]
-    if (['--report', '--review', '--out'].includes(args[i]) && (!value || value.startsWith('--'))) {
-      process.stderr.write(`Missing value for ${args[i]}\n`); process.exit(2)
+  try {
+    const args = process.argv.slice(2)
+    const options = { report: null, review: null, out: null }
+    for (let i = 0; i < args.length; i += 1) {
+      const value = args[i + 1]
+      if (['--report', '--review', '--out'].includes(args[i]) && (!value || value.startsWith('--'))) throw new Error(`Missing value for ${args[i]}`)
+      if (args[i] === '--report') options.report = path.resolve(args[++i])
+      else if (args[i] === '--review') options.review = path.resolve(args[++i])
+      else if (args[i] === '--out') options.out = path.resolve(args[++i])
+      else throw new Error(`Unknown argument: ${args[i]}`)
     }
-    if (args[i] === '--report') options.report = path.resolve(args[++i])
-    else if (args[i] === '--review') options.review = path.resolve(args[++i])
-    else if (args[i] === '--out') options.out = path.resolve(args[++i])
-    else { process.stderr.write(`Unknown argument: ${args[i]}\n`); process.exit(2) }
+    if (!options.report) throw new Error('Missing required --report <json-file>')
+    const report = JSON.parse(fs.readFileSync(options.report, 'utf8'))
+    const review = options.review ? JSON.parse(fs.readFileSync(options.review, 'utf8')) : null
+    const markdown = renderEvidenceSummary(report, { review })
+    if (options.out) { fs.mkdirSync(path.dirname(options.out), { recursive: true }); fs.writeFileSync(options.out, markdown, 'utf8') }
+    else process.stdout.write(markdown)
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`)
+    process.exit(2)
   }
-  if (!options.report) { process.stderr.write('Missing required --report <json-file>\n'); process.exit(2) }
-  const report = JSON.parse(fs.readFileSync(options.report, 'utf8'))
-  const review = options.review ? JSON.parse(fs.readFileSync(options.review, 'utf8')) : {}
-  const markdown = renderEvidenceSummary(report, { dispositions: review.dispositions ?? [], decisionCards: review.decisionCards ?? [] })
-  if (options.out) { fs.mkdirSync(path.dirname(options.out), { recursive: true }); fs.writeFileSync(options.out, markdown, 'utf8') }
-  else process.stdout.write(markdown)
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()

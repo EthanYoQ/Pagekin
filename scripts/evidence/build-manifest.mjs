@@ -8,8 +8,10 @@ export const TARGET_KINDS = Object.freeze(['source-dev-build', 'packaged-app', '
 const SHA1_HEX = /^[0-9a-f]{40}$/u
 const SHA256_HEX = /^[0-9a-f]{64}$/u
 const INPUT_FILE_PATTERN = /^(?:package\.json|electron-builder\.json5|tsconfig(?:\.[^.]+)?\.json|vite\.config\.[^.]+)$/u
-const SECURITY_HELPERS = Object.freeze(['electron/security/windows-safe-file-system.exe', 'electron/security/darwin-safe-file-system'])
+const SECURITY_HELPERS = Object.freeze({ win32: 'electron/security/windows-safe-file-system.exe', darwin: 'electron/security/darwin-safe-file-system' })
+const ARTIFACT_EXT = /\.(?:asar|exe|msi|dmg|pkg|deb|AppImage|zip)$/iu
 const toPosix = value => value.split(path.sep).join('/')
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 export const sha256Text = value => createHash('sha256').update(value, 'utf8').digest('hex')
 export const sha256File = filePath => createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
@@ -17,17 +19,29 @@ export const sha256File = filePath => createHash('sha256').update(fs.readFileSyn
 function isSafeRelativeOutput(repoRoot, relativePath) {
   if (typeof relativePath !== 'string' || relativePath.length === 0 || path.isAbsolute(relativePath)) return false
   const resolvedRoot = path.resolve(repoRoot)
-  const rel = path.relative(resolvedRoot, path.resolve(resolvedRoot, relativePath))
-  return rel.length > 0 && !rel.startsWith('..') && !path.isAbsolute(rel)
+  const resolvedTarget = path.resolve(resolvedRoot, relativePath)
+  const rel = path.relative(resolvedRoot, resolvedTarget)
+  if (rel.length === 0 || rel.startsWith('..') || path.isAbsolute(rel)) return false
+  if (!fs.existsSync(resolvedTarget)) return true
+  const realRoot = fs.realpathSync(resolvedRoot)
+  const segments = rel.split(path.sep)
+  let current = resolvedRoot
+  for (const segment of segments) {
+    current = path.join(current, segment)
+    if (fs.lstatSync(current).isSymbolicLink()) return false
+  }
+  const realRel = path.relative(realRoot, fs.realpathSync(resolvedTarget))
+  return realRel.length > 0 && !realRel.startsWith('..') && !path.isAbsolute(realRel)
 }
 
 function listFilesRecursive(rootDir, subDir) {
   const base = path.join(rootDir, subDir)
-  if (!fs.existsSync(base)) return []
+  if (!fs.existsSync(base) || fs.lstatSync(base).isSymbolicLink()) return []
   const files = []
   const walk = current => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name)
+      if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) walk(full)
       else if (entry.isFile()) files.push(toPosix(path.relative(rootDir, full)))
     }
@@ -36,10 +50,28 @@ function listFilesRecursive(rootDir, subDir) {
   return files
 }
 
+export function validateRequiredOutputs(outputPaths, targetKind, platform) {
+  const missing = []
+  const set = new Set(outputPaths)
+  if (targetKind === 'source-dev-build') {
+    if (!set.has('dist/index.html')) missing.push('REQUIRED_OUTPUT_MISSING:dist/index.html')
+    if (!outputPaths.some(p => /^dist\/assets\/.+\.(?:js|mjs|css)$/u.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist/assets/*')
+    if (!set.has('dist-electron/main.js')) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/main.js')
+    if (!outputPaths.some(p => /^dist-electron\/preload\.(?:js|mjs|cjs)$/u.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/preload.*')
+    const helper = SECURITY_HELPERS[platform]
+    if (helper && !set.has(helper)) missing.push(`REQUIRED_OUTPUT_MISSING:${helper}`)
+  } else {
+    const nonHelperArtifacts = outputPaths.filter(p => !p.startsWith('electron/security/') && ARTIFACT_EXT.test(p))
+    if (nonHelperArtifacts.length === 0) missing.push(`REQUIRED_ARTIFACT_MISSING:${targetKind}`)
+  }
+  return missing
+}
+
 export function collectBuildOutputs(repoRoot, { extraOutputs = [] } = {}) {
   const candidates = new Set([...listFilesRecursive(repoRoot, 'dist'), ...listFilesRecursive(repoRoot, 'dist-electron')])
-  for (const helper of SECURITY_HELPERS) {
-    if (fs.existsSync(path.join(repoRoot, helper))) candidates.add(helper)
+  for (const helper of Object.values(SECURITY_HELPERS)) {
+    const full = path.join(repoRoot, helper)
+    if (fs.existsSync(full) && isSafeRelativeOutput(repoRoot, helper) && fs.statSync(full).isFile()) candidates.add(helper)
   }
   for (const extra of extraOutputs) {
     const normalized = toPosix(extra)
@@ -47,7 +79,7 @@ export function collectBuildOutputs(repoRoot, { extraOutputs = [] } = {}) {
     const full = path.join(repoRoot, normalized)
     if (fs.existsSync(full) && fs.statSync(full).isFile()) candidates.add(normalized)
   }
-  return [...candidates].sort().map(rel => ({ path: rel, sha256: sha256File(path.join(repoRoot, rel)) }))
+  return [...candidates].sort(cmp).map(rel => ({ path: rel, sha256: sha256File(path.join(repoRoot, rel)) }))
 }
 
 export function readGitState(repoRoot) {
@@ -62,33 +94,28 @@ export function readToolchain(repoRoot) {
   const electronPkgPath = path.join(repoRoot, 'node_modules', 'electron', 'package.json')
   const electron = fs.existsSync(electronPkgPath)
     ? JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version
-    : (pkg.devDependencies?.electron ?? pkg.dependencies?.electron ?? 'unknown')
-  return { node: process.version, pnpm: pmMatch ? pmMatch[1] : 'unknown', electron: String(electron) }
+    : (pkg.devDependencies?.electron ?? pkg.dependencies?.electron ?? '')
+  return { node: process.version, pnpm: pmMatch ? pmMatch[1] : '', electron: String(electron) }
 }
 
 export function computeInputDigest(repoRoot) {
   const names = fs.readdirSync(repoRoot, { withFileTypes: true })
-    .filter(entry => entry.isFile() && INPUT_FILE_PATTERN.test(entry.name))
+    .filter(entry => entry.isFile() && !entry.isSymbolicLink() && INPUT_FILE_PATTERN.test(entry.name))
     .map(entry => entry.name)
-    .sort()
+    .sort(cmp)
   if (names.length === 0) throw new Error('BUILD_INPUTS_MISSING')
   return sha256Text(`${names.map(name => `${name}:${sha256File(path.join(repoRoot, name))}`).join('\n')}\n`)
 }
 
 export function computeLockfileDigest(repoRoot) {
   const lockfile = path.join(repoRoot, 'pnpm-lock.yaml')
-  if (!fs.existsSync(lockfile)) throw new Error('LOCKFILE_MISSING')
+  if (!fs.existsSync(lockfile) || fs.lstatSync(lockfile).isSymbolicLink()) throw new Error('LOCKFILE_MISSING')
   return sha256File(lockfile)
 }
 
 export function generateBuildManifest({
-  repoRoot,
-  buildId = randomUUID(),
-  targetKind = 'source-dev-build',
-  platform = process.platform,
-  arch = process.arch,
-  extraOutputs = [],
-  gitState = null,
+  repoRoot, buildId = randomUUID(), targetKind = 'source-dev-build',
+  platform = process.platform, arch = process.arch, extraOutputs = [], gitState = null,
 }) {
   if (!TARGET_KINDS.includes(targetKind)) throw new Error(`INVALID_TARGET_KIND:${targetKind}`)
   if (typeof buildId !== 'string' || buildId.length === 0) throw new Error('INVALID_BUILD_ID')
@@ -96,43 +123,37 @@ export function generateBuildManifest({
   const git = gitState ?? readGitState(resolvedRoot)
   if (!SHA1_HEX.test(git.headSha)) throw new Error(`INVALID_HEAD_SHA:${git.headSha}`)
   const outputs = collectBuildOutputs(resolvedRoot, { extraOutputs })
-  if (outputs.length === 0) throw new Error('BUILD_OUTPUTS_EMPTY')
+  const missingReq = validateRequiredOutputs(outputs.map(o => o.path), targetKind, platform)
+  if (missingReq.length > 0) throw new Error(`INCOMPLETE_BUILD:${missingReq.join(',')}`)
+  const toolchain = readToolchain(resolvedRoot)
+  if (!toolchain.node || !toolchain.pnpm || !toolchain.electron) throw new Error('TOOLCHAIN_METADATA_INCOMPLETE')
   return {
-    schemaVersion: 1,
-    buildId,
-    sourceSha: git.headSha,
-    dirty: Boolean(git.dirty),
-    inputDigest: computeInputDigest(resolvedRoot),
-    lockfileDigest: computeLockfileDigest(resolvedRoot),
-    toolchain: readToolchain(resolvedRoot),
-    platform,
-    arch,
-    targetKind,
-    outputs,
+    schemaVersion: 1, buildId, sourceSha: git.headSha, dirty: Boolean(git.dirty),
+    inputDigest: computeInputDigest(resolvedRoot), lockfileDigest: computeLockfileDigest(resolvedRoot),
+    toolchain, platform, arch, targetKind, outputs,
   }
 }
 
 export function verifyBuildManifest({
-  repoRoot,
-  manifest,
-  expectedSha = null,
-  requireClean = false,
-  expectedPlatform = null,
-  expectedArch = null,
-  expectedTargetKind = null,
-  gitState = null,
+  repoRoot, manifest, expectedSha = null, requireClean = true,
+  expectedPlatform = null, expectedArch = null, expectedTargetKind = null, gitState = null,
 }) {
   const reasons = []
   const resolvedRoot = path.resolve(repoRoot)
-  if (!manifest || typeof manifest !== 'object') {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     return { ok: false, status: 'FAIL', code: 'BUILD_MISMATCH', reasons: ['MANIFEST_INVALID'], details: {} }
   }
+  const nonEmpty = value => typeof value === 'string' && value.length > 0
   if (manifest.schemaVersion !== 1) reasons.push('MANIFEST_SCHEMA_VERSION_INVALID')
-  if (typeof manifest.buildId !== 'string' || manifest.buildId.length === 0) reasons.push('MANIFEST_BUILD_ID_MISSING')
-  if (typeof manifest.sourceSha !== 'string' || !SHA1_HEX.test(manifest.sourceSha)) reasons.push('MANIFEST_SOURCE_SHA_INVALID')
+  if (!nonEmpty(manifest.buildId)) reasons.push('MANIFEST_BUILD_ID_MISSING')
+  if (!nonEmpty(manifest.sourceSha) || !SHA1_HEX.test(manifest.sourceSha)) reasons.push('MANIFEST_SOURCE_SHA_INVALID')
   if (typeof manifest.dirty !== 'boolean') reasons.push('MANIFEST_DIRTY_FLAG_INVALID')
-  if (typeof manifest.inputDigest !== 'string' || !SHA256_HEX.test(manifest.inputDigest)) reasons.push('MANIFEST_INPUT_DIGEST_INVALID')
-  if (typeof manifest.lockfileDigest !== 'string' || !SHA256_HEX.test(manifest.lockfileDigest)) reasons.push('MANIFEST_LOCKFILE_DIGEST_INVALID')
+  if (!nonEmpty(manifest.inputDigest) || !SHA256_HEX.test(manifest.inputDigest)) reasons.push('MANIFEST_INPUT_DIGEST_INVALID')
+  if (!nonEmpty(manifest.lockfileDigest) || !SHA256_HEX.test(manifest.lockfileDigest)) reasons.push('MANIFEST_LOCKFILE_DIGEST_INVALID')
+  if (!nonEmpty(manifest.platform)) reasons.push('MANIFEST_PLATFORM_MISSING')
+  if (!nonEmpty(manifest.arch)) reasons.push('MANIFEST_ARCH_MISSING')
+  if (!manifest.toolchain || typeof manifest.toolchain !== 'object' || !nonEmpty(manifest.toolchain.node)
+    || !nonEmpty(manifest.toolchain.pnpm) || !nonEmpty(manifest.toolchain.electron)) reasons.push('MANIFEST_TOOLCHAIN_INVALID')
   if (!TARGET_KINDS.includes(manifest.targetKind)) reasons.push('MANIFEST_TARGET_KIND_INVALID')
   if (!Array.isArray(manifest.outputs) || manifest.outputs.length === 0) reasons.push('MANIFEST_OUTPUTS_EMPTY')
   if (expectedSha && manifest.sourceSha !== expectedSha) reasons.push(`EXPECTED_SHA_MISMATCH:${manifest.sourceSha}!=${expectedSha}`)
@@ -145,22 +166,19 @@ export function verifyBuildManifest({
     liveGit = gitState ?? readGitState(resolvedRoot)
     if (liveGit.headSha !== manifest.sourceSha) reasons.push(`HEAD_SHA_MISMATCH:${liveGit.headSha}!=${manifest.sourceSha}`)
     if (requireClean && (manifest.dirty || liveGit.dirty)) reasons.push('DIRTY_WORKTREE_FORBIDDEN')
-  } catch (error) { reasons.push(`GIT_STATE_UNAVAILABLE:${error.message}`) }
+  } catch { reasons.push('GIT_STATE_UNAVAILABLE') }
 
-  try {
-    if (computeInputDigest(resolvedRoot) !== manifest.inputDigest) reasons.push('INPUT_DIGEST_MISMATCH')
-  } catch (error) { reasons.push(`INPUT_DIGEST_ERROR:${error.message}`) }
+  try { if (computeInputDigest(resolvedRoot) !== manifest.inputDigest) reasons.push('INPUT_DIGEST_MISMATCH') }
+  catch (error) { reasons.push(`INPUT_DIGEST_ERROR:${error.message}`) }
 
-  try {
-    if (computeLockfileDigest(resolvedRoot) !== manifest.lockfileDigest) reasons.push('LOCKFILE_DIGEST_MISMATCH')
-  } catch (error) { reasons.push(`LOCKFILE_DIGEST_ERROR:${error.message}`) }
+  try { if (computeLockfileDigest(resolvedRoot) !== manifest.lockfileDigest) reasons.push('LOCKFILE_DIGEST_MISMATCH') }
+  catch (error) { reasons.push(`LOCKFILE_DIGEST_ERROR:${error.message}`) }
 
   const declaredPaths = new Set()
   if (Array.isArray(manifest.outputs)) {
     for (const item of manifest.outputs) {
-      if (!item || typeof item.path !== 'string' || typeof item.sha256 !== 'string' || !SHA256_HEX.test(item.sha256)) {
-        reasons.push('MANIFEST_OUTPUT_ENTRY_INVALID')
-        continue
+      if (!item || !nonEmpty(item.path) || !nonEmpty(item.sha256) || !SHA256_HEX.test(item.sha256)) {
+        reasons.push('MANIFEST_OUTPUT_ENTRY_INVALID'); continue
       }
       const normalized = toPosix(item.path)
       if (!isSafeRelativeOutput(resolvedRoot, normalized)) { reasons.push(`UNSAFE_OUTPUT_PATH:${item.path}`); continue }
@@ -170,26 +188,21 @@ export function verifyBuildManifest({
       if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) { reasons.push(`MISSING_OUTPUT:${normalized}`); continue }
       if (sha256File(fullPath) !== item.sha256) reasons.push(`OUTPUT_HASH_MISMATCH:${normalized}`)
     }
+    if (TARGET_KINDS.includes(manifest.targetKind) && nonEmpty(manifest.platform)) {
+      reasons.push(...validateRequiredOutputs([...declaredPaths], manifest.targetKind, manifest.platform))
+    }
   }
   const liveOutputs = collectBuildOutputs(resolvedRoot)
   for (const output of liveOutputs) {
     if (!declaredPaths.has(output.path)) reasons.push(`UNEXPECTED_OUTPUT:${output.path}`)
   }
-  const sortedReasons = [...new Set(reasons)].sort()
+  const sortedReasons = [...new Set(reasons)].sort(cmp)
   const ok = sortedReasons.length === 0
   return {
-    ok,
-    status: ok ? 'PASS' : 'FAIL',
-    code: ok ? 'OK' : 'BUILD_MISMATCH',
-    reasons: sortedReasons,
+    ok, status: ok ? 'PASS' : 'FAIL', code: ok ? 'OK' : 'BUILD_MISMATCH', reasons: sortedReasons,
     details: {
-      buildId: manifest.buildId ?? null,
-      sourceSha: manifest.sourceSha ?? null,
-      liveHeadSha: liveGit?.headSha ?? null,
-      dirty: manifest.dirty ?? null,
-      liveDirty: liveGit?.dirty ?? null,
-      checkedOutputs: declaredPaths.size,
-      liveOutputs: liveOutputs.length,
+      buildId: manifest.buildId ?? null, sourceSha: manifest.sourceSha ?? null, liveHeadSha: liveGit?.headSha ?? null,
+      dirty: manifest.dirty ?? null, liveDirty: liveGit?.dirty ?? null, checkedOutputs: declaredPaths.size, liveOutputs: liveOutputs.length,
     },
   }
 }
@@ -197,7 +210,7 @@ export function verifyBuildManifest({
 function parseArgs(argv) {
   const [command, ...rest] = argv
   const options = { command, repo: process.cwd(), out: null, manifest: null, buildId: undefined,
-    targetKind: 'source-dev-build', expectedSha: null, requireClean: false }
+    targetKind: null, platform: null, arch: null, expectedSha: null, requireClean: true, extraOutputs: [] }
   const next = (flag, index) => {
     const value = rest[index + 1]
     if (value === undefined || value.startsWith('--')) throw new Error(`Missing value for ${flag}`)
@@ -210,8 +223,12 @@ function parseArgs(argv) {
     else if (arg === '--manifest') options.manifest = path.resolve(next(arg, i++))
     else if (arg === '--build-id') options.buildId = next(arg, i++)
     else if (arg === '--target-kind') options.targetKind = next(arg, i++)
+    else if (arg === '--platform') options.platform = next(arg, i++)
+    else if (arg === '--arch') options.arch = next(arg, i++)
     else if (arg === '--expected-sha') options.expectedSha = next(arg, i++)
+    else if (arg === '--extra-output') options.extraOutputs.push(next(arg, i++))
     else if (arg === '--require-clean') options.requireClean = true
+    else if (arg === '--allow-dirty') options.requireClean = false
     else if (arg !== '--json') throw new Error(`Unknown argument: ${arg}`)
   }
   return options
@@ -221,11 +238,16 @@ function main() {
   let options
   try { options = parseArgs(process.argv.slice(2)) } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(2) }
   if (options.command === 'generate') {
-    const manifest = generateBuildManifest({ repoRoot: options.repo, buildId: options.buildId, targetKind: options.targetKind })
-    const serialized = `${JSON.stringify(manifest, null, 2)}\n`
-    if (options.out) { fs.mkdirSync(path.dirname(options.out), { recursive: true }); fs.writeFileSync(options.out, serialized, 'utf8') }
-    else process.stdout.write(serialized)
-    process.exit(0)
+    try {
+      const manifest = generateBuildManifest({
+        repoRoot: options.repo, buildId: options.buildId, targetKind: options.targetKind ?? 'source-dev-build',
+        platform: options.platform ?? process.platform, arch: options.arch ?? process.arch, extraOutputs: options.extraOutputs,
+      })
+      const serialized = `${JSON.stringify(manifest, null, 2)}\n`
+      if (options.out) { fs.mkdirSync(path.dirname(options.out), { recursive: true }); fs.writeFileSync(options.out, serialized, 'utf8') }
+      else process.stdout.write(serialized)
+      process.exit(0)
+    } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(1) }
   }
   if (options.command === 'verify') {
     if (!options.manifest || !fs.existsSync(options.manifest)) { process.stderr.write('Missing or unreadable --manifest file\n'); process.exit(2) }
@@ -233,7 +255,10 @@ function main() {
     try { manifest = JSON.parse(fs.readFileSync(options.manifest, 'utf8')) } catch (error) {
       process.stderr.write(`Malformed manifest JSON: ${error.message}\n`); process.exit(2)
     }
-    const result = verifyBuildManifest({ repoRoot: options.repo, manifest, expectedSha: options.expectedSha, requireClean: options.requireClean })
+    const result = verifyBuildManifest({
+      repoRoot: options.repo, manifest, expectedSha: options.expectedSha, requireClean: options.requireClean,
+      expectedTargetKind: options.targetKind, expectedPlatform: options.platform, expectedArch: options.arch,
+    })
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
     process.exit(result.ok ? 0 : 1)
   }
