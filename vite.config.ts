@@ -68,6 +68,7 @@ export default defineConfig({
       '**/plugins/**',
       '**/docs/plans/**',
       '**/.release/scripts/release-artifact-retention.test.mjs',
+      '**/scripts/quality/__tests__/quality-gates.test.mjs',
     ],
   },
   build: {
