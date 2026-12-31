@@ -299,7 +299,7 @@ export function createAutoReasoningProbeCoordinator(
         backoff.set(id, {
           count: count + 1,
           until: clock() + delays[Math.min(count, delays.length - 1)],
-          background: previous?.background ?? false,
+          background: false,
         })
         return finish(run, 'settled', { kind: 'failed', failureCode: terminalFailureCode })
       }

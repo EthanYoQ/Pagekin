@@ -29,6 +29,7 @@ const MAX_LOGICAL_CALLS = 6
 const CAP_HIT_OVERSHOOT = 2
 const CLOUD_CALL_TIMEOUT_MS = 75_000
 const LOCAL_CALL_TIMEOUT_MS = 150_000
+const AUTH_BODY_READ_TIMEOUT_MS = 5_000
 export const REASONING_PROBE_TOTAL_DEADLINE_MS = 180_000
 const OFF_EARLY_ABORT_CHARS = 256
 const UNOBSERVABLE_TTFT_MS = 8_000
@@ -320,12 +321,30 @@ async function runProbeCall(
       const body = response.body
       const skipBody = httpStatus === 401 || httpStatus === 402
       if (skipBody && body) void ignoreFailure('Failed to discard probe response body', () => body.cancel())
-      const text = skipBody ? '' : await readErrorPrefix(response, callController.signal)
+      let text = ''
+      if (!skipBody) {
+        if (httpStatus === 403) {
+          const bodyController = new AbortController()
+          const onCallAbort = () => bodyController.abort()
+          callController.signal.addEventListener('abort', onCallAbort, { once: true })
+          const bodyTimer = setTimeout(() => bodyController.abort(), Math.min(AUTH_BODY_READ_TIMEOUT_MS, effectiveTimeoutMs))
+          try {
+            text = await readErrorPrefix(response, bodyController.signal)
+          } catch {
+            if (callerSignal?.aborted) throw new DOMException('Aborted', 'AbortError')
+          } finally {
+            clearTimeout(bodyTimer)
+            callController.signal.removeEventListener('abort', onCallAbort)
+          }
+        } else {
+          text = await readErrorPrefix(response, callController.signal)
+        }
+      }
       const classified = classifyAuthOrBalanceHttpStatus(httpStatus, text, response.headers.get('content-type') ?? undefined)
-      const error = timedOut ? 'PROBE_TIMEOUT'
-        : callerSignal?.aborted ? 'PROBE_CANCELLED'
+      const error = callerSignal?.aborted ? 'PROBE_CANCELLED'
         : classified === 'LLM_NO_BALANCE' ? 'PROBE_NO_BALANCE'
         : classified === 'LLM_AUTH_FAILED' ? 'PROBE_AUTH_FAILED'
+        : timedOut ? 'PROBE_TIMEOUT'
         : httpStatus === 504 ? 'PROBE_TIMEOUT'
         : withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT) || `HTTP ${httpStatus}`
       return {

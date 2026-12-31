@@ -1,6 +1,6 @@
 import type { ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
-import { applyLearnedReasoning, readinessWaitMs, type ReadinessFailureCode, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
+import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
 import type Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -116,7 +116,7 @@ export interface MainGenerationOwnerDependencies {
   transferOrigin?: () => string | undefined
 }
 
-interface ProviderRequest { runId: string; conversationId: string; model: ModelProfile; task: GenerationTask; plan: MainGenerationPlan; readinessFailureCode?: ReadinessFailureCode }
+interface ProviderRequest { runId: string; conversationId: string; model: ModelProfile; task: GenerationTask; plan: MainGenerationPlan }
 
 export class ProviderContextLengthError extends Error {
   constructor(readonly windowTokens: number) { super('GENERATION_CONTEXT_LENGTH_EXCEEDED') }
@@ -421,7 +421,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   }
   const unrecordedCalls = new Set<() => void>()
   const recordedDispatch: GenerationRunServiceDependencies['dispatch'] = async (request, options) => {
-    const { model, task, readinessFailureCode } = request as ProviderRequest, startedAt = Date.now()
+    const { model, task } = request as ProviderRequest, startedAt = Date.now()
     const record = (success: boolean, usage: Awaited<ReturnType<typeof providerDispatch>>['usage'], errorMessage?: string) => {
       if (!unrecordedCalls.delete(recordCancelled)) return
       const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
@@ -437,7 +437,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const recordCancelled = () => record(false, null, 'cancelled')
     unrecordedCalls.add(recordCancelled)
     try {
-      if (readinessFailureCode) throw new Error(readinessFailureCode)
       let observed = false
       const observe = () => {
         if (observed || options.signal.aborted || !deps.reasoningReadiness) return
@@ -898,7 +897,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         assertCurrent()
         const receipt = await service.execute({ runId: run.runId, invocationNonce: request.invocationNonce, requestHash, compatibilityRetryOf,
           trackPreAnswerTime: Boolean(importExecution),
-          providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId, ...(resolution?.kind === 'failed' ? { readinessFailureCode: resolution.failureCode } : {}) } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
+          providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
+          ...(resolution?.kind === 'failed' ? { preDispatchFailureCode: resolution.failureCode } : {}),
           requestedOutputTokens: plan.requestedOutputTokens, inputUpperBoundTokens: plan.inputUpperBoundTokens,
           reasoningUpperBoundTokens: plan.reasoningUpperBoundTokens, usagePolicy: plan.usagePolicy, purpose: task.purpose,
           reasoning: plan.options.reasoning ?? null,

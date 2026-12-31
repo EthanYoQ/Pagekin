@@ -135,6 +135,19 @@ describe('probeOpenAIReasoning', () => {
     }
   })
 
+  it('classifies a stalled HTTP 403 error body as PROBE_AUTH_FAILED after short body timeout without extra requests', async () => {
+    vi.useFakeTimers()
+    const cancel = vi.fn(async () => {})
+    const fetch = vi.fn(async () => new Response(new ReadableStream({ cancel }), { status: 403 }))
+    vi.stubGlobal('fetch', fetch)
+    const pending = probeModelReasoning(makeModel('https://relay.example'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const result = await pending
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_AUTH_FAILED', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it.each([200, 400, 402, 403, 422, 429, 500])('stops on HTTP %i balance errors without rejecting the directive', async status => {
     const error = '{"error":{"message":"unsupported reasoning_effort: NO_FUNDS"}}'
     const fetch = vi.fn(async () => new Response(status === 200 ? 'data: ' + error + '\n\n' : status === 402 ? '' : error, { status }))

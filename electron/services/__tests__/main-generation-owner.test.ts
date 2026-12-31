@@ -6688,6 +6688,13 @@ describe('reasoning readiness before dispatch', () => {
       expect(failed.outcome.status).toBe('incomplete')
       expect(failed.outcome.finishReason).toBe('error')
       expect(failed.outcome.receipt.failureCode).toBe(failureCode)
+      expect(failed.run.ledger?.physicalRequests).toBe(0)
+      expect(failed.run.ledger?.tokenLiability).toBe(0)
+      expect(failed.run.budgetDiagnostics?.[0]).toMatchObject({ actualState: 'not-dispatched', failureCode })
+      expect(f.db.prepare('SELECT count(*) FROM llm_calls').pluck().get()).toBe(0)
+      const replayed = await f.owner.execute({ handle: firstRun.handle, invocationNonce: 'bad-key-attempt', task })
+      expect(replayed.outcome.receipt.visibleArtifact).toEqual(failed.outcome.receipt.visibleArtifact)
+      expect(replayed.outcome.receipt.failureCode).toBe(failureCode)
       expect(fetch).toHaveBeenCalledTimes(1)
 
       f.model.apiKey = 'good-key'
