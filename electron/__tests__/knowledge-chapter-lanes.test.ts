@@ -5,9 +5,10 @@ import { openCanonicalProjectFixture } from '../../test/helpers/canonical-projec
 import { writingKnowledgeQuery } from '../../src/shared/knowledge-query'
 import { closeProjectDatabase } from '../database'
 import { captureKnowledge, importText } from '../knowledge-base'
+import { knowledgeTidySettled, stopKnowledgeTidy } from '../services/knowledge-tidy'
 import { withKnowledgeSourceGate } from '../services/knowledge-source-gate'
 import { getProjectDataRoot } from '../services/project-data-locator'
-import { closeConnection, getConnection, restoreFinalChapterChunks } from '../vector-store'
+import { closeConnection, getConnection, listDocuments, restoreFinalChapterChunks } from '../vector-store'
 import { removeDirectoryWithWindowsRetry } from '../utils/remove-directory'
 
 const MODEL = { provider: 'openai', baseUrl: 'https://embedding.example/v1', apiKey: 'test-only', modelName: 'fixture' }
@@ -32,6 +33,7 @@ beforeEach(() => {
 afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  await stopKnowledgeTidy(projectPath)
   closeProjectDatabase()
   closeConnection(projectPath)
   await removeDirectoryWithWindowsRetry(projectPath)
@@ -65,6 +67,79 @@ it.each(['删表失败', '列举失败', '已有两表'])('恢复定稿时保留
     expect(drop).not.toHaveBeenCalled()
     if (scenario === '已有两表') expect(names).not.toHaveBeenCalled()
   }
+})
+
+async function tablePrototypeOf(name: string) {
+  const db = await getConnection(projectPath)
+  const table = await db.openTable(name)
+  try { return Object.getPrototypeOf(table) as typeof table } finally { table.close() }
+}
+
+async function fragmentCounts() {
+  const db = await getConnection(projectPath)
+  const counts: Record<string, number> = {}
+  for (const name of ['documents', 'chunks']) {
+    const table = await db.openTable(name)
+    try { counts[name] = (await table.stats()).fragmentStats.numFragments } finally { table.close() }
+  }
+  return counts
+}
+
+async function chunkRowCount() {
+  const db = await getConnection(projectPath)
+  const table = await db.openTable('chunks')
+  try { return await table.countRows() } finally { table.close() }
+}
+
+it('达到整理阈值时，恢复因提交失败而回退时不整理且能完整退回写入前', async () => {
+  for (let index = 1; index <= 49; index += 1) await add(KEY_NOTE, `旧资料${index}.txt`)
+  expect(await fragmentCounts()).toEqual({ documents: 49, chunks: 49 })
+  const original = new Error('KNOWLEDGE_BASE_UNWRITABLE')
+  const errors = vi.spyOn(console, 'error')
+  const optimize = vi.spyOn(await tablePrototypeOf('chunks'), 'optimize')
+  await expect(restoreFinalChapterChunks(projectPath, 'lost', '钟楼.txt', [CHAPTER_TEXT(1)],
+    { chapterNumber: 1, chapterTitle: '钟楼' }, () => { throw original })).rejects.toBe(original)
+  const docs = await listDocuments(projectPath)
+  expect(docs).toHaveLength(49)
+  expect(docs.some(doc => doc.id === 'lost')).toBe(false)
+  expect(await chunkRowCount()).toBe(49)
+  expect(errors).not.toHaveBeenCalled()
+  expect(optimize).not.toHaveBeenCalled()
+  await add(KEY_NOTE, '触发整理.txt')
+  await knowledgeTidySettled(projectPath)
+  expect(optimize).toHaveBeenCalled()
+  expect(await fragmentCounts()).toEqual({ documents: 1, chunks: 1 })
+  expect(await listDocuments(projectPath)).toHaveLength(50)
+})
+
+it('达到整理阈值时，恢复成功后在 commitCopy 完成之后才整理分片', async () => {
+  for (let index = 1; index <= 49; index += 1) await add(KEY_NOTE, `旧资料${index}.txt`)
+  const events: string[] = []
+  const tableKind = await tablePrototypeOf('chunks')
+  const { optimize } = tableKind
+  vi.spyOn(tableKind, 'optimize').mockImplementation(function (this: typeof tableKind, ...args: Parameters<typeof tableKind.optimize>) {
+    events.push('optimize')
+    return optimize.apply(this, args)
+  })
+  await restoreFinalChapterChunks(projectPath, 'restored', '钟楼.txt', [CHAPTER_TEXT(1)],
+    { chapterNumber: 1, chapterTitle: '钟楼' }, () => { events.push('commitCopy') })
+  await knowledgeTidySettled(projectPath)
+  expect(events[0]).toBe('commitCopy')
+  expect(events).toContain('optimize')
+  expect((await listDocuments(projectPath)).some(doc => doc.id === 'restored')).toBe(true)
+  expect(await fragmentCounts()).toEqual({ documents: 1, chunks: 1 })
+})
+
+it('达到整理阈值时，恢复落盘后整理失败不影响恢复结果', async () => {
+  for (let index = 1; index <= 49; index += 1) await add(KEY_NOTE, `旧资料${index}.txt`)
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const optimize = vi.spyOn(await tablePrototypeOf('chunks'), 'optimize').mockRejectedValue(new Error('disk full'))
+  await expect(restoreFinalChapterChunks(projectPath, 'restored', '钟楼.txt', [CHAPTER_TEXT(1)],
+    { chapterNumber: 1, chapterTitle: '钟楼' }, () => {})).resolves.toBeUndefined()
+  await knowledgeTidySettled(projectPath)
+  expect(optimize).toHaveBeenCalled()
+  expect((await listDocuments(projectPath)).some(doc => doc.id === 'restored')).toBe(true)
+  expect(await chunkRowCount()).toBe(50)
 })
 async function found(chapterNumber: number, query: { title: string; keyEvents: string }, embedding = true) {
   const snapshot = await captureKnowledge({ projectPath, purpose: { kind: 'chapter-draft', chapterNumber }, query: writingKnowledgeQuery({ ...query, characters: ['沈砚'] }),
