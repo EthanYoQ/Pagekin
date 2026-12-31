@@ -6,6 +6,7 @@ import { openCanonicalProjectFixture } from '../../test/helpers/canonical-projec
 import { writingKnowledgeQuery } from '../../src/shared/knowledge-query'
 import { closeProjectDatabase } from '../database'
 import { captureKnowledge, importText } from '../knowledge-base'
+import { knowledgeTidySettled } from '../services/knowledge-tidy'
 import { withKnowledgeSourceGate } from '../services/knowledge-source-gate'
 import { getProjectDataRoot } from '../services/project-data-locator'
 import { closeConnection, getConnection, restoreFinalChapterChunks } from '../vector-store'
@@ -99,6 +100,22 @@ it('达到整理阈值时，恢复失败不调用 optimize，直接整理会调�
   expect(optimize).not.toHaveBeenCalled()
   await add(KEY_NOTE, '触发整理.txt')
   expect(optimize).toHaveBeenCalled()
+})
+
+it('达到整理阈值时，恢复成功后在 commitCopy 完成之后才调用 optimize', async () => {
+  for (let index = 1; index <= 49; index += 1) await add(KEY_NOTE, `旧资料${index}.txt`)
+  const events: string[] = []
+  const tableKind = await tablePrototype()
+  const { optimize } = tableKind
+  vi.spyOn(tableKind, 'optimize').mockImplementation(function (this: lance.Table, ...args: Parameters<lance.Table['optimize']>) {
+    events.push('optimize')
+    return optimize.apply(this, args)
+  })
+  await restoreFinalChapterChunks(projectPath, 'restored', '钟楼.txt', [CHAPTER_TEXT(1)],
+    { chapterNumber: 1, chapterTitle: '钟楼' }, () => { events.push('commitCopy') })
+  await knowledgeTidySettled(projectPath)
+  expect(events[0]).toBe('commitCopy')
+  expect(events).toContain('optimize')
 })
 async function found(chapterNumber: number, query: { title: string; keyEvents: string }, embedding = true) {
   const snapshot = await captureKnowledge({ projectPath, purpose: { kind: 'chapter-draft', chapterNumber }, query: writingKnowledgeQuery({ ...query, characters: ['沈砚'] }),
