@@ -120,8 +120,17 @@ export function streamErrorCode(body: string) {
   return isInsufficientBalance({ status: 200, body }) ? 'LLM_NO_BALANCE' : 'LLM_STREAM_PROVIDER_ERROR'
 }
 
-export async function readErrorPrefix(response: Response, signal?: AbortSignal): Promise<string> {
+export async function readErrorPrefix(
+  response: Response,
+  signal?: AbortSignal,
+  options?: { deadlineSignal?: AbortSignal },
+): Promise<string> {
   signal?.throwIfAborted()
+  const deadlineSignal = options?.deadlineSignal
+  if (deadlineSignal?.aborted) {
+    if (response.body) void ignoreFailure('Failed to discard provider error response body', () => response.body!.cancel())
+    return ''
+  }
   if (!response.body || typeof response.body.getReader !== 'function') {
     try {
       return typeof response.text === 'function' ? (await response.text()).slice(0, 32_768) : ''
@@ -133,6 +142,7 @@ export async function readErrorPrefix(response: Response, signal?: AbortSignal):
   const reader = response.body.getReader()
   const cancel = () => { void ignoreFailure('Failed to discard provider error response body', () => reader.cancel()) }
   signal?.addEventListener('abort', cancel, { once: true })
+  deadlineSignal?.addEventListener('abort', cancel, { once: true })
   const decoder = new TextDecoder()
   let remaining = 32_768
   let text = ''
@@ -140,7 +150,7 @@ export async function readErrorPrefix(response: Response, signal?: AbortSignal):
     while (remaining > 0) {
       const { done, value } = await reader.read()
       signal?.throwIfAborted()
-      if (done) return text + decoder.decode()
+      if (done || deadlineSignal?.aborted) return text + decoder.decode()
       const chunk = value.subarray(0, remaining)
       text += decoder.decode(chunk, { stream: true })
       remaining -= chunk.length
@@ -150,9 +160,10 @@ export async function readErrorPrefix(response: Response, signal?: AbortSignal):
     return text + decoder.decode()
   } catch {
     signal?.throwIfAborted()
-    return text
+    return text + decoder.decode()
   } finally {
     signal?.removeEventListener('abort', cancel)
+    deadlineSignal?.removeEventListener('abort', cancel)
     reader.releaseLock()
   }
 }

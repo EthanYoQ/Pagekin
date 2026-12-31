@@ -148,6 +148,34 @@ describe('probeOpenAIReasoning', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it('preserves received HTTP 403 balance evidence when EOF stalls past body timeout while respecting caller abort', async () => {
+    vi.useFakeTimers()
+    const cancel = vi.fn(async () => {})
+    const encoder = new TextEncoder()
+    const fetch = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"code":30001,"message":"Sorry, your account balance is insufficient"}'))
+      },
+      cancel,
+    }), { status: 403 }))
+    vi.stubGlobal('fetch', fetch)
+    const pending = probeModelReasoning(makeModel('https://relay.example'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const result = await pending
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_NO_BALANCE', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+
+    const abortController = new AbortController()
+    const abortCancel = vi.fn(async () => {})
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ cancel: abortCancel }), { status: 403 })))
+    const cancelled = probeModelReasoning(makeModel('https://relay.example'), abortController.signal)
+    await vi.advanceTimersByTimeAsync(1_000)
+    abortController.abort()
+    await expect(cancelled).resolves.toMatchObject({ status: 'inconclusive', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(abortCancel).toHaveBeenCalledOnce()
+  })
+
   it.each([200, 400, 402, 403, 422, 429, 500])('stops on HTTP %i balance errors without rejecting the directive', async status => {
     const error = '{"error":{"message":"unsupported reasoning_effort: NO_FUNDS"}}'
     const fetch = vi.fn(async () => new Response(status === 200 ? 'data: ' + error + '\n\n' : status === 402 ? '' : error, { status }))

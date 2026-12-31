@@ -6707,6 +6707,50 @@ describe('reasoning readiness before dispatch', () => {
     }
   })
 
+  it.each([
+    [401, '{"code":30014,"message":"Token is invalid."}', 'GENERATION_PROVIDER_AUTH_FAILED'],
+    [403, '{"code":30001,"message":"Sorry, your account balance is insufficient"}', 'GENERATION_PROVIDER_NO_BALANCE'],
+  ] as const)('preserves %i readiness failure in outline recovery across reopen with zero budget cost and allows explicit retry after key fix', async (status, body, failureCode) => {
+    const fetch = syntheticStream()
+    const answer = outlineEntry(1)
+    const readiness = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => [f.model], saveModels: vi.fn(), emit: vi.fn(),
+    })
+    const f = fixture(undefined, false, undefined, undefined, undefined, readiness)
+    fetch.mockImplementation((_url, init) => {
+      const headers = new Headers(init?.headers)
+      if (headers.get('authorization') === 'Bearer bad-key') {
+        return Promise.resolve(new Response(body, { status, headers: { 'Content-Type': 'application/json' } }))
+      }
+      const chunk = JSON.stringify({ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] })
+      return Promise.resolve(new Response(`data: ${chunk}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } }))
+    })
+    try {
+      f.model.apiKey = 'bad-key'
+      const run = f.owner.begin(outlineSelection(f, 1))
+      const failed = await f.owner.execute({ handle: run.handle, invocationNonce: 'outline-bad-key', task: outlineTask(run.plotOutline!) })
+      expect(failed.outcome.receipt.failureCode).toBe(failureCode)
+      expect(failed.run.ledger?.physicalRequests).toBe(0)
+      expect(failed.run.ledger?.tokenLiability).toBe(0)
+      expect(fetch).toHaveBeenCalledTimes(1)
+
+      const reopened = f.reopen()
+      const context = reopened.readContext(run.handle)
+      expect(context.plotOutline!.cursor).toEqual({ kind: 'stopped', chapterNumber: 1, reason: 'unknown-completion' })
+      expect(context.plotOutlineRecovery).toMatchObject({ failureCode, rejectedReply: null, completeChapters: [] })
+      expect(reopened.listRecovery().planning[0]?.plotOutlineRecovery).toMatchObject({ failureCode })
+
+      f.model.apiKey = 'good-key'
+      readiness.invalidateConfig(f.model.id)
+      const next = reopened.restart(run.handle, { ...outlineSelection(f, 1), uiActionNonce: 'outline-explicit-retry' })
+      const recovered = await reopened.execute({ handle: next.handle, invocationNonce: 'outline-fixed-key', task: outlineTask(next.plotOutline!) })
+      expect(recovered.outcome.status).toBe('completed')
+      expect(recovered.outcome.content).toBe(answer)
+    } finally {
+      readiness.cancelAll()
+    }
+  })
+
   it('still dispatches generation when readiness probe fails with transient 502', async () => {
     const fetch = syntheticStream()
     const prose = fetch.getMockImplementation()!

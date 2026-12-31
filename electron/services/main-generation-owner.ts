@@ -1118,10 +1118,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const plotOutlineRecovery = (run: DurableGenerationRun, outline: PlotOutlineProgress): PlotOutlineRecovery => {
     const saved = repository.readPlotOutlineAuthorEdit(run.runId)
     const cursor = outline.cursor
-    const currentAttempts = cursor.kind === 'request' || cursor.kind === 'stopped'
-      ? runAttempts(run.runId).filter(attempt => attempt.status !== 'cancelled-before-dispatch'
-        && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
     const { receipts, candidates } = readRunOutputs(run)
+    const failedPreDispatch = new Set(receipts.filter(item => item.attempt.status === 'cancelled-before-dispatch' && Boolean(item.failureCode))
+      .map(item => item.attempt.attemptId))
+    const currentAttempts = cursor.kind === 'request' || cursor.kind === 'stopped'
+      ? runAttempts(run.runId).filter(attempt => (attempt.status !== 'cancelled-before-dispatch' || failedPreDispatch.has(attempt.attemptId))
+        && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
     const latest = candidates.reverse().find(candidate => currentAttempts.includes(candidate.attemptId))
     let failure: PlotOutlineFailure = {}
     let draft = plotOutlineRecoveryDraft(outline)

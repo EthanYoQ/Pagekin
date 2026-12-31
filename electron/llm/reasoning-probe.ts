@@ -325,16 +325,11 @@ async function runProbeCall(
       if (!skipBody) {
         if (httpStatus === 403) {
           const bodyController = new AbortController()
-          const onCallAbort = () => bodyController.abort()
-          callController.signal.addEventListener('abort', onCallAbort, { once: true })
           const bodyTimer = setTimeout(() => bodyController.abort(), Math.min(AUTH_BODY_READ_TIMEOUT_MS, effectiveTimeoutMs))
           try {
-            text = await readErrorPrefix(response, bodyController.signal)
-          } catch {
-            if (callerSignal?.aborted) throw new DOMException('Aborted', 'AbortError')
+            text = await readErrorPrefix(response, callController.signal, { deadlineSignal: bodyController.signal })
           } finally {
             clearTimeout(bodyTimer)
-            callController.signal.removeEventListener('abort', onCallAbort)
           }
         } else {
           text = await readErrorPrefix(response, callController.signal)

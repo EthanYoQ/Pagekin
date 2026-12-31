@@ -668,6 +668,7 @@ export class GenerationRunRepository {
             const { receipt } = read.receipt(row.attempt_id), { artifact } = receipt;
             return { purpose: row.purpose, status: receipt.attempt.status,
                 finishReason: receipt.result?.finishReason ?? null,
+                ...(receipt.failureCode ? { failureCode: receipt.failureCode } : {}),
                 artifact: artifact && read.artifacts.get(artifact.artifactId)?.artifact_status !== 'discarded'
                     && !this.isFrozen('generation_attempts', row.attempt_id)
                     ? { artifactId: artifact.artifactId, text: splitDraftReply(artifact, row.purpose).kept } : null };
