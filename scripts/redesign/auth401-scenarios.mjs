@@ -40,7 +40,7 @@ const INVALID_REAL_KEY = 'sk-pagekin-drive-invalid-key'
 
 async function seedWithInvalidKey(context) {
   const installRealModels = context.installRealModels
-  context.installRealModels = () => installRealModels(INVALID_REAL_KEY)
+  context.installRealModels = () => installRealModels(INVALID_REAL_KEY, {}, undefined, { deferAutoProbe: true })
   try { await seedBook(context) } finally { context.installRealModels = installRealModels }
 }
 
@@ -71,6 +71,7 @@ async function saveKey(page, invoke, apiKey) {
 export const AUTH401_SCENARIOS = {
   'real-auth401-invalid-key': { real: true, setup: seedWithInvalidKey, run: async ({ app, page, shoot }) => {
     const before = (await chatStatuses(app)).length
+    assert.equal(before, 0, '跳过测通保存后写稿前不应提前发探测请求')
     const shown = await writeAndReadFailure(page)
     await shoot('real-auth401-invalid-key')
     assertKeyCopy(shown)

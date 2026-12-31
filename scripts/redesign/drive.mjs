@@ -469,15 +469,15 @@ export function scanRunForSecret(results, out, outBefore, secret, remove = remov
   for (const result of results) result.keyScan = { scanned: scan.scanned, hits: scan.hits, unreadable: [...walkProblems, ...scan.unreadable], removeFailures }
 }
 
-export async function installRealModels(context, apiKey, generationOverrides = {}, validate) {
+export async function installRealModels(context, apiKey, generationOverrides = {}, validate, saveOptions) {
   const { generation, embedding } = realModelProfiles(apiKey)
   const profile = { ...generation, ...generationOverrides }
   validate?.(profile)
-  const save = async (channel, value) => {
-    const result = await context.invoke(context.page, channel, value)
+  const save = async (channel, ...args) => {
+    const result = await context.invoke(context.page, channel, ...args)
     assert.equal(result?.success, true, `${channel} 失败`)
   }
-  await save('llm:save-model', profile)
+  await save('llm:save-model', profile, ...(saveOptions ? [saveOptions] : []))
   if (embedding) await save('llm:save-model', embedding)
   await save('llm:set-default-model', profile.id)
   if (embedding) await save('llm:set-default-embedding-model', embedding.id)
@@ -533,9 +533,9 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
           Object.assign(context, launched)
           await recording?.resume(context.page)
         },
-        installRealModels: async (apiKey = realKey, generationOverrides = {}, validate) => {
+        installRealModels: async (apiKey = realKey, generationOverrides = {}, validate, saveOptions) => {
           assert.ok(realKey, '只有 --real-model 的会话能接真实模型')
-          shared.realModels = await installRealModels(context, apiKey, generationOverrides, validate)
+          shared.realModels = await installRealModels(context, apiKey, generationOverrides, validate, saveOptions)
         },
       }
       current = 0

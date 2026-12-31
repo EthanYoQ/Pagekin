@@ -833,7 +833,7 @@ export async function probeModelReasoning(
         complete = false
       }
     } finally {
-      options?.onNumericFallbackStateChange?.(false)
+      if (!isTerminalProbeError(failure)) options?.onNumericFallbackStateChange?.(false)
     }
   }
   for (const candidate of offCandidates) {
@@ -864,7 +864,7 @@ export async function probeModelReasoning(
         }
       }
     } finally {
-      options?.onNumericFallbackStateChange?.(false)
+      if (!isTerminalProbeError(failure)) options?.onNumericFallbackStateChange?.(false)
     }
   }
   if (signal?.aborted || isTerminalProbeError(failure)) return incomplete(baseline)

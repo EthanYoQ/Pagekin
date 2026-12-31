@@ -1484,6 +1484,45 @@ describe('first use readiness', () => {
     }
   })
 
+  it.each([
+    [401, '{"error":{"message":"Token is invalid."}}', 'GENERATION_PROVIDER_AUTH_FAILED'],
+    [402, '', 'GENERATION_PROVIDER_NO_BALANCE'],
+  ] as const)('delivers %i terminal failure instead of wait-timeout when numeric fallback fails during grace period', async (status, body, failureCode) => {
+    vi.useFakeTimers()
+    const primaryAnswer = '{"witnessConsistent":false,"holder0842":"Mei","brass0852":7,"silverFinal":3}'
+    const sse = (content: string, reasoningTokens: number) => new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }], usage: { completion_tokens_details: { reasoning_tokens: reasoningTokens } } })}\n\ndata: [DONE]\n\n`,
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    )
+    let call = 0
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      call++
+      if (call === 1) return Promise.resolve(new Response('{"error":{"message":"unsupported reasoning_effort"}}', { status: 400 }))
+      if (call === 2) return Promise.resolve(sse(primaryAnswer, 600))
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(body, { status, headers: { 'Content-Type': 'application/json' } })), 65_000)
+        init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('cancelled')) }, { once: true })
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { gate, ready } = setup(probeModelReasoning, modelProfile({ baseUrl: 'https://relay.example' }))
+    try {
+      const pending = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      let settled = false
+      void pending.then(() => { settled = true })
+      await Promise.resolve()
+      expect(settled).toBe(false)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(await pending).toEqual({ kind: 'failed', failureCode })
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
   it('limits concurrency independently for local and cloud endpoints', async () => {
     const models = Array.from({ length: 5 }, (_, index) => modelProfile({ id: String(index),
       ...(index > 2 && { baseUrl: 'http://localhost:11434/v1' }) }))
