@@ -446,7 +446,7 @@ registerTest('workflow static contracts enforce privilege separation, default-br
   assert.ok(acceptJob.includes('(windows-cloud-build-test|macos-arm64-cloud-build|macos-x64-cloud-build|linux-x64-cloud-build|release-acceptance)'), 'EVIDENCE_RUN_PATH must use explicit trusted workflow allowlist')
   assert.ok(contractsJob.includes('--config.ignore-pnpmfile=true') && acceptJob.includes('--config.ignore-pnpmfile=true'))
   assert.ok(!acceptJob.includes('cp -R "$RUNNER_TEMP/evidence-bundle/build-outputs/."'), 'must copy only allowlisted build-outputs into target-checkout')
-  assert.ok(acceptJob.includes('for DIR in dist dist-electron') && acceptJob.includes('darwin-safe-file-system') && acceptJob.includes('--git-path info/exclude'))
+  assert.ok(acceptJob.includes('for DIR in dist dist-electron release') && acceptJob.includes('darwin-safe-file-system') && acceptJob.includes('--git-path info/exclude'))
   assert.ok(!acceptanceWorkflow.includes('cp "$RUNNER_TEMP/evidence-bundle/evidence-report.json"'), 'must never skip verify-evidence.mjs via artifact-supplied evidence-report.json')
   assert.ok(acceptanceWorkflow.includes('node trusted-verifier/scripts/evidence/verify-evidence.mjs'))
   assert.ok(acceptanceWorkflow.includes('actions/runs/$ART_RUN_ID'))

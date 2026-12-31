@@ -269,7 +269,7 @@ jobs:
               RECEIPTS_DIR="$RUNNER_TEMP/receipts-only"
             fi
             if [ -d "$RUNNER_TEMP/evidence-bundle/build-outputs" ]; then
-              for DIR in dist dist-electron; do
+              for DIR in dist dist-electron release; do
                 if [ -d "$RUNNER_TEMP/evidence-bundle/build-outputs/$DIR" ]; then
                   rm -rf "target-checkout/$DIR" && cp -R "$RUNNER_TEMP/evidence-bundle/build-outputs/$DIR" "target-checkout/$DIR"
                 fi
