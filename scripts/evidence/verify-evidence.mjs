@@ -35,21 +35,25 @@ function emptyErrorReport(expectedSha, profile, reason, file = null) {
   }
 }
 
-function countUnregisteredDuplicates(records) {
+function auditAttemptChain(records) {
   const seenAttempts = new Set()
   const retriedAttempts = new Set()
+  const reasons = []
   let unregistered = 0
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i]
-    if (i > 0) {
-      const validRetry = Boolean(rec.retryOf) && seenAttempts.has(rec.retryOf)
-        && rec.retryOf !== rec.attemptId && !retriedAttempts.has(rec.retryOf)
-      if (!validRetry) unregistered += 1
+    if (rec.attemptId && seenAttempts.has(rec.attemptId)) { reasons.push('DUPLICATE_ATTEMPT_ID'); unregistered += 1 }
+    if (rec.retryOf) {
+      const validRetry = seenAttempts.has(rec.retryOf) && rec.retryOf !== rec.attemptId && !retriedAttempts.has(rec.retryOf)
+      if (!validRetry) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1 }
       else retriedAttempts.add(rec.retryOf)
+    } else if (i > 0) {
+      reasons.push('UNREGISTERED_DUPLICATE_EXECUTION')
+      unregistered += 1
     }
     if (rec.attemptId) seenAttempts.add(rec.attemptId)
   }
-  return unregistered
+  return { unregistered, reasons: [...new Set(reasons)].sort(cmp) }
 }
 
 export async function verifyEvidence({
@@ -135,7 +139,7 @@ export async function verifyEvidence({
     if (!parsed.ok) { unreadableFiles.push({ file: relFile, reasons: [parsed.reason] }); continue }
     for (const record of parsed.records) {
       validatedRecords.push(validateReceiptRecord(record, {
-        expectedSha, expectedBuildId, requireProvenanceSha, expectedEntriesByKey, allowedExternalHosts, sourceFile: relFile,
+        expectedSha, expectedBuildId, expectedTargetKind, requireProvenanceSha, expectedEntriesByKey, allowedExternalHosts, sourceFile: relFile,
       }))
     }
   }
@@ -150,15 +154,15 @@ export async function verifyEvidence({
 
   const passedKeys = new Set()
   const duplicates = []
-  const unregisteredDuplicates = []
+  const attemptFailures = []
   for (const [key, records] of [...byKey.entries()].sort((a, b) => cmp(a[0], b[0]))) {
+    const chain = auditAttemptChain(records)
+    const files = [...new Set(records.map(r => r.sourceFile))].sort(cmp)
     if (records.length > 1) {
-      const unregistered = countUnregisteredDuplicates(records)
-      const entry = { key, count: records.length, unregisteredCount: unregistered, verdicts: records.map(r => r.verdict), files: [...new Set(records.map(r => r.sourceFile))].sort(cmp) }
-      duplicates.push(entry)
-      if (unregistered > 0) unregisteredDuplicates.push(entry)
+      duplicates.push({ key, count: records.length, unregisteredCount: chain.unregistered, verdicts: records.map(r => r.verdict), files })
     }
-    if (records.some(r => r.verdict === RECEIPT_VERDICTS.PASS)
+    if (chain.reasons.length > 0) attemptFailures.push({ key, file: files[0] ?? null, reasons: chain.reasons })
+    if (chain.reasons.length === 0 && records.some(r => r.verdict === RECEIPT_VERDICTS.PASS)
       && !records.some(r => r.verdict === RECEIPT_VERDICTS.FAIL || r.verdict === RECEIPT_VERDICTS.UNVERIFIED)) {
       passedKeys.add(key)
     }
@@ -172,7 +176,7 @@ export async function verifyEvidence({
 
   const failed = [
     ...catalogFailures.map(reason => ({ key: null, file: catalogFile ? path.basename(catalogFile) : null, reasons: [reason] })),
-    ...unregisteredDuplicates.map(d => ({ key: d.key, file: d.files[0] ?? null, reasons: ['UNREGISTERED_DUPLICATE_EXECUTION'] })),
+    ...attemptFailures,
     ...validatedRecords.filter(r => r.verdict === RECEIPT_VERDICTS.FAIL).map(r => ({ key: r.runKey, file: r.sourceFile, reasons: r.failReasons })),
   ].sort(byKeyFile)
   const forced = validatedRecords.filter(r => r.forcedQuit).map(r => ({ key: r.runKey, file: r.sourceFile })).sort(byKeyFile)
@@ -193,7 +197,7 @@ export async function verifyEvidence({
   if (receiptFiles.length === 0) reasons.push('NO_RECEIPTS_FOUND')
   if (buildResult && !buildResult.ok) reasons.push(buildResult.code)
   if (failed.length > 0) reasons.push('RECEIPT_FAILURES_PRESENT')
-  if (unregisteredDuplicates.length > 0) reasons.push('UNREGISTERED_DUPLICATE_EXECUTION')
+  for (const failure of attemptFailures) reasons.push(...failure.reasons)
   if (forced.length > 0) reasons.push('FORCED_QUIT_DETECTED')
   if (unreadableFiles.length > 0) reasons.push('UNREADABLE_OR_TRUNCATED_RECEIPTS')
   if (notExecuted.length > 0 && !hasUnidentifiable && receiptFiles.length > 0) reasons.push('INCOMPLETE_COVERAGE')

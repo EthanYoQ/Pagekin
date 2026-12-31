@@ -47,41 +47,24 @@ export function evaluateExternalRequests(receipt, { expectedMode = null, allowed
   const allowedHosts = isRealModel && Array.isArray(allowedExternalHosts) ? allowedExternalHosts : []
   const unauthorized = requests ? requests.filter(entry => !isRealModel || !isAllowedHost(entry, allowedHosts)) : null
 
-  if (unauthorized && unauthorized.length > 0) {
-    return { state: EXTERNAL_REQUEST_STATES.DETECTED, reasons: ['UNAUTHORIZED_EXTERNAL_REQUEST'], requests, unauthorized }
-  }
-  if (receipt.externalRequestsState === EXTERNAL_REQUEST_STATES.DETECTED) {
-    return { state: EXTERNAL_REQUEST_STATES.DETECTED, reasons: ['EXTERNAL_REQUESTS_DECLARED_DETECTED'], requests, unauthorized: [] }
-  }
-  if (receipt.externalRequestsState !== undefined && (typeof receipt.externalRequestsState !== 'string' || !Object.hasOwn(EXTERNAL_REQUEST_STATES, receipt.externalRequestsState))) {
-    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_STATE_INVALID'], requests, unauthorized: null }
-  }
+  const unknown = (reason, reqs = requests) => ({ state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: [reason], requests: reqs, unauthorized: null })
+  if (unauthorized && unauthorized.length > 0) return { state: EXTERNAL_REQUEST_STATES.DETECTED, reasons: ['UNAUTHORIZED_EXTERNAL_REQUEST'], requests, unauthorized }
+  if (receipt.externalRequestsState === EXTERNAL_REQUEST_STATES.DETECTED) return { state: EXTERNAL_REQUEST_STATES.DETECTED, reasons: ['EXTERNAL_REQUESTS_DECLARED_DETECTED'], requests, unauthorized: [] }
+  if (receipt.externalRequestsState !== undefined && (typeof receipt.externalRequestsState !== 'string' || !Object.hasOwn(EXTERNAL_REQUEST_STATES, receipt.externalRequestsState))) return unknown('EXTERNAL_REQUESTS_STATE_INVALID')
   for (const flag of MONITOR_BOOL_FLAGS) {
-    if (receipt[flag] !== undefined && typeof receipt[flag] !== 'boolean') {
-      return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: [`EXTERNAL_REQUESTS_FLAG_INVALID:${flag}`], requests, unauthorized: null }
-    }
+    if (receipt[flag] !== undefined && typeof receipt[flag] !== 'boolean') return unknown(`EXTERNAL_REQUESTS_FLAG_INVALID:${flag}`)
   }
-  if (receipt.externalRequestsMonitorActive === false || receipt.monitorLostAfterRestart === true) {
-    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_MONITOR_INACTIVE'], requests, unauthorized: null }
-  }
-  if (receipt.externalRequestsState === EXTERNAL_REQUEST_STATES.UNKNOWN) {
-    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_DECLARED_UNKNOWN'], requests, unauthorized: null }
-  }
-  if (receipt.externalRequestsCoverageIncomplete === true || receipt.earlyCrash === true) {
-    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_COVERAGE_INCOMPLETE'], requests, unauthorized: null }
-  }
-  if (receipt.externalRequestsMonitorActive !== true) {
-    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_MONITOR_NOT_CONFIRMED'], requests, unauthorized: null }
-  }
-  if (!hasField || requests === null) {
-    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_MISSING'], requests: null, unauthorized: null }
-  }
+  if (receipt.externalRequestsMonitorActive === false || receipt.monitorLostAfterRestart === true) return unknown('EXTERNAL_REQUESTS_MONITOR_INACTIVE')
+  if (receipt.externalRequestsState === EXTERNAL_REQUEST_STATES.UNKNOWN) return unknown('EXTERNAL_REQUESTS_DECLARED_UNKNOWN')
+  if (receipt.externalRequestsCoverageIncomplete === true || receipt.earlyCrash === true) return unknown('EXTERNAL_REQUESTS_COVERAGE_INCOMPLETE')
+  if (receipt.externalRequestsMonitorActive !== true) return unknown('EXTERNAL_REQUESTS_MONITOR_NOT_CONFIRMED')
+  if (!hasField || requests === null) return unknown('EXTERNAL_REQUESTS_MISSING', null)
   return { state: EXTERNAL_REQUEST_STATES.CLEAR, reasons: [], requests, unauthorized: [] }
 }
 
 export function validateReceiptRecord(receipt, options = {}) {
   const {
-    expectedSha = null, expectedBuildId = null, requireProvenanceSha = Boolean(expectedSha),
+    expectedSha = null, expectedBuildId = null, expectedTargetKind = null, requireProvenanceSha = Boolean(expectedSha),
     expectedEntriesByKey = null, allowedExternalHosts = [], sourceFile = null,
   } = options
 
@@ -141,6 +124,11 @@ export function validateReceiptRecord(receipt, options = {}) {
     if (nonEmpty(provenance?.buildId)) {
       if (provenance.buildId !== expectedBuildId) failReasons.push(`BUILD_ID_MISMATCH:${provenance.buildId}!=${expectedBuildId}`)
     } else unverifiedReasons.push('MISSING_BUILD_ID')
+  }
+  if (expectedTargetKind) {
+    if (nonEmpty(provenance?.targetKind)) {
+      if (provenance.targetKind !== expectedTargetKind) failReasons.push(`PROVENANCE_TARGET_KIND_MISMATCH:${provenance.targetKind}!=${expectedTargetKind}`)
+    } else unverifiedReasons.push('MISSING_PROVENANCE_TARGET_KIND')
   }
 
   const authoritativeMode = runKey && expectedEntriesByKey?.get(runKey)?.mode ? expectedEntriesByKey.get(runKey).mode : null

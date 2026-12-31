@@ -36,13 +36,13 @@ export function summarizeDispositions(dispositions = [], { expectedIssueIds = nu
     seenIds.add(idKey)
     if (!nonEmpty(item.title)) throw new Error(`DISPOSITION_TITLE_MISSING:${idKey}`)
     if (!nonEmpty(item.summary)) throw new Error(`DISPOSITION_SUMMARY_MISSING:${idKey}`)
-    if (!Object.hasOwn(DISPOSITION_STATUSES, item.status)) throw new Error(`UNKNOWN_DISPOSITION_STATUS:${item.status}`)
+    if (typeof item.status !== 'string' || !Object.hasOwn(DISPOSITION_STATUSES, item.status)) throw new Error(`UNKNOWN_DISPOSITION_STATUS:${item.status}`)
     counts[item.status] += 1
   }
   if (Array.isArray(expectedIssueIds)) {
-    for (const id of expectedIssueIds) {
-      if (!seenIds.has(String(id))) throw new Error(`MISSING_EXPECTED_ISSUE_DISPOSITION:${id}`)
-    }
+    const expectedSet = new Set(expectedIssueIds.map(String))
+    for (const id of expectedSet) if (!seenIds.has(id)) throw new Error(`MISSING_EXPECTED_ISSUE_DISPOSITION:${id}`)
+    for (const id of seenIds) if (!expectedSet.has(id)) throw new Error(`UNEXPECTED_ISSUE_DISPOSITION:${id}`)
   }
   return {
     total: dispositions.length, counts, fixedCount: counts.FIXED, scopeChangedCount: counts.SCOPE_CHANGED,
@@ -98,11 +98,10 @@ export function renderEvidenceSummary(report, { review = null, dispositions = []
     `- 外连三态：CLEAR \`${report.externalRequests.clear}\` / DETECTED \`${report.externalRequests.detected}\` / UNKNOWN \`${report.externalRequests.unknown}\``,
   ]
   if (report.reasons.length > 0) lines.push(`- 阻断/未验原因：${report.reasons.map(r => `\`${r}\``).join('、')}`)
-  if (report.forced.length > 0) lines.push(`- 强杀退出：${report.forced.length} 条`)
-  if (report.duplicates.length > 0) lines.push(`- 重复执行：${report.duplicates.length} 组（未计入重复分子）`)
-  if (report.missing.length > 0) lines.push(`- 未达标预期场景：${report.missing.length} 条`)
-  if (report.failed.length > 0) lines.push(`- 明确失败记录：${report.failed.length} 条`)
-  if (report.unverified.length > 0) lines.push(`- 证据不足记录：${report.unverified.length} 条`)
+  for (const [label, list, suffix] of [['强杀退出', report.forced, '条'], ['重复执行', report.duplicates, '组（未计入重复分子）'],
+    ['未达标预期场景', report.missing, '条'], ['明确失败记录', report.failed, '条'], ['证据不足记录', report.unverified, '条']]) {
+    if (list.length > 0) lines.push(`- ${label}：${list.length} ${suffix}`)
+  }
 
   if (effectiveDispositions.length > 0 || Array.isArray(expectedIssueIds)) {
     const summary = summarizeDispositions(effectiveDispositions, { expectedIssueIds })
@@ -127,12 +126,11 @@ function main() {
     const args = process.argv.slice(2)
     const options = { report: null, review: null, out: null }
     for (let i = 0; i < args.length; i += 1) {
-      const value = args[i + 1]
-      if (['--report', '--review', '--out'].includes(args[i]) && (!value || value.startsWith('--'))) throw new Error(`Missing value for ${args[i]}`)
-      if (args[i] === '--report') options.report = path.resolve(args[++i])
-      else if (args[i] === '--review') options.review = path.resolve(args[++i])
-      else if (args[i] === '--out') options.out = path.resolve(args[++i])
-      else throw new Error(`Unknown argument: ${args[i]}`)
+      const flag = args[i]
+      if (!['--report', '--review', '--out'].includes(flag)) throw new Error(`Unknown argument: ${flag}`)
+      const value = args[++i]
+      if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`)
+      options[flag.slice(2)] = path.resolve(value)
     }
     if (!options.report) throw new Error('Missing required --report <json-file>')
     const report = JSON.parse(fs.readFileSync(options.report, 'utf8'))
@@ -140,10 +138,7 @@ function main() {
     const markdown = renderEvidenceSummary(report, { review })
     if (options.out) { fs.mkdirSync(path.dirname(options.out), { recursive: true }); fs.writeFileSync(options.out, markdown, 'utf8') }
     else process.stdout.write(markdown)
-  } catch (error) {
-    process.stderr.write(`${error.message}\n`)
-    process.exit(2)
-  }
+  } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(2) }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()

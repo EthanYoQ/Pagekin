@@ -10,7 +10,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/u
 const SEMVER_NODE = /^v\d+\.\d+\.\d+/u
 const INPUT_FILE_PATTERN = /^(?:package\.json|electron-builder\.json5|tsconfig(?:\.[^.]+)?\.json|vite\.config\.[^.]+)$/u
 const SECURITY_HELPERS = Object.freeze({ win32: 'electron/security/windows-safe-file-system.exe', darwin: 'electron/security/darwin-safe-file-system' })
-const PACKAGED_BUNDLE = /(?:^|\/)resources\/app\.asar$/u
+const PACKAGED_BUNDLE = /(?:^|\/)resources\/app\.asar$/iu
 const PACKAGED_BIN = /(?:\.exe|\.app\/Contents\/MacOS\/[^/]+|\.AppImage)$/iu
 const INSTALLER_ARTIFACT = /\.(?:exe|msi|dmg|pkg|deb|AppImage)$/iu
 const NON_ARTIFACT_DIR = /^(?:docs|test|scripts|src|electron\/security)\//u
@@ -21,21 +21,23 @@ const nonEmpty = value => typeof value === 'string' && value.length > 0
 export const sha256Text = value => createHash('sha256').update(value, 'utf8').digest('hex')
 export const sha256File = filePath => createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
 
-function isSafeRelativeOutput(repoRoot, relativePath) {
-  if (!nonEmpty(relativePath) || path.isAbsolute(relativePath)) return false
+function canonicalRelativeOutput(repoRoot, relativePath) {
+  if (!nonEmpty(relativePath) || path.isAbsolute(relativePath)) return null
   const resolvedRoot = path.resolve(repoRoot)
   const resolvedTarget = path.resolve(resolvedRoot, relativePath)
   const rel = path.relative(resolvedRoot, resolvedTarget)
-  if (rel.length === 0 || rel.startsWith('..') || path.isAbsolute(rel)) return false
-  if (!fs.existsSync(resolvedTarget)) return true
-  const realRoot = fs.realpathSync(resolvedRoot)
-  let current = resolvedRoot
-  for (const segment of rel.split(path.sep)) {
-    current = path.join(current, segment)
-    if (fs.lstatSync(current).isSymbolicLink()) return false
+  if (rel.length === 0 || rel.startsWith('..') || path.isAbsolute(rel)) return null
+  if (fs.existsSync(resolvedTarget)) {
+    const realRoot = fs.realpathSync(resolvedRoot)
+    let current = resolvedRoot
+    for (const segment of rel.split(path.sep)) {
+      current = path.join(current, segment)
+      if (fs.lstatSync(current).isSymbolicLink()) return null
+    }
+    const realRel = path.relative(realRoot, fs.realpathSync(resolvedTarget))
+    if (realRel.length === 0 || realRel.startsWith('..') || path.isAbsolute(realRel)) return null
   }
-  const realRel = path.relative(realRoot, fs.realpathSync(resolvedTarget))
-  return realRel.length > 0 && !realRel.startsWith('..') && !path.isAbsolute(realRel)
+  return toPosix(rel)
 }
 
 function scanSubdir(rootDir, subDir) {
@@ -86,14 +88,15 @@ export function collectBuildOutputs(repoRoot, { extraOutputs = [] } = {}) {
   for (const helper of Object.values(SECURITY_HELPERS)) {
     const full = path.join(repoRoot, helper)
     if (!fs.existsSync(full)) continue
-    if (!isSafeRelativeOutput(repoRoot, helper)) { symlinks.push(helper); continue }
-    if (fs.statSync(full).isFile()) candidates.add(helper)
+    const canonical = canonicalRelativeOutput(repoRoot, helper)
+    if (!canonical) { symlinks.push(helper); continue }
+    if (fs.statSync(full).isFile()) candidates.add(canonical)
   }
   for (const extra of extraOutputs) {
-    const normalized = toPosix(extra)
-    if (!isSafeRelativeOutput(repoRoot, normalized)) throw new Error(`INVALID_OUTPUT_PATH:${extra}`)
-    const full = path.join(repoRoot, normalized)
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) candidates.add(normalized)
+    const canonical = canonicalRelativeOutput(repoRoot, extra)
+    if (!canonical) throw new Error(`INVALID_OUTPUT_PATH:${extra}`)
+    const full = path.join(repoRoot, canonical)
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) candidates.add(canonical)
   }
   const outputs = [...candidates].sort(cmp).map(rel => ({ path: rel, sha256: sha256File(path.join(repoRoot, rel)) }))
   outputs.symlinks = [...new Set(symlinks)].sort(cmp)
@@ -108,12 +111,13 @@ export function readGitState(repoRoot) {
 export function readToolchain(repoRoot) {
   const pkgPath = path.join(repoRoot, 'package.json')
   const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {}
-  const pmMatch = typeof pkg.packageManager === 'string' ? /^pnpm@(.+)$/u.exec(pkg.packageManager) : null
+  const pmMatch = typeof pkg.packageManager === 'string' ? /^pnpm@(\d+\.\d+\.\d+(?:[-+][^\s]+)?)$/u.exec(pkg.packageManager) : null
   const electronPkgPath = path.join(repoRoot, 'node_modules', 'electron', 'package.json')
-  const electron = fs.existsSync(electronPkgPath)
+  const rawElectron = fs.existsSync(electronPkgPath)
     ? JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version
     : (pkg.devDependencies?.electron ?? pkg.dependencies?.electron ?? '')
-  return { node: process.version, pnpm: pmMatch ? pmMatch[1] : '', electron: String(electron) }
+  const electron = typeof rawElectron === 'string' ? rawElectron.replace(/^[~^]/u, '') : ''
+  return { node: process.version, pnpm: pmMatch ? pmMatch[1] : '', electron }
 }
 
 export function computeInputDigest(repoRoot) {
@@ -175,8 +179,9 @@ export function verifyBuildManifest({
   } else {
     try {
       const liveTool = readToolchain(resolvedRoot)
-      if (liveTool.pnpm && manifest.toolchain.pnpm !== liveTool.pnpm) reasons.push('TOOLCHAIN_PNPM_MISMATCH')
-      if (liveTool.electron && manifest.toolchain.electron !== liveTool.electron) reasons.push('TOOLCHAIN_ELECTRON_MISMATCH')
+      if (manifest.toolchain.node !== liveTool.node) reasons.push('TOOLCHAIN_NODE_MISMATCH')
+      if (!liveTool.pnpm || manifest.toolchain.pnpm !== liveTool.pnpm) reasons.push('TOOLCHAIN_PNPM_MISMATCH')
+      if (!liveTool.electron || manifest.toolchain.electron !== liveTool.electron) reasons.push('TOOLCHAIN_ELECTRON_MISMATCH')
     } catch { reasons.push('TOOLCHAIN_READ_ERROR') }
   }
   if (!TARGET_KINDS.includes(manifest.targetKind)) reasons.push('MANIFEST_TARGET_KIND_INVALID')
@@ -203,13 +208,13 @@ export function verifyBuildManifest({
   if (Array.isArray(manifest.outputs)) {
     for (const item of manifest.outputs) {
       if (!item || !nonEmpty(item.path) || !nonEmpty(item.sha256) || !SHA256_HEX.test(item.sha256)) { reasons.push('MANIFEST_OUTPUT_ENTRY_INVALID'); continue }
-      const normalized = toPosix(item.path)
-      if (!isSafeRelativeOutput(resolvedRoot, normalized)) { reasons.push(`UNSAFE_OUTPUT_PATH:${item.path}`); continue }
-      if (declaredPaths.has(normalized)) reasons.push(`DUPLICATE_OUTPUT:${normalized}`)
-      declaredPaths.add(normalized)
-      const fullPath = path.join(resolvedRoot, normalized)
-      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) { reasons.push(`MISSING_OUTPUT:${normalized}`); continue }
-      if (sha256File(fullPath) !== item.sha256) reasons.push(`OUTPUT_HASH_MISMATCH:${normalized}`)
+      const canonical = canonicalRelativeOutput(resolvedRoot, item.path)
+      if (!canonical) { reasons.push(`UNSAFE_OUTPUT_PATH:${item.path}`); continue }
+      if (declaredPaths.has(canonical)) reasons.push(`DUPLICATE_OUTPUT:${canonical}`)
+      declaredPaths.add(canonical)
+      const fullPath = path.join(resolvedRoot, canonical)
+      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) { reasons.push(`MISSING_OUTPUT:${canonical}`); continue }
+      if (sha256File(fullPath) !== item.sha256) reasons.push(`OUTPUT_HASH_MISMATCH:${canonical}`)
     }
     if (TARGET_KINDS.includes(manifest.targetKind) && nonEmpty(manifest.platform)) {
       reasons.push(...validateRequiredOutputs([...declaredPaths], manifest.targetKind, manifest.platform))

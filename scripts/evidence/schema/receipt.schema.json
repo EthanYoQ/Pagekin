@@ -29,7 +29,7 @@
     },
     "secretRedacted": { "type": "boolean" },
     "provenance": {
-      "type": "object", "required": ["headSha", "buildId"],
+      "type": "object", "required": ["headSha", "buildId", "targetKind"],
       "properties": {
         "headSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" }, "buildId": { "type": "string", "minLength": 1 },
         "targetKind": { "type": "string", "enum": ["source-dev-build", "packaged-app", "installed-artifact"] }, "host": { "type": "string" }

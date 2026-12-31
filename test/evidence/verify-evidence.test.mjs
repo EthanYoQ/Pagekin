@@ -51,10 +51,10 @@ function writeCatalog(count) {
   return { catalogPath, digest: loadCatalogFile(catalogPath).digest }
 }
 
-const makeCleanReceipt = (scenarioId, { headSha, buildId = 'b-valid', extra = {} } = {}) => ({
+const makeCleanReceipt = (scenarioId, { headSha, buildId = 'b-valid', targetKind = 'source-dev-build', extra = {} } = {}) => ({
   scenario: scenarioId, theme: 'light', platform: 'win32', architecture: 'x64', locale: 'zh-CN', mode: 'mock', variant: 'default',
   rc: 0, quit: { forced: false }, residualProcesses: [], externalWrites: [], externalRequests: [],
-  externalRequestsMonitorActive: true, provenance: { headSha, buildId }, ...extra,
+  externalRequestsMonitorActive: true, provenance: { headSha, buildId, targetKind }, ...extra,
 })
 
 const runCli = args => {
@@ -127,8 +127,8 @@ test('case 6: duplicate 830/829 never >100%; rejects unregistered duplicates, da
   receipts.push(makeCleanReceipt('sc-0001', { headSha: sha, extra: { retryOf: 'nonexistent' } }))
   writeJson(path.join(dupDir, 'inflated.json'), receipts)
   const inflated = await verifyEvidence({ expectedSha: sha, profile: 'synthetic', evidenceDir: dupDir, catalogFile: dupCat.catalogPath, expectedCatalogDigest: dupCat.digest, buildManifest: manifest, repoRoot: repo })
-  assert.deepEqual([inflated.verdict, inflated.coverage.expected, inflated.coverage.passed, inflated.duplicates.length], ['FAIL', 829, 829, 1])
-  assert.ok(inflated.reasons.includes('UNREGISTERED_DUPLICATE_EXECUTION'))
+  assert.deepEqual([inflated.verdict, inflated.coverage.expected, inflated.coverage.passed, inflated.duplicates.length], ['FAIL', 829, 828, 1])
+  assert.ok(inflated.reasons.includes('INVALID_RETRY_REFERENCE'))
 
   const retryDir = makeTempDir('pagekin-ev-retry-')
   const smallCat = writeCatalog(1)
@@ -138,6 +138,11 @@ test('case 6: duplicate 830/829 never >100%; rejects unregistered duplicates, da
   ])
   const hidden = await verifyEvidence({ expectedSha: sha, profile: 'synthetic', evidenceDir: retryDir, catalogFile: smallCat.catalogPath, expectedCatalogDigest: smallCat.digest, buildManifest: manifest, repoRoot: repo })
   assert.deepEqual([hidden.verdict, hidden.coverage.passed, hidden.failed.length], ['FAIL', 0, 1])
+
+  const badSingleDir = makeTempDir('pagekin-ev-single-retry-')
+  writeJson(path.join(badSingleDir, 'r.json'), [makeCleanReceipt('sc-0001', { headSha: sha, extra: { attemptId: 'a1', retryOf: 'a1' } })])
+  const badSingle = await verifyEvidence({ expectedSha: sha, profile: 'synthetic', evidenceDir: badSingleDir, catalogFile: smallCat.catalogPath, expectedCatalogDigest: smallCat.digest, buildManifest: manifest, repoRoot: repo })
+  assert.ok(badSingle.verdict === 'FAIL' && badSingle.reasons.includes('INVALID_RETRY_REFERENCE'))
 })
 
 test('case 7, 8, 9: forced quit, residual processes, unauthorized external request, and self-authorized/host:port bypass fail', () => {
@@ -150,6 +155,7 @@ test('case 7, 8, 9: forced quit, residual processes, unauthorized external reque
     ['external', { externalRequests: ['https://tracker.invalid/ping'] }, 'UNAUTHORIZED_EXTERNAL_REQUEST'],
     ['declared-detected', { externalRequests: [], externalRequestsState: 'DETECTED' }, 'EXTERNAL_REQUESTS_DECLARED_DETECTED'],
     ['self-auth', { realModels: [], externalRequestsAllowedHosts: ['https://evil.example'], externalRequests: ['https://evil.example'] }, 'UNAUTHORIZED_EXTERNAL_REQUEST'],
+    ['wrong-target', { provenance: { headSha: sha, buildId: 'b-valid', targetKind: 'installed-artifact' } }, 'PROVENANCE_TARGET_KIND_MISMATCH:installed-artifact!=source-dev-build'],
   ]) {
     const dir = makeTempDir(`pagekin-ev-${label}-`)
     writeJson(path.join(dir, 'run.json'), [makeCleanReceipt('sc-0001', { headSha: sha, extra })])
@@ -189,8 +195,8 @@ test('case 13: byte-for-byte identical JSON verdict across hosts + summary, reco
   const evidenceDir = makeTempDir('pagekin-ev-hosts-')
   const { catalogPath, digest } = writeCatalog(2)
   writeJson(path.join(evidenceDir, 'run.json'), [
-    makeCleanReceipt('sc-0001', { headSha: sha, extra: { provenance: { headSha: sha, buildId: 'b-valid', host: 'agy' } } }),
-    makeCleanReceipt('sc-0002', { headSha: sha, extra: { provenance: { headSha: sha, buildId: 'b-valid', host: 'codex' } } }),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { provenance: { headSha: sha, buildId: 'b-valid', targetKind: 'source-dev-build', host: 'agy' } } }),
+    makeCleanReceipt('sc-0002', { headSha: sha, extra: { provenance: { headSha: sha, buildId: 'b-valid', targetKind: 'source-dev-build', host: 'codex' } } }),
   ])
   const outputs = ['agy', 'codex', 'claude'].map(host => runCli([
     '--sha', sha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo, '--host', host,
@@ -204,7 +210,9 @@ test('case 13: byte-for-byte identical JSON verdict across hosts + summary, reco
   ]
   assert.deepEqual(Object.values(summarizeDispositions(dispositions)).slice(2), [1, 1, 1])
   assert.throws(() => summarizeDispositions([{ status: 'FIXED' }]), /DISPOSITION_ISSUE_ID_MISSING/)
+  assert.throws(() => summarizeDispositions([{ issueId: 1, title: 'x', summary: 'y', status: ['FIXED'] }]), /UNKNOWN_DISPOSITION_STATUS/)
   assert.throws(() => summarizeDispositions(dispositions, { expectedIssueIds: [1539, 9999] }), /MISSING_EXPECTED_ISSUE_DISPOSITION/)
+  assert.throws(() => summarizeDispositions(dispositions, { expectedIssueIds: [1539] }), /UNEXPECTED_ISSUE_DISPOSITION/)
 
   const card = {
     whatToDecide: '是否取消长篇导入自动拆分？', beforeExperience: '内容过长时自动拆分批次继续导入。',
