@@ -384,7 +384,11 @@ export function registerGenerationController(options: {
     commitUnlessKnowledgeChanged(owner, request.handle, () => owner.commitRevision(request)))
   register('review-revision:read-recovery', 1, (owner, request) => owner.readReviewRevisionRecovery(request.handle))
   register('review-revision:acknowledge-noop', 1, (owner, request) => owner.acknowledgeReviewRevisionNoop(request.handle))
-  register('import-generation:read', 1, (owner, request) => owner.readImportGeneration(request.slot, typeof request.runId === 'string' ? request.runId : undefined))
+  register('import-generation:read', 1, (owner, request) => owner.readImportGeneration(
+    request.slot,
+    typeof request.runId === 'string' ? request.runId : undefined,
+    request.recoverPendingBlueprintSplit === true ? { recoverPendingBlueprintSplit: true } : undefined,
+  ))
   register('import-generation:execute', 1, (owner, request) => owner.executeImportGeneration(request))
   register('import-generation:split-blueprint-slot', 1, (owner, request) => owner.splitImportBlueprintSlot(request))
   register('editor-inline:begin', 1, (owner, request) => owner.beginEditorInline(request))

@@ -798,12 +798,14 @@ function blueprintLedgerState(
   )
 }
 
-function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {
+function rowToSnapshot(row: ImportRunRow, options?: { includeBlueprintLedger?: boolean }): ImportRunSnapshot {
   const completed = completedBatches(row)
   const progress = persistedProgress(row, completed)
   const lastFailure = storedFailure(row.last_error)
   const preparedBlueprints = preparedBlueprintBatches(row, completed.blueprints ?? [])
-  const ledgerState = blueprintLedgerState(row, completed.blueprints ?? [], preparedBlueprints)
+  const ledgerState = options?.includeBlueprintLedger && row.stage === 'blueprints' && row.status !== 'completed'
+    ? blueprintLedgerState(row, completed.blueprints ?? [], preparedBlueprints)
+    : undefined
   const stageOptions = readRunStageOptions(row.id, row.purpose)
   const moduleFlags: ImportRunModuleOptions = {}
   for (const key of IMPORT_RUN_MODULE_OPTION_KEYS) {
@@ -828,8 +830,8 @@ function rowToSnapshot(row: ImportRunRow): ImportRunSnapshot {
     status: row.status,
     completedBatches: completed,
     ...(preparedBlueprints.length > 0 ? { preparedBlueprintBatches: preparedBlueprints } : {}),
-    ...(Object.keys(ledgerState.splitBatches).length > 0 ? { splitBlueprintBatches: ledgerState.splitBatches } : {}),
-    ...(ledgerState.activeBatch ? { activeBlueprintBatch: ledgerState.activeBatch } : {}),
+    ...(ledgerState && Object.keys(ledgerState.splitBatches).length > 0 ? { splitBlueprintBatches: ledgerState.splitBatches } : {}),
+    ...(ledgerState?.activeBatch ? { activeBlueprintBatch: ledgerState.activeBatch } : {}),
     ...(lastFailure ? { lastFailure } : {}),
     resumable: row.resumable === 1,
     cancelRequested: row.cancel_requested === 1,
@@ -2627,7 +2629,7 @@ export class ImportRunRepository {
       WHERE resumable = 1 AND status IN ('ready', 'running', 'failed', 'cancelled')
       ORDER BY updated_at DESC, rowid DESC
     `).all() as ImportRunRow[]
-    return rows.filter(row => !freeze.isFrozen('import_runs', row.id)).map(rowToSnapshot)
+    return rows.filter(row => !freeze.isFrozen('import_runs', row.id)).map(row => rowToSnapshot(row))
   }
 
   static listChapterBatch(
@@ -2937,8 +2939,9 @@ export class ImportRunRepository {
           `).get(runId, batchId)),
         )
       }
+      const startedRow = readRunRow(runId)!
       return {
-        run: this.get(runId)!,
+        run: rowToSnapshot(startedRow, { includeBlueprintLedger: startedRow.stage === 'blueprints' }),
         execution: { owner: normalizedOwner, epoch, expiresAt },
       }
     })()

@@ -721,7 +721,11 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (continuation?.continuationHandle && continuation.continuationHandle.runId !== next.runId) throw new Error('GENERATION_DIRECTORY_CONTINUATION_EXISTS')
       if (batch?.currentChapterRunHandle && !superseding && batch.currentChapterRunHandle.runId !== next.runId) throw new Error('GENERATION_BATCH_RECOVERY_REQUIRED')
       if (continuation && !continuation.continuationHandle) repository.bindDirectoryContinuation(continuation.operationId, handleOf(next))
-      if (importAdmission?.retryOf && selection.importBlueprintRetryMode === 'compact-single') {
+      const inheritCompactSingle = importAdmission?.retryOf !== undefined
+        && !repository.importRetired(importAdmission.retryOf.runId)
+        && repository.importBlueprintRetryMode(importAdmission.retryOf.runId) === 'compact-single'
+        && (importAdmission.retryOf.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId === selection.modelId
+      if (importAdmission?.retryOf && (selection.importBlueprintRetryMode === 'compact-single' || inheritCompactSingle)) {
         repository.recordImportBlueprintRetryModeWithinTransaction(next.runId, 'compact-single')
       }
       return next
@@ -1943,7 +1947,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const { run } = requireEditorInlineRun(handle)
       repository.recordEditorInlineDelivery(run.runId)
     },
-    readImportGeneration: (slot: ImportGenerationSlot, runId?: string) => {
+    readImportGeneration: (slot: ImportGenerationSlot, runId?: string, options?: { recoverPendingBlueprintSplit?: boolean }) => {
       assertCurrent()
       const run = imports.find(slot)
       if (!run) return null
@@ -1955,7 +1959,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         ...(retryMode ? { blueprintRetryMode: retryMode } : {}),
       })
       if (run.runId === runId) return payload()
-      if (imports.splitRetired(run) || imports.retryable(run)) return null
+      if (imports.splitRetired(run)) return null
+      if (options?.recoverPendingBlueprintSplit && imports.pendingBlueprintSplit(run)) return payload()
+      if (imports.retryable(run)) return null
       return payload()
     },
     assertImportGenerationSources: (handle: MainGenerationRunHandle, slot?: ImportGenerationSlot, allowLegacyStyle = false) => {

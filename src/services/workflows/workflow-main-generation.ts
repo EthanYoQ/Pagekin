@@ -23,6 +23,7 @@ export interface WorkflowMainGenerationSelection extends Omit<BeginGenerationReq
   restartHandle?: MainGenerationRunHandle
   retryNonce?: string
   parentRootActionId?: string
+  recoverPendingBlueprintSplit?: boolean
   onRunOpened?: (handle: MainGenerationRunHandle) => Promise<void>
 }
 export interface WorkflowMainGenerationRequest {
@@ -77,7 +78,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
   context.requestMainGenerationCancellation = async () => { await cancel(); if (cancelFailure) throw cancelFailure }
   const open = async (selection: WorkflowMainGenerationSelection) => {
     if (closed || context.cancelled) throw new Error('GENERATION_WORKFLOW_CANCELLED')
-    const { resumeHandle, restartHandle, retryNonce, onRunOpened, ...intent } = selection
+    const { resumeHandle, restartHandle, retryNonce, onRunOpened, recoverPendingBlueprintSplit, ...intent } = selection
     if (resumeHandle && restartHandle) throw new Error('GENERATION_RECOVERY_SELECTION_INVALID')
     operation = selection.operation
     const previousRoot = context.mainGenerationRootHandle, previousRun = context.mainGenerationRunHandle
@@ -89,7 +90,12 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
     let openedView: MainGenerationRunView | undefined
     let begunModelId: string | null = null
     try {
-      const importRecovery = intent.importSlot ? await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', { slot: intent.importSlot }) : null
+      const importRecovery = intent.importSlot
+        ? await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', {
+            slot: intent.importSlot,
+            ...(recoverPendingBlueprintSplit ? { recoverPendingBlueprintSplit: true } : {}),
+          })
+        : null
       if (importRecovery) {
         if (resumeHandle && resumeHandle.runId !== importRecovery.view.handle.runId) throw new Error('GENERATION_IMPORT_SLOT_CHANGED')
         view = importRecovery.view

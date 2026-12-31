@@ -803,7 +803,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         })
       }
     }
-    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), { operation: 'import-blueprints', promptKeys: ['infer_single_chapter_blueprint'], skillStages: ['planning'], output: 'structured-data', ...importGenerationSelection(params.context, 'blueprints') })
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), { operation: 'import-blueprints', promptKeys: ['infer_single_chapter_blueprint'], skillStages: ['planning'], output: 'structured-data', ...(this.allowSlotSplitHandoff ? { recoverPendingBlueprintSplit: true } : {}), ...importGenerationSelection(params.context, 'blueprints') })
   }
 
   private async executeWithinGeneration({ context, callbacks }: CommandExecuteParams): Promise<void> {

@@ -1005,54 +1005,70 @@ export class GenerationRunRepository {
         completedBlueprintBatches: readonly string[],
         preparedBlueprints: readonly string[],
     ): { splitBatches: Record<string, number>; activeBatch?: string } {
-        const runs = this.recognizedRuns(
-            click => click.operation === 'import-blueprints',
-            binding => binding.sourceManifest?.operation === 'import-blueprints',
+        const { hits, unidentified } = runIndexOf(this.db()).lookup(
+            click => click.operation === 'import-blueprints' && click.uiActionNonce.startsWith('import:'),
         );
+        const candidates = [...hits, ...unidentified]
+            .filter(entry => !entry.sealed)
+            .sort(byOrder);
+        if (candidates.length === 0) return { splitBatches: {} };
         const completedSet = new Set(completedBlueprintBatches);
         const preparedSet = new Set(preparedBlueprints);
         const splitBatches: Record<string, number> = {};
         const activeBatches = new Set<string>();
         const rootStatuses = new Map<string, string | null>();
+        const readMeta = this.db().prepare(
+            `SELECT root_action_id AS rootActionId, ${readableLedgerJson('binding_json')} AS ok,
+                json_extract(CASE WHEN ${readableLedgerJson('binding_json')} THEN binding_json END,
+                    '$.sourceManifest.operation',
+                    '$.sourceManifest.importSlot.runId',
+                    '$.sourceManifest.importSlot.stage',
+                    '$.sourceManifest.importSlot.batchId',
+                    '$."$importRetirement"',
+                    '$."$importSplitAt"') AS meta
+             FROM generation_runs WHERE run_id=?`,
+        );
         const readRootStatus = this.db().prepare(
-            `SELECT CASE WHEN ${readableLedgerJson('action_json')} THEN json_extract(action_json,'$.status') END FROM generation_roots WHERE root_action_id=?`,
-        ).pluck();
-        for (const run of runs) {
-            const slot = run.binding.sourceManifest.importSlot as { runId?: unknown; stage?: unknown; batchId?: unknown } | undefined;
-            if (slot?.runId !== importRunId || slot?.stage !== 'blueprints' || typeof slot.batchId !== 'string') continue;
-            let rootStatus = rootStatuses.get(run.rootActionId);
+            `SELECT blocked_code AS blockedCode, CASE WHEN ${readableLedgerJson('action_json')} THEN json_extract(action_json,'$.status') END AS status FROM generation_roots WHERE root_action_id=?`,
+        );
+        for (const entry of candidates) {
+            const row = readMeta.get(entry.runId) as { rootActionId: string; ok: number; meta: string | null } | undefined;
+            if (!row?.ok || !row.meta) continue;
+            const [operation, slotRunId, slotStage, batchId, retirement, splitAtValue] = JSON.parse(row.meta) as unknown[];
+            if (operation !== 'import-blueprints' || slotRunId !== importRunId || slotStage !== 'blueprints' || typeof batchId !== 'string') continue;
+            let rootStatus = rootStatuses.get(row.rootActionId);
             if (rootStatus === undefined) {
-                const raw = readRootStatus.get(run.rootActionId);
-                rootStatus = typeof raw === 'string' ? raw : null;
-                rootStatuses.set(run.rootActionId, rootStatus);
+                const rootRow = readRootStatus.get(row.rootActionId) as { blockedCode: unknown; status: unknown } | undefined;
+                rootStatus = rootRow && rootRow.blockedCode !== GENERATION_LEDGER_UNREADABLE && typeof rootRow.status === 'string'
+                    ? rootRow.status
+                    : null;
+                rootStatuses.set(row.rootActionId, rootStatus);
             }
             if (rootStatus === null || rootStatus === 'sealed') continue;
-            const parsed = parseImportRunChapterBatchCheckpointId(slot.batchId);
+            const parsed = parseImportRunChapterBatchCheckpointId(batchId);
             if (!parsed) continue;
-            const retirement = this.importRetirementReason(run.runId);
             if (retirement === 'blueprint-batch-split') {
-                activeBatches.delete(slot.batchId);
+                activeBatches.delete(batchId);
                 if (parsed.contentFingerprintPrefixes.length > 1) {
-                    const splitAtValue = this.bindingAt(run.runId, '$."$importSplitAt"')?.value;
                     const splitAt = typeof splitAtValue === 'number'
                         && Number.isSafeInteger(splitAtValue)
                         && splitAtValue > 0
                         && splitAtValue < parsed.contentFingerprintPrefixes.length
                         ? splitAtValue
                         : Math.floor(parsed.contentFingerprintPrefixes.length / 2);
-                    splitBatches[slot.batchId] = splitAt;
+                    splitBatches[batchId] = splitAt;
                 }
                 continue;
             }
-            delete splitBatches[slot.batchId];
-            if (this.importRetired(run.runId)) {
-                activeBatches.delete(slot.batchId);
+            delete splitBatches[batchId];
+            if (retirement !== null && retirement !== undefined) {
+                activeBatches.delete(batchId);
                 continue;
             }
-            if (!completedSet.has(slot.batchId) && !preparedSet.has(slot.batchId)) {
-                activeBatches.add(slot.batchId);
+            if (!completedSet.has(batchId) && !preparedSet.has(batchId)) {
+                activeBatches.add(batchId);
             } else {
-                activeBatches.delete(slot.batchId);
+                activeBatches.delete(batchId);
             }
         }
         const activeBatch = [...activeBatches].at(-1);
