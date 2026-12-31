@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   app: { getLocale: vi.fn(() => 'zh-CN') },
+  BrowserWindow: { getAllWindows: vi.fn(() => []) },
   dialog: { showOpenDialog: vi.fn() },
   ipcMain: {
     handle: vi.fn((channel: string, handler: IpcHandler) => {

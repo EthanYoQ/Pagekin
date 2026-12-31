@@ -51,6 +51,7 @@ const SOURCE = {
 }
 
 const VALID_NOTES_TEXT = '主角在雨夜抵达北塔并解开封印。'
+const REFRESHED_NOTES_TEXT = '刷新后的第一章剧情要点：主角破开北塔第二重封印。'
 
 type DispatchAction = (callIndex: number) => 'drop-socket' | { content: string; finishReason: 'stop' }
 
@@ -311,7 +312,14 @@ afterEach(async () => {
 describe('product contract: finalization-recovery (#1620)', () => {
   it('[finalization.dynamic-latest-run-id] skips pre-read on fresh attempt and dynamically resolves latest retryRunId through real owner after stream drop', async () => {
     const harness = createRealFinalizationHarness()
-    harness.setDispatch(call => (call === 1 ? 'drop-socket' : { content: VALID_NOTES_TEXT, finishReason: 'stop' }))
+    let readCallsAtFirstDispatch = -1
+    harness.setDispatch(call => {
+      if (call === 1) {
+        readCallsAtFirstDispatch = harness.readCalls
+        return 'drop-socket'
+      }
+      return { content: VALID_NOTES_TEXT, finishReason: 'stop' }
+    })
 
     const cmd = new RunFinalizePostProcessCommand({
       project: { path: harness.projectPath },
@@ -326,6 +334,8 @@ describe('product contract: finalization-recovery (#1620)', () => {
 
     const status = await cmd.execute({ step: {}, context: harness.context(), callbacks: makeCallbacks() })
     expect(status.steps.chapter_notes?.ok).toBe(true)
+    expect(readCallsAtFirstDispatch).toBe(1)
+    expect(harness.readCalls).toBe(3)
     expect(harness.dispatchCalls).toBe(2)
     expect(harness.beginCalls).toHaveLength(2)
     expect(harness.beginCalls[0]?.retryRunId).toBeUndefined()
@@ -474,44 +484,53 @@ describe('product contract: finalization-recovery (#1620)', () => {
 
     const slot: FinalizationGenerationSlot = { source: SOURCE, stepKey: 'chapter_notes' }
     const session = { projectId: PROJECT_ID, leaseId: LEASE_ID, projectPath: harness.projectPath }
+    const initialRunId = harness.owner.readFinalizationGeneration({ slot })?.view.handle.runId
+    harness.setDispatch(() => ({ content: REFRESHED_NOTES_TEXT, finishReason: 'stop' }))
     harness.setCommitFailures(1)
+    let pendingRefreshRunId = ''
     await expect(runFinalizationGeneration({
       session,
       slot,
       modelId: () => 'model-contract',
       refreshMode: true,
       cancelled: () => false,
+      onHandle: handle => {
+        pendingRefreshRunId = handle.runId
+      },
     })).rejects.toThrow(POST_PROCESS_INTERRUPTED)
+    expect(pendingRefreshRunId).toBeTruthy()
+    expect(pendingRefreshRunId).not.toBe(initialRunId)
     expect(harness.dispatchCalls).toBe(2)
     expect(harness.executeCalls).toBe(2)
+    expect(harness.commitCalls).toBe(3)
 
-    const refreshCmd = new RunFinalizePostProcessCommand({
-      project: { path: harness.projectPath },
-      chapterNumber: 1,
-      chapterTitle: '第一章',
-      draftId: DRAFT_ID,
-      sourceLabel: '第1章定稿',
-      finalizedSource: SOURCE,
-      retryInvalidResult: true,
-      skipBlueprintStateCheck: true,
-      stepKeys: ['chapter_notes'],
+    const beginCallsBeforeReuse = harness.beginCalls.length
+    let reusedRefreshRunId = ''
+    const reusedRefreshEffect = await runFinalizationGeneration({
+      session,
+      slot,
+      modelId: () => 'model-contract',
+      refreshMode: true,
+      cancelled: () => false,
+      onHandle: handle => {
+        reusedRefreshRunId = handle.runId
+      },
     })
-    const refreshStatus = await refreshCmd.execute({
-      step: {},
-      context: harness.context({
-        data: { generationBatchId: 'batch-1' },
-        mainGenerationRootHandle: {
-          projectId: PROJECT_ID,
-          epoch: LEASE_ID,
-          rootActionId: 'batch-root',
-          runId: 'batch-run',
-        },
-      }),
-      callbacks: makeCallbacks(),
-    })
-    expect(refreshStatus.steps.chapter_notes?.ok).toBe(true)
+    expect(harness.beginCalls).toHaveLength(beginCallsBeforeReuse + 1)
+    expect(harness.beginCalls.at(-1)).toMatchObject({ refreshMode: true })
+    expect(harness.beginCalls.at(-1)?.retryRunId).toBeUndefined()
+    expect(reusedRefreshRunId).toBe(pendingRefreshRunId)
     expect(harness.dispatchCalls).toBe(2)
     expect(harness.executeCalls).toBe(2)
+    expect(harness.commitCalls).toBe(4)
+    expect(reusedRefreshEffect).toMatchObject({
+      stepKey: 'chapter_notes',
+      chapterNotes: REFRESHED_NOTES_TEXT,
+    })
+    expect(harness.owner.readFinalizationGeneration({ slot })?.effect).toMatchObject({
+      stepKey: 'chapter_notes',
+      chapterNotes: REFRESHED_NOTES_TEXT,
+    })
 
     const runId = PostProcessRepository.createRun({
       triggerSourceType: 'chapter_finalize',
