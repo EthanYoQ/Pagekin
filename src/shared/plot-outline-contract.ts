@@ -102,6 +102,7 @@ export interface PlotOutlineAttempt {
   purpose: string
   status: PhysicalAttempt['status']
   finishReason: string | null
+  failureCode?: string | null
   artifact: { artifactId: string; text: string } | null
 }
 
@@ -183,7 +184,8 @@ export function derivePlotOutlineCursor(range: PlotOutlineRange, acceptedCount: 
   const chapter = range.from + acceptedCount
   if (chapter > range.to) return { kind: 'complete' }
   for (const kind of ['normal', 'compact'] as const) {
-    const matching = attempts.filter(attempt => attempt.purpose === plotOutlinePurpose(chapter, kind) && attempt.status !== 'cancelled-before-dispatch')
+    const matching = attempts.filter(attempt => attempt.purpose === plotOutlinePurpose(chapter, kind)
+      && (attempt.status !== 'cancelled-before-dispatch' || Boolean(attempt.failureCode)))
     if (!matching.length) return { kind: 'request', chapterNumber: chapter, attempt: kind }
     if (matching.length !== 1) throw new Error('GENERATION_PLOT_OUTLINE_ATTEMPT_CONFLICT')
     const attempt = matching[0]!

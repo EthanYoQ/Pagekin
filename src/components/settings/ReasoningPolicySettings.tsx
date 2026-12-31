@@ -442,7 +442,11 @@ export function ModelReasoningOverrideSettings({
             </div>
             {activeReceipt.error && (
               <p className="text-[length:var(--fs-11)] text-[var(--ink-2)]">
-                {activeReceipt.error === 'PROBE_NO_BALANCE' ? t('error.connectionTestNoBalance') : activeReceipt.error}
+                {activeReceipt.error === 'PROBE_NO_BALANCE'
+                  ? t('error.connectionTestNoBalance')
+                  : activeReceipt.error === 'PROBE_AUTH_FAILED'
+                    ? t('error.connectionTestKeyRejected')
+                    : activeReceipt.error}
               </p>
             )}
             {activeReceipt.attempts.length > 0 && (

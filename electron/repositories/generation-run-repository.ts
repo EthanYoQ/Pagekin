@@ -668,6 +668,7 @@ export class GenerationRunRepository {
             const { receipt } = read.receipt(row.attempt_id), { artifact } = receipt;
             return { purpose: row.purpose, status: receipt.attempt.status,
                 finishReason: receipt.result?.finishReason ?? null,
+                ...(receipt.failureCode ? { failureCode: receipt.failureCode } : {}),
                 artifact: artifact && read.artifacts.get(artifact.artifactId)?.artifact_status !== 'discarded'
                     && !this.isFrozen('generation_attempts', row.attempt_id)
                     ? { artifactId: artifact.artifactId, text: splitDraftReply(artifact, row.purpose).kept } : null };
@@ -1062,6 +1063,18 @@ export class GenerationRunRepository {
     recordPreAnswer(attemptId: string, elapsedMs: number): void {
         this.db().prepare(`UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.preAnswerMs',?)
             WHERE attempt_id=? AND json_extract(attempt_json,'$.status')='dispatch-marked'`).run(elapsedMs, attemptId);
+    }
+    failBeforeDispatch(attemptId: string, failureCode: string): GenerationExecutionReceipt {
+        return this.transaction(() => {
+            const receipt = this.receipt(attemptId);
+            this.assertPlotOutlineWritable(receipt.run.runId);
+            assertAttemptTransition(receipt.attempt.status, 'cancelled-before-dispatch');
+            receipt.attempt.status = 'cancelled-before-dispatch';
+            const old = this.db().prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(attemptId) as string;
+            this.db().prepare('UPDATE generation_attempts SET attempt_json=?,usage_receipt_json=? WHERE attempt_id=?')
+                .run(encode(receipt.attempt), encode({ ...JSON.parse(old), result: { usage: null, finishReason: null, failureCode } }), attemptId);
+            return this.receipt(attemptId);
+        });
     }
     settle(attemptId: string, usage: GenerationUsageReceipt | null, finishReason: string | null = null, failureCode?: string,
         diagnostics?: import('../../src/shared/generation-contract').GenerationTransportDiagnostics): GenerationExecutionReceipt {

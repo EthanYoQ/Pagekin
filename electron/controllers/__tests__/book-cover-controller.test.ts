@@ -243,3 +243,21 @@ it('waits for low before starting the cover timeout and rechecks the project', a
   expect(await stale).toMatchObject({ failure: { code: 'BOOK_COVER_PROJECT_NOT_OPEN' } })
   expect(callLlm).toHaveBeenCalledTimes(1)
 })
+
+it.each(['GENERATION_PROVIDER_AUTH_FAILED', 'GENERATION_PROVIDER_NO_BALANCE'] as const)(
+  'fails fast with %s when reasoning readiness hits terminal auth or balance failure',
+  async failureCode => {
+    const model: ModelProfile = { id: 'cover', name: 'Cover', provider: 'custom', protocol: 'openai',
+      baseUrl: 'https://cover.example/v1', apiKey: 'placeholder', modelName: 'cover', maxTokens: 4096, temperature: 0.7, purposes: ['generation'] }
+    const callLlm = vi.fn<import('../../services/book-cover-service').BookCoverLlmCaller>()
+    const service = new BookCoverService({ callLlm })
+    const ensureReady = vi.fn<import('../../llm/auto-reasoning-probe').ReasoningReadiness['ensureReady']>(
+      async () => ({ kind: 'failed', failureCode }),
+    )
+    registerBookCoverController({ service, resolveCurrentStorageRoot: () => 'project', resolvePreviewProjectRoot: () => null,
+      loadModel: () => model, readStoryBrief: () => BRIEF, reasoningReadiness: { ensureReady, quarantineDirective: vi.fn(), invalidateNegativeCache: vi.fn() } })
+    const result = await mocks.handlers.get('book-cover:generate-ai')!(VALID_EVENT, { route: 'route-b', modelId: 'cover' }, SESSION)
+    expect(result).toEqual({ success: false, failure: { code: failureCode } })
+    expect(callLlm).not.toHaveBeenCalled()
+  },
+)

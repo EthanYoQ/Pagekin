@@ -16,7 +16,7 @@ import { postOpenAIChatCompletion, serializeOpenAIChatRequestBody } from './open
 import { InBandReasoningStream } from './provider.interface'
 import { withoutKeys } from './provider-http-failure'
 import { isInsufficientBalance } from './connection-advice'
-import { readErrorPrefix } from './provider-context-length'
+import { classifyAuthOrBalanceHttpStatus, readErrorPrefix } from './provider-context-length'
 import { geminiModelUrl } from './gemini-endpoint'
 import { applyGeminiReasoning, normalizeGeminiFinishReason } from './gemini-provider'
 import { modelFetch } from './model-fetch'
@@ -29,6 +29,7 @@ const MAX_LOGICAL_CALLS = 6
 const CAP_HIT_OVERSHOOT = 2
 const CLOUD_CALL_TIMEOUT_MS = 75_000
 const LOCAL_CALL_TIMEOUT_MS = 150_000
+const AUTH_BODY_READ_TIMEOUT_MS = 5_000
 export const REASONING_PROBE_TOTAL_DEADLINE_MS = 180_000
 const OFF_EARLY_ABORT_CHARS = 256
 const UNOBSERVABLE_TTFT_MS = 8_000
@@ -318,12 +319,31 @@ async function runProbeCall(
 
     if (!response.ok) {
       const body = response.body
-      if (httpStatus === 402 && body) void ignoreFailure('Failed to discard probe response body', () => body.cancel())
-      const text = httpStatus === 402 ? '' : await readErrorPrefix(response, callController.signal)
-      const noBalance = isInsufficientBalance({ status: httpStatus, body: text, contentType: response.headers.get('content-type') ?? undefined })
-      const error = timedOut ? 'PROBE_TIMEOUT'
-        : callerSignal?.aborted ? 'PROBE_CANCELLED'
-        : noBalance ? 'PROBE_NO_BALANCE'
+      const skipBody = httpStatus === 401 || httpStatus === 402
+      if (skipBody && body) void ignoreFailure('Failed to discard probe response body', () => body.cancel())
+      let text = ''
+      if (!skipBody) {
+        if (httpStatus === 403) {
+          const bodyController = new AbortController()
+          const onCallAbort = () => bodyController.abort()
+          if (callController.signal.aborted) bodyController.abort()
+          else callController.signal.addEventListener('abort', onCallAbort, { once: true })
+          const bodyTimer = setTimeout(() => bodyController.abort(), Math.min(AUTH_BODY_READ_TIMEOUT_MS, effectiveTimeoutMs))
+          try {
+            text = await readErrorPrefix(response, callerSignal, { deadlineSignal: bodyController.signal })
+          } finally {
+            clearTimeout(bodyTimer)
+            callController.signal.removeEventListener('abort', onCallAbort)
+          }
+        } else {
+          text = await readErrorPrefix(response, callController.signal)
+        }
+      }
+      const classified = classifyAuthOrBalanceHttpStatus(httpStatus, text, response.headers.get('content-type') ?? undefined)
+      const error = callerSignal?.aborted ? 'PROBE_CANCELLED'
+        : classified === 'LLM_NO_BALANCE' ? 'PROBE_NO_BALANCE'
+        : classified === 'LLM_AUTH_FAILED' ? 'PROBE_AUTH_FAILED'
+        : timedOut ? 'PROBE_TIMEOUT'
         : httpStatus === 504 ? 'PROBE_TIMEOUT'
         : withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT) || `HTTP ${httpStatus}`
       return {
@@ -560,8 +580,12 @@ async function runProbeCall(
   }
 }
 
+function isTerminalProbeError(error: string | undefined): error is 'PROBE_AUTH_FAILED' | 'PROBE_NO_BALANCE' {
+  return error === 'PROBE_AUTH_FAILED' || error === 'PROBE_NO_BALANCE'
+}
+
 function candidateFailure(call: ProbeStreamOutcome): ReasoningProbeOutcome | null {
-  if (call.timedOut || call.error === 'PROBE_NO_BALANCE' || call.error === 'PROBE_TIMEOUT' || call.error === 'PROBE_CANCELLED') {
+  if (call.timedOut || isTerminalProbeError(call.error) || call.error === 'PROBE_TIMEOUT' || call.error === 'PROBE_CANCELLED') {
     return 'error'
   }
   if (call.httpStatus === 400 || call.httpStatus === 422) return 'rejected'
@@ -714,7 +738,7 @@ export async function probeModelReasoning(
     remaining--
     const call = await runProbeCall(model, candidate, task, limit, callTimeoutMs, deadlineAt, signal)
     if (call.error === 'PROBE_TIMEOUT') options?.onTimeoutObserved?.()
-    if (call.error === 'PROBE_NO_BALANCE') {
+    if (isTerminalProbeError(call.error)) {
       failure = call.error
       return call
     }
@@ -740,7 +764,7 @@ export async function probeModelReasoning(
     if (signal?.aborted && !baseline && attempts.every(attempt => attempt.httpStatus === null)) {
       return { status: 'error', attempts, error: 'PROBE_CANCELLED' }
     }
-    const error = failure === 'PROBE_NO_BALANCE' ? failure
+    const error = isTerminalProbeError(failure) ? failure
       : candidateError === 'PROBE_TIMEOUT' ? candidateError
       : failure
     if (error && !signal?.aborted) return { status: 'error', baseline, attempts, error }
@@ -827,7 +851,7 @@ export async function probeModelReasoning(
         complete = false
       }
     } finally {
-      options?.onNumericFallbackStateChange?.(false)
+      if (!isTerminalProbeError(failure)) options?.onNumericFallbackStateChange?.(false)
     }
   }
   for (const candidate of offCandidates) {
@@ -858,10 +882,10 @@ export async function probeModelReasoning(
         }
       }
     } finally {
-      options?.onNumericFallbackStateChange?.(false)
+      if (!isTerminalProbeError(failure)) options?.onNumericFallbackStateChange?.(false)
     }
   }
-  if (signal?.aborted || failure === 'PROBE_NO_BALANCE') return incomplete(baseline)
+  if (signal?.aborted || isTerminalProbeError(failure)) return incomplete(baseline)
   const merged = mergeWinningMappings(offWinner, lowWinner)
   if (!merged) {
     if (!complete || failure || Date.now() >= deadlineAt

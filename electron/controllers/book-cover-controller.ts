@@ -253,6 +253,9 @@ export function registerBookCoverController(deps: BookCoverControllerDependencie
         || !isDeepStrictEqual(modelExecutionRevisionInput(current.model), modelExecutionRevisionInput(model))) {
         return { success: false, failure: { code: 'BOOK_COVER_MODEL_UNAVAILABLE' } }
       }
+      if (readiness.kind === 'failed') {
+        return { success: false, failure: { code: readiness.failureCode } }
+      }
       return await service.generateAiCover(request, applyLearnedReasoning(current.model, readiness), brief, abortController.signal, gate)
     } finally {
       event.sender?.removeListener?.('destroyed', onDestroyed)
