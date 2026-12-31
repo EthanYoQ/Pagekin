@@ -68,11 +68,15 @@ fnm exec --using=22.23.1 -- node scripts/redesign/drive.mjs \
   --build-manifest .runtime/build-manifest.json --expected-sha "<40位SHA>" --host agy
 
 fnm exec --using=22.23.1 -- node scripts/evidence/verify-evidence.mjs \
-  --sha "<40位SHA>" --profile baseline --evidence-dir .runtime/evidence \
-  --build-manifest .runtime/build-manifest.json --host agy --json
+  --repo . --sha "<40位SHA>" --profile baseline \
+  --platform "<win32|darwin>" --arch "<x64|arm64>" --themes "<light|dark|light,dark>" \
+  --evidence-dir .runtime/evidence --build-manifest .runtime/build-manifest.json \
+  --host agy --json > .runtime/evidence-report.json
 
 fnm exec --using=22.23.1 -- node scripts/evidence/summarize-evidence.mjs \
   --report .runtime/evidence-report.json --review .runtime/review.json
 ```
+
+说明：`verify-evidence.mjs` 默认 `--platform win32 --arch x64 --themes light`，在 macOS 或深色主题验证时必须显式传入与实机运行一致的参数，并将 `--json` 标准输出重定向保存到 `.runtime/evidence-report.json`；`.runtime/review.json` 由审查者准备，且其中的 `headSha` 与 `verdict` 必须与报告一致。
 
 对应 `package.json` 脚本别名：`pnpm run evidence:manifest`、`pnpm run evidence:verify`、`pnpm run test:evidence`。

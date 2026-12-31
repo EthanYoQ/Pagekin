@@ -65,7 +65,7 @@
 
 ## 问题处置六态定义
 
-为杜绝用改文案、删功能或关闭 Issue 掩盖未解决缺陷，所有问题统一按以下六种状态登记与统计（由 `scripts/evidence/summarize-evidence.mjs` 强制核对并与原始问题清单逐项对账）：
+为杜绝用改文案、删功能或关闭 Issue 掩盖未解决缺陷，所有问题统一按以下六种状态登记与统计。`scripts/evidence/summarize-evidence.mjs` CLI 会按六态汇总输入审查记录中的处置条目并校验决策卡格式；与原始问题清单的逐项完整性对账通过调用其导出的 `summarizeDispositions` / `renderEvidenceSummary` 并传入 `expectedIssueIds` 选项强制执行：
 
 | 状态 | 面向维护者的中文含义 | 是否计入“已修复” | 典型示例 |
 |---|---|---|---|

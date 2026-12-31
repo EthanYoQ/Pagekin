@@ -10,7 +10,7 @@
 | 旧构建产物、替换渲染端文件或脏工作树冒充终版实机 | 构建清单哈希绑定 + 启动前预检 | `scripts/evidence/build-manifest.mjs`、`scripts/redesign/drive.mjs` | 过期产物报 `STALE_BUILD_OUTPUTS`；篡改/偏移/脏树报 `BUILD_MISMATCH` 且不启动 Electron |
 | 局部覆盖冒充全量（58/828）、重复场景虚增（830/829）、跨 SHA 拼接、强杀退出、残留进程、越界写入 | 统一证据校验器 + 冻结提交场景全集 | `scripts/evidence/verify-evidence.mjs`、`scenario-catalog.mjs`、`validate-receipt.mjs` | 有效覆盖严格按 `|E ∩ P| / |E|` 核算，上述违规一律 `FAIL`（退出码 `1`） |
 | 外连监测缺失被 `?? []` 误判为零外连、重启丢监测、回执截断 | `externalRequests` 三态模型 | `scripts/evidence/validate-receipt.mjs`、`scripts/redesign/drive.mjs` | 仅完整确认且零未授权外连为 `CLEAR`；越权为 `DETECTED`（退出码 `1`）；缺失/未知/截断为 `UNKNOWN`（退出码 `2`） |
-| 仅改文案冒充已修复、漏报未解决缺陷、用技术标题让维护者审批 | 六态处置统计 + 期望问题对账 + 决策卡校验 | `scripts/evidence/summarize-evidence.mjs` | `MITIGATED`/`DEFERRED`/`UNVERIFIED`/`FAILED`/`SCOPE_CHANGED` 均不计入 `FIXED`；技术审批标题直接报错拦截 |
+| 仅改文案冒充已修复、漏报未解决缺陷、用技术标题让维护者审批 | 六态处置统计 + API `expectedIssueIds` 对账 + 决策卡校验 | `scripts/evidence/summarize-evidence.mjs` | CLI 汇总六态时 `MITIGATED`/`DEFERRED`/`UNVERIFIED`/`FAILED`/`SCOPE_CHANGED` 均不计入 `FIXED` 并拦截技术审批标题；调用方传入 `expectedIssueIds` 时强制与原始问题清单逐项对账 |
 | 历史灾害在后续迭代中回潮 | 历史事故端到端回放测试集 | `test/evidence/historical-incidents.test.mjs`、CI `quality-gates`（`test:evidence`） | 每次 PR 自动回放巨型 PR、契约弱化、过期构建、串包、批次回执失真、文案冒充与三宿主一致裁决 |
 | 1280px 宽度下弹窗溢出、不可见或被遮挡 | 结构化弹窗几何可见性校验 | `scripts/redesign/ui-visibility-check.mjs`、`scripts/redesign/drive.mjs`（`--check-dialog-visibility`） | 自动校验非零尺寸、视口裁剪、1280px 宽度预算与命中防遮挡 |
 | 源码残留说明性注释、硬编码颜色、纸墨令牌漂移、测试墙钟抖动、翻译漏项 | 仓库级静态门禁 | `scripts/check-comments.mjs`、`pnpm run lint`、`pnpm run check:i18n`、CI `desktop-checks` | 任意一项违规即阻断合并 |
