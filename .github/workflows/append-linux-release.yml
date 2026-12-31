@@ -59,6 +59,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up Node
@@ -77,6 +78,8 @@ jobs:
           ALLOW_NON_RUNTIME_ANCESTOR: ${{ inputs.allow_non_runtime_ancestor }}
         run: |
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > artifact.zip
           unzip -q artifact.zip -d package
           node scripts/append-linux-release.mjs verify --archive artifact.zip --package package
@@ -94,15 +97,22 @@ jobs:
     name: Append to the release and read it back
     needs: verify
     if: inputs.publish
+    environment: production
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       actions: read
       contents: write
     steps:
+      - name: Require dispatch from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up Node
@@ -116,6 +126,15 @@ jobs:
           artifact-ids: ${{ needs.verify.outputs.verified_artifact_id }}
           path: package
           merge-multiple: true
+
+      - name: Re-verify frozen source SHA and release tag before appending
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          node -e "const fs = require('node:fs'); const r = JSON.parse(fs.readFileSync('package/linux-release.json', 'utf8')); if (r.sourceSha !== process.env.SOURCE_SHA || r.tag !== process.env.RELEASE_TAG) process.exit(1)"
 
       - name: Append the deb and its checksum
         env:
