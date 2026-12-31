@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import * as lance from '@lancedb/lancedb'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { openCanonicalProjectFixture } from '../../test/helpers/canonical-project-fixture'
 import { writingKnowledgeQuery } from '../../src/shared/knowledge-query'
@@ -44,6 +45,25 @@ async function add(text: string, fileName: string, chapter?: number) {
   return imported
 }
 
+async function tablePrototype(): Promise<lance.Table> {
+  const probePath = fs.mkdtempSync(path.resolve('.runtime/.cache', 'kb-lanes-probe-'))
+  try {
+    const probeDb = await lance.connect(probePath)
+    try {
+      const probeTable = await probeDb.createTable('probe', [{ id: '1' }])
+      try {
+        return Object.getPrototypeOf(probeTable) as lance.Table
+      } finally {
+        probeTable.close()
+      }
+    } finally {
+      probeDb.close()
+    }
+  } finally {
+    await removeDirectoryWithWindowsRetry(probePath)
+  }
+}
+
 it.each(['删表失败', '列举失败', '已有两表'])('恢复定稿时保留原写入失败并尽力回退本次新表（%s）', async scenario => {
   if (scenario === '已有两表') await add(KEY_NOTE, '旧资料.txt')
   const db = await getConnection(projectPath)
@@ -56,8 +76,7 @@ it.each(['删表失败', '列举失败', '已有两表'])('恢复定稿时保留
     else names.mockRejectedValueOnce(new Error('EIO'))
     throw original
   }
-  const prototype = Object.getPrototypeOf(await db.openTable((await db.tableNames())[0])) as { optimize: () => Promise<void> }
-  const optimize = vi.spyOn(prototype, 'optimize')
+  const optimize = vi.spyOn(await tablePrototype(), 'optimize')
   await expect(restoreFinalChapterChunks(projectPath, 'lost', '钟楼.txt', [CHAPTER_TEXT(1)],
     { chapterNumber: 1, chapterTitle: '钟楼' }, commit)).rejects.toBe(original)
   expect(optimize).not.toHaveBeenCalled()
@@ -68,6 +87,18 @@ it.each(['删表失败', '列举失败', '已有两表'])('恢复定稿时保留
     expect(drop).not.toHaveBeenCalled()
     if (scenario === '已有两表') expect(names).not.toHaveBeenCalled()
   }
+})
+
+it('达到整理阈值时，恢复失败不调用 optimize，直接整理会调用 optimize', async () => {
+  for (let index = 1; index <= 49; index += 1) await add(KEY_NOTE, `旧资料${index}.txt`)
+  const original = new Error('KNOWLEDGE_BASE_UNWRITABLE')
+  const optimize = vi.spyOn(await tablePrototype(), 'optimize')
+  const commit = () => { throw original }
+  await expect(restoreFinalChapterChunks(projectPath, 'lost', '钟楼.txt', [CHAPTER_TEXT(1)],
+    { chapterNumber: 1, chapterTitle: '钟楼' }, commit)).rejects.toBe(original)
+  expect(optimize).not.toHaveBeenCalled()
+  await add(KEY_NOTE, '触发整理.txt')
+  expect(optimize).toHaveBeenCalled()
 })
 async function found(chapterNumber: number, query: { title: string; keyEvents: string }, embedding = true) {
   const snapshot = await captureKnowledge({ projectPath, purpose: { kind: 'chapter-draft', chapterNumber }, query: writingKnowledgeQuery({ ...query, characters: ['沈砚'] }),
