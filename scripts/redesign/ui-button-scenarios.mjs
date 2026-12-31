@@ -4,7 +4,7 @@ import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 export const UI_BUTTON_SCENARIOS = {
-  'ui-button-pages': { model: false, setup: seedStageSample, run: async ({ page, shoot }) => {
+  'ui-button-pages': { model: false, setup: context => seedStageSample(context, { withModel: true }), run: async ({ page, shoot }) => {
     await stage.openSettings(page)
     await page.getByRole('button', { name: `编辑「${FAKE_MODEL.name}」` }).click()
     await shoot('ui-button-model-form')

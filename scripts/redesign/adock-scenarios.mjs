@@ -129,12 +129,17 @@ export const ADOCK_SCENARIOS = {
     measured.copied = await page.evaluate(() => window.__copied)
     assert.deepEqual(measured.copied, [measured.preview], '剪贴板收到的是预览原文')
     return measured
+  }, after: async ({ page }) => {
+    const toolbar = page.getByRole('toolbar', { name: '选中文字的操作' })
+    if (await toolbar.count()) await toolbar.getByRole('button', { name: '取消' }).click()
+    await stage.saveProse(page)
   } },
 
   'adock-readonly': { model: true, setup: seedStageSample, run: async ({ page, fake, shoot }) => {
     const measured = {}
     fake.replyReview(prompt => prompt.includes(NOTE) ? REVISED : null)
     await chapterView.open(page, 3)
+    await chapterView.reviewSheet(page).waitFor({ state: 'visible' })
     await annotate(page)
     await dock(page).getByRole('button', { name: '统一修改（1）' }).click()
     const review = page.getByRole('region', { name: '批注修改对比' })
@@ -152,10 +157,14 @@ export const ADOCK_SCENARIOS = {
     await shoot('adock-4-readonly')
 
     fake.gate.release()
-    await chapterView.reviewSheet(page).waitFor({ state: 'visible', timeout: 60_000 })
+    const recheck = chapterView.view(page).getByRole('button', { name: '整章重审', exact: true })
+    for (let i = 0; await recheck.isDisabled(); i++) { assert.ok(i < 600, '审稿结束'); await page.waitForTimeout(100) }
+    await stage.root(page).locator('.stage-capsule:not([data-tone="ok"], [data-kind="gap"])').waitFor({ state: 'detached', timeout: 60_000 })
     await review.getByRole('button', { name: '接受全部' }).click()
     await review.waitFor({ state: 'hidden', timeout: 30_000 })
     await chapterView.prose(page).getByText('北堤外沉了一条运煤的双桅船').waitFor({ state: 'visible' })
+    await chapterView.more(page, '审稿报告')
+    await chapterView.reviewSheet(page).waitFor({ state: 'visible', timeout: 60_000 })
     measured.savedAfterTask = true
     return measured
   } },
@@ -388,5 +397,9 @@ export const ADOCK_SCENARIOS = {
     measured.hintAfterCancel = await chapterView.hint(page).innerText()
     assert.ok(!measured.hintAfterCancel.startsWith(LOCK_HINT), '取消后解锁')
     return measured
+  }, after: async ({ page }) => {
+    await dock(page).getByRole('button', { name: '清空' }).click()
+    await dock(page).waitFor({ state: 'hidden' })
+    await stage.saveProse(page)
   } },
 }

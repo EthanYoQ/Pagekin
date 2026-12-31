@@ -14,6 +14,13 @@ const root = page => stage.root(page)
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 const sha = text => createHash('sha256').update(text ?? '').digest('hex').slice(0, 16)
 
+async function discardRecoveryTab({ page }) {
+  await page.getByRole('tablist').getByRole('button', { name: /^(关闭「大纲恢复稿|Close “大纲恢复稿|Close “Outline recovery)/u }).click()
+  const confirm = page.getByRole('dialog', { name: /^(放弃未保存的修改？|Discard unsaved changes\?)$/u })
+  await confirm.getByRole('button', { name: /^(放弃并关闭|Discard and close)$/u }).click()
+  await confirm.waitFor({ state: 'hidden' })
+}
+
 async function countIpc(app) {
   await app.evaluate(({ ipcMain }) => {
     const counts = {}
@@ -450,7 +457,7 @@ export const ARCH_SCENARIOS = {
     assert.doesNotMatch(viewer, /已经生成完毕/, '恢复稿页不说这批已生成完毕')
     assert.doesNotMatch(viewer, /待完成第/, '不能写回的恢复稿页只说从哪一章重新生成，不再列待完成范围')
     return { card: cardText.replace(/\s+/g, ' ').slice(0, 200), viewer: viewer.replace(/\s+/g, ' ').slice(0, 300) }
-  } },
+  }, after: discardRecoveryTab },
 
   'arch-model-change-last': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24 }), run: async context => {
     const { page } = context
@@ -615,7 +622,7 @@ export const ARCH_SCENARIOS = {
     await recovery.getByRole('button', { name: '保存恢复大纲' }).click()
     await recovery.getByText('请选到最后写完的章', { exact: false }).waitFor({ timeout: 20_000 })
     await context.shoot('orui-outline-recovery-save-rejected')
-  } },
+  }, after: discardRecoveryTab },
   'orui-outline-recovery-blocked': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24 }), run: async context => {
     const { page, invoke } = context
     const recovery = await openStoppedOutlineDraft(context)
@@ -635,7 +642,7 @@ export const ARCH_SCENARIOS = {
     assert.doesNotMatch(cardText, /缺第/, '恢复卡不再同时写「缺第 3–5 章」')
     await context.shoot('orui-outline-recovery-blocked-sheet')
     return { cardText }
-  } },
+  }, after: discardRecoveryTab },
   'orui-outline-recovery-en': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24 }), run: async context => {
     const { page } = context
     await openStoppedOutlineDraft(context)
@@ -654,7 +661,7 @@ export const ARCH_SCENARIOS = {
     await runSheet.sheet(page).getByRole('button', { name: 'Close run sheet' }).click()
     await runSheet.sheet(page).waitFor({ state: 'hidden' })
     await context.shoot('orui-outline-recovery-en')
-  } },
+  }, after: discardRecoveryTab },
 
   'arch-clear': { model: false, setup: seedArch(), run: async context => {
     const { page } = context

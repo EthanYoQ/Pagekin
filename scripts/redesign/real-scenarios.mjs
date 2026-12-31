@@ -697,8 +697,9 @@ export const REAL_SCENARIOS = {
       points.push({ point: index + 1, request: begun.request, materials: begun.materials })
     }
     const kinds = points.map(({ materials }) => materials.included.map(block => block.kind).join())
-    assert.ok(kinds.every(list => list === '') || kinds.every((list, index) => list === (index < kinds.length - 1 ? 'preceding,following' : 'preceding')),
-      `各点要么都不带材料（改前），要么都带前文、末段以外带后文：${JSON.stringify(kinds)}`)
+    const expectedKind = index => index === 0 ? 'following' : index < kinds.length - 1 ? 'preceding,following' : 'preceding'
+    assert.ok(kinds.every(list => list === '') || kinds.every((list, index) => list === expectedKind(index)),
+      `各点要么都不带材料（改前），要么首段带后文、中段带前后文、末段带前文：${JSON.stringify(kinds)}`)
     const session = await uiSession(app)
     const jobs = points.flatMap(({ point, request }) => Array.from({ length: runs }, (_, run) => ({ point, run: run + 1, request })))
     const results = []

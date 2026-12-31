@@ -250,8 +250,8 @@ export function assertBuilt(appRoot) {
   if (!fs.existsSync(main)) throw new Error(`${main} 不存在：先在 ${appRoot} 构建（pnpm build）再跑驱动`)
 }
 
-export function sessionIsClean({ failedAt, sessionErrors, residualProcesses, externalWrites }) {
-  return failedAt === null && sessionErrors.length === 0 && residualProcesses?.length === 0 && externalWrites?.length === 0
+export function sessionIsClean({ failedAt, sessionErrors, residualProcesses, externalWrites, quit }) {
+  return failedAt === null && sessionErrors.length === 0 && !quit?.forced && residualProcesses?.length === 0 && externalWrites?.length === 0
 }
 
 async function launch({ roots, appRoot, fetchPolicy = { fakePort: null, realOrigin: null }, diagnostics, failureBase, shelfBooks = 0, renderTiming = false }) {
@@ -578,7 +578,7 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
     shared.residualProcesses = await residualProcesses(roots.userData)
     Object.assign(shared, profileWrites(before))
   } catch (error) { sessionErrors.push(messageOf(error)) }
-  const clean = sessionIsClean({ failedAt, sessionErrors, residualProcesses: shared.residualProcesses, externalWrites: shared.externalWrites })
+  const clean = sessionIsClean({ failedAt, sessionErrors, residualProcesses: shared.residualProcesses, externalWrites: shared.externalWrites, quit: shared.quit })
   releaseSessionRoot(roots.root, clean, sessionErrors)
   return results.map((result, index) => {
     const errors = [result.error, failedAt !== null && index > failedAt ? `未运行：本会话的 ${names[failedAt]} 先失败` : null, ...sessionErrors]
@@ -663,7 +663,7 @@ export async function driveSessions({ sessions, options, realKey, run = runSessi
     }
     for (const result of results) process.stdout.write(`${JSON.stringify(result)}\n`)
   }
-  const failed = results.filter(result => result.error || result.residualProcesses?.length !== 0 || result.externalWrites?.length !== 0
+  const failed = results.filter(result => result.error || Boolean(result.quit?.forced) || result.residualProcesses?.length !== 0 || result.externalWrites?.length !== 0
     || result.keyScan?.hits?.length > 0 || result.keyScan?.unreadable?.length > 0 || result.keyScan?.error || result.secretRedacted)
   fs.writeFileSync(resultFile, JSON.stringify(results, null, 2))
   if (realKey && filesContaining([resultFile], realKey).hits.length > 0) {

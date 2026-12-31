@@ -9,7 +9,7 @@ import { FAKE_MODEL, FIXTURE_RETITLES } from './fake-model.mjs'
 import { characterStateReply, finalizeChapter, openChapter } from './f491-scenarios.mjs'
 import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import { seedBook } from './real-scenarios.mjs'
-import { seedStageSample } from './scenarios.mjs'
+import { runsSettled, seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
 
 const COPY = {
@@ -127,7 +127,7 @@ export const I1260_SCENARIOS = {
     await blueprint.planItem(page, 3).click()
     assert.equal(await blueprint.titleInput(page).inputValue(), '还没保存的章名')
     return {}
-  } },
+  }, after: ({ page }) => stage.saveWithCtrlS(page) },
   'i1260-failed': { model: true, setup, run: async context => {
     const { page, fake } = context
     fake.rejectContextLength()
@@ -236,7 +236,7 @@ export const I1260_SCENARIOS = {
     assert.ok(files[0].includes(FIXTURE_RETITLES[0]), `定稿文件用新章名：${files[0]}`)
     assert.ok(fs.readFileSync(path.join(projectPath, files[0]), 'utf8').includes(FIXTURE_RETITLES[0]), '文件正文的标题用新章名')
     return { files }
-  } },
+  }, after: ({ page }) => runsSettled(page) },
   'i1260-rename-on-blueprint-then-finalize': { model: true, setup, run: async context => {
     const { page, fake } = context
     fake.replyCharacterState(characterStateReply)
@@ -255,8 +255,8 @@ export const I1260_SCENARIOS = {
     assert.equal(files.length, 1)
     assert.ok(files[0].includes('蓝图页改的章名'), `定稿文件用蓝图里的新章名：${files[0]}`)
     return { files }
-  } },
-  'i1260-own-finalize': { setup, run: async context => {
+  }, after: ({ page }) => runsSettled(page) },
+  'i1260-own-finalize': { setup: async context => { await trackOpenedSession(context.app); await seedStageSample(context, { withModel: true }) }, run: async context => {
     const { page, invoke, reload } = context
     assert.equal((await invoke(page, 'llm:delete-model', FAKE_MODEL.id)).success, true)
     await reload()
@@ -286,10 +286,8 @@ export const I1260_SCENARIOS = {
     await finalizeChapter(page, 3)
     await finalizeChapter(page, 4)
     const prose = [
-      '潮汐表钉在值班室的门后。林岚用指甲刮开第二层纸，底下露出另一年的日期，铅笔字写得很轻，像怕被谁看见。',
-      '她把那张纸折好，塞进袖口。走廊尽头有人咳嗽了一声，脚步却没有过来。她数到十，推门出去，海风把灯吹得直晃。',
-      '第二盏灯亮起来的时候，北堤上一个人也没有。守塔人把油壶搁在台阶上，说他今晚只点了一盏，另一盏不是他点的。',
-      '两个人都没再说话。林岚沿着堤往前走，走到第二盏灯底下，灯座还是热的，旁边放着半截没抽完的烟。',
+      '潮汐表钉在值班室的门后。林岚用指甲刮开第二层纸，底下露出另一年的日期，铅笔字写得很轻，像怕被谁看见。\n\n她把那张纸折好，塞进袖口，顺手摸了摸门框上的刻痕。走廊尽头有人咳嗽了一声，脚步却没有过来。她数到十，推门出去，海风把灯吹得直晃。',
+      '第二盏灯亮起来的时候，北堤上一个人也没有。守塔人把油壶搁在台阶上，说他今晚只点了一盏，另一盏不是他点的。\n\n两个人都没再说话，只有潮水拍着石阶。林岚沿着北堤往前走，走到第二盏灯底下，灯座还是热的，旁边放着半截没抽完的烟。',
     ]
     fake.replyReview(prompt => /【本章写作方向与核心任务】|【本章已写正文全文】/u.test(prompt) && !prompt.includes('只写短细纲') ? prose.shift() ?? null : null)
     await page.evaluate(() => {
@@ -313,7 +311,7 @@ export const I1260_SCENARIOS = {
     assert.equal(retitleRequests(fake).length, 0, '批量写作没有请求拟章名')
     for (const chapterNumber of [5, 6]) assert.ok(manuscripts(context.samplePath, chapterNumber)[0].includes(stageChapterTitle(chapterNumber)), '定稿文件用蓝图章名')
     return { dialogs, chats: fake.chats.map(chat => chat.kind) }
-  } },
+  }, after: ({ page }) => runsSettled(page) },
   'i1260-en': translated('en-US'),
   'i1260-ja': translated('ja-JP'),
   'real-1260-retitle': { real: true, setup: context => seedBook(context, { finalized: [1, 2], drafts: { 3: STAGE_SAMPLE.drafts[3].text } }), run: async context => {

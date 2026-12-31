@@ -108,6 +108,8 @@ it('启动参数固定中文界面，非中文宿主上场景照样按中文找�
 it('外部写入或残留进程时不算干净，隔离目录留着取证', () => {
   const ok = { failedAt: null, sessionErrors: [], residualProcesses: [], externalWrites: [] }
   assert.equal(sessionIsClean(ok), true)
+  assert.equal(sessionIsClean({ ...ok, quit: { forced: false } }), true)
+  assert.equal(sessionIsClean({ ...ok, quit: { forced: true } }), false)
   assert.equal(sessionIsClean({ ...ok, externalWrites: ['C:/Users/x/AppData/Roaming/ai-novel-writer'] }), false)
   assert.equal(sessionIsClean({ ...ok, residualProcesses: [4242] }), false)
   assert.equal(sessionIsClean({ ...ok, externalWrites: undefined }), false)
@@ -405,4 +407,28 @@ it('目标被占用的导出场景只在 Windows 上跑', () => {
   const held = PERF702_SCENARIOS['perf702-export-held']
   assert.deepEqual(missingPrerequisites(held, { theme: 'light' }, {}, 'win32'), [])
   assert.deepEqual(missingPrerequisites(held, { theme: 'light' }, {}, 'darwin'), ['只在 win32 上跑，当前平台 darwin'])
+})
+
+it('退出超时触发强杀时退出码为 1，正常退出为 0', async () => {
+  const out = tempParent()
+  const write = process.stdout.write
+  const errWrite = process.stderr.write
+  process.stdout.write = () => true
+  process.stderr.write = () => true
+  try {
+    const runWithQuit = forced => driveSessions({
+      sessions: [['settings', ['settings']]],
+      options: { out, theme: 'light', scenario: 'settings' },
+      realKey: null,
+      makeRoots: () => ({ root: out }),
+      run: async (_sessionName, names, options) => names.map(scenario => ({
+        scenario, theme: options.theme, quit: { forced }, residualProcesses: [], externalWrites: [],
+      })),
+    })
+    assert.equal(await runWithQuit(true), 1)
+    assert.equal(await runWithQuit(false), 0)
+  } finally {
+    process.stdout.write = write
+    process.stderr.write = errWrite
+  }
 })

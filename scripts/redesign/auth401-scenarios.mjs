@@ -31,6 +31,11 @@ function assertKeyCopy(shown) {
   assert.doesNotMatch(shown, /没有返回完整结果|模型未返回可见内容|AI 未正常完成生成|Invalid token|balance|20015|30001/u, '不再显示笼统原因，也不露响应正文')
 }
 
+function assertBalanceCopy(shown) {
+  assert.match(shown, /余额或额度不足，请充值或换一个 API Key。/u, '说明是余额或额度不足')
+  assert.doesNotMatch(shown, /没有返回完整结果|模型未返回可见内容|AI 未正常完成生成|Invalid token|balance|20015|30001/u, '不再显示笼统原因，也不露响应正文')
+}
+
 const INVALID_REAL_KEY = 'sk-pagekin-drive-invalid-key'
 
 async function seedWithInvalidKey(context) {
@@ -45,7 +50,22 @@ const chatStatuses = async app => (await app.evaluate(() => globalThis.__driveMo
 async function saveKey(page, invoke, apiKey) {
   const model = (await invoke(page, 'llm:list-models')).find(item => item.id === FAKE_MODEL.id)
   assert.ok(model, '夹具模型在')
-  assert.equal((await invoke(page, 'llm:save-model', { ...model, apiKey })).success, true)
+  const saved = await page.evaluate(({ model, apiKey }) => new Promise(resolve => {
+    let sawRunning = false
+    let saveResult = null
+    const finish = () => { off(); resolve(saveResult) }
+    const off = window.aiNovelAPI.on('llm:reasoning-auto-probe-updated', ({ modelId, phase }) => {
+      if (modelId !== model.id) return
+      if (phase === 'running') { sawRunning = true; return }
+      if (sawRunning) finish()
+    })
+    void window.aiNovelAPI.invoke('llm:save-model', { ...model, apiKey }).then(result => {
+      saveResult = result
+      if (!result?.success) { finish(); return }
+      setTimeout(() => { if (!sawRunning) finish() }, 100)
+    })
+  }), { model, apiKey })
+  assert.equal(saved?.success, true)
 }
 
 export const AUTH401_SCENARIOS = {
@@ -84,7 +104,7 @@ export const AUTH401_SCENARIOS = {
     const before = fake.requests.length
     const shown = await writeAndReadFailure(page)
     await shoot('auth403-fix-key-rejected')
-    assertKeyCopy(shown)
+    assertBalanceCopy(shown)
     const rejected = chatKinds(fake, before)
     assert.deepEqual(rejected, ['chat-403'], `密钥被拒后不自动重发：${rejected.join('、')}`)
     await saveKey(page, invoke, FAKE_MODEL.apiKey)

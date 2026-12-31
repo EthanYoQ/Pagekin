@@ -6,7 +6,7 @@ import * as blueprint from './pages/blueprint.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
 import * as refs from './pages/refs.mjs'
 import * as stage from './pages/stage.mjs'
-import { firstLine, seedStageSample } from './scenarios.mjs'
+import { firstLine, runsSettled, seedStageSample } from './scenarios.mjs'
 import { countUnits, STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
 
 const PLANS = Object.freeze([
@@ -76,8 +76,8 @@ export const A11_SCENARIOS = {
     const chapter5 = await writeChapter()
     const contract5 = contractOf(chapter5)
     assert.deepEqual(contract5, [
-      '- 本章推进或回收：灯塔的回声（作者指定本章推进；作者意图：后文交代回声的来源。）',
-      '- 本章推进或回收：青铜钥匙（已逾期 3 章；作者意图：第二章揭示钥匙能打开灯室。）',
+      '- 本章推进或回收：灯塔的回声（作者指定本章推进；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：后文交代回声的来源。</director_foreshadowing_only>）',
+      '- 本章推进或回收：青铜钥匙（已逾期 3 章；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第二章揭示钥匙能打开灯室。</director_foreshadowing_only>）',
     ], '第 5 章合同：指定的在最前，延后的旧信不在')
     const prompt5 = chapter5.messages.map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n')
     const letterLine = prompt5.split('\n').find(text => text.startsWith('- 父亲的旧信 ')) ?? ''
@@ -100,8 +100,8 @@ export const A11_SCENARIOS = {
     }
     const contract6 = contractOf(fake.chats.filter(chat => chat.kind === 'prose')[proseBefore])
     assert.deepEqual(contract6, [
-      '- 本章推进或回收：青铜钥匙（已逾期 4 章；作者意图：第二章揭示钥匙能打开灯室。）',
-      '- 本章推进或回收：父亲的旧信（本章到期；作者意图：第五章林岚读到父亲的旧信。）',
+      '- 本章推进或回收：青铜钥匙（已逾期 4 章；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第二章揭示钥匙能打开灯室。</director_foreshadowing_only>）',
+      '- 本章推进或回收：父亲的旧信（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第五章林岚读到父亲的旧信。</director_foreshadowing_only>）',
     ], '第 6 章旧信重新到期，指定只管第 5 章')
 
     await refs.open(page, 'plot')
@@ -109,7 +109,7 @@ export const A11_SCENARIOS = {
     await page.getByText('延到第 6 章 · 写第 5 章时延后', { exact: true }).waitFor({ state: 'visible', timeout: 15_000 })
     await shoot('a11-thread-defer-trace')
     return { contract5, letterLine, contract6 }
-  } },
+  }, after: ({ page }) => runsSettled(page) },
   'a11-thread-left-out': { model: true, setup: seedWith([
     ...Array.from({ length: 7 }, (_, index) => ({ title: `旧线索${index + 1}`, type: '伏笔', targetStartChapter: 1, targetEndChapter: 2, authorIntent: '尽快收束。' })),
     { title: '远方的来信', type: '支线', targetStartChapter: 3, targetEndChapter: 14, authorIntent: '续写时交代来信人。' },
@@ -188,7 +188,7 @@ export const A11_SCENARIOS = {
     await refs.plotView(page, '伏笔线索').click()
     await page.getByText('写正文时会参考这里，到期和逾期的排在最前。', { exact: false }).waitFor({ state: 'visible' })
     return measured
-  } },
+  }, after: ({ page }) => runsSettled(page) },
   'a11-thread-tasks': { model: true, setup: seedWith([...PLANS, MAP_PLAN]), run: async ({ page, fake, shoot }) => {
     await chapterView.open(page, 5)
     const promptOf = chat => chat.messages.map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n')
@@ -199,9 +199,9 @@ export const A11_SCENARIOS = {
     assert.equal(prose.length, 1, '写第 5 章只发一次正文请求')
     const contract = promptOf(prose[0]).split('\n').filter(text => text.startsWith('- 本章推进或回收：'))
     assert.deepEqual(contract, [
-      '- 本章推进或回收：青铜钥匙（已逾期 3 章；作者意图：第二章揭示钥匙能打开灯室。）',
-      '- 本章推进或回收：父亲的旧信（本章到期；作者意图：第五章林岚读到父亲的旧信。）',
-      '- 本章推进或回收：父亲的地图（本章到期；作者意图：林岚对照父亲的地图找到灯塔。）',
+      '- 本章推进或回收：青铜钥匙（已逾期 3 章；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第二章揭示钥匙能打开灯室。</director_foreshadowing_only>）',
+      '- 本章推进或回收：父亲的旧信（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：第五章林岚读到父亲的旧信。</director_foreshadowing_only>）',
+      '- 本章推进或回收：父亲的地图（本章到期；<director_foreshadowing_only>仅导演伏笔意图，未揭晓前人物不得知晓或说破：林岚对照父亲的地图找到灯塔。</director_foreshadowing_only>）',
     ], '执行合同按逾期在前列出三条线索硬任务')
 
     fake.replyReview(prompt => {
@@ -229,7 +229,7 @@ export const A11_SCENARIOS = {
     await sheet.getByText('本章目标已逐项检查；覆盖完整不代表全部完成。', { exact: true }).waitFor({ state: 'visible' })
     await shoot('a11-thread-tasks-review')
     return { contract, threadGoals, sheetText: (await sheet.innerText()).slice(0, 2000) }
-  } },
+  }, after: ({ page }) => runsSettled(page) },
   'a11-thread-review-candidate': { model: true, setup: seedWith([...PLANS, MAP_PLAN]), run: async ({ page, fake, shoot }) => {
     await chapterView.open(page, 5)
     await chapterView.view(page).getByRole('button', { name: '写作此章', exact: true }).click()
@@ -273,5 +273,5 @@ export const A11_SCENARIOS = {
     assert.deepEqual(modelRequests, [], '线索页显示和确认候选都不发模型请求，向量请求也算')
     await shoot('a11-thread-review-candidate-confirmed')
     return { card, statusBefore, statusAfter, modelRequests }
-  } },
+  }, after: ({ page }) => runsSettled(page) },
 }

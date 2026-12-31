@@ -27,11 +27,11 @@ const THINKING = [200, finished({ content: '', reasoning_content: 'The user want
 
 const COPY = {
   'zh-CN': { models: 'AI 模型', edit: `编辑「${FAKE_MODEL.name}」`, test: '测试连接', details: '查看请求地址和服务返回',
-    thinking: '已连通。这是思考模型，测试回复被思考占满，写作时不受影响。' },
+    thinking: '已连通。这是思考模型，测试回复被思考占满。' },
   'en-US': { models: 'AI models', edit: `Edit “${FAKE_MODEL.name}”`, test: 'Test connection', details: 'Show request URL and response',
-    thinking: 'Connected. This is a reasoning model, and its thinking used up the test reply. Writing is not affected.' },
+    thinking: 'Connected. This is a reasoning model, and its thinking used up the test reply.' },
   'ja-JP': { models: 'AIモデル', edit: `「${FAKE_MODEL.name}」を編集`, test: '接続をテスト', details: 'リクエスト先とサービスの応答を表示',
-    thinking: '接続できました。これは思考モデルで、テストの応答が思考で埋まりました。執筆には影響しません。' },
+    thinking: '接続できました。これは思考モデルで、テストの応答が思考で埋まりました。' },
 }
 
 export async function replyWith(app, status, body) {
@@ -89,8 +89,8 @@ const translated = locale => ({ model: true, setup: seedStageSample, run: async 
 const MISSING = '没有可用模型，请到「设置 → AI 模型」添加或设为默认。'
 
 export const CONNECTION_ADVICE_SCENARIOS = {
-  'connection-advice-no-default': { model: false, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-    assert.equal((await invoke(page, 'llm:save-model', { ...FAKE_MODEL, id: 'advice-spare', name: '备用模型' })).success, true)
+  'connection-advice-no-default': { model: false, setup: context => seedStageSample(context, { withModel: true, beforeReload: async ({ page, invoke }) => {
+    assert.equal((await invoke(page, 'llm:save-model', { ...FAKE_MODEL, id: 'advice-spare', name: '备用模型' }, { deferAutoProbe: true })).success, true)
     assert.equal((await invoke(page, 'llm:delete-model', FAKE_MODEL.id)).success, true)
   } }), run: async ({ page, shoot }) => {
     await stage.stageButton(page, '设定').click()
@@ -106,7 +106,7 @@ export const CONNECTION_ADVICE_SCENARIOS = {
     assert.deepEqual([measured.row.includes('设为默认'), measured.form], [true, 0], JSON.stringify(measured))
     return measured
   } },
-  'connection-advice-no-model': { model: false, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
+  'connection-advice-no-model': { model: false, setup: context => seedStageSample(context, { withModel: true, beforeReload: async ({ page, invoke }) => {
     assert.equal((await invoke(page, 'llm:delete-model', FAKE_MODEL.id)).success, true)
   } }), run: async ({ page, shoot }) => {
     await stage.stageButton(page, '设定').click()
