@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pagekin.local/schemas/evidence/receipt.schema.json",
+  "title": "Pagekin Verification Receipt Record",
+  "type": "object",
+  "required": ["scenario", "theme", "platform", "architecture", "locale", "mode", "variant", "quit", "residualProcesses", "externalWrites", "externalRequests", "externalRequestsMonitorActive"],
+  "properties": {
+    "scenario": { "type": "string", "minLength": 1 }, "theme": { "type": "string", "enum": ["light", "dark"] },
+    "platform": { "type": "string", "minLength": 1 }, "architecture": { "type": "string", "minLength": 1 },
+    "locale": { "type": "string", "minLength": 1 }, "mode": { "type": "string", "enum": ["mock", "real-model", "timed", "idle", "static"] },
+    "variant": { "type": "string", "minLength": 1 }, "session": { "type": "string" },
+    "attemptId": { "type": "string", "minLength": 1 }, "retryOf": { "type": "string", "minLength": 1 },
+    "rc": { "type": "integer" }, "exitCode": { "type": "integer" }, "code": { "type": "string" },
+    "buildMismatch": { "type": "boolean" }, "error": { "type": ["string", "null"] }, "errors": { "type": "array", "items": { "type": "string" } },
+    "notRun": { "type": "array", "items": { "type": "string" } },
+    "quit": { "type": ["object", "null"], "required": ["forced"], "properties": { "forced": { "type": "boolean" } } },
+    "residualProcesses": { "type": "array", "items": { "type": ["integer", "string"] } },
+    "externalWrites": { "type": "array", "items": { "type": "string" } },
+    "externalRequests": { "type": ["array", "null"], "items": { "type": "string" } },
+    "externalRequestsState": { "type": "string", "enum": ["CLEAR", "DETECTED", "UNKNOWN"] },
+    "externalRequestsMonitorActive": { "type": "boolean" }, "monitorLostAfterRestart": { "type": "boolean" },
+    "externalRequestsCoverageIncomplete": { "type": "boolean" }, "earlyCrash": { "type": "boolean" },
+    "keyScan": {
+      "type": "object",
+      "properties": {
+        "scanned": { "type": "integer", "minimum": 0 }, "hits": { "type": "array", "items": { "type": "string" } },
+        "unreadable": { "type": "array", "items": { "type": "string" } }, "removeFailures": { "type": "array" }, "error": { "type": ["string", "null"] }
+      }
+    },
+    "secretRedacted": { "type": "boolean" },
+    "provenance": {
+      "type": "object", "required": ["headSha", "buildId", "targetKind"],
+      "properties": {
+        "headSha": { "type": "string", "pattern": "^[0-9a-f]{40}$" }, "buildId": { "type": "string", "minLength": 1 },
+        "targetKind": { "type": "string", "enum": ["source-dev-build", "packaged-app", "installed-artifact"] }, "host": { "type": "string" }
+      }
+    }
+  }
+}
