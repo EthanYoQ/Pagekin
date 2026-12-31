@@ -174,6 +174,15 @@ describe('probeOpenAIReasoning', () => {
     abortController.abort()
     await expect(cancelled).resolves.toMatchObject({ status: 'inconclusive', attempts: [{ outcome: 'error', httpStatus: 403 }] })
     expect(abortCancel).toHaveBeenCalledOnce()
+
+    const lateCancel = vi.fn(async () => {})
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => {
+      setTimeout(() => resolve(new Response(new ReadableStream({ cancel: lateCancel }), { status: 403 })), 74_000)
+    })))
+    const late403 = probeModelReasoning(makeModel('https://relay.example'))
+    await vi.advanceTimersByTimeAsync(75_000)
+    await expect(late403).resolves.toMatchObject({ status: 'error', error: 'PROBE_AUTH_FAILED', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(lateCancel).toHaveBeenCalledOnce()
   })
 
   it.each([200, 400, 402, 403, 422, 429, 500])('stops on HTTP %i balance errors without rejecting the directive', async status => {
