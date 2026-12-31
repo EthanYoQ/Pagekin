@@ -565,15 +565,15 @@ export const CHAPTER_SCENARIOS = {
       const run = await context.invoke(context.page, 'db:post-process-get-latest-run', 'chapter_finalize', '3', session.projectPath, session)
       return (await context.invoke(context.page, 'db:post-process-get-steps', run.id, session.projectPath, session)).find(step => step.stepKey === 'character_cards')
     }
-    fake.dropCharacterState(2)
+    fake.dropCharacterState(6)
     await chapterView.open(context.page, 3)
     const finalizing = await runsStarted(context.page)
     await chapterView.finalize(context.page, 3)
     await waitRunDone(context.page, finalizing)
     await detail().waitFor({ state: 'visible', timeout: 60_000 })
-    assert.equal(characterRequests(), 1, '自动后处理只发了一次角色状态请求')
+    assert.equal(characterRequests(), 3, '自动后处理断流在步骤内重试到 3 次后停下')
     const firstError = await detail().innerText()
-    assert.equal((await characterStep()).attemptCount, 1, '自动后处理只记了一次尝试')
+    assert.equal((await characterStep()).attemptCount, 1, '自动后处理只记了一次步骤尝试')
     await context.restart()
     await trackOpenedSession(context.app)
     await stage.openAfterRestart(context.page, STAGE_SAMPLE.name)
@@ -582,7 +582,7 @@ export const CHAPTER_SCENARIOS = {
     await detail().waitFor({ state: 'visible', timeout: 60_000 })
     await chapterView.postProcess(context.page).getByRole('button', { name: '重试失败步骤' }).click()
     await runSheet.lastRun(context.page).filter({ hasText: '修复后处理' }).filter({ hasText: '失败' }).waitFor({ state: 'visible', timeout: 90_000 })
-    assert.equal(characterRequests(), 2, '重开后点重试恰好发出一次新请求')
+    assert.equal(characterRequests(), 6, '重开后点重试断流 3 次后停下')
     const retried = await characterStep()
     assert.equal(retried.attemptCount, 2, '步骤记录已是重试这一次')
     await chapterView.open(context.page, 4)
@@ -590,14 +590,14 @@ export const CHAPTER_SCENARIOS = {
     const expectedError = describeFinalizationStepError(retried.errorMsg, zh => zh)
     await detail().filter({ hasText: expectedError }).waitFor({ state: 'visible', timeout: 60_000 })
     const secondError = await detail().innerText()
-    assert.match(secondError, /没拿到结果/, '仍断流时说明讲明原因')
+    assert.match(secondError, /没生成完|没拿到结果/, '仍断流时说明讲明原因')
     for (const error of [firstError, secondError]) assert.doesNotMatch(error, /[A-Z]+_[A-Z_]+/, '失败说明不应是原始错误码')
     await context.shoot('chapter-retry-stream-failed')
     const fixing = await runsStarted(context.page)
     await chapterView.postProcess(context.page).locator('li[data-state="failed"]').getByRole('button', { name: '重试' }).click()
     await waitRunDone(context.page, fixing)
     await chapterView.postProcess(context.page).getByText('3 / 3 完成').waitFor({ state: 'visible', timeout: 60_000 })
-    assert.equal(characterRequests(), 3, '第二次重试发出第三次请求并成功')
+    assert.equal(characterRequests(), 7, '第二次重试发出新请求并成功')
     return { firstError, secondError, characterRequests: characterRequests(), steps: await chapterView.postProcessSteps(context.page) }
   } },
 
@@ -623,6 +623,9 @@ export const CHAPTER_SCENARIOS = {
     assert.ok((await prose.innerText()).includes('你父亲也问过钟的事'), '取消后原文不变')
     await prose.getByText(firstLine(FIXTURE_PROSE)).first().click({ clickCount: 3 })
     await toolbar.waitFor({ state: 'visible' })
+  }, after: async ({ page }) => {
+    await page.keyboard.press('Escape')
+    await stage.saveProse(page)
   } },
 
   'chapter-delete': { model: false, setup: seed({ extra: args => createDraft(args, 4, 2, `${STAGE_SAMPLE.drafts[4].text}\n\n这是改写的第二稿，林岚决定先不问钟的事。`) }), run: async ({ page }) => {
@@ -733,7 +736,8 @@ export const CHAPTER_SCENARIOS = {
     await pause(2000)
     await chapterView.merge(page).getByRole('button', { name: '完成合并' }).click()
     await chapterView.view(page).getByRole('button', { name: '定稿', exact: true }).waitFor({ state: 'visible', timeout: 30_000 })
-    await waitRunDone(page)
+    await chapterView.followUpSheet(page).waitFor({ state: 'visible', timeout: 90_000 })
+    await stage.root(page).locator('.stage-capsule:not([data-tone="ok"], [data-kind="gap"])').waitFor({ state: 'detached', timeout: 90_000 })
     await pause(2000)
     await chapterView.view(page).getByRole('button', { name: '定稿', exact: true }).click()
     await pause(3000)
@@ -798,7 +802,7 @@ export const CHAPTER_SCENARIOS = {
     await page.keyboard.press('End')
     const keys = 'abcdefghijklmnopqrstuvwxyzabcdefghijklmn'.split('')
     return typingLatency(page, content, keys)
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
 }
 
 const MERGE_PICK = {
@@ -849,7 +853,8 @@ const mergePickScenario = away => ({ model: true, setup: seed(), run: async cont
   assert.equal(returned, picked, '回来后合并视图仍是作者选好的样子')
   await chapterView.merge(page).getByRole('button', { name: '完成合并' }).click()
   await chapterView.view(page).getByRole('button', { name: '定稿', exact: true }).waitFor({ state: 'visible', timeout: 30_000 })
-  await waitRunDone(page)
+  await chapterView.followUpSheet(page).waitFor({ state: 'visible', timeout: 90_000 })
+  await stage.root(page).locator('.stage-capsule:not([data-tone="ok"], [data-kind="gap"])').waitFor({ state: 'detached', timeout: 90_000 })
   await shoot(`merge-pick-${away}-3-merged`)
   const session = await reopenForReading(context)
   const [draft] = await invoke(page, 'db:draft-list', 4, projectPath, session)

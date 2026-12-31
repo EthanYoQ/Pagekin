@@ -54,7 +54,7 @@ export const EDITOR_CTX_SCENARIOS = {
     const lines = (await prose.locator('.cm-line').allTextContents()).map(line => line.trim())
     assert.ok(lines.includes(STAGE_SAMPLE.drafts[4].text.split('\n')[0].trim()) && lines.some(line => line.startsWith(firstLine(FIXTURE_PROSE).trim().slice(0, 12))), `续写另起一段，选中的段落完整保留：${JSON.stringify(lines)}`)
     await shoot('edctx-continue-inserted')
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
 
   'edctx-trimmed-hint': { model: true, setup: setup({ narrow: true }), run: async ({ page, fake, shoot }) => {
     const toolbar = await continueFirstLine(page)

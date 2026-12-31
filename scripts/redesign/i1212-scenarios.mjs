@@ -226,6 +226,9 @@ export const I1212_SCENARIOS = {
     assert.equal(replaced, '已替换 0 处')
     assert.ok((await body(page)).includes('「が」'))
     return { replaced }
+  }, after: async ({ page }) => {
+    await page.keyboard.press('Escape')
+    await stage.saveProse(page)
   } },
 
   'i1212-architecture': { model: false, setup: seed, run: async ({ page, shoot }) => {

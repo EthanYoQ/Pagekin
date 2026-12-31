@@ -26,6 +26,13 @@ async function stubProvider(app, host) {
       const url = new URL(String(input instanceof Request ? input.url : input))
       if (url.hostname !== host) return guarded(input, options)
       if (url.pathname.endsWith('/models')) return Response.json({ data: [] })
+      const bodyText = typeof options?.body === 'string' ? options.body : ''
+      if (bodyText.includes('The recorded inventory, entries, exits and movements are complete.')) {
+        const content = bodyText.includes('holder1037')
+          ? JSON.stringify({ witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 })
+          : JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
+        return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20, completion_tokens_details: { reasoning_tokens: 0 } } })
+      }
       const accepted = new Headers(options?.headers).get('authorization') === `Bearer ${key}`
       globalThis.__firstModelTests.push(accepted)
       return accepted ? Response.json({ choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }] })
@@ -60,7 +67,7 @@ async function failOnce(page, copy) {
   await button(page, copy.save).click()
   await stage.connectionFailure(page).and(page.getByText(copy.failed, { exact: true })).waitFor({ state: 'visible', timeout: 30_000 })
   await button(page, copy.anyway).scrollIntoViewIfNeeded()
-  assert.equal(await starStrip(stage.root(page)).count(), 1, '表单里只有一条 Star 条')
+  assert.equal(await starStrip(stage.root(page)).count(), 0, '表单里不嵌 Star 条')
 }
 
 async function savedList(page, copy) {
@@ -82,7 +89,6 @@ const connect = locale => ({ model: false, run: async ({ app, page, shoot, invok
 
   await failOnce(page, copy)
   await shoot(`first-model-failed${suffix}`)
-  const ratios = await contrastRatios(page, ['.star-strip-text'])
   await button(page, copy.retry).click()
   assert.equal(await keyField(page).evaluate(field => field === document.activeElement), true, '光标回到 Key')
   assert.deepEqual(await invoke(page, 'llm:list-models'), [], '失败时没有保存')
@@ -95,6 +101,7 @@ const connect = locale => ({ model: false, run: async ({ app, page, shoot, invok
   await keyField(page).fill(KEY)
   await button(page, copy.save).click()
   assert.equal(await savedList(page, copy), 1, '列表上方写着已连通')
+  const ratios = await contrastRatios(page, ['.star-strip-text'])
   if (locale === 'zh-CN') {
     await shoot('first-model-connected-1024x640')
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -129,7 +136,7 @@ export const FIRST_MODEL_SCENARIOS = {
     await stage.openSettings(page)
     await spineStrip.waitFor({ state: 'detached' })
     await button(page, `编辑「${FAKE_MODEL.name}」`).click()
-    assert.equal(await strips(), 1, '编辑表单开着时整页一条')
+    assert.equal(await strips(), 0, '编辑表单开着时不嵌 Star 条')
     const before = fake.chats.length
     await button(page, copy.save).click()
     await page.getByText(`「${FAKE_MODEL.name}」已连通`, { exact: true }).waitFor({ state: 'visible', timeout: 30_000 })

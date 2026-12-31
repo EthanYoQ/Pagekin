@@ -432,10 +432,11 @@ export const IMPORT_INFER_SCENARIOS = {
     const failedStep = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-row').first()
     await failedStep.waitFor({ state: 'visible', timeout: 120_000 })
     if (await failedStep.getAttribute('aria-expanded') !== 'true') await failedStep.click()
-    const stepError = await runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-error').first().innerText()
+    const stepError = (await runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-error').allInnerTexts()).join('\n')
     await settle(page)
     await shoot('import-infer-blueprint-invalid-card')
-    assert.match(stepError, /原稿已保存，还差蓝图。请到「小说拆解与仿写」继续导入。/u, stepError)
+    assert.match(stepError, /蓝图没生成出来/u, stepError)
+    assert.match(stepError, /原稿已保存，还差蓝图。/u, stepError)
     assert.doesNotMatch(stepError, /蓝图推演失败|格式不对|目标项/u, '运行卡片不露机制句')
     const failed = await readBook(context)
     assert.equal(failed.core.writingStyle, INFERRED_STYLE, '失败前反推的文风已保存')
@@ -467,7 +468,7 @@ export const IMPORT_INFER_SCENARIOS = {
     assert.equal(styleRequests, 1, '继续导入没有重新反推文风')
     const globalRequests = fake.chats.filter(chat => chat.messages.some(message => message.content.includes('逆向推演出这部小说的完整设定体系'))).length
     assert.equal(globalRequests, 1, '继续导入只请求一次全局设定反推')
-    assert.deepEqual(blueprintRequests(), ['1', '2', '3', '4', '5', '6', '4', '5', '6', '7'], '继续导入只重新请求失败的那一批及后续批次')
+    assert.deepEqual(blueprintRequests(), ['1', '2', '3', '4', '5', '6', '6', '4', '5', '6', '7'], '继续导入只重新请求失败的那一批及后续批次')
     await settle(page)
     await shoot('import-infer-blueprint-invalid-continued')
     return { stepError, diagnostic, globalRequests, blueprintRequests: blueprintRequests() }

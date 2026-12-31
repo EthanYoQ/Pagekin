@@ -48,7 +48,8 @@ function rewriteMidReply(fake, { breakAfterSwap = false, rewritten = REWRITTEN, 
       await stops[index].promise
       if (breakAfterSwap && index === 1) { response.destroy(); return }
     } else write(kind === 'outline' ? '林岚下到地下室门前，门推不开，门缝里有光。' : OPENING)
-    response.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+    const finishReason = kind === 'draft' && rewriting === 'continuation' ? 'length' : 'stop'
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finishReason }] })}\n\n`)
     response.write('data: {"choices":[],"usage":{"prompt_tokens":400,"completion_tokens":200,"total_tokens":600}}\n\n')
     response.end('data: [DONE]\n\n')
   }

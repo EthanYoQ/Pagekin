@@ -287,12 +287,22 @@ export const EXT653_SCENARIOS = {
 
   'ext653-old-library': { model: false, setup: seedFourthChapterVersion, run: async context => {
     const measured = {}
-    measured.before = await draftFacts(context.projectPath)
-    assert.ok(measured.before.userVersion < CURRENT_PROJECT_SCHEMA_VERSION, `旧版本造的库低于 schema ${CURRENT_PROJECT_SCHEMA_VERSION}`)
     await chapterView.open(context.page, 4)
     measured.versionsBefore = await chapterView.versions(context.page)
+    const initial = await draftFacts(context.projectPath)
+    const downgradeToSchema14 = initial.userVersion === CURRENT_PROJECT_SCHEMA_VERSION
+      ? async () => {
+        await readProjectDb(context.projectPath, db => {
+          db.exec('ALTER TABLE project_core DROP COLUMN story_secrets')
+          db.exec('PRAGMA user_version = 14')
+        }, { readOnly: false })
+        measured.before = await draftFacts(context.projectPath)
+      }
+      : undefined
+    if (!downgradeToSchema14) measured.before = initial
 
-    await context.restart({ appRoot: HEAD_ROOT })
+    await context.restart({ appRoot: HEAD_ROOT, beforeLaunch: downgradeToSchema14 })
+    assert.ok(measured.before.userVersion < CURRENT_PROJECT_SCHEMA_VERSION, `旧版本造的库低于 schema ${CURRENT_PROJECT_SCHEMA_VERSION}`)
     const { page } = context
     await stage.openAfterRestart(page, STAGE_SAMPLE.name)
     await chapterView.open(page, 4)

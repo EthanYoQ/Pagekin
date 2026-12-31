@@ -85,6 +85,16 @@ export const I764_SCENARIOS = {
     await recovery.locator('summary').click()
     assert.match(await recovery.locator('details pre').innerText(), /林岚抵达旧港/u, '第 3 章的回复在原始候选里')
     await context.shoot('i764-outline-stopped-draft')
+  }, after: async ({ page }) => {
+    const close = page.getByRole('tablist').getByRole('button', { name: /^关闭「大纲恢复稿/u })
+    if (await close.count()) {
+      await close.click()
+      const confirm = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+      if (await confirm.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) {
+        await confirm.getByRole('button', { name: /放弃/ }).click()
+        await confirm.waitFor({ state: 'hidden' })
+      }
+    }
   } },
 
   'real-764-outline': { real: true, setup: context => seedBook(context, { characters: CHARACTERS, core: { synopsis: '', premise: PREMISE, worldbuilding: WORLD,

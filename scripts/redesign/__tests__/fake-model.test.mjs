@@ -139,3 +139,22 @@ it('内置默认分类器为封面 Route A/B、蓝图联动微调、单栏局部
   assert.equal(overridden.overridden, true)
 })
 
+it('推理能力探测返回合法 JSON、绕过门闸与上下文超长拒绝且不污染业务 chats 与 requests', async () => {
+  fake = await startFakeModel([])
+  fake.gate.hold()
+  fake.rejectContextLength(true, { times: 1 })
+  try {
+    const primary = JSON.parse(await completeChat('The recorded inventory, entries, exits and movements are complete.\nReport witnessConsistent, holder0842, brass0852, silverFinal.'))
+    const secondary = JSON.parse(await completeChat('The recorded inventory, entries, exits and movements are complete.\nReport witnessConsistent, holder1037, blue1042, redFinal.'))
+    assert.deepEqual(primary, { witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
+    assert.deepEqual(secondary, { witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 })
+    assert.deepEqual(fake.chats, [])
+    assert.deepEqual(fake.requests, [])
+    assert.equal(fake.probes.length, 2)
+    assert.equal(fake.gate.waiting, 0)
+  } finally {
+    fake.gate.release()
+    fake.rejectContextLength(false)
+  }
+})
+

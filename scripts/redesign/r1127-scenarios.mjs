@@ -53,7 +53,7 @@ export const R1127_SCENARIOS = {
     await protocolSelect(page).evaluate(element => element.scrollIntoView({ block: 'center' }))
     await shoot('r1127-settings-after-restart')
     assert.equal(persisted, 'openai-responses', '重启后模型档案仍是 OpenAI Responses 协议')
-    await page.getByRole('button', { name: '高级设置', exact: true }).click()
+    await page.locator('summary', { hasText: '高级设置' }).click()
     await page.getByText('高级参数映射', { exact: true }).click()
     await page.getByLabel('推理参数映射 JSON', { exact: true }).fill(JSON.stringify({
       adapter: 'openai-reasoning-effort', supportedEfforts: ['low', 'medium', 'high'], providerValues: { low: 'low', medium: 'medium', high: 'high' },

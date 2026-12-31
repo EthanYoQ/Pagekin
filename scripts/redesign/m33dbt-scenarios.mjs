@@ -47,7 +47,7 @@ export const M33DBT_SCENARIOS = {
     await row.getByText('本章到期').waitFor({ state: 'visible' })
     const before = threadState(samplePath)
     await row.getByRole('button', { name: '延后一章' }).click()
-    const alert = popover.getByRole('alert')
+    const alert = popover.getByRole('region', { name: '本章线索' }).getByRole('alert')
     await alert.waitFor({ state: 'visible' })
     const shown = (await alert.innerText()).trim()
     assert.equal(shown, '线索还在本章任务里。延后没保存上，再点一次试试。')

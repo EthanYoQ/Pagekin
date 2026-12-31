@@ -5,7 +5,7 @@ import path from 'node:path'
 import * as blueprint from './pages/blueprint.mjs'
 import * as stage from './pages/stage.mjs'
 import { finalizeChapter, openCharacterState } from './f491-scenarios.mjs'
-import { seedStageSample } from './scenarios.mjs'
+import { runsSettled, seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const AUTHOR_RELATION = '素不相识'
@@ -144,5 +144,5 @@ export const C6_SCENARIOS = {
     assert.equal(await page.getByText('还没决定用哪个').count(), 0, '作者决定之后警告消失')
     await context.shoot('c56-2-decided-no-warning')
     return measured
-  } },
+  }, after: ({ page }) => runsSettled(page) },
 }

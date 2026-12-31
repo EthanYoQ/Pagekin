@@ -31,7 +31,7 @@ const stubOpenCode = app => app.evaluate((_, { replies, models }) => {
 }, { replies: REPLIES, models: [GO.modelName, FREE.modelName] })
 
 const refuse = locale => ({ model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-  for (const model of [GO, FREE]) assert.equal((await invoke(page, 'llm:save-model', model)).success, true)
+  for (const model of [GO, FREE]) assert.equal((await invoke(page, 'llm:save-model', model, { deferAutoProbe: true })).success, true)
 } }), run: async ({ app, page, shoot }) => {
   const copy = COPY[locale]
   const suffix = locale === 'zh-CN' ? '' : `-${locale}`

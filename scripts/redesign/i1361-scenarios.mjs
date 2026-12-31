@@ -4,7 +4,7 @@ import { RELATION_NOTICE, saveChapter, withRelationConflict } from './blueprint-
 import * as blueprint from './pages/blueprint.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
-import { seedStageSample } from './scenarios.mjs'
+import { runsSettled, seedStageSample } from './scenarios.mjs'
 
 const PACING = '前缓后急，第 15 章起少用对白。'
 const UNCHECKED = '前后矛盾没查成，下次保存会再查。'
@@ -66,6 +66,17 @@ export const I1361_SCENARIOS = {
     await shoot('i1361-recovery-pacing')
     assert.ok(next.includes(PACING), '从恢复稿继续生成的请求也带着作者填的节奏指导')
     return { firstRequests: sent, continuedHasPacing: true }
+  }, after: async ({ page }) => {
+    await runsSettled(page)
+    const close = page.getByRole('tablist').getByRole('button', { name: /^关闭「蓝图恢复稿/u })
+    if (await close.count()) {
+      await close.click()
+      const confirm = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+      if (await confirm.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) {
+        await confirm.getByRole('button', { name: /放弃/ }).click()
+        await confirm.waitFor({ state: 'hidden' })
+      }
+    }
   } },
 
   'i1361-notice-kept': { model: false, setup: withRelationConflict, run: async ({ app, page, shoot }) => {

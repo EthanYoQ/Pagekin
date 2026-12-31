@@ -170,7 +170,7 @@ export const RBK_SCENARIOS = {
 
     await editLocationOnCastPage(context.page, '作者写的位置：旧港码头')
     fake.replyCharacterState(locationUpdateReply)
-    fake.dropCharacterState(1)
+    fake.dropCharacterState(3)
     await finalizeChapter(context.page, 3)
     observed.afterFinalize = { steps: await chapterView.postProcessSteps(context.page), requests: requests(), facts: await chapter3ContinuityFacts(projectPath) }
     await context.shoot('rbk-9-ch3-character-state-failed')
@@ -196,12 +196,12 @@ export const RBK_SCENARIOS = {
     const { generation } = observed.afterFinalize.facts
     assert.equal(stateOf(observed.afterFinalize.steps, '章节剧情要点'), 'success', '首跑章节要点成功')
     assert.equal(stateOf(observed.afterFinalize.steps, '角色状态更新'), 'failed', '首跑角色状态断流失败')
-    assert.deepEqual(observed.afterFinalize.requests, { notes: 1, characterState: 1 })
+    assert.deepEqual(observed.afterFinalize.requests, { notes: 1, characterState: 3 })
     assert.deepEqual(observed.injected, { chapter: 2, finalized: 2 }, '造出第 2 章两行定稿')
     assert.deepEqual(observed.afterRepair, { generation: generation + 1, staleFrom: 2, notesGeneration: generation, pendingFields: [] },
       '修复后连续性世代加一、从第 2 章起作废，第 3 章的要点行停在旧世代')
     assert.ok(observed.afterRetry.steps.every(step => step.state === 'success'), `点一次重试后各步都成功：${JSON.stringify(observed.afterRetry.steps)}`)
-    assert.deepEqual(observed.afterRetry.requests, { notes: 2, characterState: 2 }, '这一次重试重新生成了一次要点、一次角色状态')
+    assert.deepEqual(observed.afterRetry.requests, { notes: 2, characterState: 4 }, '这一次重试重新生成了一次要点、一次角色状态')
     assert.deepEqual(observed.afterRetry.facts, { generation: generation + 1, staleFrom: 2, notesGeneration: generation + 1, pendingFields: ['location'] },
       '要点行写到当前世代，作者写的位置留成待确认项')
     return observed

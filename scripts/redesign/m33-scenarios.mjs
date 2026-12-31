@@ -38,5 +38,15 @@ export const M33_SCENARIOS = {
     const logged = await app.evaluate(() => globalThis.__m33Logged)
     assert.ok(logged.some(line => line.includes('kb:save-document-copy') && line.includes('KNOWLEDGE_BASE_COPY_REQUEST_INVALID')), '主进程日志留下原始失败')
     return { shown, logged: logged.filter(line => line.includes('kb:save-document-copy')) }
+  }, after: async ({ page }) => {
+    const close = stage.closeTabButton(page, '知识库')
+    if (await close.count()) {
+      await close.click()
+      const confirm = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+      if (await confirm.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false)) {
+        await confirm.getByRole('button', { name: /放弃/ }).click()
+        await confirm.waitFor({ state: 'hidden' })
+      }
+    }
   } },
 }

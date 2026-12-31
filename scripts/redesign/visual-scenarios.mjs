@@ -479,7 +479,12 @@ export const VISUAL_SCENARIOS = {
 
   'rdv-toast-flood': { model: false, setup: seedStageSample, run: async ({ app, page, shoot }) => {
     const appPath = await app.evaluate(({ app: electronApp }) => electronApp.getAppPath())
-    const chunk = fs.readdirSync(path.join(appPath, 'dist', 'assets')).find(name => /^ToastStack-.*\.js$/.test(name))
+    const assetsDir = path.join(appPath, 'dist', 'assets')
+    const chunk = fs.readdirSync(assetsDir).find(name => {
+      if (!name.endsWith('.js')) return false
+      const code = fs.readFileSync(path.join(assetsDir, name), 'utf8')
+      return code.includes('ai-novel-ink-toasts') && code.includes('exiting:!1')
+    })
     assert.ok(chunk, '构建产物里有提示栈模块')
     const pushed = await page.evaluate(async ({ chunkName, count }) => {
       const module = await import(new URL(`./assets/${chunkName}`, location.href).href)

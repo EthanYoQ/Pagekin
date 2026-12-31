@@ -116,7 +116,7 @@ export const QUOTEJUMP_SCENARIOS = {
     const body = await stage.proseBody(chapterView.prose(page))
     assert.ok(body.includes('雾从外海慢慢推进来。灯灭了。堤上没有人说话。'), '直接打字改掉了选中的那一句')
     return { far, long, missing, first, checks: before }
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
 
   'quotejump-keyboard': { model: false, setup: seed, run: async ({ page, shoot }) => {
     await openReport(page)

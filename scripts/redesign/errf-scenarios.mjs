@@ -44,9 +44,9 @@ async function failedStepError(page) {
   const failedStep = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-row').first()
   await failedStep.waitFor({ state: 'visible', timeout: 90_000 })
   if (await failedStep.getAttribute('aria-expanded') !== 'true') await failedStep.click()
-  const stepError = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-error').first()
-  await stepError.waitFor({ state: 'visible' })
-  return stepError.innerText()
+  const stepErrors = runSheet.sheet(page).locator('.run-step[data-status="failed"] .run-step-error')
+  await stepErrors.first().waitFor({ state: 'visible' })
+  return (await stepErrors.allInnerTexts()).join('\n')
 }
 
 async function stopOnActiveTime(context, lang, chapters = 15) {
@@ -78,8 +78,8 @@ export const ERRF_SCENARIOS = {
     const stepError = await stopOnActiveTime(context, 'zh')
     await context.page.waitForTimeout(400)
     await context.shoot('errf-stop-zh-card')
+    assert.match(stepError, /蓝图没生成出来/u, stepError)
     assert.match(stepError, /导入超时，已导入的都在。/u, stepError)
-    assert.match(stepError, /请到「小说拆解与仿写」继续导入。/u, stepError)
     return { stepError }
   } },
   'errf-stop-en': { model: true, setup: seedStageSample, run: async context => {
@@ -87,6 +87,7 @@ export const ERRF_SCENARIOS = {
     const stepError = await stopOnActiveTime(context, 'en')
     await page.waitForTimeout(400)
     await shoot('errf-stop-en-card')
+    assert.match(stepError, /Blueprints were not generated/u, stepError)
     assert.match(stepError, /The import ran out of time/u, stepError)
     assert.doesNotMatch(stepError, /\p{Script=Han}/u, '英文运行的说明不含中文')
 

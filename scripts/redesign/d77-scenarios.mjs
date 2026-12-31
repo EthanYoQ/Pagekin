@@ -96,7 +96,7 @@ export const D77_SCENARIOS = {
     await reload()
     await stage.openSettings(page)
     await page.getByRole('button', { name: `编辑「${reported.name}」`, exact: true }).click()
-    await page.getByRole('button', { name: '高级设置', exact: true }).click()
+    await page.locator('summary', { hasText: '高级设置' }).click()
     assert.equal(await page.getByLabel('上下文窗口', { exact: true }).inputValue(), '32768', '标着实测的窗口框显示学到的数')
     const windowRow = page.getByText('实测', { exact: false }).first()
     await windowRow.waitFor({ state: 'visible', timeout: 10_000 })
@@ -125,7 +125,7 @@ export const D77_SCENARIOS = {
   'd77-output-allowance': { model: true, setup, run: async ({ page, shoot }) => {
     await stage.openSettings(page)
     await page.getByRole('button', { name: `编辑「${AUTHOR_64K.name}」`, exact: true }).click()
-    await page.getByRole('button', { name: '高级设置', exact: true }).click()
+    await page.locator('summary', { hasText: '高级设置' }).click()
     const allowance = page.locator('p').filter({ hasText: /有效输出额度|请填写最大输出 Tokens/u }).first()
     await allowance.evaluate(element => element.scrollIntoView({ block: 'center' }))
     const set = await allowance.innerText()

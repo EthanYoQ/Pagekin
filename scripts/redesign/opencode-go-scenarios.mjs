@@ -41,7 +41,9 @@ async function stubGateway(app, fakePort) {
       const reply = (status, type, message) => Response.json({ error: { type, message } }, { status })
       const known = Object.values(keys).includes(key) && key !== keys.rejected
       if (url === `${base}/models`) return known ? Response.json({ object: 'list', data: list }) : reply(401, 'authentication_error', 'Invalid credential')
-      globalThis.__opencodeGo.push({ session, agent: headers.get('user-agent'), model: JSON.parse(options.body).model, sendsTemperature: 'temperature' in JSON.parse(options.body) })
+      const parsed = JSON.parse(options.body)
+      const isProbe = (parsed.messages ?? []).some(message => typeof message.content === 'string' && message.content.includes('The recorded inventory, entries, exits and movements are complete.'))
+      globalThis.__opencodeGo.push({ session, agent: headers.get('user-agent'), model: parsed.model, sendsTemperature: 'temperature' in parsed, isProbe })
       if (!known) return reply(401, 'authentication_error', 'Invalid credential')
       if (key === keys.expired) return reply(403, 'permission_error', 'Your OpenCode Go subscription has ended. Get it back at https://opencode.ai/console/org_fixture/go')
       if (key === keys.limited) return reply(429, 'GoUsageLimitError', 'Go usage limit exceeded')
@@ -152,11 +154,12 @@ const connect = locale => ({ model: true, setup,
     await chapterView.prose(page).getByText(firstLine(FIXTURE_PROSE)).first().waitFor({ state: 'visible', timeout: 30_000 })
     await shoot('opencode-go-chapter')
     const all = await requests()
-    const chapter = all.slice(before)
+    const business = all.filter(item => !item.isProbe)
+    const chapter = all.slice(before).filter(item => !item.isProbe)
     assert.ok(chapter.length >= 2, '细纲和正文都走 OpenCode Go')
     assert.equal(new Set(chapter.map(({ session }) => session)).size, 1, '一章的几次请求用同一个会话标识')
     assert.ok(all.every(({ session, agent, model }) => session && /^ai-novel-writer\//u.test(agent) && model === MODEL))
-    assert.ok(all.every(({ sendsTemperature }) => sendsTemperature), '收温度的模型照发')
+    assert.ok(business.every(({ sendsTemperature }) => sendsTemperature), '收温度的模型照发')
     return { options, tests: before, chapterRequests: chapter.length }
   } })
 
