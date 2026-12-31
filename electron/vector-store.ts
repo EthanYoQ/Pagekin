@@ -1163,7 +1163,7 @@ export async function addChunks(
     supersedes?: (document: DocumentInfo) => boolean
   },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => addChunksInternal(projectPath, docId, fileName, chunks, embedding, filePath, metadata))
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => addChunksInternal(projectPath, docId, fileName, chunks, embedding, filePath, undefined, metadata))
 }
 
 function writtenTables(names: readonly string[]): KnowledgeTables {
@@ -1185,6 +1185,7 @@ async function addChunksInternal(
   chunks: string[],
   embedding?: EmbeddingVectors,
   filePath?: string,
+  options?: { tidy?: boolean },
   metadata?: {
     chapterNumber?: number
     chapterTitle?: string
@@ -1285,7 +1286,7 @@ async function addChunksInternal(
         console.warn('[AI Novel VectorStore] 新文档已保存，旧文档清理未完成:', error)
       }
     }
-    await tidyKnowledgeTables(projectPath, () => getConnection(projectPath), writtenTables)
+    if (options?.tidy !== false) await tidyKnowledgeTables(projectPath, () => getConnection(projectPath), writtenTables)
     return { success: true, chunkCount: chunks.length, ...(removed ? { removed } : {}) }
   } catch (error) {
     if (rollbackRequired && db) {
@@ -1339,17 +1340,20 @@ export async function restoreFinalChapterChunks(
   projectPath: string, docId: string, fileName: string, chunks: string[],
   chapter: { chapterNumber: number; chapterTitle: string }, commitCopy: () => void,
 ): Promise<void> {
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), async () => {
+  const projectStorageRoot = getProjectDataRoot(projectPath)
+  return withKnowledgeSourceGate(projectStorageRoot, async () => {
     const db = await getConnection(projectPath)
     const before = await db.tableNames()
     const targets = [DOCS_TABLE_NAME, TABLE_NAME]
     try {
       await changeTablesOrRestore(db, targets.filter(name => before.includes(name)), async () => {
         const result = await addChunksInternal(projectPath, docId, fileName, chunks, undefined, KNOWLEDGE_COPY_MARKER + docId,
+          { tidy: false },
           { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter' })
         if (!result.success) throw new Error(result.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED')
         commitCopy()
       })
+      queueKnowledgeTidy(projectPath, projectStorageRoot, () => getConnection(projectPath), writtenTables)
     } catch (error) {
       const candidates = targets.filter(name => !before.includes(name))
       if (candidates.length) {
