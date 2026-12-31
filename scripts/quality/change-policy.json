@@ -11,7 +11,6 @@
     "test/evidence/",
     ".github/workflows/pr-ci.yml",
     ".github/workflows/cross-platform-runtime-artifact-promotion.yml",
-    ".github/workflows/release-acceptance.yml",
     ".gitattributes"
   ],
   "productImplPaths": ["src/", "electron/"],

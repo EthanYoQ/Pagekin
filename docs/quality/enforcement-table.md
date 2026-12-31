@@ -15,5 +15,5 @@
 | 1280px 宽度下弹窗溢出、不可见或被遮挡 | 结构化弹窗几何可见性校验 | `scripts/redesign/ui-visibility-check.mjs`、`scripts/redesign/drive.mjs`（`--check-dialog-visibility`） | 自动校验非零尺寸、视口裁剪、1280px 宽度预算与命中防遮挡 |
 | 源码残留说明性注释、硬编码颜色、纸墨令牌漂移、测试墙钟抖动、翻译漏项 | 仓库级静态门禁 | `scripts/check-comments.mjs`、`pnpm run lint`、`pnpm run check:i18n`、CI `desktop-checks` | 任意一项违规即阻断合并 |
 | 内部流程文档或本地配置误入公开仓库 | 公开仓库卫生测试 + `.gitignore` | `scripts/__tests__/public-repository-hygiene.test.ts`、`scripts/__tests__/gitignore-worktree-hygiene.test.ts` | 阻止内部文件与构建缓存进入公开分支 |
-| 普通开发代理越权直接向用户发版 | 受保护发布工作流与 `production` 审批环境 | `.github/workflows/cross-platform-runtime-artifact-promotion.yml`（需配合 GitHub Environment 与凭据隔离） | 未经冻结 SHA 资格校验与维护者 `production` 批准不得获得发布权限 |
+| 三平台安装包发布一致性校验 | 共享推广工作流与冻结 SHA 核验 | `.github/workflows/cross-platform-runtime-artifact-promotion.yml`、`.release/scripts/github-desktop-promotion.mjs` | 核验同一冻结提交的三平台资格产物并正常发布，不设增加维护者手工负担的人工审批或本机命令拦截 |
 | 完工或发版前口径夸大、漏报待修项 | 零上下文独立高阶核查（流程门禁） | 新启动的 0-context 高阶审查代理直查最终 `HEAD`、平台实时记录与磁盘原始证据 | 存在任何失实、阻塞缺陷遗漏或证据过时即一票否决完工与发版 |

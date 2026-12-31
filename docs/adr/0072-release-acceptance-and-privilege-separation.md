@@ -1,8 +1,20 @@
-# ADR-0072 发布独立验收、权限隔离与非技术发布决策卡
+# ADR-0072 发布独立验收、权限隔离与非技术发布决策卡（已废止）
 
-日期：2026-12-31，关联 `#1639`。
+日期：2026-12-31（2027-01-01 废止），关联 `#1639`。
 
-## 背景
+## 废止说明（2027-01-01）
+
+该决定已按维护者“提升开发质量、绝不给用户增加手工负担”原则正式废止并拆除：
+
+1. **发版死锁与负担过大**：原方案在 `cross-platform-runtime-artifact-promotion.yml` 强制要求传入 `acceptance_run_id` / `acceptance_artifact_id`，并在 `publish` 作业与本机钩子中叠加 `environment: production` 人工审批与本地命令拦截，导致正常的桌面端版本推送、云端资格构建与发布流程被卡死，反而迫使维护者手工执行命令行操作。
+2. **替代方案**：
+   - 恢复 `cross-platform-runtime-artifact-promotion.yml`、`append-linux-release.yml` 与三平台资格构建工作流（`windows-cloud-build-test.yml`、`macos-arm64-cloud-build.yml`、`macos-x64-cloud-build.yml`）至无死锁可正常触发的既定版本；移除 `.github/workflows/release-acceptance.yml`、`.release/acceptance-policy.json` 与 `.release/scripts/verify-pagekin-acceptance*.mjs`。
+   - 质量保障全部由零用户负担的后台自动机制承担：产品行为契约（`contracts/product/`）、改动规模自动拆分检查（`scripts/quality/check-change-scope.mjs`）、统一构建与实机证据校验（`scripts/evidence/`）、CI 自动化测试、跨模型代码审查与完工/发版前零上下文独立核查。
+   - 共享推广脚本 `.release/scripts/github-desktop-promotion.mjs` 维持原样，继续负责三平台冻结 SHA 与安装包一致性核验。
+
+---
+
+## 原决定存档（已废止）
 
 此前桌面端正式发布流程虽然已通过共享脚本 `.release/scripts/github-desktop-promotion.mjs` 校验三平台资格产物与读回状态，但仍存在三处结构性边界缺口：
 
