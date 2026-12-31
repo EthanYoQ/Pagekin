@@ -187,9 +187,11 @@ jobs:
         with:
           node-version: '22.23.1'
 
-      - name: Materialize target toolchain metadata without executing scripts
+      - name: Install trusted verifier and target toolchain dependencies
         shell: bash
-        run: pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
+        run: |
+          pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts
+          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
 
       - name: Run unified evidence verifier tests
         id: evidence-tests
@@ -248,7 +250,7 @@ jobs:
             EVIDENCE_RUN_CONCLUSION=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.conclusion || '')")
             EVIDENCE_RUN_BRANCH=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.head_branch || '')")
             EVIDENCE_RUN_EVENT=$(printf '%s' "$EVIDENCE_RUN" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.event || '')")
-            [[ "$EVIDENCE_RUN_PATH" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.yml$ ]]
+            [[ "$EVIDENCE_RUN_PATH" =~ ^\.github/workflows/(windows-cloud-build-test|macos-arm64-cloud-build|macos-x64-cloud-build|linux-x64-cloud-build|release-acceptance)\.yml$ ]]
             test "$EVIDENCE_RUN_STATUS" = "completed"
             test "$EVIDENCE_RUN_CONCLUSION" = "success"
             test "$EVIDENCE_RUN_BRANCH" = "$DEFAULT_BRANCH"

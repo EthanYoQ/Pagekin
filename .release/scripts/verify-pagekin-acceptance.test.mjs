@@ -409,10 +409,15 @@ registerTest('workflow static contracts enforce privilege separation, default-br
   assert.ok(acceptanceWorkflow.includes('test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"'))
   assert.ok(!acceptanceWorkflow.includes('ref: ${{ inputs.target_sha }}'), 'checkout must not pass untrusted inputs.target_sha directly')
   assert.ok(acceptanceWorkflow.includes('ref: ${{ github.sha }}'))
+  const contractsJob = extractJobBlock(acceptanceWorkflow, 'contracts')
+  const acceptJob = extractJobBlock(acceptanceWorkflow, 'accept')
   assert.ok(acceptanceWorkflow.includes('merge-base --is-ancestor "$TARGET_SHA" HEAD'))
-  assert.ok(acceptanceWorkflow.includes('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts'))
-  assert.ok(acceptanceWorkflow.indexOf('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts') < acceptanceWorkflow.indexOf('run-product-contracts.mjs'))
-  assert.ok(extractJobBlock(acceptanceWorkflow, 'accept').includes('needs: contracts'), 'accept job must run isolated from target contract tests')
+  assert.ok(contractsJob.includes('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts'))
+  assert.ok(contractsJob.indexOf('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts') < contractsJob.indexOf('run-product-contracts.mjs'))
+  assert.ok(acceptJob.includes('needs: contracts'), 'accept job must run isolated from target contract tests')
+  assert.ok(acceptJob.includes('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts'), 'accept job must install trusted-verifier deps for evidence tests')
+  assert.ok(acceptJob.indexOf('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts') < acceptJob.indexOf('node --test test/evidence/*.test.mjs'))
+  assert.ok(acceptJob.includes('(windows-cloud-build-test|macos-arm64-cloud-build|macos-x64-cloud-build|linux-x64-cloud-build|release-acceptance)'), 'EVIDENCE_RUN_PATH must use explicit trusted workflow allowlist')
   assert.ok(!acceptanceWorkflow.includes('cp "$RUNNER_TEMP/evidence-bundle/evidence-report.json"'), 'must never skip verify-evidence.mjs via artifact-supplied evidence-report.json')
   assert.ok(acceptanceWorkflow.includes('node trusted-verifier/scripts/evidence/verify-evidence.mjs'))
   assert.ok(acceptanceWorkflow.includes('actions/runs/$ART_RUN_ID'))
@@ -435,6 +440,9 @@ registerTest('workflow static contracts enforce privilege separation, default-br
   ]) {
     assert.match(workflow, /^permissions:\n {2}contents: read$/m, `${name} must declare read-only contents: read`)
     assert.ok(!workflow.includes('contents: write') && !workflow.includes('environment: production'))
+    assert.ok(workflow.includes("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"), `${name} must guard default-branch dispatch`)
+    assert.ok(workflow.includes('git merge-base --is-ancestor HEAD'), `${name} must enforce default-branch ancestry`)
+    assert.ok(workflow.indexOf('git merge-base --is-ancestor HEAD') < workflow.indexOf('Set up pnpm'), `${name} ancestry guard must run before Set up pnpm`)
   }
 
   for (const [name, workflow] of [
