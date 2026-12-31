@@ -1,7 +1,9 @@
 import type { GenerationTask } from '../generation/generation-harness'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
-import { utf8ByteLength } from '../../shared/finalized-blueprint-inference'
+import { planBlueprintInferenceBatches, utf8ByteLength } from '../../shared/finalized-blueprint-inference'
+import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../shared/import-run'
+import { resolveOperationContextWindowTokens } from '../model-routing'
 import { blueprintCastGuidance, promptChapterHeading, promptLanguageText } from '../prompt-language'
 import { ImportPromptBuilder } from '../prompts/prompt-builder'
 import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
@@ -19,6 +21,30 @@ export interface BlueprintInferenceChapter {
   title: string
   content: string
   wordCount: number
+}
+
+export function planImportBlueprintBatches<T extends { number: number; content: string }>(
+  chapters: readonly T[],
+  generationModelId: string | undefined,
+): {
+  batches: T[][]
+  oversizedChapters: T[]
+} {
+  const plan = planBlueprintInferenceBatches(
+    chapters.map(chapter => ({
+      chapter,
+      chapterNumber: chapter.number,
+      contentBytes: utf8ByteLength(chapter.content),
+    })),
+    {
+      contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', generationModelId),
+      maxBatchSize: IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+    },
+  )
+  return {
+    batches: plan.batches.map(items => items.map(entry => entry.chapter)),
+    oversizedChapters: plan.oversizedChapters.map(entry => entry.chapter),
+  }
 }
 
 export interface BlueprintInferenceBudgetEstimatorInput {

@@ -201,8 +201,17 @@ export class ImportGeneration {
       if (receipt?.state !== 'committed') throw new Error('GENERATION_IMPORT_PREVIOUS_EFFECT_REQUIRED')
     }
     const latest = records.at(-1)
-    const splitLineage = latest !== undefined && this.splitRetired(latest)
-    const lineage = latest && (!this.runs.importRetired(latest.runId) || splitLineage) ? latest : undefined
+    const latestSplitRetired = latest !== undefined && this.splitRetired(latest)
+    const lineage = latest && (!this.runs.importRetired(latest.runId) || latestSplitRetired) ? latest : undefined
+    const rootRecords = lineage ? records.filter(run => run.rootActionId === lineage.rootActionId) : []
+    const splitLineage = lineage !== undefined
+      && rootRecords.some(run => this.splitRetired(run))
+      && !rootRecords.some(run => {
+        const prior = this.context(run).slot
+        return prior.stage === 'blueprints'
+          && !this.runs.importRetired(run.runId)
+          && ImportRunRepository.getEffectReceipt(prior.runId, prior.stage, prior.batchId)?.state === 'committed'
+      })
     if (selection.parentRootActionId && selection.parentRootActionId !== lineage?.rootActionId) throw new Error('GENERATION_IMPORT_ROOT_CHANGED')
     if (splitLineage && lineage) {
       const budget = this.runs.budget(lineage.rootActionId)

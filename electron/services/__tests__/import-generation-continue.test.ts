@@ -1283,3 +1283,56 @@ it('#1622 单章首请求 stop 后次请求遇 length：语法修复允许零网
   expect((await f.owner.executeImportGeneration({ execution, handle: diagnosticHandle, ordinal: 1, task: blueprintTask })).outcome.finishReason).toBe('length')
   expect(f.owner.readImportGeneration(singleSlot, undefined, { recoverPendingBlueprintSplit: true })).toBeNull()
 }, 60_000)
+
+it('#1622 拆批后首子批已开启并在提交前耗尽原根预算：未携带 parentRootActionId 仍拒绝另开新根', async () => {
+  const f = importGenerationFixture(cleanup, BATCH)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters)
+
+  f.current.dispatch = lengthTruncated
+  const handle123 = openSlot(f, slot123, execution)
+  expect((await f.owner.executeImportGeneration({ execution, handle: handle123, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('length')
+  expect(f.owner.splitImportBlueprintSlot({ handle: handle123, execution })).toEqual({ retired: true, splitAt: 1 })
+
+  const child1Slot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  const child1Handle = openSlot(f, child1Slot, execution, f.owner, handle123.rootActionId)
+  expect(child1Handle.rootActionId).toBe(handle123.rootActionId)
+  f.current.dispatch = async () => ({ finishReason: 'error', usage: null })
+  expect((await f.owner.executeImportGeneration({ execution, handle: child1Handle, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('error')
+
+  const exhaustedElapsed = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhaustedElapsed, handle123.rootActionId)
+
+  expect(() => openSlot(f, child1Slot, execution)).toThrow('ROOT_BUDGET_EXHAUSTED')
+  expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(1)
+}, 60_000)
+
+it('#1622 拆批退役链统一持久化 $importSplitAt，账本缺失或损坏 $importSplitAt 时 fail-closed 报 GENERATION_LEDGER_UNREADABLE', async () => {
+  const f = importGenerationFixture(cleanup, BATCH)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters)
+
+  f.current.dispatch = async () => ({ finishReason: 'error', usage: null })
+  const firstRun = openSlot(f, slot123, execution)
+  await f.owner.executeImportGeneration({ execution, handle: firstRun, ordinal: 0, task: blueprintTask })
+
+  f.current.dispatch = lengthTruncated
+  const retryRun = openSlot(f, slot123, execution, f.owner, firstRun.rootActionId)
+  await f.owner.executeImportGeneration({ execution, handle: retryRun, ordinal: 0, task: blueprintTask })
+  expect(f.owner.splitImportBlueprintSlot({ handle: retryRun, execution })).toEqual({ retired: true, splitAt: 1 })
+
+  expect(
+    f.db.prepare(`SELECT json_extract(binding_json,'$."$importSplitAt"') FROM generation_runs WHERE run_id=?`).pluck().get(firstRun.runId),
+  ).toBe(1)
+  expect(
+    f.db.prepare(`SELECT json_extract(binding_json,'$."$importSplitAt"') FROM generation_runs WHERE run_id=?`).pluck().get(retryRun.runId),
+  ).toBe(1)
+
+  f.db.prepare(`UPDATE generation_runs SET binding_json=json_remove(binding_json,'$."$importSplitAt"') WHERE run_id=?`).run(retryRun.runId)
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  expect(() => ImportRunRepository.startOrResume(RUN, '损坏拆批账本检查')).toThrow('GENERATION_LEDGER_UNREADABLE')
+}, 60_000)

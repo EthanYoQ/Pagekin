@@ -972,11 +972,9 @@ export class GenerationRunRepository {
             const run = this.get(id);
             if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
         }
-        const retirePrimary = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split','$."$importSplitAt"',?) WHERE run_id=?`);
-        const retireSuperseded = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split') WHERE run_id=?`);
+        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split','$."$importSplitAt"',?) WHERE run_id=?`);
         for (const id of toRetire) {
-            if (id === primaryRunId) retirePrimary.run(splitAt, id);
-            else retireSuperseded.run(id);
+            retire.run(splitAt, id);
         }
     }
     importRetirementReason(runId: string): 'blueprints-cleared' | 'legacy-batch-resized' | 'blueprint-batch-split' | null {
@@ -1050,13 +1048,13 @@ export class GenerationRunRepository {
             if (retirement === 'blueprint-batch-split') {
                 activeBatches.delete(batchId);
                 if (parsed.contentFingerprintPrefixes.length > 1) {
-                    const splitAt = typeof splitAtValue === 'number'
-                        && Number.isSafeInteger(splitAtValue)
-                        && splitAtValue > 0
-                        && splitAtValue < parsed.contentFingerprintPrefixes.length
-                        ? splitAtValue
-                        : Math.floor(parsed.contentFingerprintPrefixes.length / 2);
-                    splitBatches[batchId] = splitAt;
+                    if (typeof splitAtValue !== 'number'
+                        || !Number.isSafeInteger(splitAtValue)
+                        || splitAtValue <= 0
+                        || splitAtValue >= parsed.contentFingerprintPrefixes.length) {
+                        fail(GENERATION_LEDGER_UNREADABLE);
+                    }
+                    splitBatches[batchId] = splitAtValue;
                 }
                 continue;
             }
