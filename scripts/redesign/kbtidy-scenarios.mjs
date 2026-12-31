@@ -159,6 +159,9 @@ const firstStep = locale => ({ model: true, setup: context => seed(context, loca
     return measured
   } finally {
     await finishTidy(app).catch(() => {})
+    if (await app.evaluate(() => Boolean(globalThis.__tidy?.shownAt)).catch(() => false)) {
+      await tidyEnded(app).catch(() => {})
+    }
     await importing.catch(() => {})
   }
 } })

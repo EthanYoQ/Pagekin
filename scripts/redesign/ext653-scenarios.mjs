@@ -290,18 +290,29 @@ export const EXT653_SCENARIOS = {
     await chapterView.open(context.page, 4)
     measured.versionsBefore = await chapterView.versions(context.page)
     const initial = await draftFacts(context.projectPath)
-    const downgradeToSchema14 = initial.userVersion === CURRENT_PROJECT_SCHEMA_VERSION
+    const downgradeToSchema9 = initial.userVersion === CURRENT_PROJECT_SCHEMA_VERSION
       ? async () => {
+        assert.equal(CURRENT_PROJECT_SCHEMA_VERSION, 15, '单版本回退仅适配 schema 15，升级 schema 后须同步更新降级步骤')
         await readProjectDb(context.projectPath, db => {
           db.exec('ALTER TABLE project_core DROP COLUMN story_secrets')
-          db.exec('PRAGMA user_version = 14')
+          db.exec('ALTER TABLE characters DROP COLUMN context_inclusion')
+          db.exec('ALTER TABLE blueprints DROP COLUMN pov_character')
+          db.exec('ALTER TABLE blueprints DROP COLUMN must_avoid')
+          db.exec('ALTER TABLE blueprints DROP COLUMN end_state')
+          db.exec('ALTER TABLE blueprints DROP COLUMN start_state')
+          db.exec('ALTER TABLE project_core DROP COLUMN ai_sources')
+          db.exec('DROP TABLE annotation_history')
+          db.exec('PRAGMA user_version = 9')
         }, { readOnly: false })
         measured.before = await draftFacts(context.projectPath)
+        measured.annotationHistoryBefore = await readProjectDb(context.projectPath, db =>
+          db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'annotation_history'").get().n)
+        assert.equal(measured.annotationHistoryBefore, 0, '降级到 schema 9 后不含 annotation_history 表')
       }
       : undefined
-    if (!downgradeToSchema14) measured.before = initial
+    if (!downgradeToSchema9) measured.before = initial
 
-    await context.restart({ appRoot: HEAD_ROOT, beforeLaunch: downgradeToSchema14 })
+    await context.restart({ appRoot: HEAD_ROOT, beforeLaunch: downgradeToSchema9 })
     assert.ok(measured.before.userVersion < CURRENT_PROJECT_SCHEMA_VERSION, `旧版本造的库低于 schema ${CURRENT_PROJECT_SCHEMA_VERSION}`)
     const { page } = context
     await stage.openAfterRestart(page, STAGE_SAMPLE.name)

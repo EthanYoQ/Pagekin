@@ -147,12 +147,13 @@ export const FIXTURE_COVER_ROUTE_B = Object.freeze({
   motifSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><circle cx="60" cy="60" r="36" fill="none" stroke="currentColor" stroke-width="3"/></svg>',
 })
 
-const REASONING_PROBE_MARKER = 'The recorded inventory, entries, exits and movements are complete.'
-const REASONING_PROBE_PRIMARY = JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
-const REASONING_PROBE_SECONDARY = JSON.stringify({ witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 })
+export const REASONING_PROBE_MARKER = 'The recorded inventory, entries, exits and movements are complete.'
+export const REASONING_PROBE_SECONDARY_MARKER = 'holder1037'
+export const REASONING_PROBE_PRIMARY = JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
+export const REASONING_PROBE_SECONDARY = JSON.stringify({ witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 })
 
 export const isReasoningProbePrompt = prompt => typeof prompt === 'string' && prompt.includes(REASONING_PROBE_MARKER)
-export const reasoningProbeReply = prompt => prompt.includes('holder1037') ? REASONING_PROBE_SECONDARY : REASONING_PROBE_PRIMARY
+export const reasoningProbeReply = prompt => prompt.includes(REASONING_PROBE_SECONDARY_MARKER) ? REASONING_PROBE_SECONDARY : REASONING_PROBE_PRIMARY
 
 function responseFor(prompt, { extraction, plotTree, review, revision, followUp, characterState, stateCheck, importInference, directoryBlueprints }) {
   if (isReasoningProbePrompt(prompt)) return { kind: 'reasoning-probe', content: reasoningProbeReply(prompt) }

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 
-import { FAKE_MODEL } from './fake-model.mjs'
+import {
+  FAKE_MODEL,
+  REASONING_PROBE_MARKER,
+  REASONING_PROBE_PRIMARY,
+  REASONING_PROBE_SECONDARY,
+  REASONING_PROBE_SECONDARY_MARKER,
+} from './fake-model.mjs'
 import * as stage from './pages/stage.mjs'
 import { contrastRatios, recordOpenedUrls, seedFinalized, starStrip } from './star-prompt-scenarios.mjs'
 
@@ -19,27 +25,49 @@ const COPY = {
 }
 
 async function stubProvider(app, host) {
-  await app.evaluate((_, { host, key }) => {
+  await app.evaluate((_, { host, key, probe }) => {
     const guarded = globalThis.fetch
     globalThis.__firstModelTests = []
+    globalThis.__firstModelProbes = []
     globalThis.fetch = async (input, options) => {
       const url = new URL(String(input instanceof Request ? input.url : input))
       if (url.hostname !== host) return guarded(input, options)
       if (url.pathname.endsWith('/models')) return Response.json({ data: [] })
-      const bodyText = typeof options?.body === 'string' ? options.body : ''
-      if (bodyText.includes('The recorded inventory, entries, exits and movements are complete.')) {
-        const content = bodyText.includes('holder1037')
-          ? JSON.stringify({ witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 })
-          : JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
-        return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20, completion_tokens_details: { reasoning_tokens: 0 } } })
-      }
       const accepted = new Headers(options?.headers).get('authorization') === `Bearer ${key}`
+      const parsed = typeof options?.body === 'string' ? JSON.parse(options.body) : null
+      const prompt = (parsed?.messages ?? []).map(message => typeof message.content === 'string' ? message.content : '').join('\n')
+      if (prompt.includes(probe.marker)) {
+        globalThis.__firstModelProbes.push(accepted)
+        if (!accepted) return Response.json({ error: { message: 'Authentication Fails' } }, { status: 401 })
+        const content = prompt.includes(probe.secondaryMarker) ? probe.secondary : probe.primary
+        if (parsed?.stream === true) {
+          const sse = [
+            `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\n`,
+            'data: {"choices":[],"usage":{"prompt_tokens":400,"completion_tokens":200,"total_tokens":600,"completion_tokens_details":{"reasoning_tokens":0}}}\n\n',
+            'data: [DONE]\n\n',
+          ].join('')
+          return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+        }
+        return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 400, completion_tokens: 200, total_tokens: 600, completion_tokens_details: { reasoning_tokens: 0 } } })
+      }
       globalThis.__firstModelTests.push(accepted)
       return accepted ? Response.json({ choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }] })
         : Response.json({ error: { message: 'Authentication Fails' } }, { status: 401 })
     }
-  }, { host, key: KEY })
-  return () => app.evaluate(() => globalThis.__firstModelTests)
+  }, {
+    host,
+    key: KEY,
+    probe: {
+      marker: REASONING_PROBE_MARKER,
+      secondaryMarker: REASONING_PROBE_SECONDARY_MARKER,
+      primary: REASONING_PROBE_PRIMARY,
+      secondary: REASONING_PROBE_SECONDARY,
+    },
+  })
+  return {
+    tests: () => app.evaluate(() => globalThis.__firstModelTests),
+    probes: () => app.evaluate(() => globalThis.__firstModelProbes),
+  }
 }
 
 async function openFirstForm(page, locale, copy) {
@@ -80,7 +108,7 @@ async function savedList(page, copy) {
 const connect = locale => ({ model: false, run: async ({ app, page, shoot, invoke }) => {
   const copy = COPY[locale]
   const suffix = locale === 'zh-CN' ? '' : `-${locale}`
-  const tests = await stubProvider(app, HOSTS[copy.provider])
+  const stub = await stubProvider(app, HOSTS[copy.provider])
   const opened = await recordOpenedUrls(app)
   const form = await openFirstForm(page, locale, copy)
   await button(page, copy.keyPage).scrollIntoViewIfNeeded()
@@ -109,7 +137,8 @@ const connect = locale => ({ model: false, run: async ({ app, page, shoot, invok
   await shoot(`first-model-connected${suffix}`)
   const saved = (await invoke(page, 'llm:list-models')).map(({ provider, baseUrl, modelName }) => ({ provider, baseUrl, modelName }))
   assert.deepEqual(saved, [{ provider: copy.provider, baseUrl: form.baseUrl, modelName: copy.model }])
-  assert.deepEqual(await tests(), [false, true], '每次点保存只测一次')
+  assert.deepEqual(await stub.tests(), [false, true], '每次点保存只测一次')
+  assert.ok((await stub.probes()).every(Boolean), '后台推理探测只带有效 Key')
   assert.deepEqual(await opened(), [copy.keyUrl], 'Key 链接打开默认服务商的后台')
   return { form, saved, ratios }
 } })
@@ -120,13 +149,16 @@ export const FIRST_MODEL_SCENARIOS = {
   'first-model-ja': connect('ja-JP'),
   'first-model-save-anyway': { model: false, run: async ({ app, page, shoot }) => {
     const copy = COPY['zh-CN']
-    const tests = await stubProvider(app, HOSTS.deepseek)
+    const stub = await stubProvider(app, HOSTS.deepseek)
     await openFirstForm(page, 'zh-CN', copy)
     await failOnce(page, copy)
     await button(page, copy.anyway).click()
     assert.equal(await savedList(page, copy), 0, '没测通过就不写已连通')
     await shoot('first-model-save-anyway-list')
-    assert.deepEqual(await tests(), [false], '仍然保存不再测')
+    assert.deepEqual(await stub.tests(), [false], '仍然保存不再测')
+    const probeRequests = (await stub.probes()).length
+    assert.equal(probeRequests, 0, '仍然保存不发后台推理探测')
+    return { probeRequests }
   } },
   'first-model-one-star': { model: true, setup: seedFinalized(3), run: async ({ page, fake, shoot }) => {
     const copy = COPY['zh-CN']

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-import { FAKE_MODEL, FIXTURE_PROSE } from './fake-model.mjs'
+import { FAKE_MODEL, FIXTURE_PROSE, REASONING_PROBE_MARKER } from './fake-model.mjs'
 import * as blueprint from './pages/blueprint.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
@@ -29,7 +29,7 @@ const COPY = {
 }
 
 async function stubGateway(app, fakePort) {
-  await app.evaluate((_, { base, list, keys, fakePort, fakeKey }) => {
+  await app.evaluate((_, { base, list, keys, fakePort, fakeKey, probeMarker }) => {
     const guarded = globalThis.fetch
     globalThis.__opencodeGo = []
     globalThis.fetch = async (input, options) => {
@@ -42,7 +42,7 @@ async function stubGateway(app, fakePort) {
       const known = Object.values(keys).includes(key) && key !== keys.rejected
       if (url === `${base}/models`) return known ? Response.json({ object: 'list', data: list }) : reply(401, 'authentication_error', 'Invalid credential')
       const parsed = JSON.parse(options.body)
-      const isProbe = (parsed.messages ?? []).some(message => typeof message.content === 'string' && message.content.includes('The recorded inventory, entries, exits and movements are complete.'))
+      const isProbe = (parsed.messages ?? []).some(message => typeof message.content === 'string' && message.content.includes(probeMarker))
       globalThis.__opencodeGo.push({ session, agent: headers.get('user-agent'), model: parsed.model, sendsTemperature: 'temperature' in parsed, isProbe })
       if (!known) return reply(401, 'authentication_error', 'Invalid credential')
       if (key === keys.expired) return reply(403, 'permission_error', 'Your OpenCode Go subscription has ended. Get it back at https://opencode.ai/console/org_fixture/go')
@@ -50,7 +50,7 @@ async function stubGateway(app, fakePort) {
       headers.set('authorization', `Bearer ${fakeKey}`)
       return guarded(`http://127.0.0.1:${fakePort}/v1/chat/completions`, { ...options, headers })
     }
-  }, { base: BASE_URL, list: LIST, keys: KEYS, fakePort, fakeKey: FAKE_MODEL.apiKey })
+  }, { base: BASE_URL, list: LIST, keys: KEYS, fakePort, fakeKey: FAKE_MODEL.apiKey, probeMarker: REASONING_PROBE_MARKER })
   return () => app.evaluate(() => globalThis.__opencodeGo)
 }
 

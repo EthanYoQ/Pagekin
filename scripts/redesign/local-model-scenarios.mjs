@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
 
+import {
+  REASONING_PROBE_MARKER,
+  REASONING_PROBE_PRIMARY,
+  REASONING_PROBE_SECONDARY,
+  REASONING_PROBE_SECONDARY_MARKER,
+} from './fake-model.mjs'
 import * as stage from './pages/stage.mjs'
 import { seedStageSample } from './scenarios.mjs'
 
@@ -20,7 +26,7 @@ const COPY = {
 }
 
 async function serveLocally(app) {
-  await app.evaluate((_, { services, rerankHost }) => {
+  await app.evaluate((_, { services, rerankHost, probe }) => {
     const guarded = globalThis.fetch
     globalThis.__localModelRequests = []
     globalThis.fetch = async (input, options) => {
@@ -30,14 +36,12 @@ async function serveLocally(app) {
       if (!service) return guarded(input, options)
       const parsed = url.pathname === '/v1/chat/completions' && typeof options?.body === 'string' ? JSON.parse(options.body) : null
       const prompt = (parsed?.messages ?? []).map(message => typeof message.content === 'string' ? message.content : '').join('\n')
-      const isProbe = prompt.includes('The recorded inventory, entries, exits and movements are complete.')
+      const isProbe = prompt.includes(probe.marker)
       globalThis.__localModelRequests.push({ url: url.href, authorization: new Headers(options?.headers).get('authorization'), isProbe })
       if (url.pathname === '/v1/models') return Response.json({ data: [{ id: service.model }, { id: 'text-embedding-nomic-embed-text-v1.5' }] })
       if (url.pathname === '/v1/chat/completions') {
         if (isProbe && parsed?.stream === true) {
-          const answer = prompt.includes('holder1037')
-            ? JSON.stringify({ witnessConsistent: true, holder1037: 'Ada', blue1042: 4, redFinal: 8 })
-            : JSON.stringify({ witnessConsistent: false, holder0842: 'Mei', brass0852: 7, silverFinal: 3 })
+          const answer = prompt.includes(probe.secondaryMarker) ? probe.secondary : probe.primary
           const sse = [
             `data: ${JSON.stringify({ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] })}\n\n`,
             'data: {"choices":[],"usage":{"prompt_tokens":400,"completion_tokens":200,"total_tokens":600,"completion_tokens_details":{"reasoning_tokens":0}}}\n\n',
@@ -49,7 +53,16 @@ async function serveLocally(app) {
       }
       return Response.json({}, { status: 404 })
     }
-  }, { services: [LM_STUDIO, LAN], rerankHost: new URL(RERANK.baseUrl).hostname })
+  }, {
+    services: [LM_STUDIO, LAN],
+    rerankHost: new URL(RERANK.baseUrl).hostname,
+    probe: {
+      marker: REASONING_PROBE_MARKER,
+      secondaryMarker: REASONING_PROBE_SECONDARY_MARKER,
+      primary: REASONING_PROBE_PRIMARY,
+      secondary: REASONING_PROBE_SECONDARY,
+    },
+  })
   return () => app.evaluate(() => globalThis.__localModelRequests)
 }
 
