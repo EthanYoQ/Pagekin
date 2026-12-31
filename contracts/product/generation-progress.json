@@ -1,0 +1,40 @@
+{
+  "id": "generation-progress",
+  "version": 1,
+  "sourceIssues": [1539],
+  "promise": "模型持续输出有效思考或正文时不得被固定字符数或墙钟上限强行打断，真正的停滞、用户取消与服务端终态拒绝必须准确止损",
+  "must": [
+    {
+      "id": "continuous-thinking-completes",
+      "given": "模型在输出可见正文前持续流式返回非空白思考片段，累计字符数与总耗时超过历史静态阈值",
+      "expect": "有效思考进度持续续期并在随后正常输出完整可见正文，最终以 stop 完成",
+      "testId": "generation.continuous-thinking-completes"
+    },
+    {
+      "id": "stall-stops-cleanly",
+      "given": "流式生成进入真正静默（含仅空白字符通知）超过活跃时限，或底层连接中断",
+      "expect": "准确中止请求并按 ROOT_BUDGET_EXHAUSTED 或 NETWORK_ERROR 干净结算",
+      "testId": "generation.stall-stops-cleanly"
+    },
+    {
+      "id": "user-cancel-stops-cleanly",
+      "given": "用户在思考或正文流式输出过程中主动取消生成",
+      "expect": "立即中止底层请求并结算为 GENERATION_CANCELLED，同时保留已落盘的可见前缀",
+      "testId": "generation.user-cancel-stops-cleanly"
+    },
+    {
+      "id": "provider-rejection-surfaces",
+      "given": "模型服务返回明确终态拒绝（鉴权失败、余额不足、上下文超限）或真实请求预算耗尽",
+      "expect": "直接暴露对应的真实错误码而不静默吞错或无限重试",
+      "testId": "generation.provider-rejection-surfaces"
+    }
+  ],
+  "mustNot": [
+    {
+      "id": "no-fixed-wall-during-active-thinking",
+      "given": "模型持续推送非空白思考内容且未发生真实网络停滞或用户取消",
+      "expect": "不得因固定思考字符数上限或静态前导时间墙触发 GENERATION_REASONING_LIMIT_EXCEEDED 或提前中止",
+      "testId": "generation.no-fixed-wall-during-active-thinking"
+    }
+  ]
+}

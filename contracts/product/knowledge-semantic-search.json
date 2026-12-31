@@ -1,0 +1,34 @@
+{
+  "id": "knowledge-semantic-search",
+  "version": 1,
+  "sourceIssues": [1535],
+  "promise": "配置并建成向量索引后，知识库语义检索必须真实命中字面不重合的相关资料，且未配置、未建索引、重建中断与就绪状态必须基于真实后端状态如实区分",
+  "must": [
+    {
+      "id": "semantic-query-hits-non-lexical",
+      "given": "知识库已配置有效检索模型并完成向量索引，查询与目标资料字面零重合但语义高度相关",
+      "expect": "语义检索真实返回对应资料且排序有效，而不返回空结果",
+      "testId": "knowledge.semantic-query-hits-non-lexical"
+    },
+    {
+      "id": "truthful-index-states",
+      "given": "知识库依次处于未配置模型、已配置未建索引、重建中途失败可续传与重建完成就绪四种真实状态",
+      "expect": "后端统计、缺向量计数与界面展示模型严格区分四种状态，仅在索引完整有效时宣称语义检索可用",
+      "testId": "knowledge.truthful-index-states"
+    }
+  ],
+  "mustNot": [
+    {
+      "id": "no-keyword-only-degradation",
+      "given": "知识库已具备有效向量索引空间并执行语义检索",
+      "expect": "不得退化为仅字词匹配导致字面不重合的语义查询失效",
+      "testId": "knowledge.no-keyword-only-degradation"
+    },
+    {
+      "id": "no-false-ready-status",
+      "given": "检索模型未配置、存在未建向量分片或重建中断尚未完成",
+      "expect": "不得在缺少有效向量索引时虚假报告语义检索已就绪",
+      "testId": "knowledge.no-false-ready-status"
+    }
+  ]
+}
