@@ -118,6 +118,10 @@ const NUMERIC_BARE_SCALAR_KEYS = new Set([
   'updatedAtChapter', 'chapterNumber', 'totalChapters', 'wordsPerChapter',
 ])
 
+const NUMERIC_EQUIVALENCE_KEYS = new Set([
+  ...NUMERIC_BARE_SCALAR_KEYS, 'age',
+])
+
 const CHINESE_NUMERAL_DIGITS: Readonly<Record<string, number>> = {
   零: 0, 〇: 0, 一: 1, 壹: 1, 二: 2, 贰: 2, 三: 3, 叁: 3,
   四: 4, 肆: 4, 五: 5, 伍: 5, 六: 6, 陆: 6, 七: 7, 柒: 7, 八: 8, 捌: 8, 九: 9, 玖: 9,
@@ -134,7 +138,7 @@ export interface StructuredJsonEvidenceOptions {
 }
 
 type EvidenceToken =
-  | { kind: 'exact'; value: string }
+  | { kind: 'exact'; value: string; isKey?: boolean }
   | { kind: 'bare-scalar'; raw: string; numericValue?: number }
 
 function parseChineseNumeralSection(
@@ -237,6 +241,7 @@ function matchUnquotedBareScalar(source: string, index: number): { raw: string; 
 function evidenceTokenMatches(before: EvidenceToken, after: EvidenceToken): boolean {
   if (after.kind !== 'exact') return false
   if (before.kind === 'exact') return before.value === after.value
+  if (after.isKey) return false
   if (after.value === JSON.stringify(before.raw)) return true
   if (before.numericValue === undefined) return false
   const numericText = String(before.numericValue)
@@ -292,7 +297,7 @@ function lexicalEvidence(
       const validStandardScalar = raw !== undefined && (
         character === '"'
         || scalar.lastIndex === source.length
-        || /[\s,}\]]/u.test(source[scalar.lastIndex]!)
+        || /[\s,}\]"[{]/u.test(source[scalar.lastIndex]!)
       )
       if (!validStandardScalar) {
         if (normalize && allowBareScalars && previous === ':' && containers.at(-1) != null && character !== '"') {
@@ -301,12 +306,13 @@ function lexicalEvidence(
             const numericValue = parseChineseNumeral(bare.raw)
             const numericField = currentKey !== undefined && NUMERIC_BARE_SCALAR_KEYS.has(currentKey)
             if (numericField && numericValue === undefined) return undefined
+            const allowNumericEquivalence = numericField || (currentKey !== undefined && NUMERIC_EQUIVALENCE_KEYS.has(currentKey))
             const replacement = numericField ? String(numericValue) : JSON.stringify(bare.raw)
             corrected += source.slice(copied, index) + replacement
             copied = index = bare.end
-            tokens.push(numericValue === undefined
-              ? { kind: 'bare-scalar', raw: bare.raw }
-              : { kind: 'bare-scalar', raw: bare.raw, numericValue })
+            tokens.push(allowNumericEquivalence && numericValue !== undefined
+              ? { kind: 'bare-scalar', raw: bare.raw, numericValue }
+              : { kind: 'bare-scalar', raw: bare.raw })
             currentKey = undefined
             previous = 'v'
             continue
@@ -325,7 +331,7 @@ function lexicalEvidence(
           copied = index = scalar.lastIndex - 1
           if (checkDuplicateKeys && keys!.has(key)) return undefined
           keys!.add(key)
-          tokens.push({ kind: 'exact', value: JSON.stringify(key) })
+          tokens.push({ kind: 'exact', value: JSON.stringify(key), isKey: true })
           currentKey = key
           previous = ':'
           continue
@@ -340,7 +346,7 @@ function lexicalEvidence(
           } else {
             currentKey = undefined
           }
-          tokens.push({ kind: 'exact', value: JSON.stringify(value) })
+          tokens.push(isKey ? { kind: 'exact', value: JSON.stringify(value), isKey: true } : { kind: 'exact', value: JSON.stringify(value) })
         } catch {
           return undefined
         }

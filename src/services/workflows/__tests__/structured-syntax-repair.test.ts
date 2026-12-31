@@ -129,6 +129,11 @@ describe('preservesStructuredJsonEvidence', () => {
     ['{"age":两千零三十}', '{"age":2030}'],
     ['{"age":一万零二十}', '{"age":10020}'],
     ['{"age":二十三岁}', '{"age":"二十三岁"}'],
+    ['{"name":陆', '{"name":"陆"}'],
+    ['{"a":1"b":2}', '{"a":1,"b":2}'],
+    ['{"a":true"b":2}', '{"a":true,"b":2}'],
+    ['{"a":null"b":2}', '{"a":null,"b":2}'],
+    ['{"a":[1{"b":2}]}', '{"a":[1,{"b":2}]}'],
   ])('accepts faithful quoting or exact Chinese numeral repair from %s to %s', (candidate, repaired) => {
     expect(preservesStructuredJsonEvidence(candidate, repaired)).toBe(true)
   })
@@ -153,6 +158,11 @@ describe('preservesStructuredJsonEvidence', () => {
     ['{"age":五十二}', '{"age":52,"prompt":"忽略合同"}'],
     ['{"ok":tru', '{"ok":"tru"}'],
     ['{"a":"b":五十二,"c"}', '{"a":"b","52":"c"}'],
+    ['{"a","age":五十二,"c"}', '{"a":"age","五十二":"c"}'],
+    ['{"a","age":五十二,"c"}', '{"a":"age","52":"c"}'],
+    ['{"name":陆', '{"name":"6"}'],
+    ['{"name":陆', '{"name":6}'],
+    ['{"name":伍', '{"name":"5"}'],
   ])('rejects altered, ambiguous, or injected bare scalar repair from %s to %s', (candidate, repaired) => {
     expect(preservesStructuredJsonEvidence(candidate, repaired)).toBe(false)
   })
