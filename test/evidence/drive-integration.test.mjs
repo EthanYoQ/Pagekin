@@ -132,6 +132,7 @@ test('drive.mjs pre-launch build verification passes on clean manifest and fails
   assertMatchesReceiptSchema(missingManifest.records[0])
 
   assert.throws(() => parseArgs(['--scenario', 'settings', '--target-kind', 'packaged-app']), /仅支持 source-dev-build/)
+  assert.throws(() => parseArgs(['--scenario', 'settings', '--expected-sha', '']), /--expected-sha 必须是 40 位十六进制 SHA/)
   const reqDialog = parseArgs(['--scenario', 'settings', '--require-dialog-visible'])
   assert.equal(reqDialog.checkDialogVisibility, true)
   assert.equal(reqDialog.requireDialogVisible, true)
@@ -305,6 +306,7 @@ test('structural .paper-ink dialog visibility check enforces non-zero bbox, 1280
     [{ ...validSurface, opacity: 0 }, 'INVISIBLE_STYLE'],
     [{ ...validSurface, visibility: 'hidden' }, 'INVISIBLE_STYLE'],
     [{ ...validSurface, ancestorHidden: true }, 'INVISIBLE_STYLE'],
+    [{ ...validSurface, ancestorClipped: true, clipBounds: { left: 0, top: 0, right: 600, bottom: 900 } }, 'CLIPPED_BY_ANCESTOR'],
   ]
   for (const [surface, expectedCode] of badCases) {
     const viewport = expectedCode === 'EXCEEDS_MAX_WIDTH' ? { width: 1440, height: 900 } : { width: 1280, height: 900 }

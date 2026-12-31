@@ -82,6 +82,7 @@ export function parseArgs(argv) {
     if (value === undefined || value.startsWith('--')) throw new Error(`${flag} 缺少取值\n${USAGE}`)
     return value
   }
+  let expectedShaProvided = false
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index]
     if (arg === '--') continue
@@ -90,7 +91,7 @@ export function parseArgs(argv) {
     else if (arg === '--out') options.out = path.resolve(valueOf(arg, index++))
     else if (arg === '--app-root') options.appRoot = path.resolve(valueOf(arg, index++))
     else if (arg === '--build-manifest') options.buildManifest = path.resolve(valueOf(arg, index++))
-    else if (arg === '--expected-sha') options.expectedSha = valueOf(arg, index++)
+    else if (arg === '--expected-sha') { expectedShaProvided = true; options.expectedSha = valueOf(arg, index++) }
     else if (arg === '--target-kind') options.targetKind = valueOf(arg, index++)
     else if (arg === '--host') options.host = valueOf(arg, index++)
     else if (arg === '--verify-build') options.verifyBuild = true
@@ -105,7 +106,9 @@ export function parseArgs(argv) {
   }
   if (!ALL_SCENARIOS.includes(options.scenario)) throw new Error(`未知或缺少场景 ${options.scenario}\n${USAGE}`)
   if (!THEMES.includes(options.theme)) throw new Error(`--theme 只接受 ${THEMES.join('|')}`)
-  if (options.expectedSha && !SHA1_HEX.test(options.expectedSha)) throw new Error(`--expected-sha 必须是 40 位十六进制 SHA：${options.expectedSha}`)
+  if (expectedShaProvided && (!options.expectedSha || !SHA1_HEX.test(options.expectedSha))) {
+    throw new Error(`--expected-sha 必须是 40 位十六进制 SHA：${options.expectedSha}`)
+  }
   if (!DRIVE_TARGET_KINDS.includes(options.targetKind)) {
     throw new Error(`drive.mjs 仅支持 ${DRIVE_TARGET_KINDS.join('|')}，不支持 --target-kind ${options.targetKind}`)
   }

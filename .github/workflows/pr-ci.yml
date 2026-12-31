@@ -56,7 +56,7 @@ jobs:
         run: |
           if git cat-file -e HEAD^1:scripts/check-baseline-shrink.mjs 2>/dev/null; then
             git show HEAD^1:scripts/check-baseline-shrink.mjs > "$RUNNER_TEMP/check-baseline-shrink.mjs"
-            node "$RUNNER_TEMP/check-baseline-shrink.mjs" HEAD^1
+            node "$RUNNER_TEMP/check-baseline-shrink.mjs" HEAD^1 || exit $?
           fi
           node scripts/check-baseline-shrink.mjs HEAD^1
 

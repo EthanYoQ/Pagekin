@@ -45,6 +45,9 @@ export function evaluateSurfaceGeometry(
     ) {
       violations.push({ code: 'CLIPPED_OUTSIDE_VIEWPORT', label, rect, viewport })
     }
+    if (surface.ancestorClipped === true) {
+      violations.push({ code: 'CLIPPED_BY_ANCESTOR', label, rect, clipBounds: surface.clipBounds ?? null })
+    }
     if (widthLimit !== null && rect.width > widthLimit + tolerance) {
       violations.push({ code: 'EXCEEDS_MAX_WIDTH', label, width: rect.width, maxWidth: widthLimit })
     }
@@ -80,6 +83,11 @@ export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SE
         if (!includeHidden) continue
       }
       let ancestorHidden = false
+      const rect = element.getBoundingClientRect()
+      const clipBounds = { left: 0, top: 0, right: viewport.width, bottom: viewport.height }
+      let hasClippingAncestor = false
+      let fixedCrossed = style.position !== 'fixed'
+      const clipsOverflow = value => value === 'hidden' || value === 'clip' || value === 'scroll' || value === 'auto'
       for (let cur = element.parentElement; cur; cur = cur.parentElement) {
         const curStyle = window.getComputedStyle(cur)
         if (
@@ -89,10 +97,39 @@ export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SE
           || !(Number.parseFloat(curStyle.opacity) > 0)
         ) {
           ancestorHidden = true
-          break
+        }
+        if (
+          !fixedCrossed
+          && (
+            curStyle.transform !== 'none'
+            || curStyle.perspective !== 'none'
+            || curStyle.filter !== 'none'
+            || curStyle.contain.includes('paint')
+            || curStyle.contain.includes('layout')
+          )
+        ) {
+          fixedCrossed = true
+        }
+        if (fixedCrossed && (clipsOverflow(curStyle.overflowX) || clipsOverflow(curStyle.overflowY))) {
+          const curRect = cur.getBoundingClientRect()
+          if (clipsOverflow(curStyle.overflowX)) {
+            clipBounds.left = Math.max(clipBounds.left, curRect.left)
+            clipBounds.right = Math.min(clipBounds.right, curRect.right)
+            hasClippingAncestor = true
+          }
+          if (clipsOverflow(curStyle.overflowY)) {
+            clipBounds.top = Math.max(clipBounds.top, curRect.top)
+            clipBounds.bottom = Math.min(clipBounds.bottom, curRect.bottom)
+            hasClippingAncestor = true
+          }
         }
       }
-      const rect = element.getBoundingClientRect()
+      const ancestorClipped = hasClippingAncestor && rect.width > 0 && rect.height > 0 && (
+        rect.left < clipBounds.left - 1
+        || rect.top < clipBounds.top - 1
+        || rect.right > clipBounds.right + 1
+        || rect.bottom > clipBounds.bottom + 1
+      )
       const label = (
         element.getAttribute('aria-label')
         || document.getElementById(element.getAttribute('aria-labelledby') ?? '')?.textContent
@@ -101,22 +138,14 @@ export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SE
       ).toString().trim().slice(0, 64)
       const clampX = value => Math.min(Math.max(value, 0), Math.max(0, viewport.width - 1))
       const clampY = value => Math.min(Math.max(value, 0), Math.max(0, viewport.height - 1))
-      const points = [
-        [clampX(rect.left + rect.width / 2), clampY(rect.top + rect.height / 2)],
-        [clampX(rect.left + rect.width / 2), clampY(rect.top + Math.min(24, rect.height / 4))],
-        [clampX(rect.left + Math.min(24, rect.width / 4)), clampY(rect.top + Math.min(24, rect.height / 4))],
-      ]
       let hitContained = false
       let hitTag = null
       if (rect.width > 0 && rect.height > 0 && !ancestorHidden && style.display !== 'none') {
-        for (const [x, y] of points) {
-          const hit = document.elementFromPoint(x, y)
-          if (hit) hitTag = hit.tagName.toLowerCase()
-          if (hit && (hit === element || element.contains(hit))) {
-            hitContained = true
-            break
-          }
-        }
+        const cx = clampX(rect.left + rect.width / 2)
+        const cy = clampY(rect.top + rect.height / 2)
+        const hit = document.elementFromPoint(cx, cy)
+        if (hit) hitTag = hit.tagName.toLowerCase()
+        hitContained = Boolean(hit && (hit === element || element.contains(hit)))
       }
       surfaces.push({
         label,
@@ -125,6 +154,13 @@ export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SE
         visibility: style.visibility,
         opacity: Number.parseFloat(style.opacity),
         ancestorHidden,
+        ancestorClipped,
+        clipBounds: hasClippingAncestor ? {
+          left: Math.round(clipBounds.left * 100) / 100,
+          top: Math.round(clipBounds.top * 100) / 100,
+          right: Math.round(clipBounds.right * 100) / 100,
+          bottom: Math.round(clipBounds.bottom * 100) / 100,
+        } : null,
         rect: {
           left: Math.round(rect.left * 100) / 100,
           top: Math.round(rect.top * 100) / 100,
