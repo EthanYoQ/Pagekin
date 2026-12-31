@@ -1,3 +1,4 @@
+import { FORBIDDEN_ITEM_CHARS } from './key-item-name-rule'
 import type { WritingLanguage } from './writing-language'
 
 export const CHARACTER_KEY_ITEMS_MAX_CHARS = 800
@@ -60,7 +61,6 @@ const UNIT_REST_SOURCE = '[^\\d\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\
 const UNIT_SEGMENT_SOURCE = '[^\\d\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]+'
 const UNIT_PATTERN_SOURCE = `${UNIT_START_SOURCE}${UNIT_REST_SOURCE}(?:\\s+${UNIT_SEGMENT_SOURCE})*`
 const VALID_UNIT_PATTERN = new RegExp(`^${UNIT_PATTERN_SOURCE}$`, 'u')
-const FORBIDDEN_ITEM_CHARS = /[、;；\r\n]/u
 const QUANTITY_DETAIL_PATTERN = new RegExp(
   `^((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(?:(${UNIT_PATTERN_SOURCE}))?(?:\\s*(?:[，,;；：:—-]\\s*(.+)|[（(]\\s*(.+)\\s*[）)]))?$`,
   'u',
