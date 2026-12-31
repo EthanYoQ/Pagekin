@@ -215,11 +215,18 @@ export class ImportGeneration {
     if (selection.parentRootActionId && selection.parentRootActionId !== lineage?.rootActionId) throw new Error('GENERATION_IMPORT_ROOT_CHANGED')
     if (splitLineage && lineage) {
       const budget = this.runs.budget(lineage.rootActionId)
-      if (budget.blockedCode || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
+      if (!['active', 'paused'].includes(budget.root.status) || budget.blockedCode
+        || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
         throw new Error(budget.blockedCode ?? 'ROOT_BUDGET_EXHAUSTED')
       }
       if (!budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))) {
         throw new Error('GENERATION_LEDGER_UNREADABLE')
+      }
+      if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }
+      return {
+        retryOf: existing,
+        parentRootActionId: selection.parentRootActionId ?? lineage.rootActionId,
+        modelId: latest && modelOf(latest),
       }
     }
     if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }

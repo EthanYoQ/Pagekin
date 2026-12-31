@@ -1013,6 +1013,7 @@ export class GenerationRunRepository {
         const completedSet = new Set(completedBlueprintBatches);
         const preparedSet = new Set(preparedBlueprints);
         const splitBatches: Record<string, number> = {};
+        const missingSplitAtBatches = new Set<string>();
         const activeBatches = new Set<string>();
         const rootStatuses = new Map<string, string | null>();
         const readMeta = this.db().prepare(
@@ -1048,17 +1049,22 @@ export class GenerationRunRepository {
             if (retirement === 'blueprint-batch-split') {
                 activeBatches.delete(batchId);
                 if (parsed.contentFingerprintPrefixes.length > 1) {
-                    if (typeof splitAtValue !== 'number'
-                        || !Number.isSafeInteger(splitAtValue)
-                        || splitAtValue <= 0
-                        || splitAtValue >= parsed.contentFingerprintPrefixes.length) {
+                    if (splitAtValue === null || splitAtValue === undefined) {
+                        if (splitBatches[batchId] === undefined) missingSplitAtBatches.add(batchId);
+                    } else if (typeof splitAtValue === 'number'
+                        && Number.isSafeInteger(splitAtValue)
+                        && splitAtValue > 0
+                        && splitAtValue < parsed.contentFingerprintPrefixes.length) {
+                        splitBatches[batchId] = splitAtValue;
+                        missingSplitAtBatches.delete(batchId);
+                    } else {
                         fail(GENERATION_LEDGER_UNREADABLE);
                     }
-                    splitBatches[batchId] = splitAtValue;
                 }
                 continue;
             }
             delete splitBatches[batchId];
+            missingSplitAtBatches.delete(batchId);
             if (retirement !== null && retirement !== undefined) {
                 activeBatches.delete(batchId);
                 continue;
@@ -1069,6 +1075,7 @@ export class GenerationRunRepository {
                 activeBatches.delete(batchId);
             }
         }
+        if (missingSplitAtBatches.size > 0) fail(GENERATION_LEDGER_UNREADABLE);
         const activeBatch = [...activeBatches].at(-1);
         return { splitBatches, ...(activeBatch ? { activeBatch } : {}) };
     }

@@ -194,7 +194,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   allowPostDispatchIncompleteRetry?: boolean
   onBeforePostDispatchLengthRecovery?: (
     event: StructuredBatchLengthRecoveryEvent<TInput>,
-  ) => Promise<'continue' | 'handoff' | 'stop'>
+  ) => Promise<'continue' | 'continue-fresh-run' | 'handoff' | 'stop'>
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
@@ -422,7 +422,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                 failure: { note: OUTPUT_TOO_LONG },
               })
             }
-            repairUsed = false
+            if (action === 'continue-fresh-run') repairUsed = false
             await runCompactFallback()
             return
           }

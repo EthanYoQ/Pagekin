@@ -970,7 +970,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
               importBlueprintRetryMode: 'compact-single',
               ...currentImportSelection,
             })
-            return 'continue'
+            return 'continue-fresh-run'
           }
           return 'stop'
         }

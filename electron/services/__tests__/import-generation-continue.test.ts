@@ -1306,10 +1306,12 @@ it('#1622 拆批后首子批已开启并在提交前耗尽原根预算：未携�
   f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhaustedElapsed, handle123.rootActionId)
 
   expect(() => openSlot(f, child1Slot, execution)).toThrow('ROOT_BUDGET_EXHAUSTED')
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=0, action_json=json_set(action_json,\'$.status\',\'cancelled\') WHERE root_action_id=?').run(handle123.rootActionId)
+  expect(() => openSlot(f, child1Slot, execution)).toThrow('ROOT_BUDGET_EXHAUSTED')
   expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(1)
 }, 60_000)
 
-it('#1622 拆批退役链统一持久化 $importSplitAt，账本缺失或损坏 $importSplitAt 时 fail-closed 报 GENERATION_LEDGER_UNREADABLE', async () => {
+it('#1622 拆批退役链统一持久化 $importSplitAt，兼容旧版仅主运行含边界且主运行缺失时 fail-closed 报 GENERATION_LEDGER_UNREADABLE', async () => {
   const f = importGenerationFixture(cleanup, BATCH)
   await runGlobal(f)
   await runStyle(f)
@@ -1331,6 +1333,11 @@ it('#1622 拆批退役链统一持久化 $importSplitAt，账本缺失或损坏 
   expect(
     f.db.prepare(`SELECT json_extract(binding_json,'$."$importSplitAt"') FROM generation_runs WHERE run_id=?`).pluck().get(retryRun.runId),
   ).toBe(1)
+
+  f.db.prepare(`UPDATE generation_runs SET binding_json=json_remove(binding_json,'$."$importSplitAt"') WHERE run_id=?`).run(firstRun.runId)
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  const legacyResumed = ImportRunRepository.startOrResume(RUN, '旧版仅主运行含边界兼容检查')
+  expect(legacyResumed.run.splitBlueprintBatches?.[slot123.batchId]).toBe(1)
 
   f.db.prepare(`UPDATE generation_runs SET binding_json=json_remove(binding_json,'$."$importSplitAt"') WHERE run_id=?`).run(retryRun.runId)
   f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)

@@ -2389,7 +2389,7 @@ describe('StructuredBatchExecutor seam', () => {
       contract: blueprintContract,
       session: { complete: liveComplete },
       writingLanguage: 'zh-CN',
-      onBeforePostDispatchLengthRecovery: async () => 'continue',
+      onBeforePostDispatchLengthRecovery: async () => 'continue-fresh-run',
     }).execute({
       items: [1],
       batches: [[1]],
@@ -2406,6 +2406,37 @@ describe('StructuredBatchExecutor seam', () => {
       'chapter-blueprints:structured-syntax-repair',
       'chapter-blueprints:compact-single',
       'chapter-blueprints:compact-single:structured-syntax-repair',
+    ])
+
+    const defaultPurposes: string[] = []
+    let defaultCall = 0
+    const defaultComplete = vi.fn<GenerationSession['complete']>(async task => {
+      defaultPurposes.push(task.purpose)
+      defaultCall += 1
+      if (defaultCall === 1) return batchOutcome(malformed, 1, 100, 100, 'stop')
+      if (defaultCall === 2) return batchOutcome('{"blueprints":[', 2, 100, 200, 'length')
+      return batchOutcome(malformed, 3, 100, 300, 'stop')
+    })
+
+    const defaultResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: defaultComplete },
+      writingLanguage: 'zh-CN',
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(defaultResult).toMatchObject({
+      ok: false,
+      failure: { code: 'invalid_output' },
+      receipt: { calls: 3, compactSingleFallbackCount: 1 },
+    })
+    expect(defaultPurposes).toEqual([
+      'chapter-blueprints',
+      'chapter-blueprints:structured-syntax-repair',
+      'chapter-blueprints:compact-single',
     ])
 
     const resumedPurposes: string[] = []
