@@ -52,13 +52,11 @@ export function summarizeDispositions(dispositions = [], { expectedIssueIds = nu
 
 export function validateDecisionCard(card) {
   if (!card || typeof card !== 'object') throw new Error('DECISION_CARD_INVALID')
-  for (const field of DECISION_CARD_FIELDS) {
-    const value = card[field.key]
-    if (field.key === 'options') {
+  for (const { key } of DECISION_CARD_FIELDS) {
+    const value = card[key]
+    if (key === 'options') {
       if (!Array.isArray(value) || value.length < 1 || value.length > 3 || value.some(o => !nonEmpty(o))) throw new Error('DECISION_CARD_OPTIONS_INVALID')
-      continue
-    }
-    if (!nonEmpty(value)) throw new Error(`DECISION_CARD_FIELD_MISSING:${field.key}`)
+    } else if (!nonEmpty(value)) throw new Error(`DECISION_CARD_FIELD_MISSING:${key}`)
   }
   if (TECHNICAL_DOMAIN_PATTERN.test(card.whatToDecide) && APPROVAL_FRAMING_PATTERN.test(card.whatToDecide)) {
     throw new Error(`FORBIDDEN_TECHNICAL_DECISION_TITLE:${card.whatToDecide}`)
@@ -69,11 +67,8 @@ export function validateDecisionCard(card) {
 export function renderDecisionCard(card) {
   validateDecisionCard(card)
   const lines = [`### 决策卡：${card.whatToDecide.trim()}`, '']
-  for (const field of DECISION_CARD_FIELDS) {
-    lines.push(`**${field.heading}**`)
-    if (field.key === 'options') for (const opt of card.options) lines.push(`- ${opt.trim()}`)
-    else lines.push(card[field.key].trim())
-    lines.push('')
+  for (const { key, heading } of DECISION_CARD_FIELDS) {
+    lines.push(`**${heading}**`, ...(key === 'options' ? card.options.map(o => `- ${o.trim()}`) : [card[key].trim()]), '')
   }
   return lines.join('\n').trimEnd()
 }
@@ -141,4 +136,4 @@ function main() {
   } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(2) }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) main()

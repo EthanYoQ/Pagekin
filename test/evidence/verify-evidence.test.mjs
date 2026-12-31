@@ -16,7 +16,7 @@ const tempDirs = []
 const makeTempDir = prefix => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); tempDirs.push(dir); return dir }
 const writeJson = (filePath, data) => { fs.mkdirSync(path.dirname(filePath), { recursive: true }); fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8') }
 
-function createRepoWithBuild() {
+function createRepoWithBuild(extraFiles = {}, { targetKind = 'source-dev-build', extraOutputs = [] } = {}) {
   const repo = makeTempDir('pagekin-ev-repo-')
   const files = {
     'package.json': JSON.stringify({ name: 'pagekin-ev', packageManager: 'pnpm@11.11.0', devDependencies: { electron: '44.9.3' } }),
@@ -24,6 +24,9 @@ function createRepoWithBuild() {
     'dist/index.html': '<!doctype html><script src="./assets/app.js"></script>\n', 'dist/assets/app.js': 'console.log("app-v1")\n',
     'dist-electron/main.js': 'console.log("main-v1")\n', 'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
     'electron/security/windows-safe-file-system.exe': 'MZ-stub',
+    'node_modules/electron/package.json': JSON.stringify({ name: 'electron', version: '44.9.3' }),
+    'node_modules/.modules.yaml': JSON.stringify({ packageManager: 'pnpm@11.11.0' }),
+    ...extraFiles,
   }
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(repo, rel)
@@ -33,7 +36,7 @@ function createRepoWithBuild() {
   for (const args of [['init', '-q'], ['config', 'user.email', 't@e.co'], ['config', 'user.name', 'T'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
     execFileSync('git', args, { cwd: repo, windowsHide: true })
   }
-  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'b-valid', platform: 'win32', arch: 'x64' })
+  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'b-valid', targetKind, platform: 'win32', arch: 'x64', extraOutputs })
   const manifestPath = path.join(makeTempDir('pagekin-man-'), 'manifest.json')
   writeJson(manifestPath, manifest)
   return { repo, manifest, manifestPath }
@@ -76,7 +79,15 @@ test('case 1: valid build + clean receipts pass exit 0; missing/null manifest, w
   assert.equal(runCli([...baseArgs, '--catalog-digest', digest]).status, EXIT_CODES.UNVERIFIED)
   assert.equal(runCli([...baseArgs, '--build-manifest', manifestPath]).status, EXIT_CODES.UNVERIFIED)
   assert.equal(runCli([...baseArgs, '--catalog-digest', digest, '--build-manifest', manifestPath, '--themes', '']).status, EXIT_CODES.UNVERIFIED)
+  assert.equal(runCli([...baseArgs, '--catalog-digest', digest, '--build-manifest', manifestPath, '--target-kind', '']).status, EXIT_CODES.UNVERIFIED)
   assert.equal(runCli([...baseArgs, '--catalog-digest', digest, '--build-manifest', manifestPath, '--platform', 'darwin']).status, EXIT_CODES.FAIL)
+
+  const inst = createRepoWithBuild({ 'release/Pagekin-Setup.exe': 'MZ' }, { targetKind: 'installed-artifact', extraOutputs: ['release/Pagekin-Setup.exe'] })
+  const instDir = makeTempDir('pagekin-ev-inst-')
+  const instCat = writeCatalog(1)
+  writeJson(path.join(instDir, 'r.json'), [makeCleanReceipt('sc-0001', { headSha: inst.manifest.sourceSha, targetKind: 'source-dev-build' })])
+  const unbound = await verifyEvidence({ expectedSha: inst.manifest.sourceSha, profile: 'synthetic', evidenceDir: instDir, catalogFile: instCat.catalogPath, expectedCatalogDigest: instCat.digest, buildManifest: inst.manifest, expectedTargetKind: null, repoRoot: inst.repo })
+  assert.ok(unbound.verdict === 'FAIL' && unbound.failed[0].reasons.includes('PROVENANCE_TARGET_KIND_MISMATCH:source-dev-build!=installed-artifact'))
 
   const forgedCatalog = { profile: 'synthetic', entries: [{ scenarioId: 'sc-0001', platform: 'win32', architecture: 'x64', locale: 'zh-CN', theme: 'light', mode: 'mock', variant: 'default' }], digest }
   const forged = await verifyEvidence({ expectedSha: manifest.sourceSha, profile: 'synthetic', evidenceDir, catalog: forgedCatalog, expectedCatalogDigest: digest, buildManifest: manifest, repoRoot: repo })
@@ -156,6 +167,7 @@ test('case 7, 8, 9: forced quit, residual processes, unauthorized external reque
     ['declared-detected', { externalRequests: [], externalRequestsState: 'DETECTED' }, 'EXTERNAL_REQUESTS_DECLARED_DETECTED'],
     ['self-auth', { realModels: [], externalRequestsAllowedHosts: ['https://evil.example'], externalRequests: ['https://evil.example'] }, 'UNAUTHORIZED_EXTERNAL_REQUEST'],
     ['wrong-target', { provenance: { headSha: sha, buildId: 'b-valid', targetKind: 'installed-artifact' } }, 'PROVENANCE_TARGET_KIND_MISMATCH:installed-artifact!=source-dev-build'],
+    ['bad-retry-type', { retryOf: ['nonexistent'], attemptId: 123 }, 'MALFORMED_ATTEMPT_METADATA'],
   ]) {
     const dir = makeTempDir(`pagekin-ev-${label}-`)
     writeJson(path.join(dir, 'run.json'), [makeCleanReceipt('sc-0001', { headSha: sha, extra })])

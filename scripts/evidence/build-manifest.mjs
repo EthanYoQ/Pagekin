@@ -8,15 +8,17 @@ export const TARGET_KINDS = Object.freeze(['source-dev-build', 'packaged-app', '
 const SHA1_HEX = /^[0-9a-f]{40}$/u
 const SHA256_HEX = /^[0-9a-f]{64}$/u
 const SEMVER_NODE = /^v\d+\.\d+\.\d+/u
+const SEMVER_CORE = /^\d+\.\d+\.\d+(?:[-+][^\s"',}]+)?$/u
 const INPUT_FILE_PATTERN = /^(?:package\.json|electron-builder\.json5|tsconfig(?:\.[^.]+)?\.json|vite\.config\.[^.]+)$/u
 const SECURITY_HELPERS = Object.freeze({ win32: 'electron/security/windows-safe-file-system.exe', darwin: 'electron/security/darwin-safe-file-system' })
 const PACKAGED_BUNDLE = /(?:^|\/)resources\/app\.asar$/iu
-const PACKAGED_BIN = /(?:\.exe|\.app\/Contents\/MacOS\/[^/]+|\.AppImage)$/iu
+const PACKAGED_BIN = /(?:\.exe|\.app\/Contents\/MacOS\/[^/]+|\.AppImage|\/(?:ai-novel-writer|pagekin))$/iu
 const INSTALLER_ARTIFACT = /\.(?:exe|msi|dmg|pkg|deb|AppImage)$/iu
-const NON_ARTIFACT_DIR = /^(?:docs|test|scripts|src|electron\/security)\//u
+const NON_ARTIFACT_DIR = /^(?:docs|test|scripts|src|node_modules|electron\/security)\//iu
 const toPosix = value => value.split(path.sep).join('/')
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
-const nonEmpty = value => typeof value === 'string' && value.length > 0
+const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
+let cachedLivePnpm
 
 export const sha256Text = value => createHash('sha256').update(value, 'utf8').digest('hex')
 export const sha256File = filePath => createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')
@@ -28,14 +30,15 @@ function canonicalRelativeOutput(repoRoot, relativePath) {
   const rel = path.relative(resolvedRoot, resolvedTarget)
   if (rel.length === 0 || rel.startsWith('..') || path.isAbsolute(rel)) return null
   if (fs.existsSync(resolvedTarget)) {
-    const realRoot = fs.realpathSync(resolvedRoot)
+    const realRoot = fs.realpathSync.native(resolvedRoot)
     let current = resolvedRoot
     for (const segment of rel.split(path.sep)) {
       current = path.join(current, segment)
       if (fs.lstatSync(current).isSymbolicLink()) return null
     }
-    const realRel = path.relative(realRoot, fs.realpathSync(resolvedTarget))
+    const realRel = path.relative(realRoot, fs.realpathSync.native(resolvedTarget))
     if (realRel.length === 0 || realRel.startsWith('..') || path.isAbsolute(realRel)) return null
+    return toPosix(realRel)
   }
   return toPosix(rel)
 }
@@ -44,15 +47,13 @@ function scanSubdir(rootDir, subDir) {
   const base = path.join(rootDir, subDir)
   if (!fs.existsSync(base)) return { files: [], symlinks: [] }
   if (fs.lstatSync(base).isSymbolicLink()) return { files: [], symlinks: [toPosix(subDir)] }
-  const files = []
-  const symlinks = []
+  const files = [], symlinks = []
   const walk = current => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const full = path.join(current, entry.name)
-      const rel = toPosix(path.relative(rootDir, full))
-      if (entry.isSymbolicLink()) { symlinks.push(rel); continue }
-      if (entry.isDirectory()) walk(full)
-      else if (entry.isFile()) files.push(rel)
+      if (entry.isSymbolicLink()) symlinks.push(toPosix(path.relative(rootDir, full)))
+      else if (entry.isDirectory()) walk(full)
+      else if (entry.isFile()) files.push(toPosix(path.relative(rootDir, full)))
     }
   }
   walk(base)
@@ -61,14 +62,15 @@ function scanSubdir(rootDir, subDir) {
 
 export function validateRequiredOutputs(outputPaths, targetKind, platform) {
   const missing = []
-  const set = new Set(outputPaths)
+  const set = new Set(outputPaths.map(p => (platform === 'win32' ? p.toLowerCase() : p)))
+  const has = target => set.has(platform === 'win32' ? target.toLowerCase() : target)
   if (targetKind === 'source-dev-build') {
-    if (!set.has('dist/index.html')) missing.push('REQUIRED_OUTPUT_MISSING:dist/index.html')
-    if (!outputPaths.some(p => /^dist\/assets\/.+\.(?:js|mjs)$/u.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist/assets/*.js')
-    if (!set.has('dist-electron/main.js')) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/main.js')
-    if (!outputPaths.some(p => /^dist-electron\/preload\.(?:js|mjs|cjs)$/u.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/preload.*')
+    if (!has('dist/index.html')) missing.push('REQUIRED_OUTPUT_MISSING:dist/index.html')
+    if (!outputPaths.some(p => /^dist\/assets\/.+\.(?:js|mjs)$/iu.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist/assets/*.js')
+    if (!has('dist-electron/main.js')) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/main.js')
+    if (!outputPaths.some(p => /^dist-electron\/preload\.(?:js|mjs|cjs)$/iu.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/preload.*')
     const helper = SECURITY_HELPERS[platform]
-    if (helper && !set.has(helper)) missing.push(`REQUIRED_OUTPUT_MISSING:${helper}`)
+    if (helper && !has(helper)) missing.push(`REQUIRED_OUTPUT_MISSING:${helper}`)
   } else if (targetKind === 'packaged-app') {
     const clean = outputPaths.filter(p => !NON_ARTIFACT_DIR.test(p))
     if (!clean.some(p => PACKAGED_BUNDLE.test(p))) missing.push('REQUIRED_ARTIFACT_MISSING:packaged-app:app.asar')
@@ -108,16 +110,30 @@ export function readGitState(repoRoot) {
   return { headSha: run(['rev-parse', 'HEAD']), dirty: run(['status', '--porcelain']).length > 0 }
 }
 
+function probeLivePnpmVersion() {
+  if (cachedLivePnpm !== undefined) return cachedLivePnpm
+  try {
+    const raw = process.platform === 'win32'
+      ? execFileSync('cmd', ['/c', 'pnpm', '--version'], { encoding: 'utf8', windowsHide: true }).trim()
+      : execFileSync('pnpm', ['--version'], { encoding: 'utf8', windowsHide: true }).trim()
+    cachedLivePnpm = SEMVER_CORE.test(raw) ? raw : ''
+  } catch { cachedLivePnpm = '' }
+  return cachedLivePnpm
+}
+
 export function readToolchain(repoRoot) {
   const pkgPath = path.join(repoRoot, 'package.json')
   const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {}
-  const pmMatch = typeof pkg.packageManager === 'string' ? /^pnpm@(\d+\.\d+\.\d+(?:[-+][^\s]+)?)$/u.exec(pkg.packageManager) : null
+  const declaredPm = typeof pkg.packageManager === 'string' ? /^pnpm@(\d+\.\d+\.\d+(?:[-+][^\s]+)?)$/u.exec(pkg.packageManager)?.[1] ?? '' : ''
+  const modulesYaml = path.join(repoRoot, 'node_modules', '.modules.yaml')
+  const installedPm = fs.existsSync(modulesYaml)
+    ? /"?packageManager"?:\s*"?pnpm@(\d+\.\d+\.\d+(?:[-+][^\s"',}]+)?)/u.exec(fs.readFileSync(modulesYaml, 'utf8'))?.[1] ?? ''
+    : probeLivePnpmVersion()
+  const pnpm = installedPm && (!declaredPm || installedPm === declaredPm) ? installedPm : ''
   const electronPkgPath = path.join(repoRoot, 'node_modules', 'electron', 'package.json')
-  const rawElectron = fs.existsSync(electronPkgPath)
-    ? JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version
-    : (pkg.devDependencies?.electron ?? pkg.dependencies?.electron ?? '')
-  const electron = typeof rawElectron === 'string' ? rawElectron.replace(/^[~^]/u, '') : ''
-  return { node: process.version, pnpm: pmMatch ? pmMatch[1] : '', electron }
+  const rawElectron = fs.existsSync(electronPkgPath) ? JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version : ''
+  const electron = typeof rawElectron === 'string' && SEMVER_CORE.test(rawElectron) ? rawElectron : ''
+  return { node: process.version, pnpm, electron }
 }
 
 export function computeInputDigest(repoRoot) {
@@ -166,13 +182,17 @@ export function verifyBuildManifest({
     return { ok: false, status: 'FAIL', code: 'BUILD_MISMATCH', reasons: ['MANIFEST_INVALID'], details: {} }
   }
   if (manifest.schemaVersion !== 1) reasons.push('MANIFEST_SCHEMA_VERSION_INVALID')
-  if (!nonEmpty(manifest.buildId)) reasons.push('MANIFEST_BUILD_ID_MISSING')
-  if (!nonEmpty(manifest.sourceSha) || !SHA1_HEX.test(manifest.sourceSha)) reasons.push('MANIFEST_SOURCE_SHA_INVALID')
-  if (typeof manifest.dirty !== 'boolean') reasons.push('MANIFEST_DIRTY_FLAG_INVALID')
-  if (!nonEmpty(manifest.inputDigest) || !SHA256_HEX.test(manifest.inputDigest)) reasons.push('MANIFEST_INPUT_DIGEST_INVALID')
-  if (!nonEmpty(manifest.lockfileDigest) || !SHA256_HEX.test(manifest.lockfileDigest)) reasons.push('MANIFEST_LOCKFILE_DIGEST_INVALID')
-  if (!nonEmpty(manifest.platform)) reasons.push('MANIFEST_PLATFORM_MISSING')
-  if (!nonEmpty(manifest.arch)) reasons.push('MANIFEST_ARCH_MISSING')
+  for (const [ok, code] of [
+    [nonEmpty(manifest.buildId), 'MANIFEST_BUILD_ID_MISSING'],
+    [nonEmpty(manifest.sourceSha) && SHA1_HEX.test(manifest.sourceSha), 'MANIFEST_SOURCE_SHA_INVALID'],
+    [typeof manifest.dirty === 'boolean', 'MANIFEST_DIRTY_FLAG_INVALID'],
+    [nonEmpty(manifest.inputDigest) && SHA256_HEX.test(manifest.inputDigest), 'MANIFEST_INPUT_DIGEST_INVALID'],
+    [nonEmpty(manifest.lockfileDigest) && SHA256_HEX.test(manifest.lockfileDigest), 'MANIFEST_LOCKFILE_DIGEST_INVALID'],
+    [nonEmpty(manifest.platform), 'MANIFEST_PLATFORM_MISSING'],
+    [nonEmpty(manifest.arch), 'MANIFEST_ARCH_MISSING'],
+    [TARGET_KINDS.includes(manifest.targetKind), 'MANIFEST_TARGET_KIND_INVALID'],
+    [Array.isArray(manifest.outputs) && manifest.outputs.length > 0, 'MANIFEST_OUTPUTS_EMPTY'],
+  ]) if (!ok) reasons.push(code)
   if (!manifest.toolchain || typeof manifest.toolchain !== 'object' || !nonEmpty(manifest.toolchain.node)
     || !SEMVER_NODE.test(manifest.toolchain.node) || !nonEmpty(manifest.toolchain.pnpm) || !nonEmpty(manifest.toolchain.electron)) {
     reasons.push('MANIFEST_TOOLCHAIN_INVALID')
@@ -184,12 +204,12 @@ export function verifyBuildManifest({
       if (!liveTool.electron || manifest.toolchain.electron !== liveTool.electron) reasons.push('TOOLCHAIN_ELECTRON_MISMATCH')
     } catch { reasons.push('TOOLCHAIN_READ_ERROR') }
   }
-  if (!TARGET_KINDS.includes(manifest.targetKind)) reasons.push('MANIFEST_TARGET_KIND_INVALID')
-  if (!Array.isArray(manifest.outputs) || manifest.outputs.length === 0) reasons.push('MANIFEST_OUTPUTS_EMPTY')
-  if (expectedSha && manifest.sourceSha !== expectedSha) reasons.push(`EXPECTED_SHA_MISMATCH:${manifest.sourceSha}!=${expectedSha}`)
-  if (expectedPlatform && manifest.platform !== expectedPlatform) reasons.push(`PLATFORM_MISMATCH:${manifest.platform}!=${expectedPlatform}`)
-  if (expectedArch && manifest.arch !== expectedArch) reasons.push(`ARCH_MISMATCH:${manifest.arch}!=${expectedArch}`)
-  if (expectedTargetKind && manifest.targetKind !== expectedTargetKind) reasons.push(`TARGET_KIND_MISMATCH:${manifest.targetKind}!=${expectedTargetKind}`)
+  for (const [expected, actual, tag] of [
+    [expectedSha, manifest.sourceSha, 'EXPECTED_SHA_MISMATCH'],
+    [expectedPlatform, manifest.platform, 'PLATFORM_MISMATCH'],
+    [expectedArch, manifest.arch, 'ARCH_MISMATCH'],
+    [expectedTargetKind, manifest.targetKind, 'TARGET_KIND_MISMATCH'],
+  ]) if (expected && actual !== expected) reasons.push(`${tag}:${actual}!=${expected}`)
 
   let liveGit = null
   try {
@@ -197,42 +217,34 @@ export function verifyBuildManifest({
     if (liveGit.headSha !== manifest.sourceSha) reasons.push(`HEAD_SHA_MISMATCH:${liveGit.headSha}!=${manifest.sourceSha}`)
     if (requireClean && (manifest.dirty || liveGit.dirty)) reasons.push('DIRTY_WORKTREE_FORBIDDEN')
   } catch { reasons.push('GIT_STATE_UNAVAILABLE') }
-
   try { if (computeInputDigest(resolvedRoot) !== manifest.inputDigest) reasons.push('INPUT_DIGEST_MISMATCH') }
-  catch (error) { reasons.push(`INPUT_DIGEST_ERROR:${error.code ?? (error.message === 'BUILD_INPUTS_MISSING' ? 'MISSING' : 'READ_ERROR')}`) }
-
+  catch (e) { reasons.push(`INPUT_DIGEST_ERROR:${e.code ?? (e.message === 'BUILD_INPUTS_MISSING' ? 'MISSING' : 'READ_ERROR')}`) }
   try { if (computeLockfileDigest(resolvedRoot) !== manifest.lockfileDigest) reasons.push('LOCKFILE_DIGEST_MISMATCH') }
-  catch (error) { reasons.push(`LOCKFILE_DIGEST_ERROR:${error.code ?? (error.message === 'LOCKFILE_MISSING' ? 'MISSING' : 'READ_ERROR')}`) }
-
-  const declaredPaths = new Set()
+  catch (e) { reasons.push(`LOCKFILE_DIGEST_ERROR:${e.code ?? (e.message === 'LOCKFILE_MISSING' ? 'MISSING' : 'READ_ERROR')}`) }
+  const declaredPaths = new Set(), dedupKeys = new Set()
   if (Array.isArray(manifest.outputs)) {
     for (const item of manifest.outputs) {
       if (!item || !nonEmpty(item.path) || !nonEmpty(item.sha256) || !SHA256_HEX.test(item.sha256)) { reasons.push('MANIFEST_OUTPUT_ENTRY_INVALID'); continue }
       const canonical = canonicalRelativeOutput(resolvedRoot, item.path)
       if (!canonical) { reasons.push(`UNSAFE_OUTPUT_PATH:${item.path}`); continue }
-      if (declaredPaths.has(canonical)) reasons.push(`DUPLICATE_OUTPUT:${canonical}`)
+      const dedupKey = process.platform === 'win32' ? canonical.toLowerCase() : canonical
+      if (dedupKeys.has(dedupKey)) reasons.push(`DUPLICATE_OUTPUT:${canonical}`)
+      dedupKeys.add(dedupKey)
       declaredPaths.add(canonical)
       const fullPath = path.join(resolvedRoot, canonical)
       if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) { reasons.push(`MISSING_OUTPUT:${canonical}`); continue }
       if (sha256File(fullPath) !== item.sha256) reasons.push(`OUTPUT_HASH_MISMATCH:${canonical}`)
     }
-    if (TARGET_KINDS.includes(manifest.targetKind) && nonEmpty(manifest.platform)) {
-      reasons.push(...validateRequiredOutputs([...declaredPaths], manifest.targetKind, manifest.platform))
-    }
+    if (TARGET_KINDS.includes(manifest.targetKind) && nonEmpty(manifest.platform)) reasons.push(...validateRequiredOutputs([...declaredPaths], manifest.targetKind, manifest.platform))
   }
   const liveOutputs = collectBuildOutputs(resolvedRoot)
   for (const link of liveOutputs.symlinks) reasons.push(`SYMLINK_OUTPUT_FORBIDDEN:${link}`)
-  for (const output of liveOutputs) {
-    if (!declaredPaths.has(output.path)) reasons.push(`UNEXPECTED_OUTPUT:${output.path}`)
-  }
-  const sortedReasons = [...new Set(reasons)].sort(cmp)
-  const ok = sortedReasons.length === 0
+  for (const output of liveOutputs) if (!dedupKeys.has(process.platform === 'win32' ? output.path.toLowerCase() : output.path)) reasons.push(`UNEXPECTED_OUTPUT:${output.path}`)
+  const sortedReasons = [...new Set(reasons)].sort(cmp), ok = sortedReasons.length === 0
   return {
     ok, status: ok ? 'PASS' : 'FAIL', code: ok ? 'OK' : 'BUILD_MISMATCH', reasons: sortedReasons,
-    details: {
-      buildId: manifest.buildId ?? null, sourceSha: manifest.sourceSha ?? null, liveHeadSha: liveGit?.headSha ?? null,
-      dirty: manifest.dirty ?? null, liveDirty: liveGit?.dirty ?? null, checkedOutputs: declaredPaths.size, liveOutputs: liveOutputs.length,
-    },
+    details: { buildId: manifest.buildId ?? null, sourceSha: manifest.sourceSha ?? null, liveHeadSha: liveGit?.headSha ?? null,
+      dirty: manifest.dirty ?? null, liveDirty: liveGit?.dirty ?? null, checkedOutputs: declaredPaths.size, liveOutputs: liveOutputs.length },
   }
 }
 
@@ -243,18 +255,16 @@ function parseArgs(argv) {
   const valueFlags = { '--repo': ['repo', true], '--out': ['out', true], '--manifest': ['manifest', true],
     '--build-id': ['buildId', false], '--target-kind': ['targetKind', false], '--platform': ['platform', false],
     '--arch': ['arch', false], '--expected-sha': ['expectedSha', false] }
+  const reqVal = (flag, value) => { if (!nonEmpty(value) || value.startsWith('--')) throw new Error(`Missing value for ${flag}`); return value }
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]
     if (arg in valueFlags) {
-      const value = rest[++i]
-      if (value === undefined || value.startsWith('--')) throw new Error(`Missing value for ${arg}`)
+      const value = reqVal(arg, rest[++i])
+      if (arg === '--target-kind' && !TARGET_KINDS.includes(value)) throw new Error(`Invalid --target-kind: ${value}`)
       const [key, isPath] = valueFlags[arg]
       options[key] = isPath ? path.resolve(value) : value
-    } else if (arg === '--extra-output') {
-      const value = rest[++i]
-      if (value === undefined || value.startsWith('--')) throw new Error('Missing value for --extra-output')
-      options.extraOutputs.push(value)
-    } else if (arg === '--require-clean') options.requireClean = true
+    } else if (arg === '--extra-output') options.extraOutputs.push(reqVal(arg, rest[++i]))
+    else if (arg === '--require-clean') options.requireClean = true
     else if (arg === '--allow-dirty') options.requireClean = false
     else if (arg !== '--json') throw new Error(`Unknown argument: ${arg}`)
   }
@@ -262,27 +272,20 @@ function parseArgs(argv) {
 }
 
 function main() {
-  let options
-  try { options = parseArgs(process.argv.slice(2)) } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(2) }
-  if (options.command === 'generate') {
+  let o
+  try { o = parseArgs(process.argv.slice(2)) } catch (e) { process.stderr.write(`${e.message}\n`); process.exit(2) }
+  if (o.command === 'generate') {
     try {
-      const manifest = generateBuildManifest({ repoRoot: options.repo, buildId: options.buildId,
-        targetKind: options.targetKind ?? 'source-dev-build', platform: options.platform ?? process.platform,
-        arch: options.arch ?? process.arch, extraOutputs: options.extraOutputs })
-      const serialized = `${JSON.stringify(manifest, null, 2)}\n`
-      if (options.out) { fs.mkdirSync(path.dirname(options.out), { recursive: true }); fs.writeFileSync(options.out, serialized, 'utf8') }
-      else process.stdout.write(serialized)
+      const text = `${JSON.stringify(generateBuildManifest({ repoRoot: o.repo, buildId: o.buildId, targetKind: o.targetKind ?? 'source-dev-build', platform: o.platform ?? process.platform, arch: o.arch ?? process.arch, extraOutputs: o.extraOutputs }), null, 2)}\n`
+      if (o.out) { fs.mkdirSync(path.dirname(o.out), { recursive: true }); fs.writeFileSync(o.out, text, 'utf8') } else process.stdout.write(text)
       process.exit(0)
-    } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(1) }
+    } catch (e) { process.stderr.write(`${e.message}\n`); process.exit(1) }
   }
-  if (options.command === 'verify') {
-    if (!options.manifest || !fs.existsSync(options.manifest)) { process.stderr.write('Missing or unreadable --manifest file\n'); process.exit(2) }
+  if (o.command === 'verify') {
+    if (!o.manifest || !fs.existsSync(o.manifest)) { process.stderr.write('Missing or unreadable --manifest file\n'); process.exit(2) }
     let manifest
-    try { manifest = JSON.parse(fs.readFileSync(options.manifest, 'utf8')) } catch (error) {
-      process.stderr.write(`Malformed manifest JSON: ${error.message}\n`); process.exit(2)
-    }
-    const result = verifyBuildManifest({ repoRoot: options.repo, manifest, expectedSha: options.expectedSha,
-      requireClean: options.requireClean, expectedTargetKind: options.targetKind, expectedPlatform: options.platform, expectedArch: options.arch })
+    try { manifest = JSON.parse(fs.readFileSync(o.manifest, 'utf8')) } catch (e) { process.stderr.write(`Malformed manifest JSON: ${e.message}\n`); process.exit(2) }
+    const result = verifyBuildManifest({ repoRoot: o.repo, manifest, expectedSha: o.expectedSha, requireClean: o.requireClean, expectedTargetKind: o.targetKind, expectedPlatform: o.platform, expectedArch: o.arch })
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
     process.exit(result.ok ? 0 : 1)
   }
@@ -290,4 +293,4 @@ function main() {
   process.exit(2)
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) main()

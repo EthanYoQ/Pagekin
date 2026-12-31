@@ -115,27 +115,22 @@ export function validateReceiptRecord(receipt, options = {}) {
   if (receipt.buildMismatch === true || receipt.code === 'BUILD_MISMATCH') failReasons.push('BUILD_MISMATCH')
 
   const provenance = receipt.provenance && typeof receipt.provenance === 'object' ? receipt.provenance : null
-  if (expectedSha) {
-    if (nonEmpty(provenance?.headSha)) {
-      if (provenance.headSha !== expectedSha) failReasons.push(`CROSS_SHA_MISMATCH:${provenance.headSha}!=${expectedSha}`)
-    } else if (requireProvenanceSha) unverifiedReasons.push('MISSING_PROVENANCE_SHA')
+  const checkProvenance = (expected, actual, mismatchTag, missingTag, requireMissing = true) => {
+    if (!expected) return
+    if (nonEmpty(actual)) { if (actual !== expected) failReasons.push(`${mismatchTag}:${actual}!=${expected}`) }
+    else if (requireMissing) unverifiedReasons.push(missingTag)
   }
-  if (expectedBuildId) {
-    if (nonEmpty(provenance?.buildId)) {
-      if (provenance.buildId !== expectedBuildId) failReasons.push(`BUILD_ID_MISMATCH:${provenance.buildId}!=${expectedBuildId}`)
-    } else unverifiedReasons.push('MISSING_BUILD_ID')
-  }
-  if (expectedTargetKind) {
-    if (nonEmpty(provenance?.targetKind)) {
-      if (provenance.targetKind !== expectedTargetKind) failReasons.push(`PROVENANCE_TARGET_KIND_MISMATCH:${provenance.targetKind}!=${expectedTargetKind}`)
-    } else unverifiedReasons.push('MISSING_PROVENANCE_TARGET_KIND')
-  }
+  checkProvenance(expectedSha, provenance?.headSha, 'CROSS_SHA_MISMATCH', 'MISSING_PROVENANCE_SHA', requireProvenanceSha)
+  checkProvenance(expectedBuildId, provenance?.buildId, 'BUILD_ID_MISMATCH', 'MISSING_BUILD_ID')
+  checkProvenance(expectedTargetKind, provenance?.targetKind, 'PROVENANCE_TARGET_KIND_MISMATCH', 'MISSING_PROVENANCE_TARGET_KIND')
 
   const authoritativeMode = runKey && expectedEntriesByKey?.get(runKey)?.mode ? expectedEntriesByKey.get(runKey).mode : null
   const external = evaluateExternalRequests(receipt, { expectedMode: authoritativeMode, allowedExternalHosts })
   if (external.state === EXTERNAL_REQUEST_STATES.DETECTED) failReasons.push(...external.reasons)
   else if (external.state === EXTERNAL_REQUEST_STATES.UNKNOWN) unverifiedReasons.push(...external.reasons)
 
+  if (receipt.attemptId !== undefined && !nonEmpty(receipt.attemptId)) failReasons.push('MALFORMED_ATTEMPT_METADATA')
+  if (receipt.retryOf !== undefined && !nonEmpty(receipt.retryOf)) failReasons.push('INVALID_RETRY_REFERENCE')
   const sortedFail = [...new Set(failReasons)].sort(cmp)
   const sortedUnverified = [...new Set(unverifiedReasons)].sort(cmp)
   const verdict = sortedFail.length > 0 ? RECEIPT_VERDICTS.FAIL : sortedUnverified.length > 0 ? RECEIPT_VERDICTS.UNVERIFIED : RECEIPT_VERDICTS.PASS
@@ -149,16 +144,13 @@ export function validateReceiptRecord(receipt, options = {}) {
 }
 
 export function parseReceiptFile(filePath) {
+  const err = (reason, error) => ({ ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason, error, records: [] })
   let text
-  try { text = fs.readFileSync(filePath, 'utf8') } catch (error) {
-    return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'RECEIPT_UNREADABLE', error: error.code ?? 'READ_ERROR', records: [] }
-  }
-  if (text.trim().length === 0) return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'TRUNCATED_OR_MALFORMED_RECEIPT', error: 'EMPTY', records: [] }
+  try { text = fs.readFileSync(filePath, 'utf8') } catch (e) { return err('RECEIPT_UNREADABLE', e.code ?? 'READ_ERROR') }
+  if (text.trim().length === 0) return err('TRUNCATED_OR_MALFORMED_RECEIPT', 'EMPTY')
   let parsed
-  try { parsed = JSON.parse(text) } catch {
-    return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'TRUNCATED_OR_MALFORMED_RECEIPT', error: 'SYNTAX_ERROR', records: [] }
-  }
+  try { parsed = JSON.parse(text) } catch { return err('TRUNCATED_OR_MALFORMED_RECEIPT', 'SYNTAX_ERROR') }
   const records = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' ? [parsed] : null)
-  if (!records || records.length === 0) return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'EMPTY_OR_MALFORMED_RECEIPT', error: 'EMPTY_RECORDS', records: [] }
+  if (!records || records.length === 0) return err('EMPTY_OR_MALFORMED_RECEIPT', 'EMPTY_RECORDS')
   return { ok: true, verdict: null, reason: null, error: null, records }
 }

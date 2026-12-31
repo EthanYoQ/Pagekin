@@ -26,8 +26,7 @@ export async function loadRedesignDefinitions(redesignDir) {
   const resolvedDir = path.resolve(redesignDir)
   const files = fs.readdirSync(resolvedDir).filter(name => /(^|-)scenarios\.mjs$/u.test(name)).sort(cmp)
   const modules = await Promise.all(files.map(name => import(pathToFileURL(path.join(resolvedDir, name)).href)))
-  const scenarios = {}
-  const definedIn = new Map()
+  const scenarios = {}, definedIn = new Map()
   let baselineSessions = {}
   files.forEach((file, index) => {
     const mod = modules[index]
@@ -46,8 +45,7 @@ export async function loadRedesignDefinitions(redesignDir) {
 }
 
 export function expandScenarioNames(requestedNames, { scenarios, baselineSessions }) {
-  const expanded = []
-  const seen = new Set()
+  const expanded = [], seen = new Set()
   const add = name => { if (!seen.has(name)) { seen.add(name); expanded.push(name) } }
   for (const name of requestedNames) {
     if (name === 'baseline-all') {
@@ -55,10 +53,10 @@ export function expandScenarioNames(requestedNames, { scenarios, baselineSession
         if (!Object.hasOwn(scenarios, leaf)) throw new Error(`UNKNOWN_BASELINE_SCENARIO:${leaf}`)
         add(leaf)
       }
-      continue
+    } else {
+      if (!Object.hasOwn(scenarios, name) && !PREPARED_SESSIONS.includes(name)) throw new Error(`UNKNOWN_SCENARIO:${name}`)
+      add(name)
     }
-    if (!Object.hasOwn(scenarios, name) && !PREPARED_SESSIONS.includes(name)) throw new Error(`UNKNOWN_SCENARIO:${name}`)
-    add(name)
   }
   return expanded
 }
@@ -91,12 +89,8 @@ export function normalizeCatalogObject(raw, defaults = DEFAULT_CATALOG_DEFAULTS)
   const normalized = list.map(item => {
     if (typeof item === 'string') return { scenarioId: item, ...defaults, mode: 'static' }
     if (!item || typeof item !== 'object' || typeof item.scenarioId !== 'string' || item.scenarioId.length === 0) throw new Error('CATALOG_ENTRY_INVALID')
-    return {
-      scenarioId: item.scenarioId,
-      platform: item.platform ?? defaults.platform, architecture: item.architecture ?? defaults.architecture,
-      locale: item.locale ?? defaults.locale, theme: item.theme ?? defaults.theme,
-      mode: item.mode ?? 'static', variant: item.variant ?? defaults.variant,
-    }
+    return { scenarioId: item.scenarioId, platform: item.platform ?? defaults.platform, architecture: item.architecture ?? defaults.architecture,
+      locale: item.locale ?? defaults.locale, theme: item.theme ?? defaults.theme, mode: item.mode ?? 'static', variant: item.variant ?? defaults.variant }
   })
   return finalizeCatalog(profile, normalized)
 }

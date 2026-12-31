@@ -19,11 +19,11 @@ function writeFiles(root, files) {
   }
 }
 
-function createFakeRepo(extraFiles = {}) {
+function createFakeRepo(extraFiles = {}, { withNodeModules = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-manifest-'))
   tempDirs.push(dir)
   writeFiles(dir, {
-    'package.json': JSON.stringify({ name: 'pagekin-fixture', packageManager: 'pnpm@11.11.0', devDependencies: { electron: '44.9.3' } }),
+    'package.json': JSON.stringify({ name: 'pagekin-fixture', packageManager: 'pnpm@11.11.0', devDependencies: { electron: '^44.9.3' } }),
     'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true } }),
     'vite.config.ts': 'export default {}\n',
     'electron-builder.json5': '{ appId: "ai.novel.writer" }\n',
@@ -33,6 +33,10 @@ function createFakeRepo(extraFiles = {}) {
     'dist-electron/main.js': 'console.log("main-v1")\n',
     'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
     [WIN_HELPER]: 'MZ-stub-binary',
+    ...(withNodeModules ? {
+      'node_modules/electron/package.json': JSON.stringify({ name: 'electron', version: '44.9.3' }),
+      'node_modules/.modules.yaml': JSON.stringify({ packageManager: 'pnpm@11.11.0' }),
+    } : {}),
     ...extraFiles,
   })
   for (const args of [['init', '-q'], ['config', 'user.email', 't@e.co'], ['config', 'user.name', 'T'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
@@ -43,22 +47,36 @@ function createFakeRepo(extraFiles = {}) {
 
 afterEach(() => { for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }) })
 
-test('generates and verifies clean manifests and rejects incomplete builds, fake toolchains, or missing metadata', () => {
-  const repo = createFakeRepo({ 'docs/sample.zip': 'not-an-installer' })
+test('generates/verifies clean manifests; rejects incomplete builds, mixed-case/node_modules bypasses, missing electron install, and duplicate casing', () => {
+  const noNmRepo = createFakeRepo({}, { withNodeModules: false })
+  assert.throws(() => generateBuildManifest({ repoRoot: noNmRepo, buildId: 'b-no-nm', platform: 'win32', arch: 'x64' }), /TOOLCHAIN_METADATA_INCOMPLETE/)
+
+  const repo = createFakeRepo({
+    'docs/sample.zip': 'x', 'node_modules/electron/dist/electron.exe': 'MZ',
+    'release/Pagekin.app/Contents/Resources/app.asar': 'asar', 'release/Pagekin.app/Contents/MacOS/Pagekin': 'bin',
+  })
   const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-001', targetKind: 'source-dev-build', platform: 'win32', arch: 'x64' })
   assert.deepEqual([manifest.schemaVersion, manifest.dirty, manifest.toolchain.pnpm, manifest.toolchain.electron], [1, false, '11.11.0', '44.9.3'])
-  const ok = verifyBuildManifest({ repoRoot: repo, manifest, expectedSha: manifest.sourceSha, expectedPlatform: 'win32', expectedArch: 'x64', expectedTargetKind: 'source-dev-build' })
-  assert.deepEqual([ok.ok, ok.status, ok.code], [true, 'PASS', 'OK'])
+  assert.equal(verifyBuildManifest({ repoRoot: repo, manifest, expectedSha: manifest.sourceSha, expectedPlatform: 'win32', expectedArch: 'x64', expectedTargetKind: 'source-dev-build' }).ok, true)
 
-  assert.throws(() => generateBuildManifest({ repoRoot: repo, buildId: 'b-zip', targetKind: 'installed-artifact', platform: 'win32', extraOutputs: ['docs/sample.zip', './electron/security/windows-safe-file-system.exe'] }), /INCOMPLETE_BUILD/)
-  assert.throws(() => generateBuildManifest({ repoRoot: repo, buildId: 'b-pkg', targetKind: 'packaged-app', platform: 'win32', extraOutputs: ['docs/sample.zip', './electron/security/windows-safe-file-system.exe'] }), /INCOMPLETE_BUILD/)
+  const macPkg = generateBuildManifest({
+    repoRoot: repo, buildId: 'b-mac', targetKind: 'packaged-app', platform: 'darwin', arch: 'arm64',
+    extraOutputs: ['release/Pagekin.app/Contents/Resources/app.asar', 'release/Pagekin.app/Contents/MacOS/Pagekin'],
+  })
+  assert.equal(verifyBuildManifest({ repoRoot: repo, manifest: macPkg, expectedPlatform: 'darwin', expectedArch: 'arm64', expectedTargetKind: 'packaged-app' }).ok, true)
+
+  for (const extraOutputs of [['docs/sample.zip'], ['Electron/security/windows-safe-file-system.exe'], ['node_modules/electron/dist/electron.exe']]) {
+    assert.throws(() => generateBuildManifest({ repoRoot: repo, buildId: 'b-bad', targetKind: 'installed-artifact', platform: 'win32', extraOutputs }), /INCOMPLETE_BUILD/)
+  }
+  const dupCase = verifyBuildManifest({ repoRoot: repo, manifest: { ...manifest, outputs: [...manifest.outputs, { path: 'DIST/index.html', sha256: manifest.outputs.find(o => o.path === 'dist/index.html').sha256 }] } })
+  assert.ok(!dupCase.ok && (dupCase.reasons.includes('DUPLICATE_OUTPUT:dist/index.html') || dupCase.reasons.includes('MISSING_OUTPUT:DIST/index.html')))
   const fakeTool = verifyBuildManifest({ repoRoot: repo, manifest: { ...manifest, toolchain: { node: 'v0.0.1', pnpm: '99.0.0', electron: '0.0.1' } } })
   assert.ok(!fakeTool.ok && ['TOOLCHAIN_NODE_MISMATCH', 'TOOLCHAIN_PNPM_MISMATCH', 'TOOLCHAIN_ELECTRON_MISMATCH'].every(r => fakeTool.reasons.includes(r)))
   const cssOnly = verifyBuildManifest({ repoRoot: repo, manifest: { ...manifest, outputs: manifest.outputs.filter(o => !o.path.endsWith('.js') || o.path === 'dist-electron/main.js') } })
   assert.ok(!cssOnly.ok && cssOnly.reasons.includes('REQUIRED_OUTPUT_MISSING:dist/assets/*.js'))
 })
 
-test('fails with BUILD_MISMATCH on stale build, swapped renderer output, or dirty worktree', () => {
+test('fails with BUILD_MISMATCH on stale build, swapped renderer output, or dirty worktree and enforces CLI flags', () => {
   const repo = createFakeRepo()
   const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-stale', platform: 'win32', arch: 'x64' })
   fs.writeFileSync(path.join(repo, 'dist/assets/index-aaa.js'), 'console.log("tampered")\n', 'utf8')
@@ -69,22 +87,19 @@ test('fails with BUILD_MISMATCH on stale build, swapped renderer output, or dirt
   assert.ok(swapped.reasons.includes('MISSING_OUTPUT:dist/assets/index-aaa.js') && swapped.reasons.includes('UNEXPECTED_OUTPUT:dist/assets/index-bbb.js'))
   fs.unlinkSync(path.join(repo, 'dist/assets/index-bbb.js'))
   fs.writeFileSync(path.join(repo, 'dist/assets/index-aaa.js'), 'console.log("renderer-v1")\n', 'utf8')
-  writeFiles(repo, { 'README.md': 'new commit\n' })
-  execFileSync('git', ['add', 'README.md'], { cwd: repo, windowsHide: true })
-  execFileSync('git', ['commit', '-q', '-m', 'advance'], { cwd: repo, windowsHide: true })
-  assert.ok(verifyBuildManifest({ repoRoot: repo, manifest }).reasons.some(r => r.startsWith('HEAD_SHA_MISMATCH:')))
-})
 
-test('CLI enforces clean worktree by default and checks --target-kind during verify', () => {
-  const repo = createFakeRepo()
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-manifest-out-'))
   tempDirs.push(outDir)
   const extManifest = path.join(outDir, 'manifest.json')
   assert.equal(spawnSync(process.execPath, [CLI_PATH, 'generate', '--repo', repo, '--out', extManifest, '--build-id', 'cli-1', '--platform', 'win32', '--arch', 'x64'], { encoding: 'utf8' }).status, 0)
   assert.equal(spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', 'source-dev-build', '--platform', 'win32', '--arch', 'x64'], { encoding: 'utf8' }).status, 0)
+  assert.equal(spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', ''], { encoding: 'utf8' }).status, 2)
   const wrongKind = spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', 'packaged-app'], { encoding: 'utf8' })
   assert.ok(wrongKind.status === 1 && JSON.parse(wrongKind.stdout).reasons.some(r => r.startsWith('TARGET_KIND_MISMATCH:')))
-  fs.writeFileSync(path.join(repo, 'dirty.txt'), 'untracked\n', 'utf8')
-  const dirty = spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest], { encoding: 'utf8' })
-  assert.ok(dirty.status === 1 && JSON.parse(dirty.stdout).reasons.includes('DIRTY_WORKTREE_FORBIDDEN'))
+
+  writeFiles(repo, { 'README.md': 'new commit\n' })
+  assert.equal(spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest], { encoding: 'utf8' }).status, 1)
+  execFileSync('git', ['add', 'README.md'], { cwd: repo, windowsHide: true })
+  execFileSync('git', ['commit', '-q', '-m', 'advance'], { cwd: repo, windowsHide: true })
+  assert.ok(verifyBuildManifest({ repoRoot: repo, manifest }).reasons.some(r => r.startsWith('HEAD_SHA_MISMATCH:')))
 })

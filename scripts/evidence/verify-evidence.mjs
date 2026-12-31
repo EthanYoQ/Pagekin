@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { verifyBuildManifest } from './build-manifest.mjs'
+import { TARGET_KINDS, verifyBuildManifest } from './build-manifest.mjs'
 import { buildExpectedCatalog, BUILTIN_PROFILES, DEFAULT_CATALOG_DEFAULTS, loadCatalogFile, normalizeCatalogObject } from './scenario-catalog.mjs'
 import { EXTERNAL_REQUEST_STATES, parseReceiptFile, RECEIPT_VERDICTS, validateReceiptRecord } from './validate-receipt.mjs'
 
@@ -36,22 +36,26 @@ function emptyErrorReport(expectedSha, profile, reason, file = null) {
 }
 
 function auditAttemptChain(records) {
-  const seenAttempts = new Set()
-  const retriedAttempts = new Set()
-  const reasons = []
-  let unregistered = 0
-  for (let i = 0; i < records.length; i += 1) {
-    const rec = records[i]
-    if (rec.attemptId && seenAttempts.has(rec.attemptId)) { reasons.push('DUPLICATE_ATTEMPT_ID'); unregistered += 1 }
-    if (rec.retryOf) {
-      const validRetry = seenAttempts.has(rec.retryOf) && rec.retryOf !== rec.attemptId && !retriedAttempts.has(rec.retryOf)
-      if (!validRetry) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1 }
-      else retriedAttempts.add(rec.retryOf)
-    } else if (i > 0) {
-      reasons.push('UNREGISTERED_DUPLICATE_EXECUTION')
-      unregistered += 1
+  const byId = new Map(), reasons = [], retried = new Set()
+  let unregistered = 0, roots = 0
+  for (const rec of records) {
+    if (rec.attemptId) {
+      if (byId.has(rec.attemptId)) { reasons.push('DUPLICATE_ATTEMPT_ID'); unregistered += 1 }
+      else byId.set(rec.attemptId, rec)
     }
-    if (rec.attemptId) seenAttempts.add(rec.attemptId)
+    if (!rec.retryOf) roots += 1
+  }
+  if (roots > 1) { reasons.push('UNREGISTERED_DUPLICATE_EXECUTION'); unregistered += roots - 1 }
+  else if (roots === 0) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1 }
+  for (const rec of records) {
+    if (!rec.retryOf) continue
+    if (!byId.has(rec.retryOf) || rec.retryOf === rec.attemptId || retried.has(rec.retryOf)) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1; continue }
+    retried.add(rec.retryOf)
+    const seen = new Set(rec.attemptId ? [rec.attemptId] : [])
+    for (let cur = byId.get(rec.retryOf); cur?.retryOf; cur = byId.get(cur.retryOf)) {
+      if (seen.has(cur.attemptId ?? cur.retryOf)) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1; break }
+      if (cur.attemptId) seen.add(cur.attemptId)
+    }
   }
   return { unregistered, reasons: [...new Set(reasons)].sort(cmp) }
 }
@@ -107,6 +111,8 @@ export async function verifyEvidence({
 
   let buildResult = null
   let expectedBuildId = null
+  let effectiveTargetKind = expectedTargetKind
+  if (expectedTargetKind !== null && !TARGET_KINDS.includes(expectedTargetKind)) catalogFailures.push('INVALID_EXPECTED_TARGET_KIND')
   if (buildManifest !== null || buildManifestPath !== null) {
     let manifestObj = buildManifest
     let manifestReadable = true
@@ -118,9 +124,11 @@ export async function verifyEvidence({
     }
     if (manifestReadable) {
       expectedBuildId = manifestObj && typeof manifestObj === 'object' && typeof manifestObj.buildId === 'string' ? manifestObj.buildId : null
+      const manifestTargetKind = manifestObj && typeof manifestObj === 'object' && TARGET_KINDS.includes(manifestObj.targetKind) ? manifestObj.targetKind : null
+      if (effectiveTargetKind === null) effectiveTargetKind = manifestTargetKind
       buildResult = verifyBuildManifest({
         repoRoot, manifest: manifestObj, expectedSha, requireClean,
-        expectedPlatform: platform, expectedArch: architecture, expectedTargetKind, gitState,
+        expectedPlatform: platform, expectedArch: architecture, expectedTargetKind: effectiveTargetKind, gitState,
       })
     }
   } else {
@@ -139,7 +147,7 @@ export async function verifyEvidence({
     if (!parsed.ok) { unreadableFiles.push({ file: relFile, reasons: [parsed.reason] }); continue }
     for (const record of parsed.records) {
       validatedRecords.push(validateReceiptRecord(record, {
-        expectedSha, expectedBuildId, expectedTargetKind, requireProvenanceSha, expectedEntriesByKey, allowedExternalHosts, sourceFile: relFile,
+        expectedSha, expectedBuildId, expectedTargetKind: effectiveTargetKind, requireProvenanceSha, expectedEntriesByKey, allowedExternalHosts, sourceFile: relFile,
       }))
     }
   }
@@ -151,29 +159,18 @@ export async function verifyEvidence({
     list.push(record)
     byKey.set(record.runKey, list)
   }
-
-  const passedKeys = new Set()
-  const duplicates = []
-  const attemptFailures = []
+  const passedKeys = new Set(), duplicates = [], attemptFailures = []
   for (const [key, records] of [...byKey.entries()].sort((a, b) => cmp(a[0], b[0]))) {
-    const chain = auditAttemptChain(records)
-    const files = [...new Set(records.map(r => r.sourceFile))].sort(cmp)
-    if (records.length > 1) {
-      duplicates.push({ key, count: records.length, unregisteredCount: chain.unregistered, verdicts: records.map(r => r.verdict), files })
-    }
+    const chain = auditAttemptChain(records), files = [...new Set(records.map(r => r.sourceFile))].sort(cmp)
+    if (records.length > 1) duplicates.push({ key, count: records.length, unregisteredCount: chain.unregistered, verdicts: records.map(r => r.verdict), files })
     if (chain.reasons.length > 0) attemptFailures.push({ key, file: files[0] ?? null, reasons: chain.reasons })
-    if (chain.reasons.length === 0 && records.some(r => r.verdict === RECEIPT_VERDICTS.PASS)
-      && !records.some(r => r.verdict === RECEIPT_VERDICTS.FAIL || r.verdict === RECEIPT_VERDICTS.UNVERIFIED)) {
-      passedKeys.add(key)
-    }
+    if (chain.reasons.length === 0 && records.some(r => r.verdict === RECEIPT_VERDICTS.PASS) && !records.some(r => r.verdict !== RECEIPT_VERDICTS.PASS)) passedKeys.add(key)
   }
-
-  const effectivePassed = [...expectedKeys].filter(key => passedKeys.has(key)).sort(cmp)
-  const missing = [...expectedKeys].filter(key => !passedKeys.has(key)).sort(cmp)
-  const notExecuted = [...expectedKeys].filter(key => !byKey.has(key)).sort(cmp)
-  const extra = [...byKey.keys()].filter(key => !expectedKeys.has(key)).sort(cmp)
+  const effectivePassed = [...expectedKeys].filter(k => passedKeys.has(k)).sort(cmp)
+  const missing = [...expectedKeys].filter(k => !passedKeys.has(k)).sort(cmp)
+  const notExecuted = [...expectedKeys].filter(k => !byKey.has(k)).sort(cmp)
+  const extra = [...byKey.keys()].filter(k => !expectedKeys.has(k)).sort(cmp)
   const byKeyFile = (a, b) => cmp(`${a.key ?? ''}|${a.file ?? ''}`, `${b.key ?? ''}|${b.file ?? ''}`)
-
   const failed = [
     ...catalogFailures.map(reason => ({ key: null, file: catalogFile ? path.basename(catalogFile) : null, reasons: [reason] })),
     ...attemptFailures,
@@ -184,24 +181,20 @@ export async function verifyEvidence({
     ...topUnverified, ...unreadableFiles,
     ...validatedRecords.filter(r => r.verdict === RECEIPT_VERDICTS.UNVERIFIED).map(r => ({ key: r.runKey, file: r.sourceFile, reasons: r.unverifiedReasons })),
   ].sort(byKeyFile)
-
   const externalRequests = {
     clear: validatedRecords.filter(r => r.externalRequestsState === EXTERNAL_REQUEST_STATES.CLEAR).length,
     detected: validatedRecords.filter(r => r.externalRequestsState === EXTERNAL_REQUEST_STATES.DETECTED).length,
     unknown: validatedRecords.filter(r => r.externalRequestsState === EXTERNAL_REQUEST_STATES.UNKNOWN).length + unreadableFiles.length,
   }
-
   const hasUnidentifiable = unreadableFiles.length > 0 || validatedRecords.some(r => r.runKey === null)
-  const reasons = [...catalogFailures]
-  if (expectedKeys.size === 0) reasons.push('EMPTY_EXPECTED_CATALOG')
-  if (receiptFiles.length === 0) reasons.push('NO_RECEIPTS_FOUND')
-  if (buildResult && !buildResult.ok) reasons.push(buildResult.code)
-  if (failed.length > 0) reasons.push('RECEIPT_FAILURES_PRESENT')
-  for (const failure of attemptFailures) reasons.push(...failure.reasons)
-  if (forced.length > 0) reasons.push('FORCED_QUIT_DETECTED')
-  if (unreadableFiles.length > 0) reasons.push('UNREADABLE_OR_TRUNCATED_RECEIPTS')
-  if (notExecuted.length > 0 && !hasUnidentifiable && receiptFiles.length > 0) reasons.push('INCOMPLETE_COVERAGE')
-  if (unverified.length > 0) reasons.push('UNVERIFIED_EVIDENCE_PRESENT')
+  const reasons = [...catalogFailures, ...attemptFailures.flatMap(f => f.reasons)]
+  for (const [cond, code] of [
+    [expectedKeys.size === 0, 'EMPTY_EXPECTED_CATALOG'], [receiptFiles.length === 0, 'NO_RECEIPTS_FOUND'],
+    [Boolean(buildResult && !buildResult.ok), buildResult?.code], [failed.length > 0, 'RECEIPT_FAILURES_PRESENT'],
+    [forced.length > 0, 'FORCED_QUIT_DETECTED'], [unreadableFiles.length > 0, 'UNREADABLE_OR_TRUNCATED_RECEIPTS'],
+    [notExecuted.length > 0 && !hasUnidentifiable && receiptFiles.length > 0, 'INCOMPLETE_COVERAGE'],
+    [unverified.length > 0, 'UNVERIFIED_EVIDENCE_PRESENT'],
+  ]) if (cond && code) reasons.push(code)
 
   const hasHardFailure = (buildResult && !buildResult.ok) || failed.length > 0
     || (!hasUnidentifiable && receiptFiles.length > 0 && notExecuted.length > 0)
@@ -231,25 +224,21 @@ export function parseCliArgs(argv) {
     '--build-manifest': ['buildManifestPath', true], '--repo': ['repoRoot', true], '--target-kind': ['expectedTargetKind', false],
     '--platform': ['platform', false], '--arch': ['architecture', false], '--locale': ['locale', false], '--variant': ['variant', false],
   }
+  const reqVal = (flag, value) => { if (typeof value !== 'string' || value.trim().length === 0 || value.startsWith('--')) throw new Error(`Missing value for ${flag}`); return value }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg in valueFlags) {
-      const value = argv[++i]
-      if (value === undefined || value.startsWith('--')) throw new Error(`Missing value for ${arg}`)
+      const value = reqVal(arg, argv[++i])
+      if (arg === '--target-kind' && !TARGET_KINDS.includes(value)) throw new Error(`Invalid --target-kind: ${value}`)
       const [key, isPath] = valueFlags[arg]
       options[key] = isPath ? path.resolve(value) : value
     } else if (arg === '--themes') {
       const value = argv[++i]
-      if (value === undefined || value.startsWith('--')) throw new Error('Missing value for --themes')
+      if (typeof value !== 'string' || value.startsWith('--')) throw new Error('Missing value for --themes')
       options.themes = value.split(',').map(v => v.trim()).filter(Boolean)
-    } else if (arg === '--allowed-host') {
-      const value = argv[++i]
-      if (value === undefined || value.startsWith('--')) throw new Error('Missing value for --allowed-host')
-      options.allowedExternalHosts.push(value)
-    } else if (arg === '--host') {
-      const value = argv[++i]
-      if (value === undefined || value.startsWith('--')) throw new Error('Missing value for --host')
-    } else if (arg === '--require-clean') options.requireClean = true
+    } else if (arg === '--allowed-host') options.allowedExternalHosts.push(reqVal(arg, argv[++i]))
+    else if (arg === '--host') reqVal(arg, argv[++i])
+    else if (arg === '--require-clean') options.requireClean = true
     else if (arg === '--json') options.json = true
     else throw new Error(`Unknown argument: ${arg}`)
   }
@@ -259,16 +248,12 @@ export function parseCliArgs(argv) {
 }
 
 async function main() {
-  let options
-  try { options = parseCliArgs(process.argv.slice(2)) } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(EXIT_CODES.UNVERIFIED) }
-  let result
-  try { result = await verifyEvidence(options) } catch (error) { process.stderr.write(`${error.message}\n`); process.exit(EXIT_CODES.UNVERIFIED) }
+  let options, result
+  try { options = parseCliArgs(process.argv.slice(2)); result = await verifyEvidence(options) }
+  catch (error) { process.stderr.write(`${error.message}\n`); process.exit(EXIT_CODES.UNVERIFIED) }
   if (options.json) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-  else {
-    process.stdout.write(`Verdict: ${result.verdict} (${result.coverage.passed}/${result.coverage.expected})\n`)
-    if (result.reasons.length > 0) process.stdout.write(`Reasons: ${result.reasons.join(', ')}\n`)
-  }
+  else process.stdout.write(`Verdict: ${result.verdict} (${result.coverage.passed}/${result.coverage.expected})${result.reasons.length ? `\nReasons: ${result.reasons.join(', ')}` : ''}\n`)
   process.exit(result.exitCode)
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) await main()
