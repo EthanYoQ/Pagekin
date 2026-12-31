@@ -157,13 +157,23 @@ export async function readErrorPrefix(response: Response, signal?: AbortSignal):
   }
 }
 
+export function classifyAuthOrBalanceHttpStatus(
+  status: number,
+  body: string,
+  contentType?: string,
+): 'LLM_NO_BALANCE' | 'LLM_AUTH_FAILED' | null {
+  if (status === 402) return 'LLM_NO_BALANCE'
+  if (status === 401) return 'LLM_AUTH_FAILED'
+  if (isInsufficientBalance({ status, body, contentType })) return 'LLM_NO_BALANCE'
+  return status === 403 ? 'LLM_AUTH_FAILED' : null
+}
+
 export async function providerFailureCode(response: Response, options: { signal: AbortSignal; reasoning?: ProviderReasoningDirective; onReasoningRejected?: () => void; onContextWindow?: (tokens: number) => void }): Promise<ProviderFailureCode | typeof PROVIDER_CONTENT_FILTERED> {
   const { status } = response
   if (!INSPECT_BODY.has(status)) {
     const body = response.body
     if (body) void ignoreFailure('Failed to discard provider error response body', () => body.cancel())
-    if (status === 402) return 'LLM_NO_BALANCE'
-    return status === 401 ? 'LLM_AUTH_FAILED' : 'LLM_REQUEST_FAILED'
+    return classifyAuthOrBalanceHttpStatus(status, '') ?? 'LLM_REQUEST_FAILED'
   }
   const body = await readErrorPrefix(response, options.signal)
   if (contentFiltered(body)) return PROVIDER_CONTENT_FILTERED
@@ -172,7 +182,8 @@ export async function providerFailureCode(response: Response, options: { signal:
     if (windowTokens !== null) options.onContextWindow?.(windowTokens)
     if (exceeded) return 'LLM_CONTEXT_LENGTH_EXCEEDED'
   }
-  if (isInsufficientBalance({ status, body, contentType: response.headers?.get('content-type') ?? undefined })) return 'LLM_NO_BALANCE'
+  const classified = classifyAuthOrBalanceHttpStatus(status, body, response.headers?.get('content-type') ?? undefined)
+  if (classified === 'LLM_NO_BALANCE') return classified
   if (reasoningFieldRejected(status, body, options.reasoning)) options.onReasoningRejected?.()
-  return status === 403 ? 'LLM_AUTH_FAILED' : 'LLM_REQUEST_FAILED'
+  return classified ?? 'LLM_REQUEST_FAILED'
 }

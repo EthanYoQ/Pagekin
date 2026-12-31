@@ -116,6 +116,25 @@ afterEach(async () => {
 })
 
 describe('probeOpenAIReasoning', () => {
+  it.each([401, 403])('stops on HTTP %i auth errors with PROBE_AUTH_FAILED without extra requests or rejection', async status => {
+    const cancel = vi.fn(async () => {})
+    const text = vi.fn(async () => `{"error":{"message":"Invalid key ${SECRET_KEY}"}}`)
+    const fetch = vi.fn(async () => status === 401
+      ? ({ ok: false, status, headers: new Headers(), text, body: { cancel } } as unknown as Response)
+      : new Response(`{"error":{"message":"Forbidden ${SECRET_KEY}"}}`, { status }))
+    vi.stubGlobal('fetch', fetch)
+    const onRejected = vi.fn()
+    const result = await probeModelReasoning(makeModel('https://relay.example'), undefined, { onRejected })
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_AUTH_FAILED', attempts: [{ outcome: 'error', httpStatus: status }] })
+    expect(JSON.stringify(result)).not.toContain(SECRET_KEY)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(onRejected).not.toHaveBeenCalled()
+    if (status === 401) {
+      expect(text).not.toHaveBeenCalled()
+      expect(cancel).toHaveBeenCalledOnce()
+    }
+  })
+
   it.each([200, 400, 402, 403, 422, 429, 500])('stops on HTTP %i balance errors without rejecting the directive', async status => {
     const error = '{"error":{"message":"unsupported reasoning_effort: NO_FUNDS"}}'
     const fetch = vi.fn(async () => new Response(status === 200 ? 'data: ' + error + '\n\n' : status === 402 ? '' : error, { status }))
@@ -320,7 +339,7 @@ describe('probeOpenAIReasoning', () => {
 
   it('masks secret API key in HTTP error receipts', async () => {
     const baseUrl = await startServer((_body, _req, res) => {
-      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.writeHead(500, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: { message: `Invalid key ${SECRET_KEY}` } }))
     })
     const result = await probeOpenAIReasoning(makeModel(baseUrl))

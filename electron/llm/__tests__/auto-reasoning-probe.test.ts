@@ -560,7 +560,9 @@ describe('first use readiness', () => {
     const { gate, ready } = setup(probe, model)
     vi.stubGlobal('fetch', async () => new Response('upstream unavailable', { status }))
     try {
-      expect(await ready()).toMatchObject({ reason: 'retryable' })
+      expect(await ready()).toEqual(status === 401
+        ? { kind: 'failed', failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' }
+        : { kind: 'uncontrolled', reason: 'retryable' })
       expect(await ready()).toMatchObject({ reason: 'backoff' })
       expect(probe).toHaveBeenCalledOnce()
       await vi.advanceTimersByTimeAsync(60_000)
@@ -1068,7 +1070,7 @@ describe('first use readiness', () => {
     const fetch = vi.fn(async () => new Response('NO_FUNDS', { status: 400 }))
     vi.stubGlobal('fetch', fetch)
     try {
-      expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+      expect(await ready()).toEqual({ kind: 'failed', failureCode: 'GENERATION_PROVIDER_NO_BALANCE' })
       expect(await ready()).toEqual({ kind: 'uncontrolled', reason: 'backoff' })
       expect(stored().reasoningAutoProbe).toBeUndefined()
       expect(fetch).toHaveBeenCalledOnce()
@@ -1439,6 +1441,46 @@ describe('first use readiness', () => {
       gate.cancelAll()
       vi.unstubAllGlobals()
       vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    [401, '{"error":{"message":"Token is invalid."}}', 'GENERATION_PROVIDER_AUTH_FAILED'],
+    [403, '{"error":{"message":"Forbidden"}}', 'GENERATION_PROVIDER_AUTH_FAILED'],
+    [402, '', 'GENERATION_PROVIDER_NO_BALANCE'],
+    [403, '{"code":30001,"message":"Sorry, your account balance is insufficient"}', 'GENERATION_PROVIDER_NO_BALANCE'],
+  ] as const)('surfaces HTTP %i as terminal readiness failure and clears immediately on invalidateConfig', async (status, body, failureCode) => {
+    let models = [modelProfile()]
+    const probedFor = resolveAutoProbeFingerprint(models[0])!
+    const probe = vi.fn<NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>>()
+      .mockImplementationOnce(probeModelReasoning)
+      .mockResolvedValueOnce({
+        status: 'probed',
+        attempts: [],
+        mapping: LOW_MAPPING,
+        provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor },
+      })
+    const gate = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => structuredClone(models),
+      saveModels: next => { models = structuredClone(next) },
+      probe,
+      emit: vi.fn(),
+      reportError: vi.fn(),
+    })
+    const fetchMock = vi.fn(async () => new Response(body, { status, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      expect(await gate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 }))
+        .toEqual({ kind: 'failed', failureCode })
+      expect(fetchMock).toHaveBeenCalledOnce()
+      models = [{ ...models[0], apiKey: 'updated-api-key' }]
+      gate.invalidateConfig(models[0].id)
+      expect(await gate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 }))
+        .toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+      expect(probe).toHaveBeenCalledTimes(2)
+    } finally {
+      gate.cancelAll()
+      vi.unstubAllGlobals()
     }
   })
 

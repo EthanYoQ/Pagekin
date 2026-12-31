@@ -114,6 +114,20 @@ describe('advanced model settings', () => {
     expect(container?.textContent).not.toContain('PROBE_NO_BALANCE')
   })
 
+  it('shows actionable auth advice for a failed manual probe', async () => {
+    await renderSettings()
+    const unlisted = { ...model(), provider: 'custom', modelName: 'unlisted' } as const
+    await act(async () => useLLMStore.setState({
+      models: [unlisted],
+      probeReasoning: async () => ({ status: 'error', attempts: [], error: 'PROBE_AUTH_FAILED' }),
+    }))
+    await clickEdit()
+    await act(async () => page.getByText('高级设置', { exact: true }).click())
+    await act(async () => page.getByRole('button', { name: '探测思考控制', exact: true }).click())
+    await expect.element(page.getByText('API Key 不可用，请检查或换一个。')).toBeVisible()
+    expect(container?.textContent).not.toContain('PROBE_AUTH_FAILED')
+  })
+
   it('shows the project hint only for saved planning strategies and keeps saving and failure feedback', async () => {
     await renderSettings()
     await clickEdit()
