@@ -52,11 +52,15 @@ function importCharacterEntriesFromArtifacts(
     if (!round || round.repair !== undefined) return null
     round.repair = output(row)
   }
-  const accepted = rounds.map(round => round.repair === undefined ? recoverStructuredJsonPunctuation(round.inference)
-    : preservesStructuredJsonEvidence(round.inference, round.repair) ? round.repair : null)
+  const acceptRound = (round: { inference: string; repair?: string }, allowBareScalars: boolean): string | null => (
+    round.repair === undefined
+      ? recoverStructuredJsonPunctuation(round.inference, { allowBareScalars })
+      : preservesStructuredJsonEvidence(round.inference, round.repair, { allowBareScalars }) ? round.repair : null
+  )
+  const earlierAccepted = rounds.slice(0, -1).map(round => acceptRound(round, false))
   if (!rounds.length || rounds.length > IMPORT_INFERENCE_ROUNDS
-    || accepted.slice(0, -1).some(text => text !== null)) return null
-  const original = accepted.at(-1)
+    || earlierAccepted.some(text => text !== null)) return null
+  const original = acceptRound(rounds.at(-1)!, true)
   if (!original) return null
   try {
     const deltas = endpoint.map(output)
@@ -235,7 +239,12 @@ export function proveCharacterProposal(db: Database.Database, runs: GenerationRu
     const manifest = artifacts.find(item => item.artifactId === source.manifestArtifactId)
     if (!manifest || run.binding.sourceManifest.operation !== 'character-architecture') throw new Error('CHARACTER_PROPOSAL_MANIFEST_INVALID')
     items = parseArchitectureCharacterProposal(
-      { manifest, details: artifacts.filter(item => item !== manifest) },
+      {
+        manifest,
+        details: artifacts
+          .filter(item => item !== manifest)
+          .map(item => ({ artifactId: item.artifactId, text: recoverStructuredJsonPunctuation(item.text) })),
+      },
       architectureDerivationVersion,
       architectureProposalWritingLanguage(run.binding.sourceManifest),
     )
@@ -248,7 +257,10 @@ export function proveCharacterProposal(db: Database.Database, runs: GenerationRu
       if (typeof material.fileName !== 'string' || typeof material.text !== 'string') throw new Error('CHARACTER_PROPOSAL_SOURCE_INVALID')
       return material
     })
-    items = parsePlanningMaterialCharacterProposal({ artifacts, expectedSourceIds: characterProposalMaterialChunks(materials).map(item => item.sourceId) })
+    items = parsePlanningMaterialCharacterProposal({
+      artifacts: artifacts.map(item => ({ artifactId: item.artifactId, text: recoverStructuredJsonPunctuation(item.text) })),
+      expectedSourceIds: characterProposalMaterialChunks(materials).map(item => item.sourceId),
+    })
   }
   const model = run.binding.sourceManifest.modelReceipt as { modelRevision: string }
   const sourceHash = textHash(JSON.stringify([source, items]))

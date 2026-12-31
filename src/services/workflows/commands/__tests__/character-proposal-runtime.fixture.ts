@@ -4,6 +4,7 @@ import { workflowRuntimeDependencies } from './workflow-generation-runtime.fixtu
 import type { CharacterProposalBatch, CharacterProposalSource } from '../../../../shared/character-proposal'
 
 import { parseArchitectureCharacterProposal, parsePlanningMaterialCharacterProposal, parseMaterialExtraction } from '../../../../shared/character-proposal-parser'
+import { recoverStructuredJsonPunctuation } from '../../structured-syntax-repair'
 
 export const proposalFixtureArtifacts = new Map<string, string>()
 export function proposalRuntimeFixture(base = workflowRuntimeDependencies): WorkflowGenerationRuntimeDependencies {
@@ -38,10 +39,16 @@ export function proposalBatchFixture(source: CharacterProposalSource): Character
     return { artifactId: artifact.artifactId, text }
   })
   const items = source.inputKind === 'architecture'
-    ? parseArchitectureCharacterProposal({ manifest: artifacts.find(item => item.artifactId === source.manifestArtifactId)!,
-      details: artifacts.filter(item => item.artifactId !== source.manifestArtifactId) })
-    : parsePlanningMaterialCharacterProposal({ artifacts,
-      expectedSourceIds: artifacts.flatMap(item => parseMaterialExtraction(item.text).map(result => result.sourceId)) })
+    ? parseArchitectureCharacterProposal({
+      manifest: artifacts.find(item => item.artifactId === source.manifestArtifactId)!,
+      details: artifacts
+        .filter(item => item.artifactId !== source.manifestArtifactId)
+        .map(item => ({ artifactId: item.artifactId, text: recoverStructuredJsonPunctuation(item.text) })),
+    })
+    : parsePlanningMaterialCharacterProposal({
+      artifacts: artifacts.map(item => ({ artifactId: item.artifactId, text: recoverStructuredJsonPunctuation(item.text) })),
+      expectedSourceIds: artifacts.flatMap(item => parseMaterialExtraction(recoverStructuredJsonPunctuation(item.text)).map(result => result.sourceId)),
+    })
   return { proposalBatchId: 'fixture-proposals', revision: 0, status: 'pending-approval', source,
     items: items.map(item => ({ ...item, resolution: { status: 'unresolved', candidateIds: [] } })) }
 }

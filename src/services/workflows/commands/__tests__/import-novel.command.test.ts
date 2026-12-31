@@ -225,7 +225,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
         suspenseHook: 'The clock resets to midnight.',
       }],
     })
-    const malformed = `${valid.slice(0, -1)},}`
+    const malformed = valid.slice(0, -2)
     const observed: Array<Array<{ role: string; content: string }>> = []
     stubIpcInvoke((channel) => {
       if (channel === 'db:blueprint-commit-range') return { success: false, failure: { code: 'BLUEPRINT_WRITE_FAILED', note: { key: 'error.blueprintWriteFailed' } } }
@@ -793,7 +793,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
         suspenseHook: '门外有人',
       }],
     })
-    const malformedJson = `${invalidSchemaJson.slice(0, -1)},}`
+    const malformedJson = invalidSchemaJson.slice(0, -2)
     let call = 0
     useFakeModelStream.setState({
       generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {

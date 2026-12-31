@@ -3312,6 +3312,82 @@ describe('durable character proposals from actual generation artifacts', () => {
     expect(readEnvelope()).toEqual(approvedEnvelope)
     expect(f.dispatch).toHaveBeenCalledTimes(2)
   })
+  it('stages and approves architecture detail artifacts containing unquoted Chinese numeral ages while enforcing artifact hashes', async () => {
+    const slots = ['沈砚秋', '赵德全', '许仲谋'].map((name, index) => ({
+      slotId: `slot-${index + 1}`,
+      name,
+      role: index === 0 ? 'protagonist' : 'supporting',
+      narrativeDuty: '盐案关键人物',
+      relations: [],
+    }))
+    const makeEntry = (slot: (typeof slots)[number], age: string) => ({
+      slotId: slot.slotId,
+      name: slot.name,
+      role: slot.role,
+      gender: '男',
+      age,
+      ...Object.fromEntries(CHARACTER_DETAIL_DESCRIPTION_FIELDS.map(field => [field, `${slot.name}${field}`])),
+      currentState: {
+        ...Object.fromEntries(CHARACTER_STATE_TEXT_FIELDS.map(field => [field, `${slot.name}${field}`])),
+        updatedAtChapter: 0,
+      },
+    })
+    const rawDetails = JSON.stringify({
+      entries: [
+        makeEntry(slots[0], '二十三'),
+        makeEntry(slots[1], '__AGE_52__'),
+        makeEntry(slots[2], '__AGE_64__'),
+      ],
+    })
+      .replace('"__AGE_52__"', '五十二')
+      .replace('"__AGE_64__"', '六十四')
+    const outputs = [JSON.stringify({ slots }), rawDetails]
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: outputs[dispatch.mock.calls.length - 1] })
+      return { finishReason: 'stop', usage: null }
+    })
+    const f = fixture(dispatch)
+    const run = f.owner.begin({
+      ...f.begin,
+      operation: 'character-architecture',
+      output: 'structured-data',
+      promptKeys: ['character_dynamics'],
+      skillStages: ['planning'],
+    })
+    for (const purpose of ['character-architecture-manifest', 'character-architecture-details']) {
+      await f.owner.execute({ handle: run.handle, invocationNonce: purpose, task: { ...task, purpose, output: 'structured-data' } })
+    }
+    const artifacts = f.owner.read(run.handle).artifacts
+    const source = {
+      kind: 'generation' as const,
+      inputKind: 'architecture' as const,
+      handle: run.handle,
+      manifestArtifactId: artifacts[0].artifactId,
+      artifacts: artifacts.map(({ artifactId, revision, textHash }) => ({ artifactId, revision, textHash })),
+    }
+    const batch = f.owner.characterProposals.stage(source)
+    expect(batch.items.map(item => [item.fields.name, item.fields.age])).toEqual([
+      ['沈砚秋', '二十三'],
+      ['赵德全', '五十二'],
+      ['许仲谋', '六十四'],
+    ])
+    expect(() => f.owner.characterProposals.stage({
+      ...source,
+      artifacts: source.artifacts.map((artifact, index) => index === 1 ? { ...artifact, textHash: '0'.repeat(64) } : artifact),
+    })).toThrow('CHARACTER_PROPOSAL_ARTIFACT_INVALID')
+    f.owner.characterProposals.approve({
+      proposalBatchId: batch.proposalBatchId,
+      expectedRevision: batch.revision,
+      operationId: 'adopt-unquoted-chinese-age',
+      selections: batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })),
+    })
+    const rows = f.db.prepare('SELECT name, age FROM characters ORDER BY rowid').all()
+    expect(rows).toEqual([
+      { name: '沈砚秋', age: '二十三' },
+      { name: '赵德全', age: '五十二' },
+      { name: '许仲谋', age: '六十四' },
+    ])
+  })
   it.each(['unknown', 'misplaced'] as const)('rejects an %s architecture derivation marker', async mutation => {
     const f = mutation === 'unknown' ? await architectureProposed() : await proposed()
     const batch = f.owner.characterProposals.stage(f.source)

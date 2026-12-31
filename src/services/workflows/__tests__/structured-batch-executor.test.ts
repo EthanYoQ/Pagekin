@@ -592,7 +592,7 @@ describe('StructuredBatchExecutor seam', () => {
         throw makeBudgetError()
       }
       if (call === 3) {
-        return batchOutcome('{"blueprints":[{"chapterNumber":1,"title":"第1章",}]}', call, 100, call * 100, 'stop')
+        return batchOutcome('{"blueprints":[{"chapterNumber":1,"title":"第1章"}', call, 100, call * 100, 'stop')
       }
       if (call === 4 && task.purpose.endsWith(':structured-syntax-repair')) {
         return batchOutcome(blueprintJson([1]), call, 100, call * 100, 'stop')
@@ -2171,7 +2171,7 @@ describe('accepted artifact provenance', () => {
     let attempt = 0
     const complete = vi.fn(async () => {
       attempt += 1
-      const content = attempt === 1 ? '{"blueprints":[{"chapterNumber":1,"title":"完整标题",}]}' : '{"blueprints":[{"chapterNumber":1,"title":"完整标题"}]}'
+      const content = attempt === 1 ? '{"blueprints":[{"chapterNumber":1,"title":"完整标题"}' : '{"blueprints":[{"chapterNumber":1,"title":"完整标题"}]}'
       const outcome = batchOutcome(content, attempt, 200, attempt * 200, 'stop')
       outcome.receipt.visibleArtifact.artifactId = attempt === 1 ? 'invalid' : 'repaired'
       return outcome
@@ -2181,6 +2181,152 @@ describe('accepted artifact provenance', () => {
     expect(result.ok).toBe(true)
     expect(result.receipt.calls).toBe(2)
     expect(result.receipt.acceptedArtifacts.map(item => item.artifact.artifactId)).toEqual(['repaired'])
+  })
+
+  it('recovers unquoted Chinese numeral scalars deterministically across batches without dropping prior batches or calling LLM repair', async () => {
+    type CharacterEntry = { slotId: string; name: string; age: string }
+    const characterContract: StructuredBatchContract<string, CharacterEntry> = {
+      buildTask: ({ items }) => ({
+        purpose: 'character-architecture-details',
+        output: 'structured-data',
+        messages: [{ role: 'user', content: JSON.stringify({ items }) }],
+      }),
+      inputKey: slotId => slotId,
+      outputKey: entry => entry.slotId,
+      decode: content => (JSON.parse(content) as { entries: Array<{ slotId: string; name: string; age: string | number }> }).entries.map(entry => ({
+        slotId: entry.slotId,
+        name: entry.name,
+        age: String(entry.age),
+      })),
+      validateItem: entry => entry.age.trim() ? undefined : 'age required',
+    }
+    let attempt = 0
+    const complete = vi.fn<GenerationSession['complete']>(async task => {
+      attempt += 1
+      const { items } = JSON.parse(task.messages[0]!.content) as { items: string[] }
+      const content = items[0] === 'slot-1'
+        ? '{"entries":[{"slotId":"slot-1","name":"沈砚秋","age":"二十三"},{"slotId":"slot-2","name":"林知行","age":三十八}]}'
+        : '{"entries":[{"slotId":"slot-3","name":"赵德全","age":五十二},{"slotId":"slot-4","name":"许仲谋","age":六十四}]}'
+      const outcome = batchOutcome(content, attempt, 200, attempt * 200, 'stop')
+      outcome.receipt.visibleArtifact.artifactId = `batch-${attempt}`
+      return outcome
+    })
+
+    const result = await createStructuredBatchExecutor({ contract: characterContract, session: { complete } }).execute({
+      items: ['slot-1', 'slot-2', 'slot-3', 'slot-4'],
+      limits: { maxBatchItems: 2 },
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      items: [
+        { slotId: 'slot-1', name: '沈砚秋', age: '二十三' },
+        { slotId: 'slot-2', name: '林知行', age: '三十八' },
+        { slotId: 'slot-3', name: '赵德全', age: '五十二' },
+        { slotId: 'slot-4', name: '许仲谋', age: '六十四' },
+      ],
+      receipt: { calls: 2, splitCount: 0 },
+    })
+    expect(complete.mock.calls.filter(([task]) => task.purpose.endsWith(':structured-syntax-repair'))).toHaveLength(0)
+    if (!result.ok) throw new Error('expected ok')
+    expect(result.receipt.acceptedArtifacts.map(item => [item.artifact.artifactId, item.itemKeys])).toEqual([
+      ['batch-1', ['slot-1', 'slot-2']],
+      ['batch-2', ['slot-3', 'slot-4']],
+    ])
+  })
+
+  it('accepts numeral-equivalent LLM syntax repair for truncated unquoted Chinese age and rejects altered numerals', async () => {
+    type CharacterEntry = { slotId: string; name: string; age: string }
+    const characterContract: StructuredBatchContract<string, CharacterEntry> = {
+      buildTask: ({ items }) => ({
+        purpose: 'character-architecture-details',
+        output: 'structured-data',
+        messages: [{ role: 'user', content: JSON.stringify({ items }) }],
+      }),
+      inputKey: slotId => slotId,
+      outputKey: entry => entry.slotId,
+      decode: content => (JSON.parse(content) as { entries: Array<{ slotId: string; name: string; age: string | number }> }).entries.map(entry => ({
+        slotId: entry.slotId,
+        name: entry.name,
+        age: String(entry.age),
+      })),
+      validateItem: entry => entry.age.trim() ? undefined : 'age required',
+    }
+    let attempt = 0
+    const complete = vi.fn<GenerationSession['complete']>(async task => {
+      attempt += 1
+      if (task.purpose.endsWith(':structured-syntax-repair')) {
+        const repaired = batchOutcome('{"entries":[{"slotId":"slot-2","name":"赵德全","age":52}]}', attempt, 200, attempt * 200, 'stop')
+        repaired.receipt.visibleArtifact.artifactId = 'repaired-2'
+        return repaired
+      }
+      const { items } = JSON.parse(task.messages[0]!.content) as { items: string[] }
+      const content = items[0] === 'slot-1'
+        ? '{"entries":[{"slotId":"slot-1","name":"沈砚秋","age":"二十三"}]}'
+        : '{"entries":[{"slotId":"slot-2","name":"赵德全","age":五十二'
+      const outcome = batchOutcome(content, attempt, 200, attempt * 200, 'stop')
+      outcome.receipt.visibleArtifact.artifactId = `raw-${attempt}`
+      return outcome
+    })
+
+    const result = await createStructuredBatchExecutor({ contract: characterContract, session: { complete } }).execute({
+      items: ['slot-1', 'slot-2'],
+      limits: { maxBatchItems: 1 },
+    })
+
+    expect(result).toMatchObject({
+      ok: true,
+      items: [
+        { slotId: 'slot-1', name: '沈砚秋', age: '二十三' },
+        { slotId: 'slot-2', name: '赵德全', age: '52' },
+      ],
+      receipt: { calls: 3, splitCount: 0 },
+    })
+    if (!result.ok) throw new Error('expected ok')
+    expect(result.receipt.acceptedArtifacts.map(item => item.artifact.artifactId)).toEqual(['raw-1', 'repaired-2'])
+
+    let badAttempt = 0
+    const altered = await createStructuredBatchExecutor({
+      contract: characterContract,
+      session: {
+        complete: vi.fn<GenerationSession['complete']>(async task => {
+          badAttempt += 1
+          return batchOutcome(
+            task.purpose.endsWith(':structured-syntax-repair')
+              ? '{"entries":[{"slotId":"slot-2","name":"赵德全","age":25}]}'
+              : '{"entries":[{"slotId":"slot-2","name":"赵德全","age":五十二',
+            badAttempt,
+            200,
+            badAttempt * 200,
+            'stop',
+          )
+        }),
+      },
+    }).execute({ items: ['slot-2'], limits: { maxBatchItems: 1 } })
+    expect(altered).toMatchObject({
+      ok: false,
+      failure: { code: 'invalid_output', reason: 'malformed_output' },
+      receipt: { calls: 2 },
+    })
+  })
+
+  it('recovers unquoted Chinese numeral chapterNumber as an integer without failing blueprint decode', async () => {
+    const complete = vi.fn<GenerationSession['complete']>(async () => batchOutcome(
+      '{"blueprints":[{"chapterNumber":一,"title":"序幕"}]}',
+      1,
+      200,
+      200,
+      'stop',
+    ))
+    const result = await createStructuredBatchExecutor({ contract: blueprintContract, session: { complete } }).execute({
+      items: [1],
+      limits: { maxBatchItems: 1 },
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '序幕' }],
+      receipt: { calls: 1, splitCount: 0 },
+    })
   })
 })
 

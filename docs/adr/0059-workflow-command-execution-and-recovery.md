@@ -197,7 +197,8 @@
 
 ### `src/services/workflows/structured-syntax-repair.ts`
 
-- `preservesStructuredJsonEvidence`：语法修复只能更正 JSON 标点或补缺失的闭合符，必须完整保留标量证据和容器结构。（原文：Repair may alter JSON punctuation only. Scalar evidence and container shape must remain identical; the sole exception is appending missing closers.）
+- `recoverStructuredJsonPunctuation`：在合法 JSON 校验前只做确定性词法标点恢复（全角键值冒号、尾随逗号、对象键冒号后含汉字或 `〇` 的未加引号裸标量：已知数值字段 `updatedAtChapter` / `chapterNumber` / `totalChapters` / `wordsPerChapter` 仅当为严格中文数字时转为阿拉伯整数，其余字段按原样补引号），同时拒绝非汉字裸词元、重复键与未闭合结构。
+- `preservesStructuredJsonEvidence`：语法修复只能更正 JSON 标点、补末尾缺失的闭合符，或把畸形候选对象键冒号后的未加引号汉字裸标量保留在值位置并原样补引号（仅在数值语义字段 `updatedAtChapter` / `chapterNumber` / `totalChapters` / `wordsPerChapter` / `age` 上允许按严格中文数字等价转为对应阿拉伯数字或阿拉伯数字字符串）；既有带引号字符串、数字、布尔、null 与容器结构仍须完全一致。历史多轮导入回放对非末轮沿用不含裸标量放宽的旧规则，防止旧版本合法二轮导入在升级后降级来源证明。
 
 ### `src/services/workflows/workflow-cancellation.ts`
 
