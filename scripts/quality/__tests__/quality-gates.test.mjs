@@ -629,6 +629,21 @@ describe('run-product-contracts.mjs', () => {
 
       writeFile(
         temp,
+        'test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { assert, describe, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          "describe('import-recovery', () => {",
+          "  it('[import.multi-chapter-split] throws via Chai assert.Throw', () => { assert.Throw(() => { throw new Error('boom') }) })",
+          "  it('[import.no-duplicate-dispatch] equal via assert', () => { assert.equal(1, 1) })",
+          '})',
+          '',
+        ].join('\n'),
+      )
+      const chaiThrowRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(chaiThrowRes.status, 0, chaiThrowRes.stdout + chaiThrowRes.stderr)
+
+      writeFile(
+        temp,
         'vitest.config.mjs',
         [
           "export default { test: { setupFiles: ['./evil-setup.mjs'] } }",
