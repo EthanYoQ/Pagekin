@@ -73,8 +73,70 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  contracts:
+    name: Product behavior contracts (isolated)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      contracts_passed: ${{ steps.contracts.outcome == 'success' && 'pass' || 'fail' }}
+    steps:
+      - name: Require default branch dispatch and validate frozen target SHA
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
+
+      - name: Check out trusted default-branch verifier
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: trusted-verifier
+
+      - name: Verify target commit ancestry and materialize detached checkout
+        shell: bash
+        env:
+          TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          git -C trusted-verifier cat-file -e "$TARGET_SHA^{commit}"
+          git -C trusted-verifier merge-base --is-ancestor "$TARGET_SHA" HEAD
+          git -C trusted-verifier worktree add --detach "$GITHUB_WORKSPACE/target-checkout" "$TARGET_SHA"
+          test "$(git -C target-checkout rev-parse HEAD)" = "$TARGET_SHA"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 11.11.0
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.23.1'
+
+      - name: Install locked dependencies
+        shell: bash
+        run: |
+          pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts
+          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
+
+      - name: Run product behavior contracts
+        id: contracts
+        shell: bash
+        run: node trusted-verifier/scripts/quality/run-product-contracts.mjs --cwd "$GITHUB_WORKSPACE/target-checkout"
+
   accept:
     name: Independent release acceptance
+    needs: contracts
+    if: always() && needs.contracts.result != 'cancelled'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -125,17 +187,9 @@ jobs:
         with:
           node-version: '22.23.1'
 
-      - name: Install locked dependencies
+      - name: Materialize target toolchain metadata without executing scripts
         shell: bash
-        run: |
-          pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts
-          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
-
-      - name: Run product behavior contracts
-        id: contracts
-        continue-on-error: true
-        shell: bash
-        run: node trusted-verifier/scripts/quality/run-product-contracts.mjs --cwd "$GITHUB_WORKSPACE/target-checkout"
+        run: pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
 
       - name: Run unified evidence verifier tests
         id: evidence-tests
@@ -164,13 +218,13 @@ jobs:
           RELEASE_VERSION: ${{ inputs.release_version }}
           EVIDENCE_ARTIFACT_ID: ${{ inputs.evidence_artifact_id }}
           EVIDENCE_PROFILE: ${{ inputs.evidence_profile }}
-          CONTRACTS_OUTCOME: ${{ steps.contracts.outcome }}
+          CONTRACTS_RESULT: ${{ needs.contracts.result }}
           EVIDENCE_TESTS_OUTCOME: ${{ steps.evidence-tests.outcome }}
           ADAPTER_TESTS_OUTCOME: ${{ steps.adapter-tests.outcome }}
         run: |
           set -euo pipefail
           mkdir -p acceptance-output
-          CONTRACTS_STATUS=$(test "$CONTRACTS_OUTCOME" = "success" && echo pass || echo fail)
+          CONTRACTS_STATUS=$(test "$CONTRACTS_RESULT" = "success" && echo pass || echo fail)
           EVIDENCE_STATUS=$(test "$EVIDENCE_TESTS_OUTCOME" = "success" && echo pass || echo fail)
           ADAPTER_STATUS=$(test "$ADAPTER_TESTS_OUTCOME" = "success" && echo pass || echo fail)
           EXTRA_ARGS=()

@@ -208,8 +208,12 @@ export function validateReviewRecord(review, expectedSha) {
   else if (review.verdict !== 'PASS') failReasons.push('INVALID_REVIEW_VERDICT')
   const disp = countDispositionsUnresolved(review.dispositions)
   if (!disp.ok) failReasons.push(disp.error)
-  else if (disp.count > 0) failReasons.push('UNRESOLVED_RELEASE_BLOCKERS')
-  return { failReasons, unverifiedReasons, unresolvedBlockers: disp.count }
+  const conflicts = []
+  const reconciled = extractBlockerFromSource(review, conflicts)
+  failReasons.push(...conflicts)
+  const effectiveBlockers = reconciled !== null ? reconciled : disp.count
+  if (effectiveBlockers !== null && effectiveBlockers > 0) failReasons.push('UNRESOLVED_RELEASE_BLOCKERS')
+  return { failReasons, unverifiedReasons, unresolvedBlockers: effectiveBlockers }
 }
 
 function extractFailedCountByReason(acceptance, reasonCode) {

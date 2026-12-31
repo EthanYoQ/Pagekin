@@ -329,6 +329,17 @@ registerTest('build-summary enforces strict review, digest, bypass-flag, missing
     const noShaReasons = JSON.parse(readFileSync(outPath, 'utf8')).reasons
     assert.ok(noShaReasons.includes('MISSING_REVIEW_SHA') && noShaReasons.includes('REVIEW_VERDICT_FAIL'))
 
+    const conflictReviewPath = path.join(dir, 'review-conflict.json')
+    writeFileSync(conflictReviewPath, JSON.stringify({ schemaVersion: 1, headSha: sha, verdict: 'PASS', unresolvedBlockers: 1, dispositions: [] }), 'utf8')
+    const conflictRun = runAdapterCli([
+      'build-summary', '--policy', POLICY_PATH, '--expected-sha', sha,
+      '--evidence-report', reportPath, '--review', conflictReviewPath, '--expected-digests', digestsPath,
+      '--output', outPath, '--check', 'productContracts=pass', '--json',
+    ])
+    assert.equal(conflictRun.status, EXIT_CODES.FAIL)
+    const conflictReasons = JSON.parse(readFileSync(outPath, 'utf8')).reasons
+    assert.ok(conflictReasons.includes('CONFLICTING_ACCEPTANCE_METRICS:unresolvedBlockers') && conflictReasons.includes('UNRESOLVED_RELEASE_BLOCKERS'))
+
     const badTitleRun = runAdapterCli([
       'build-summary', '--policy', POLICY_PATH, '--expected-sha', sha,
       '--evidence-report', reportPath, '--review', reviewPath, '--expected-digests', digestsPath,
@@ -401,6 +412,7 @@ registerTest('workflow static contracts enforce privilege separation, default-br
   assert.ok(acceptanceWorkflow.includes('merge-base --is-ancestor "$TARGET_SHA" HEAD'))
   assert.ok(acceptanceWorkflow.includes('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts'))
   assert.ok(acceptanceWorkflow.indexOf('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts') < acceptanceWorkflow.indexOf('run-product-contracts.mjs'))
+  assert.ok(extractJobBlock(acceptanceWorkflow, 'accept').includes('needs: contracts'), 'accept job must run isolated from target contract tests')
   assert.ok(!acceptanceWorkflow.includes('cp "$RUNNER_TEMP/evidence-bundle/evidence-report.json"'), 'must never skip verify-evidence.mjs via artifact-supplied evidence-report.json')
   assert.ok(acceptanceWorkflow.includes('node trusted-verifier/scripts/evidence/verify-evidence.mjs'))
   assert.ok(acceptanceWorkflow.includes('actions/runs/$ART_RUN_ID'))
