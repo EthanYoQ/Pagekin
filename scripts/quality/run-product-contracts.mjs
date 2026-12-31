@@ -33,6 +33,8 @@ function scanWithTypeScript(ts, source, fileName) {
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true)
   const bareExpectLines = []
   const skipDirectiveLines = []
+  const assertNamespaces = new Set(['assert', 'nodeAssert', 'strictAssert'])
+  const assertNamedImports = new Set()
   let hasAssertionCall = false
   const lineOf = node => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
   const memberName = node => ts.isPropertyAccessExpression(node)
@@ -44,11 +46,15 @@ function scanWithTypeScript(ts, source, fileName) {
     return ts.isIdentifier(cur) ? cur.text : null
   }
   const visit = node => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && /^(?:node:)?assert(?:\/strict)?$/u.test(node.moduleSpecifier.text) && node.importClause) {
+      if (node.importClause.name) assertNamespaces.add(node.importClause.name.text)
+      const nb = node.importClause.namedBindings
+      if (nb && ts.isNamespaceImport(nb)) assertNamespaces.add(nb.name.text)
+      if (nb && ts.isNamedImports(nb)) for (const el of nb.elements) assertNamedImports.add(el.name.text)
+    }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const name = memberName(node)
-      if (name && SKIP_DIRECTIVE_NAMES.has(name) && TEST_OWNER_NAMES.has(rootIdent(node.expression))) {
-        skipDirectiveLines.push(lineOf(node))
-      }
+      if (name && SKIP_DIRECTIVE_NAMES.has(name) && TEST_OWNER_NAMES.has(rootIdent(node.expression))) skipDirectiveLines.push(lineOf(node))
     }
     if (ts.isCallExpression(node)) {
       if (ts.isIdentifier(node.expression) && node.expression.text === 'expect') {
@@ -60,7 +66,9 @@ function scanWithTypeScript(ts, source, fileName) {
         }
         if (chained && cur.parent && ts.isCallExpression(cur.parent) && cur.parent.expression === cur) hasAssertionCall = true
         else bareExpectLines.push(lineOf(node))
-      } else if (rootIdent(node.expression) === 'assert') {
+      } else if ((ts.isPropertyAccessExpression(node.expression) || ts.isElementAccessExpression(node.expression)) && assertNamespaces.has(rootIdent(node.expression))) {
+        hasAssertionCall = true
+      } else if (ts.isIdentifier(node.expression) && assertNamedImports.has(node.expression.text)) {
         hasAssertionCall = true
       }
     }
@@ -151,7 +159,7 @@ export function scanContractTestSource(source, fileName = 'contract.test.ts', cw
   const skipPattern = /\b(?:it|test|describe|suite|ctx|t)\s*(?:\.\s*(?:skip|todo|only|skipIf|runIf)\b|\[\s*(?:skip|todo|only|skipIf|runIf)\s*\])/gu
   const skipDirectiveLines = [...stripped.matchAll(skipPattern)].map(m => stripped.slice(0, m.index).split('\n').length)
   const expectCalls = [...stripped.matchAll(/(?<![.\w$])expect\s*\(/gu)].length
-  const hasAssert = /\bassert(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[A-Za-z_$][\w$]*\s*\]))*\s*\(/u.test(stripped)
+  const hasAssert = /\b(?:assert|nodeAssert|strictAssert)(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[A-Za-z_$][\w$]*\s*\]))+\s*\(/u.test(stripped)
   return { bareExpectLines, skipDirectiveLines, hasAssertionCall: hasAssert || expectCalls > bareExpectLines.length }
 }
 

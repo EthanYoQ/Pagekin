@@ -347,6 +347,14 @@ describe('check-contract-changes.mjs', () => {
       assert.ok(JSON.parse(skipIfRes.stdout).violations.some(v => v.includes('skipIf')))
 
       repo.git('reset', '--hard', 'with-contract')
+      writeFile(repo.dir, 'test/product-contracts/bare-assert.test.ts', "it('[import.extra]', () => { assert(true) })\n")
+      repo.git('add', '.')
+      repo.git('commit', '-q', '-m', 'add bare assert test')
+      const bareAssertRes = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'with-contract', '--head', 'HEAD', '--cwd', repo.dir, '--json'])
+      assert.equal(bareAssertRes.status, 1)
+      assert.ok(JSON.parse(bareAssertRes.stdout).violations.some(v => v.includes('assert.ok()')))
+
+      repo.git('reset', '--hard', 'with-contract')
       writeFile(repo.dir, 'test/product-contracts/bare-expect.test.ts', "it('[import.extra]', () => { expect(1) })\n")
       repo.git('add', '.')
       repo.git('commit', '-q', '-m', 'add bare expect test')
@@ -631,11 +639,21 @@ describe('run-product-contracts.mjs', () => {
         temp,
         'test/product-contracts/import-recovery.test.mjs',
         [
+          `import { equal } from 'node:assert/strict'`,
           `import { assert, describe, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
           "describe('import-recovery', () => {",
           "  it('[import.multi-chapter-split] throws via Chai assert.Throw', () => { assert.Throw(() => { throw new Error('boom') }) })",
-          "  it('[import.no-duplicate-dispatch] equal via assert', () => { assert.equal(1, 1) })",
+          "  it('[import.no-duplicate-dispatch] named ESM assert import', () => { equal(1, 1) })",
           '})',
+          '',
+        ].join('\n'),
+      )
+      writeFile(
+        temp,
+        '.worktrees/copy/test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          "describe('shadow', () => { it('[import.multi-chapter-split] dup', () => { expect(1).toBe(1) }) })",
           '',
         ].join('\n'),
       )
@@ -706,6 +724,24 @@ describe('run-product-contracts.mjs', () => {
       const objRetryFailRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
       assert.equal(objRetryFailRes.status, 1)
       assert.ok(JSON.parse(objRetryFailRes.stdout).errors.some(e => e.includes('import.multi-chapter-split (failed)') && e.includes('import.no-duplicate-dispatch (failed)')))
+
+      writeFile(
+        temp,
+        'test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          "describe.concurrent('import-recovery-conc', () => {",
+          "  it('[import.multi-chapter-split] describe concurrent', () => { expect(1).toBe(1) })",
+          '})',
+          "describe('import-recovery-seq', () => {",
+          "  it.concurrent('[import.no-duplicate-dispatch] it concurrent', () => { expect(1).toBe(1) })",
+          '})',
+          '',
+        ].join('\n'),
+      )
+      const concFailRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(concFailRes.status, 1)
+      assert.ok(JSON.parse(concFailRes.stdout).errors.some(e => e.includes('import.multi-chapter-split (failed)') && e.includes('import.no-duplicate-dispatch (failed)')))
 
       writeFile(
         temp,

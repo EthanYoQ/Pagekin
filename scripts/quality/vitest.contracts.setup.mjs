@@ -1,5 +1,6 @@
 import nodeAssert from 'node:assert'
 import strictAssert from 'node:assert/strict'
+import { syncBuiltinESMExports } from 'node:module'
 import { assert, beforeEach, expect } from 'vitest'
 
 const SKIP_ASSERT_KEYS = new Set(['strict', 'AssertionError', 'CallTracker', 'Assert'])
@@ -22,11 +23,11 @@ function wrapAssertMethods(target) {
 }
 
 for (const target of [assert, nodeAssert, strictAssert, nodeAssert.strict]) wrapAssertMethods(target)
+syncBuiltinESMExports()
 
 beforeEach(ctx => {
   for (let cur = ctx.task; cur; cur = cur.suite) {
-    if (retryCountOf(cur.retry) > 0 || (cur.repeats ?? 0) > 0) {
-      throw new Error('Product contract tests must not configure retry or repeats.')
-    }
+    if (retryCountOf(cur.retry) > 0 || (cur.repeats ?? 0) > 0) throw new Error('Product contract tests must not configure retry or repeats.')
+    if (cur.concurrent) throw new Error('Product contract tests must not use concurrent execution.')
   }
 })

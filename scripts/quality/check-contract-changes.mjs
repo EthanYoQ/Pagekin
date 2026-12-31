@@ -175,7 +175,7 @@ export function checkContractChanges({ base = 'origin/master', head = 'HEAD', po
         if (scan.bareExpectLines.length > 0) {
           weakeningViolations.push(`${change.newPath}: bare expect(...) without a matcher at line(s) ${scan.bareExpectLines.join(', ')}.`)
         } else if (!scan.hasAssertionCall) {
-          weakeningViolations.push(`${change.newPath}: new contract test must contain explicit expect(...).matcher() or assert() assertions.`)
+          weakeningViolations.push(`${change.newPath}: new contract test must contain explicit expect(...).matcher() or assert.ok()/assert.<method>() assertions (avoid bare assert()).`)
         }
       }
       continue
