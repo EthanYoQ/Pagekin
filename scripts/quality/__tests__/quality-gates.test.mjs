@@ -22,7 +22,7 @@ function runNode(scriptPath, args = [], options = {}) {
   const result = spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: options.cwd ?? REPO_ROOT,
     input: options.input,
-    env: ISOLATED_GIT_ENV,
+    env: options.env ? { ...ISOLATED_GIT_ENV, ...options.env } : ISOLATED_GIT_ENV,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 16 * 1024 * 1024,
@@ -297,7 +297,7 @@ describe('check-change-scope.mjs', () => {
 })
 
 describe('check-contract-changes.mjs', () => {
-  it('allows purely additive new contracts/tests and blocks nested contracts or assertion-less/skipped new tests', () => {
+  it('allows purely additive new contracts/tests and blocks nested contracts or assertion-less/skipped new tests', async () => {
     const repo = initTempGitRepo()
     try {
       writeFile(repo.dir, 'contracts/product/schema.json', REAL_SCHEMA)
@@ -353,6 +353,30 @@ describe('check-contract-changes.mjs', () => {
       const bareAssertRes = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'with-contract', '--head', 'HEAD', '--cwd', repo.dir, '--json'])
       assert.equal(bareAssertRes.status, 1)
       assert.ok(JSON.parse(bareAssertRes.stdout).violations.some(v => v.includes('assert.ok()')))
+
+      const { scanContractTestSource } = await import('../run-product-contracts.mjs')
+      const noModulesDir = mkdtempSync(path.join(tmpdir(), 'no-nm-'))
+      try {
+        for (const allowTypeScript of [true, false]) {
+          assert.equal(scanContractTestSource("import { equal } from 'node:assert/strict'\nit('[a.b]', () => { equal(1, 1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, true)
+          assert.equal(scanContractTestSource("import { equal as eq } from 'node:assert/strict'\nit('[a.b]', () => { eq(1, 1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, true)
+          assert.equal(scanContractTestSource("import a from 'node:assert'\nit('[a.b]', () => { a.ok(1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, true)
+          assert.equal(scanContractTestSource("import * as ns from 'node:assert'\nit('[a.b]', () => { ns.ok(1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, true)
+          assert.equal(scanContractTestSource("import { strict, default as def } from 'node:assert'\nit('[a.b]', () => { strict.equal(1, 1); def.ok(1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, true)
+          assert.equal(scanContractTestSource("import { strict } from 'node:assert'\nit('[a.b]', () => { strict(1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, false)
+          assert.equal(scanContractTestSource("import { default as def } from 'node:assert'\nit('[a.b]', () => { def(1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, false)
+          assert.equal(scanContractTestSource("it('[a.b]', () => { assert(1) })\n", 'a.test.ts', noModulesDir, { allowTypeScript }).hasAssertionCall, false)
+        }
+      } finally {
+        removeDir(noModulesDir)
+      }
+
+      repo.git('reset', '--hard', 'with-contract')
+      writeFile(repo.dir, 'test/product-contracts/named-assert-ci.test.ts', "import { equal } from 'node:assert/strict'\nit('[import.extra]', () => { equal(1, 1) })\n")
+      repo.git('add', '.')
+      repo.git('commit', '-q', '-m', 'add named node:assert import test')
+      const noTsCliRes = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'with-contract', '--head', 'HEAD', '--cwd', repo.dir, '--json'], { env: { QUALITY_DISABLE_TS_SCAN: '1' } })
+      assert.equal(noTsCliRes.status, 0, noTsCliRes.stdout + noTsCliRes.stderr)
 
       repo.git('reset', '--hard', 'with-contract')
       writeFile(repo.dir, 'test/product-contracts/bare-expect.test.ts', "it('[import.extra]', () => { expect(1) })\n")

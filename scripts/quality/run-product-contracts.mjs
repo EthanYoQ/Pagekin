@@ -16,15 +16,11 @@ const TEST_OWNER_NAMES = new Set(['it', 'test', 'describe', 'suite', 'ctx', 't']
 const REGEX_PRECEDER = /(?:^|[([=,;:!&|?{}\n]|\b(?:return|case|throw|in|of|typeof|void|delete|new))$/u
 
 function tryLoadTypeScript(cwd) {
-  const roots = [cwd, path.resolve(import.meta.dirname, '../..')]
-  for (const root of roots) {
+  if (process.env.QUALITY_DISABLE_TS_SCAN === '1') return null
+  for (const root of [cwd, path.resolve(import.meta.dirname, '../..')]) {
     const pkgJson = path.join(root, 'package.json')
     if (!existsSync(pkgJson)) continue
-    try {
-      return createRequire(pkgJson)('typescript')
-    } catch {
-      continue
-    }
+    try { return createRequire(pkgJson)('typescript') } catch { continue }
   }
   return null
 }
@@ -50,7 +46,13 @@ function scanWithTypeScript(ts, source, fileName) {
       if (node.importClause.name) assertNamespaces.add(node.importClause.name.text)
       const nb = node.importClause.namedBindings
       if (nb && ts.isNamespaceImport(nb)) assertNamespaces.add(nb.name.text)
-      if (nb && ts.isNamedImports(nb)) for (const el of nb.elements) assertNamedImports.add(el.name.text)
+      if (nb && ts.isNamedImports(nb)) {
+        for (const el of nb.elements) {
+          const imported = (el.propertyName ?? el.name).text
+          if (imported === 'strict' || imported === 'default') assertNamespaces.add(el.name.text)
+          else assertNamedImports.add(el.name.text)
+        }
+      }
     }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const name = memberName(node)
@@ -78,6 +80,30 @@ function scanWithTypeScript(ts, source, fileName) {
   return { bareExpectLines, skipDirectiveLines, hasAssertionCall }
 }
 
+function parseAssertImportsFallback(source) {
+  const namespaces = new Set(['assert', 'nodeAssert', 'strictAssert'])
+  const named = new Set()
+  const clean = source.replace(/\/\*[\s\S]*?\*\//gu, ' ').replace(/\/\/[^\r\n]*/gu, '')
+  for (const match of clean.matchAll(/\bimport\s+([^;'"]+?)from\s*['"](?:node:)?assert(?:\/strict)?['"]/gu)) {
+    let clause = match[1].trim()
+    const braced = /\{([^}]*)\}/u.exec(clause)
+    if (braced) {
+      for (const part of braced[1].split(',')) {
+        const m = /^\s*(?:type\s+)?([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?\s*$/u.exec(part)
+        if (!m) continue
+        if (m[1] === 'strict' || m[1] === 'default') namespaces.add(m[2] ?? m[1])
+        else named.add(m[2] ?? m[1])
+      }
+      clause = clause.replace(braced[0], '')
+    }
+    const ns = /\*\s+as\s+([A-Za-z_$][\w$]*)/u.exec(clause)
+    if (ns) namespaces.add(ns[1])
+    const def = /^\s*([A-Za-z_$][\w$]*)/u.exec(clause.replace(/,.*$/u, ''))
+    if (def && def[1] !== 'type') namespaces.add(def[1])
+  }
+  return { namespaces: [...namespaces], named: [...named] }
+}
+
 function extractSimpleString(source, start, quote) {
   if (quote === '`') return null
   const end = source.indexOf(quote, start + 1)
@@ -93,10 +119,7 @@ export function stripCommentsAndStrings(source) {
     const ch = source[i]
     if (quote) {
       if (ch === '\\') i += 1
-      else if (ch === quote || (ch === '\n' && quote !== '`')) {
-        quote = null
-        out += ' '
-      }
+      else if (ch === quote || (ch === '\n' && quote !== '`')) { quote = null; out += ' ' }
       continue
     }
     if (ch === '/' && source[i + 1] === '/') {
@@ -113,30 +136,21 @@ export function stripCommentsAndStrings(source) {
         if (source[i] === '\\') i += 1
         else if (source[i] === '[') inClass = true
         else if (source[i] === ']') inClass = false
-        else if (source[i] === '/' && !inClass) break
-        else if (source[i] === '\n') break
+        else if ((source[i] === '/' && !inClass) || source[i] === '\n') break
       }
       out += ' '
     } else if (ch === '"' || ch === "'" || ch === '`') {
       const bracketKey = out.trimEnd().endsWith('[') ? extractSimpleString(source, i, ch) : null
-      if (bracketKey !== null) {
-        out += bracketKey.token
-        i = bracketKey.end
-      } else {
-        quote = ch
-        out += ' '
-      }
-    } else {
-      out += ch
-    }
+      if (bracketKey !== null) { out += bracketKey.token; i = bracketKey.end }
+      else { quote = ch; out += ' ' }
+    } else out += ch
   }
   return out
 }
 
 export function findBareExpectCalls(strippedSource) {
   const hits = []
-  const pattern = /(?<![.\w$])expect\s*\(/gu
-  for (const match of strippedSource.matchAll(pattern)) {
+  for (const match of strippedSource.matchAll(/(?<![.\w$])expect\s*\(/gu)) {
     let depth = 1
     let pos = match.index + match[0].length
     while (pos < strippedSource.length && depth > 0) {
@@ -144,65 +158,45 @@ export function findBareExpectCalls(strippedSource) {
       else if (strippedSource[pos] === ')') depth -= 1
       pos += 1
     }
-    const tail = strippedSource.slice(pos)
-    const chain = /^(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[A-Za-z_$][\w$]*\s*\]))+\s*\(/u.exec(tail)
-    if (!chain) hits.push(strippedSource.slice(0, match.index).split('\n').length)
+    if (!/^(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[A-Za-z_$][\w$]*\s*\]))+\s*\(/u.test(strippedSource.slice(pos))) {
+      hits.push(strippedSource.slice(0, match.index).split('\n').length)
+    }
   }
   return hits
 }
 
-export function scanContractTestSource(source, fileName = 'contract.test.ts', cwd = process.cwd()) {
-  const ts = tryLoadTypeScript(cwd)
+export function scanContractTestSource(source, fileName = 'contract.test.ts', cwd = process.cwd(), { allowTypeScript = true } = {}) {
+  const ts = allowTypeScript ? tryLoadTypeScript(cwd) : null
   if (ts) return scanWithTypeScript(ts, source, fileName)
   const stripped = stripCommentsAndStrings(source)
   const bareExpectLines = findBareExpectCalls(stripped)
   const skipPattern = /\b(?:it|test|describe|suite|ctx|t)\s*(?:\.\s*(?:skip|todo|only|skipIf|runIf)\b|\[\s*(?:skip|todo|only|skipIf|runIf)\s*\])/gu
   const skipDirectiveLines = [...stripped.matchAll(skipPattern)].map(m => stripped.slice(0, m.index).split('\n').length)
   const expectCalls = [...stripped.matchAll(/(?<![.\w$])expect\s*\(/gu)].length
-  const hasAssert = /\b(?:assert|nodeAssert|strictAssert)(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[A-Za-z_$][\w$]*\s*\]))+\s*\(/u.test(stripped)
+  const { namespaces, named } = parseAssertImportsFallback(source)
+  const escape = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  const nsRe = new RegExp(`(?<![.\\w$])(?:${namespaces.map(escape).join('|')})(?:\\s*(?:\\.\\s*[A-Za-z_$][\\w$]*|\\[\\s*[A-Za-z_$][\\w$]*\\s*\\]))+\\s*\\(`, 'u')
+  const namedRe = named.length > 0 ? new RegExp(`(?<![.\\w$])(?:${named.map(escape).join('|')})\\s*\\(`, 'u') : null
+  const hasAssert = nsRe.test(stripped) || Boolean(namedRe?.test(stripped))
   return { bareExpectLines, skipDirectiveLines, hasAssertionCall: hasAssert || expectCalls > bareExpectLines.length }
 }
 
-function loadDefaultSchema() {
-  return JSON.parse(readFileSync(DEFAULT_SCHEMA_PATH, 'utf8'))
-}
+const loadDefaultSchema = () => JSON.parse(readFileSync(DEFAULT_SCHEMA_PATH, 'utf8'))
 
 function validateAgainstSchema(value, schema, label, errors) {
   if (!schema || typeof schema !== 'object') return
-  if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) {
-    errors.push(`${label} must be an object.`)
-    return
-  }
-  if (schema.type === 'array' && !Array.isArray(value)) {
-    errors.push(`${label} must be an array.`)
-    return
-  }
-  if (schema.type === 'string' && typeof value !== 'string') {
-    errors.push(`${label} must be a string.`)
-    return
-  }
-  if (schema.type === 'integer' && !Number.isInteger(value)) {
-    errors.push(`${label} must be an integer.`)
-    return
-  }
+  if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) return void errors.push(`${label} must be an object.`)
+  if (schema.type === 'array' && !Array.isArray(value)) return void errors.push(`${label} must be an array.`)
+  if (schema.type === 'string' && typeof value !== 'string') return void errors.push(`${label} must be a string.`)
+  if (schema.type === 'integer' && !Number.isInteger(value)) return void errors.push(`${label} must be an integer.`)
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const props = schema.properties ?? {}
-    if (schema.additionalProperties === false) {
-      for (const key of Object.keys(value)) {
-        if (!(key in props)) errors.push(`${label} has unexpected property "${key}".`)
-      }
-    }
-    for (const req of schema.required ?? []) {
-      if (!(req in value)) errors.push(`${label} missing required property "${req}".`)
-    }
-    for (const [key, propSchema] of Object.entries(props)) {
-      if (key in value) validateAgainstSchema(value[key], propSchema, `${label}.${key}`, errors)
-    }
+    if (schema.additionalProperties === false) for (const k of Object.keys(value)) if (!(k in props)) errors.push(`${label} has unexpected property "${k}".`)
+    for (const req of schema.required ?? []) if (!(req in value)) errors.push(`${label} missing required property "${req}".`)
+    for (const [key, propSchema] of Object.entries(props)) if (key in value) validateAgainstSchema(value[key], propSchema, `${label}.${key}`, errors)
   }
   if (Array.isArray(value)) {
-    if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
-      errors.push(`${label} must contain at least ${schema.minItems} item(s).`)
-    }
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) errors.push(`${label} must contain at least ${schema.minItems} item(s).`)
     if (schema.uniqueItems) {
       const seen = new Set()
       for (const item of value) {
@@ -211,27 +205,15 @@ function validateAgainstSchema(value, schema, label, errors) {
         seen.add(key)
       }
     }
-    if (schema.items) {
-      value.forEach((item, index) => validateAgainstSchema(item, schema.items, `${label}[${index}]`, errors))
-    }
+    if (schema.items) value.forEach((item, index) => validateAgainstSchema(item, schema.items, `${label}[${index}]`, errors))
   }
   if (typeof value === 'string') {
-    if (typeof schema.minLength === 'number' && value.trim().length < schema.minLength) {
-      errors.push(`${label} must be a non-empty string (minLength ${schema.minLength}).`)
-    }
-    if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern, 'u').test(value)) {
-      errors.push(`${label} must match pattern "${schema.pattern}".`)
-    }
+    if (typeof schema.minLength === 'number' && value.trim().length < schema.minLength) errors.push(`${label} must be a non-empty string (minLength ${schema.minLength}).`)
+    if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern, 'u').test(value)) errors.push(`${label} must match pattern "${schema.pattern}".`)
   }
-  if (typeof value === 'number' && typeof schema.minimum === 'number' && value < schema.minimum) {
-    errors.push(`${label} must be >= ${schema.minimum}.`)
-  }
+  if (typeof value === 'number' && typeof schema.minimum === 'number' && value < schema.minimum) errors.push(`${label} must be >= ${schema.minimum}.`)
   if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-    const anyPassed = schema.anyOf.some(branch => {
-      const branchErrors = []
-      validateAgainstSchema(value, branch, label, branchErrors)
-      return branchErrors.length === 0
-    })
+    const anyPassed = schema.anyOf.some(branch => { const branchErrors = []; validateAgainstSchema(value, branch, label, branchErrors); return branchErrors.length === 0 })
     if (!anyPassed) errors.push(`${label} must satisfy at least one schema branch (e.g. non-empty "must" or "mustNot").`)
   }
 }
