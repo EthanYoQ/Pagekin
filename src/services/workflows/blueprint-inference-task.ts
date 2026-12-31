@@ -265,6 +265,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
   activeChapterNumbers: readonly number[]
   purpose: string
   blueprintsBeforeGlobal?: boolean
+  compactOutput?: boolean
   diagnostic?: { code: string; path: string; field: string }
 }): GenerationTask {
   const { template, writingLanguage, items, previous, configSummary } = input
@@ -281,7 +282,13 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
         `\n【上次合同违规】code=${input.diagnostic.code} path=${input.diagnostic.path} field=${input.diagnostic.field}。丢弃上次输出，按上述合同完整重建；relationships 的 from/to 必须逐字复制本项 characters 中已有的姓名，未出场人物的关系直接删除或传 []。`,
         `\n[Previous contract violation] code=${input.diagnostic.code} path=${input.diagnostic.path} field=${input.diagnostic.field}. Discard the previous output and rebuild the complete item under the contract above; every relationships from/to entry must exactly copy a name from this item's characters array, or omit that relationship / use [].`,
       )
-    : ''
+    : input.compactOutput
+      ? promptLanguageText(
+          writingLanguage,
+          '\n【精简输出要求】上次回复触发单次输出长度上限。请保持所有必填 JSON 字段完整合法，但显著压缩每个文本字段的篇幅（keyEvents 控制在 2–3 句核心事件，purpose 与 suspenseHook 各用 1 句简述，characters 只保留本章实际出场人物，relationships 仅保留核心关系或传 []），不要冗长铺陈。',
+          '\n[Compact output requirement] The previous reply hit the single-response output length limit. Keep every required JSON field valid and complete, but tighten every text field substantially (keep keyEvents to 2-3 core sentences, purpose and suspenseHook to 1 concise sentence each, include only characters on-stage in this chapter, and keep only essential relationships or use []).',
+        )
+      : ''
   const castGuidance = blueprintCastGuidance(writingLanguage)
   const prompt = new ImportPromptBuilder(template, writingLanguage)
     .withChapterContent(source)

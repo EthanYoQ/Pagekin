@@ -1265,4 +1265,130 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     expect(inferredRanges).toEqual([[6, 7, 8]])
     expect(getRun().completedBatches.blueprints).toHaveLength(2)
   })
+
+  it('splits multi-chapter blueprint batches down to single chapters on split handoff and commits each sub-batch durably', async () => {
+    const { deps, getRun } = harness(3, { stage: 'blueprints', completedBatches: {} })
+    const attemptedBatches: number[][] = []
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      const numbers = batch.map(item => item.number)
+      attemptedBatches.push(numbers)
+      if (batch.length > 1) {
+        const { ImportBlueprintBatchSplitRequestedError } = await import('../import-run-orchestrator')
+        throw new ImportBlueprintBatchSplitRequestedError(Math.floor(batch.length / 2))
+      }
+      await commit({ chapters: numbers })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'test-runner',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(attemptedBatches).toEqual([[1, 2, 3], [1], [2, 3], [2], [3]])
+    expect(deps.fail).not.toHaveBeenCalled()
+    expect(getRun().completedBatches.blueprints).toEqual([
+      createImportRunChapterBatchCheckpointId([chapter(1)]),
+      createImportRunChapterBatchCheckpointId([chapter(2)]),
+      createImportRunChapterBatchCheckpointId([chapter(3)]),
+    ])
+    expect(getRun().stage).toBe('refresh')
+  })
+
+  it('reconstructs durable split boundaries and active uncommitted batch on resume without merging across split boundaries', async () => {
+    const split123 = createImportRunChapterBatchCheckpointId([chapter(1), chapter(2), chapter(3)])
+    const committed1 = createImportRunChapterBatchCheckpointId([chapter(1)])
+    const { deps, receipts, getRun } = harness(6, {
+      stage: 'blueprints',
+      completedBatches: { blueprints: [committed1] },
+      splitBlueprintBatches: { [split123]: 1 },
+      activeBlueprintBatch: createImportRunChapterBatchCheckpointId([chapter(2), chapter(3)]),
+    })
+    receipts.set(`blueprints:${committed1}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${committed1}`,
+      stage: 'blueprints',
+      batchId: committed1,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'e'.repeat(64),
+      state: 'committed',
+      payload: { chapters: [1] },
+      effectReceipt: { committed: true },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+    const inferredRanges: number[][] = []
+    deps.planBlueprintBatches = chapters => chapters.map(item => [item])
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      inferredRanges.push(batch.map(item => item.number))
+      await commit({ chapters: batch.map(item => item.number) })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'resume-runner',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(inferredRanges).toEqual([[2, 3], [4], [5], [6]])
+    expect(getRun().stage).toBe('refresh')
+  })
+
+  it('preserves splitBlueprintBatches and activeBlueprintBatch across checkpoint replay when commitEffectReceipt omits blueprint ledger fields', async () => {
+    const committed123 = createImportRunChapterBatchCheckpointId([chapter(1), chapter(2), chapter(3)])
+    const split456 = createImportRunChapterBatchCheckpointId([chapter(4), chapter(5), chapter(6)])
+    const active56 = createImportRunChapterBatchCheckpointId([chapter(5), chapter(6)])
+    const { deps, receipts, getRun } = harness(6, {
+      stage: 'blueprints',
+      completedBatches: { blueprints: [committed123] },
+      splitBlueprintBatches: { [split456]: 1 },
+      activeBlueprintBatch: active56,
+    })
+    receipts.set(`blueprints:${committed123}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${committed123}`,
+      stage: 'blueprints',
+      batchId: committed123,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'd'.repeat(64),
+      state: 'committed',
+      payload: { chapters: [1, 2, 3] },
+      effectReceipt: { committed: true },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+    const baseCommitEffectReceipt = deps.commitEffectReceipt
+    deps.commitEffectReceipt = vi.fn(async (runId, stage, batchId, execution) => {
+      const committed = await baseCommitEffectReceipt(runId, stage, batchId, execution)
+      const runWithoutLedger = { ...committed.run }
+      delete runWithoutLedger.splitBlueprintBatches
+      delete runWithoutLedger.activeBlueprintBatch
+      return { ...committed, run: runWithoutLedger }
+    })
+    const inferredRanges: number[][] = []
+    deps.planBlueprintBatches = chapters => chapters.map(item => [item])
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      inferredRanges.push(batch.map(item => item.number))
+      await commit({ chapters: batch.map(item => item.number) })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'resume-after-commit-replay',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(inferredRanges).toEqual([[4], [5, 6]])
+    expect(getRun().stage).toBe('refresh')
+  })
 })

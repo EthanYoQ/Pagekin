@@ -932,7 +932,7 @@ export class GenerationRunRepository {
             click => click.operation === 'import-blueprints' || click.operation === 'import-global-facts',
             binding => binding.sourceManifest?.operation === 'import-blueprints' || binding.sourceManifest?.operation === 'import-global-facts',
         );
-        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprints-cleared') WHERE run_id=?`);
+        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_remove(json_set(binding_json,'$."$importRetirement"','blueprints-cleared'),'$."$importSplitAt"') WHERE run_id=?`);
         for (const run of runs) {
             const slot = run.binding.sourceManifest.importSlot as { runId?: unknown; stage?: unknown; batchId?: unknown } | undefined;
             if (typeof slot?.runId !== 'string' || typeof slot.batchId !== 'string' || this.portableFrozenRoot(run.rootActionId)) continue;
@@ -961,8 +961,118 @@ export class GenerationRunRepository {
             if (!hasEffectReceipt(slot.batchId)) retire.run(run.runId);
         }
     }
+    retireSplitImportBlueprintRunsWithinTransaction(runIds: readonly string[], primaryRunId: string, splitAt: number): void {
+        if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
+        if (!runIds.includes(primaryRunId) || !Number.isSafeInteger(splitAt) || splitAt < 1) {
+            fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
+        }
+        const uniqueIds = [...new Set(runIds)];
+        const toRetire = uniqueIds.filter(id => id === primaryRunId || !this.importRetired(id));
+        for (const id of toRetire) {
+            const run = this.get(id);
+            if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
+        }
+        const retirePrimary = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split','$."$importSplitAt"',?) WHERE run_id=?`);
+        const retireSuperseded = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split') WHERE run_id=?`);
+        for (const id of toRetire) {
+            if (id === primaryRunId) retirePrimary.run(splitAt, id);
+            else retireSuperseded.run(id);
+        }
+    }
+    importRetirementReason(runId: string): 'blueprints-cleared' | 'legacy-batch-resized' | 'blueprint-batch-split' | null {
+        const entry = this.bindingAt(runId, '$."$importRetirement"');
+        if (!entry || entry.type !== 'text') return null;
+        if (entry.value === 'blueprints-cleared' || entry.value === 'legacy-batch-resized' || entry.value === 'blueprint-batch-split') {
+            return entry.value;
+        }
+        return null;
+    }
     importRetired(runId: string): boolean {
         return this.bindingAt(runId, '$."$importRetirement"')?.type != null;
+    }
+    recordImportBlueprintRetryModeWithinTransaction(runId: string, mode: 'compact-single'): void {
+        if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
+        const run = this.get(runId);
+        if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_PLANNING_HISTORY_READ_ONLY');
+        this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importBlueprintRetryMode"',?) WHERE run_id=?`).run(mode, runId);
+    }
+    importBlueprintRetryMode(runId: string): 'compact-single' | null {
+        const entry = this.bindingAt(runId, '$."$importBlueprintRetryMode"');
+        return entry?.type === 'text' && entry.value === 'compact-single' ? 'compact-single' : null;
+    }
+    importBlueprintLedgerState(
+        importRunId: string,
+        completedBlueprintBatches: readonly string[],
+        preparedBlueprints: readonly string[],
+    ): { splitBatches: Record<string, number>; activeBatch?: string } {
+        const { hits, unidentified } = runIndexOf(this.db()).lookup(
+            click => click.operation === 'import-blueprints' && click.uiActionNonce.startsWith('import:'),
+        );
+        const candidates = [...hits, ...unidentified]
+            .filter(entry => !entry.sealed)
+            .sort(byOrder);
+        if (candidates.length === 0) return { splitBatches: {} };
+        const completedSet = new Set(completedBlueprintBatches);
+        const preparedSet = new Set(preparedBlueprints);
+        const splitBatches: Record<string, number> = {};
+        const activeBatches = new Set<string>();
+        const rootStatuses = new Map<string, string | null>();
+        const readMeta = this.db().prepare(
+            `SELECT root_action_id AS rootActionId, ${readableLedgerJson('binding_json')} AS ok,
+                json_extract(CASE WHEN ${readableLedgerJson('binding_json')} THEN binding_json END,
+                    '$.sourceManifest.operation',
+                    '$.sourceManifest.importSlot.runId',
+                    '$.sourceManifest.importSlot.stage',
+                    '$.sourceManifest.importSlot.batchId',
+                    '$."$importRetirement"',
+                    '$."$importSplitAt"') AS meta
+             FROM generation_runs WHERE run_id=?`,
+        );
+        const readRootStatus = this.db().prepare(
+            `SELECT blocked_code AS blockedCode, CASE WHEN ${readableLedgerJson('action_json')} THEN json_extract(action_json,'$.status') END AS status FROM generation_roots WHERE root_action_id=?`,
+        );
+        for (const entry of candidates) {
+            const row = readMeta.get(entry.runId) as { rootActionId: string; ok: number; meta: string | null } | undefined;
+            if (!row?.ok || !row.meta) continue;
+            const [operation, slotRunId, slotStage, batchId, retirement, splitAtValue] = JSON.parse(row.meta) as unknown[];
+            if (operation !== 'import-blueprints' || slotRunId !== importRunId || slotStage !== 'blueprints' || typeof batchId !== 'string') continue;
+            let rootStatus = rootStatuses.get(row.rootActionId);
+            if (rootStatus === undefined) {
+                const rootRow = readRootStatus.get(row.rootActionId) as { blockedCode: unknown; status: unknown } | undefined;
+                rootStatus = rootRow && rootRow.blockedCode !== GENERATION_LEDGER_UNREADABLE && typeof rootRow.status === 'string'
+                    ? rootRow.status
+                    : null;
+                rootStatuses.set(row.rootActionId, rootStatus);
+            }
+            if (rootStatus === null || rootStatus === 'sealed') continue;
+            const parsed = parseImportRunChapterBatchCheckpointId(batchId);
+            if (!parsed) continue;
+            if (retirement === 'blueprint-batch-split') {
+                activeBatches.delete(batchId);
+                if (parsed.contentFingerprintPrefixes.length > 1) {
+                    const splitAt = typeof splitAtValue === 'number'
+                        && Number.isSafeInteger(splitAtValue)
+                        && splitAtValue > 0
+                        && splitAtValue < parsed.contentFingerprintPrefixes.length
+                        ? splitAtValue
+                        : Math.floor(parsed.contentFingerprintPrefixes.length / 2);
+                    splitBatches[batchId] = splitAt;
+                }
+                continue;
+            }
+            delete splitBatches[batchId];
+            if (retirement !== null && retirement !== undefined) {
+                activeBatches.delete(batchId);
+                continue;
+            }
+            if (!completedSet.has(batchId) && !preparedSet.has(batchId)) {
+                activeBatches.add(batchId);
+            } else {
+                activeBatches.delete(batchId);
+            }
+        }
+        const activeBatch = [...activeBatches].at(-1);
+        return { splitBatches, ...(activeBatch ? { activeBatch } : {}) };
     }
     recordDirectoryProgress(progress: DirectoryGenerationProgress): void {
         if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');

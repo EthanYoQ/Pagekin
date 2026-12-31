@@ -2136,6 +2136,240 @@ describe('StructuredBatchExecutor seam', () => {
     })
     expect(enabledComplete).toHaveBeenCalledTimes(4)
   })
+
+  it('invokes onBeforePostDispatchLengthRecovery on multi-item split, handoff, and single-item compact retry including syntax-repair length', async () => {
+    const handoffHook = vi.fn(async () => 'handoff' as const)
+    const handoffComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 1, 100, 100, 'length'))
+      .mockRejectedValue(new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))
+
+    const handoffResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: handoffComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: handoffHook,
+    }).execute({
+      items: [1, 2, 3],
+      batches: [[1, 2, 3]],
+      limits: { maxBatchItems: 3, maxCompactSingleFallbacks: 3 },
+    })
+
+    expect(handoffHook).toHaveBeenCalledWith({
+      kind: 'split',
+      items: [1, 2, 3],
+      splitAt: 1,
+      validatedCount: 0,
+    })
+    expect(handoffResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit', splitHandoffAt: 1 },
+      receipt: { calls: 1, splitCount: 0 },
+    })
+    expect(handoffComplete).toHaveBeenCalledOnce()
+
+    const compactEvents: unknown[] = []
+    let runIndex = 0
+    let attemptsInRun = 0
+    const compactComplete = vi.fn<GenerationSession['complete']>(async task => {
+      attemptsInRun += 1
+      if (runIndex === 0 && attemptsInRun > 1) {
+        throw new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE')
+      }
+      if (task.purpose.endsWith(':compact-single')) {
+        return batchOutcome('{"blueprints":[', attemptsInRun, 100, 200, 'length')
+      }
+      return batchOutcome('{"blueprints":[', attemptsInRun, 100, 100, 'length')
+    })
+
+    const compactDoubleLength = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: compactComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: async info => {
+        compactEvents.push(info)
+        runIndex += 1
+        attemptsInRun = 0
+        return 'continue'
+      },
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(compactEvents).toEqual([{ kind: 'compact-single', item: 1, validatedCount: 0 }])
+    expect(compactDoubleLength).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit' },
+      receipt: { calls: 2, compactSingleFallbackCount: 1 },
+    })
+    expect(compactComplete).toHaveBeenCalledTimes(2)
+
+    const repairMultiHook = vi.fn(async () => 'handoff' as const)
+    const repairMultiComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[broken', 1, 100, 100, 'stop'))
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 2, 100, 200, 'length'))
+    const repairMultiResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: repairMultiComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: repairMultiHook,
+    }).execute({
+      items: [1, 2, 3],
+      batches: [[1, 2, 3]],
+      limits: { maxBatchItems: 3, maxCompactSingleFallbacks: 3 },
+    })
+    expect(repairMultiHook).toHaveBeenCalledWith({
+      kind: 'split',
+      items: [1, 2, 3],
+      splitAt: 1,
+      validatedCount: 0,
+    })
+    expect(repairMultiResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit', splitHandoffAt: 1 },
+      receipt: { calls: 2, splitCount: 0 },
+    })
+
+    const repairSingleHook = vi.fn(async () => 'continue' as const)
+    const repairSingleComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[broken', 1, 100, 100, 'stop'))
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 2, 100, 200, 'length'))
+      .mockResolvedValueOnce(batchOutcome(blueprintJson([1]), 3, 100, 300, 'stop'))
+    const repairSingleResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: repairSingleComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: repairSingleHook,
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+    expect(repairSingleHook).toHaveBeenCalledWith({
+      kind: 'compact-single',
+      item: 1,
+      validatedCount: 0,
+    })
+    expect(repairSingleResult).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '第1章' }],
+      receipt: { calls: 3, compactSingleFallbackCount: 1 },
+    })
+  })
+
+  it('invokes onBeforePostDispatchLengthRecovery for parent-slot handoff after compact validation retry hits length directly or during syntax repair', async () => {
+    const directEvents: unknown[] = []
+    let directCall = 0
+    const directComplete = vi.fn<GenerationSession['complete']>(async () => {
+      directCall += 1
+      if (directCall === 1) return batchOutcome('not-json-at-all', 1, 100, 100, 'stop')
+      if (directCall === 2) return batchOutcome('not-json-single', 2, 100, 200, 'stop')
+      return batchOutcome('{"blueprints":[', 3, 100, 300, 'length')
+    })
+
+    const directResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: directComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: async info => {
+        directEvents.push(info)
+        return 'handoff'
+      },
+    }).execute({
+      items: [1, 2],
+      batches: [[1, 2]],
+      limits: { maxBatchItems: 2, maxCompactSingleFallbacks: 2 },
+    })
+
+    expect(directEvents).toEqual([{ kind: 'single-exhausted', item: 1, validatedCount: 0 }])
+    expect(directResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit', splitHandoffAt: 1 },
+      receipt: { calls: 3, splitCount: 1, compactSingleFallbackCount: 1 },
+    })
+
+    const repairEvents: unknown[] = []
+    let repairCall = 0
+    const repairComplete = vi.fn<GenerationSession['complete']>(async () => {
+      repairCall += 1
+      if (repairCall === 1) return batchOutcome('not-json-at-all', 1, 100, 100, 'stop')
+      if (repairCall === 2) return batchOutcome('not-json-single', 2, 100, 200, 'stop')
+      if (repairCall === 3) return batchOutcome('{"blueprints":[broken', 3, 100, 300, 'stop')
+      return batchOutcome('{"blueprints":[', 4, 100, 400, 'length')
+    })
+
+    const repairResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: repairComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: async info => {
+        repairEvents.push(info)
+        return 'handoff'
+      },
+    }).execute({
+      items: [1, 2],
+      batches: [[1, 2]],
+      limits: { maxBatchItems: 2, maxCompactSingleFallbacks: 2 },
+    })
+
+    expect(repairEvents).toEqual([{ kind: 'single-exhausted', item: 1, validatedCount: 0 }])
+    expect(repairResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit', splitHandoffAt: 1 },
+      receipt: { calls: 4, splitCount: 1, compactSingleFallbackCount: 1 },
+    })
+  })
+
+  it('starts directly in compact-single mode when initialCompactSingleKeys contains the chapter and does not retry compact again on length', async () => {
+    const purposes: string[] = []
+    const hook = vi.fn(async () => 'continue' as const)
+    const complete = vi.fn<GenerationSession['complete']>(async task => {
+      purposes.push(task.purpose)
+      return batchOutcome(blueprintJson([1]), 1, 100, 100, 'stop')
+    })
+
+    const succeeded = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: hook,
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+      initialCompactSingleKeys: [1],
+    })
+
+    expect(succeeded).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '第1章' }],
+      receipt: { calls: 1, compactSingleFallbackCount: 1 },
+    })
+    expect(purposes).toEqual(['chapter-blueprints:compact-single'])
+    expect(hook).not.toHaveBeenCalled()
+
+    const truncatedComplete = vi.fn<GenerationSession['complete']>(async () =>
+      batchOutcome('{"blueprints":[', 1, 100, 100, 'length'))
+    const truncated = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: truncatedComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: hook,
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+      initialCompactSingleKeys: [1],
+    })
+
+    expect(truncated).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit' },
+      receipt: { calls: 1, compactSingleFallbackCount: 1 },
+    })
+    expect(hook).not.toHaveBeenCalled()
+  })
 })
 it('failure exposes only fully validated items, never the later JSON fragment', async () => {
   const executor = createStructuredBatchExecutor({ contract: blueprintContract, session: createSession(async request => request.items[0] === 1

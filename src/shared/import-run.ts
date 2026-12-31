@@ -425,6 +425,8 @@ export interface ImportRunSnapshot extends ImportRunModuleOptions {
   status: ImportRunStatus
   completedBatches: Partial<Record<ImportRunStage, string[]>>
   preparedBlueprintBatches?: string[]
+  splitBlueprintBatches?: Record<string, number>
+  activeBlueprintBatch?: string
   lastFailure?: WireFailure
   resumable: boolean
   cancelRequested: boolean

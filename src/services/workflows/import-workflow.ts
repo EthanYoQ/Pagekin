@@ -40,6 +40,11 @@ import {
   estimateStyleAnalysisTokens,
   type StyleSampleSelectionStats,
 } from '../../shared/style-sample-selection'
+import {
+  planBlueprintInferenceBatches,
+  utf8ByteLength,
+} from '../../shared/finalized-blueprint-inference'
+import { resolveOperationContextWindowTokens } from '../model-routing'
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -316,8 +321,20 @@ function productionDependencies(
         undefined,
         async request => (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt,
         run.referenceIsolated === true,
+        true,
       ).execute({ step: {} as never, context, callbacks })
     },
+    planBlueprintBatches: chapters => planBlueprintInferenceBatches(
+      chapters.map(chapter => ({
+        chapter,
+        chapterNumber: chapter.number,
+        contentBytes: utf8ByteLength(chapter.content),
+      })),
+      {
+        contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', context.generationModelId),
+        maxBatchSize: IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+      },
+    ).batches.map(items => items.map(entry => entry.chapter)),
     listBlueprintChapterNumbers: async () => new Set(
       (await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath))
         .map(blueprint => blueprint.chapterNumber),

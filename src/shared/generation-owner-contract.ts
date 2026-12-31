@@ -283,6 +283,7 @@ export interface GenerationRecoveryList {
 export interface BeginGenerationRequest {
   importSlot?: ImportGenerationSlot
   importExecution?: ImportRunExecutionAuthority
+  importBlueprintRetryMode?: 'compact-single'
   operation: string
   uiActionNonce: string
   modelId: string
