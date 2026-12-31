@@ -610,6 +610,7 @@ static void WriteAtomically(
     errorCode = kWriteFailed;
     if (exclusive && savedErrno == EEXIST) errorCode = @"SECURE_FS_ALREADY_EXISTS";
     if (exclusive && (savedErrno == ENOTSUP || savedErrno == EOPNOTSUPP)) errorCode = @"SECURE_FS_CREATE_UNSUPPORTED";
+    if (exclusive && savedErrno == EPERM) errorCode = @"SECURE_FS_CREATE_BLOCKED";
     unlinkat(parent, temporaryName.fileSystemRepresentation, 0);
     close(parent);
     WriteResponse(Failure(errorCode));

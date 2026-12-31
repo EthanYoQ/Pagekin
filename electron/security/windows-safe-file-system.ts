@@ -603,7 +603,7 @@ async function writeLinuxFileAtomically(
     if (mode === 'create') {
       await fsp.link(temporary, target).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'EOPNOTSUPP' || error.code === 'ENOTSUP') throw secureError('SECURE_FS_CREATE_UNSUPPORTED')
-        if (error.code === 'EPERM') throw secureError('SECURE_FS_CREATE_BLOCKED')
+        if (error.code === 'EPERM' || error.code === 'EACCES') throw secureError('SECURE_FS_CREATE_BLOCKED')
         throw error
       })
     } else {

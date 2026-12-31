@@ -567,7 +567,7 @@ describe.runIf(process.platform === 'darwin')('Darwin handle-bound secure file s
     fs.writeFileSync(path.join(root, 'book.txt'), '手改稿')
     const before = fs.readdirSync(root).sort()
     await expect(system.writeTextAtomically(output, '导出稿', undefined, 'create'))
-      .rejects.toThrow(code === 'EPERM' ? 'SECURE_FS_WRITE_FAILED' : 'SECURE_FS_CREATE_UNSUPPORTED')
+      .rejects.toThrow(code === 'EPERM' ? 'SECURE_FS_CREATE_BLOCKED' : 'SECURE_FS_CREATE_UNSUPPORTED')
     await expect(system.readText(output)).resolves.toBe('手改稿')
     expect(fs.readdirSync(root).sort()).toEqual(before)
     await system.writeTextAtomically(output, '受管更新')

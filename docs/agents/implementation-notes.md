@@ -276,6 +276,7 @@
 
 - `no-empty` 用默认设置，新写的空代码块过不了 lint。`.eslintrc.cjs` 的 `EMPTY_CATCH_ALLOWED_FILES` 只放行已有空 `catch` 的文件，不往里加：失败该往上抛，或用 `src/shared/ignore-failure.ts` 的 `ignoreFailure` 记一行日志。
 - `electron/controllers/fs-controller.ts` 的 `withFileMutex`：前一个任务失败不挡后一个。它的错误由它自己的调用方处理，在这里抛出，排在后面的写入会跟着失败。
+- `electron/security/windows-safe-file-system.ts` 的 `writeLinuxFileAtomically` 与 `darwin-safe-file-system.m` 的排他改名（#1610）：只在导出 `create` 时，目录不让写（Linux 硬链接阶段的 `EACCES`，macOS 排他 `renameatx_np` 的 `EPERM`）报 `SECURE_FS_CREATE_BLOCKED`，界面才能说「检查权限或改选本地文件夹」。覆盖已有文件（`replace`）的权限失败仍是 `SECURE_FS_WRITE_FAILED`。读、列目录、建目录不改码。磁盘满（`ENOSPC`）、路径失效（`ENOENT`/`ENOTDIR`/`SECURE_FS_INVALID_PATH`）和授权过期不进这层。文件已存在、文件系统不支持排他新建，仍分别是 `SECURE_FS_ALREADY_EXISTS` 和 `SECURE_FS_CREATE_UNSUPPORTED`。
 - `electron/security/windows-safe-file-system.ts`：文件助手的说明和码在 `src/shared/file-helper.ts`。macOS 缺助手单独用一个码，因为从 `fs:check-exists` 这类通道抛出的错误只带得了码，带不了说明，共用一个码就会让 Mac 用户看到杀毒软件的提示。`SECURE_FS_HELPER_UNAVAILABLE` 也包括文件在、但系统不让启动，所以文案说「用不了」；启动页查过文件，才说「不见了」。
 - `missingFileHelper`：只看文件在不在，每次询问都重查。只在打包好的 Windows 和 macOS 版里查，开发版和 Linux 版不查。安全文件层也是每次调用才找助手，文件恢复后不用重启。
 - `electron/repositories/generation-run-repository.ts` 的 `plotOutlineFrom`：来源无效时 `confirmedPrefix` 留空，照样读出进度，不让整次读取失败。

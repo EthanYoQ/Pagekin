@@ -140,8 +140,10 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     ['EOPNOTSUPP', 'SECURE_FS_CREATE_UNSUPPORTED'],
     ['ENOTSUP', 'SECURE_FS_CREATE_UNSUPPORTED'],
     ['EPERM', 'SECURE_FS_CREATE_BLOCKED'],
-    ['EACCES', 'SECURE_FS_WRITE_FAILED'],
-  ])('导出新建遇到 %s 时区分不支持和权限不足，清理临时文件', async (code, expected) => {
+    ['EACCES', 'SECURE_FS_CREATE_BLOCKED'],
+    ['ENOSPC', 'SECURE_FS_WRITE_FAILED'],
+    ['ENOENT', 'SECURE_FS_NOT_FOUND'],
+  ])('导出新建遇到 %s 时区分不支持、权限不足、磁盘满和路径失效，清理临时文件', async (code, expected) => {
     vi.mocked(fsp.link).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
     await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, 'create'))
       .rejects.toThrow(expected)
