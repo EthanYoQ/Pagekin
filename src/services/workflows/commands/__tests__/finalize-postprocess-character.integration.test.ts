@@ -104,6 +104,24 @@ function owner() {
             reject(new TypeError('terminated', { cause: socketErr }))
             return
           }
+          const httpMatch = /^HTTP_(\d{3})$/u.exec(error)
+          if (httpMatch) {
+            options.onDiagnostics?.({
+              startedAt: 1,
+              elapsedMs: 30,
+              httpStatus: Number(httpMatch[1]),
+              phase: 'response',
+              endReason: 'failed',
+              errorCode: 'HTTP_ERROR',
+              visibleEvents: 0,
+              reasoningEvents: 0,
+              firstResponseMs: 30,
+              lastResponseMs: 30,
+              lastOutputMs: null,
+            })
+            reject(new Error('GENERATION_PROVIDER_FAILED'))
+            return
+          }
           reject(new Error(error))
         },
       }, (request as { model: ModelProfile }).model.id).catch(reject)
@@ -1865,5 +1883,72 @@ describe('#1616 定稿后处理真实主进程 Owner 与 SQLite 流中途 UND_ER
     expect(cardsDispatches).toBe(0)
     expect(selections.filter(sel => (sel as { slot: { stepKey: string } }).slot.stepKey === 'chapter_notes')).toHaveLength(1)
     expect(selections.filter(sel => (sel as { slot: { stepKey: string } }).slot.stepKey === 'character_cards')).toHaveLength(1)
+  })
+
+  it('#1625 character_cards 遇到非瞬时 HTTP 400 时只发 1 次请求即停并保留「定稿已保存，这一步没拿到结果。请重试。」，手动重试可成功', async () => {
+    let cardsDispatches = 0
+    let failWith400 = true
+    useFakeModelStream.setState({
+      generateStream: vi.fn(async (messages, streamCallbacks) => {
+        const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
+        if (!system.includes('character records')) {
+          streamCallbacks.onDone?.('The handoff is complete.', undefined, 'stop')
+          return 'notes'
+        }
+        cardsDispatches++
+        if (failWith400) {
+          streamCallbacks.onError?.('HTTP_400')
+          return 'bad-request'
+        }
+        streamCallbacks.onDone?.(modelFixtureResponse(JSON.stringify({
+          updates: [{ name: 'Lin Lan', currentState: { location: 'harbor' } }],
+        })), undefined, 'stop')
+        return 'cards-ok'
+      }),
+    })
+
+    const initial = await command(content).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
+
+    expect(initial.steps.chapter_notes).toMatchObject({ ok: true })
+    expect(initial.steps.character_cards).toMatchObject({ ok: false, error: 'FINALIZATION_GENERATION_REQUEST_REJECTED' })
+    expect(cardsDispatches).toBe(1)
+    expect(describeFinalizationStepError(initial.steps.character_cards.error!, zh => zh)).toBe('定稿已保存，这一步没拿到结果。请重试。')
+
+    failWith400 = false
+    const repaired = await command(content, { onlyFailed: true, retryInvalidResult: true }).execute({
+      step: {}, context: workflowContext, callbacks: callbacks(),
+    })
+
+    expect(repaired.steps.character_cards).toMatchObject({ ok: true })
+    expect(cardsDispatches).toBe(2)
+    expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('harbor')
+  })
+
+  it('#1625 character_cards 遇到瞬时 HTTP 503 时仍按 #1616 动态 retryRunId 自动重试并恢复', async () => {
+    let cardsDispatches = 0
+    useFakeModelStream.setState({
+      generateStream: vi.fn(async (messages, streamCallbacks) => {
+        const system = messages.find((message: { role: string; content: string }) => message.role === 'system')?.content ?? ''
+        if (!system.includes('character records')) {
+          streamCallbacks.onDone?.('The handoff is complete.', undefined, 'stop')
+          return 'notes'
+        }
+        if (++cardsDispatches === 1) {
+          streamCallbacks.onError?.('HTTP_503')
+          return 'service-unavailable'
+        }
+        streamCallbacks.onDone?.(modelFixtureResponse(JSON.stringify({
+          updates: [{ name: 'Lin Lan', currentState: { location: 'lighthouse' } }],
+        })), undefined, 'stop')
+        return 'cards-recovered'
+      }),
+    })
+
+    const status = await command(content).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
+
+    expect(status.steps.chapter_notes).toMatchObject({ ok: true })
+    expect(status.steps.character_cards).toMatchObject({ ok: true })
+    expect(cardsDispatches).toBe(2)
+    expect(CharacterRepository.getById(characterId)?.currentState?.location).toBe('lighthouse')
   })
 })

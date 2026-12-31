@@ -321,6 +321,23 @@ describe('#571 作品所在的磁盘不支持知识库的提交方式', () => {
     )).toBe(true)
     expect(canAutomaticallyRetryFinalizationStep('FINALIZATION_GENERATION_INCOMPLETE', 'chapter_notes')).toBe(true)
     expect(canAutomaticallyRetryFinalizationStep('NETWORK_ERROR', 'chapter_notes')).toBe(true)
+    for (const manualOnlyCode of [
+      'FINALIZATION_GENERATION_REQUEST_REJECTED',
+      'FINALIZATION_GENERATION_CONTENT_FILTERED',
+      'FINALIZATION_GENERATION_ARTIFACT_REQUIRED',
+      'FINALIZATION_GENERATION_OUTCOME_UNKNOWN',
+      'GENERATION_PROVIDER_AUTH_FAILED',
+      'GENERATION_PROVIDER_NO_BALANCE',
+      'GENERATION_MODEL_REQUIRED',
+      'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED',
+    ]) {
+      expect(canAutomaticallyRetryFinalizationStep(manualOnlyCode, 'character_cards'), manualOnlyCode).toBe(false)
+    }
+    expect(finalizationStepErrorCode('FINALIZATION_GENERATION_REQUEST_REJECTED')).toBe('FINALIZATION_GENERATION_REQUEST_REJECTED')
+    expect(describeFinalizationStepError('FINALIZATION_GENERATION_REQUEST_REJECTED', zh)).toBe('定稿已保存，这一步没拿到结果。请重试。')
+    expect(describeFinalizationStepError('FINALIZATION_GENERATION_REQUEST_REJECTED', en)).toBe('The chapter is final, but this step got no result. Try again.')
+    expect(planFinalizationRetry({ kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: failedStep('FINALIZATION_GENERATION_REQUEST_REJECTED') }))
+      .toMatchObject({ rows: new Map([['character_cards', ['character_cards']]]), card: ['character_cards'] })
   })
 })
 
