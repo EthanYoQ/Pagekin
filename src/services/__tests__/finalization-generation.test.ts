@@ -312,3 +312,42 @@ it('未封存刷新无可用完成候选时，即便 failureCode 为 null 仍携
   refreshMode: true,
  })
 })
+it.each([400, 404, 422])('非瞬时 HTTP %i 失败抛 FINALIZATION_GENERATION_REQUEST_REJECTED 而非 INCOMPLETE (#1625)', async httpStatus => {
+ const invoke = vi.fn(async (channel: string) => {
+  if (channel === 'finalization-generation:read') return null
+  if (channel === 'finalization-generation:begin') return { ...stored, attemptCount: 0, view: { ...view, artifacts: [] } }
+  if (channel === 'finalization-generation:execute') {
+   return {
+    run: { ...view, artifacts: [] },
+    outcome: {
+     status: 'incomplete',
+     finishReason: 'error',
+     receipt: { failureCode: 'GENERATION_PROVIDER_FAILED', diagnostics: { httpStatus, phase: 'response', endReason: 'failed', errorCode: 'HTTP_ERROR' } },
+    },
+   }
+  }
+  throw new Error(channel)
+ })
+ await expect(runFinalizationGeneration(setup(invoke))).rejects.toThrow('FINALIZATION_GENERATION_REQUEST_REJECTED')
+})
+it.each([408, 429, 500, 503, 200, undefined])('瞬时 HTTP %s 或断流仍抛 FINALIZATION_GENERATION_INCOMPLETE 以允许自动重试 (#1625)', async httpStatus => {
+ const invoke = vi.fn(async (channel: string) => {
+  if (channel === 'finalization-generation:read') return null
+  if (channel === 'finalization-generation:begin') return { ...stored, attemptCount: 0, view: { ...view, artifacts: [] } }
+  if (channel === 'finalization-generation:execute') {
+   return {
+    run: { ...view, artifacts: [] },
+    outcome: {
+     status: 'incomplete',
+     finishReason: 'error',
+     receipt: {
+      failureCode: httpStatus === undefined ? 'NETWORK_ERROR' : 'GENERATION_PROVIDER_FAILED',
+      ...(httpStatus !== undefined ? { diagnostics: { httpStatus, phase: 'response', endReason: 'failed' } } : {}),
+     },
+    },
+   }
+  }
+  throw new Error(channel)
+ })
+ await expect(runFinalizationGeneration(setup(invoke))).rejects.toThrow('FINALIZATION_GENERATION_INCOMPLETE')
+})

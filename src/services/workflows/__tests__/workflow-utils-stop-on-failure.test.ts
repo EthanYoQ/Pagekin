@@ -276,6 +276,17 @@ describe('runPostProcessPipeline stopOnFailure', () => {
     expect(executor).toHaveBeenCalledOnce()
   })
 
+  it('#1625 非瞬时 4xx 请求拒绝在 runPostProcessPipeline 中一次即停，保留清晰失败说明', async () => {
+    stubIpcInvoke()
+    const executor = vi.fn(async () => { throw new Error('FINALIZATION_GENERATION_REQUEST_REJECTED') })
+
+    await expect(runPostProcessPipeline('C:/novel', 'chapter_2_finalize', '第2章定稿', [
+      { key: 'character_cards', label: '角色状态更新', critical: false, executor },
+    ], { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }, { retryCount: 2, stopOnFailure: true, cancellation: { ...englishContext(), uiLocale: 'zh-CN', interfaceLocale: shown('zh-CN') }, projectSession }))
+      .rejects.toThrow('后处理步骤失败：角色状态更新 — 定稿已保存，这一步没拿到结果。请重试。')
+    expect(executor).toHaveBeenCalledOnce()
+  })
+
   it('#702 the automatic retry log neither shows the code nor gives Retry advice that contradicts the retry under way', async () => {
     for (const code of ['FINALIZATION_GENERATION_INCOMPLETE', 'FINALIZATION_GENERATION_RESULT_UNUSABLE']) {
       stubIpcInvoke()

@@ -1177,4 +1177,68 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     await expect.poll(() => host.textContent?.includes('拆解没有做完')).toBe(true)
     expect(host.textContent).not.toContain('原稿已保存，还差蓝图')
   })
+
+  it('蓝图失败摘要固定在运行语言，英文运行切到中文界面时不中英混显 (#1625)', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'db:import-run-list-resumable') return []
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      return { success: true }
+    })
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: { invoke, on: () => () => {}, once: vi.fn(), send: vi.fn() },
+    })
+
+    const enRun: WorkflowRun = {
+      id: 'import-bp-en-1',
+      importRunId: 'import-bp-en-1',
+      projectPath: session.projectPath,
+      projectSession: session,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'en-US',
+      type: 'novel_import',
+      title: 'Break down reference novel (15 chapters)',
+      status: 'failed',
+      currentStepIndex: 0,
+      createdAt: '2026-12-31T00:00:00Z',
+      failure: { code: 'IMPORT_BLUEPRINT_NOT_INFERRED' },
+      steps: [
+        {
+          id: 's1',
+          name: { key: 'import.blueprints' },
+          status: 'failed',
+          failure: { code: 'IMPORT_BLUEPRINT_NOT_INFERRED' },
+          logs: [],
+        },
+      ],
+    }
+
+    await act(async () => useLocaleStore.getState().setLocale('en-US'))
+    await act(async () => root.render(<RunCard run={enRun} primary />))
+    const row = host.querySelector<HTMLButtonElement>('button.run-step-row')!
+    await act(async () => row.click())
+    const errorsInEn = [...host.querySelectorAll('.run-step-error')].map(el => el.textContent ?? '')
+    expect(errorsInEn[0]).toBe('Blueprints were not generated')
+    expect(errorsInEn.join(' ')).not.toMatch(/\p{Script=Han}/u)
+
+    await act(async () => useLocaleStore.getState().setLocale('zh-CN'))
+    const errorsAfterSwitchToZh = [...host.querySelectorAll('.run-step-error')].map(el => el.textContent ?? '')
+    expect(errorsAfterSwitchToZh).toEqual(errorsInEn)
+    expect(errorsAfterSwitchToZh.join(' ')).not.toMatch(/\p{Script=Han}/u)
+
+    await act(async () => useLocaleStore.getState().setLocale('ja-JP'))
+    const errorsInJa = [...host.querySelectorAll('.run-step-error')].map(el => el.textContent ?? '')
+    expect(errorsInJa[0]).toBe('ブループリントを生成できませんでした')
+
+    const zhRun: WorkflowRun = { ...enRun, id: 'import-bp-zh-1', importRunId: 'import-bp-zh-1', uiLocale: 'zh-CN' }
+    await act(async () => {
+      await useLocaleStore.getState().setLocale('en-US')
+      root.render(<RunCard run={zhRun} primary />)
+    })
+    const zhRow = host.querySelector<HTMLButtonElement>('button.run-step-row')!
+    if (zhRow.getAttribute('aria-expanded') !== 'true') await act(async () => zhRow.click())
+    const zhErrorsInEnUi = [...host.querySelectorAll('.run-step-error')].map(el => el.textContent ?? '')
+    expect(zhErrorsInEnUi[0]).toBe('蓝图没生成出来')
+  })
 })

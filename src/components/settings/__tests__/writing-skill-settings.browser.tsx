@@ -103,8 +103,8 @@ async function openImportDialog(locale: 'en-US' | 'zh-CN' = 'en-US') {
   return dialog
 }
 
-async function clickCardMenuItem(rawLabel: string, itemLabel: string, locale: 'en-US' | 'zh-CN' = 'en-US') {
-  const menuName = locale === 'zh-CN' ? `「${rawLabel}」更多操作` : `More actions for ${rawLabel}`
+async function clickCardMenuItem(displayLabel: string, itemLabel: string, locale: 'en-US' | 'zh-CN' = 'en-US') {
+  const menuName = locale === 'zh-CN' ? `「${displayLabel}」更多操作` : `More actions for ${displayLabel}`
   await act(async () => page.getByRole('button', { name: menuName }).click())
   await act(async () => page.getByRole('menuitem', { name: itemLabel, exact: true }).click())
 }
@@ -287,14 +287,25 @@ describe('writing skill settings', () => {
     const builtinOptions = () => [...(container?.querySelectorAll('select option') ?? [])]
       .filter(option => (option as HTMLOptionElement).value.startsWith('builtin:'))
       .map(option => option.textContent ?? '')
+    const libraryAriaLabels = () => [...(library?.querySelectorAll('[aria-label]') ?? [])]
+      .map(element => element.getAttribute('aria-label') ?? '')
 
     expect(library?.textContent).not.toMatch(/[\u3400-\u9fff]/u)
     expect(builtinOptions().join(' ')).not.toMatch(/[\u3400-\u9fff]/u)
+    expect(libraryAriaLabels().join(' ')).not.toMatch(/[\u3400-\u9fff]/u)
+    expect(library?.querySelector('button[aria-label="More actions for Natural Prose Refinement"]')).not.toBeNull()
+    expect(library?.querySelector('button[aria-label="More actions for 自然语言润色"]')).toBeNull()
+
+    await act(async () => useLocaleStore.getState().setLocale('ja-JP'))
+
+    expect(library?.querySelector('button[aria-label="「自然な文章への推敲」のその他の操作"]')).not.toBeNull()
+    expect(library?.querySelector('button[aria-label="「自然语言润色」のその他の操作"]')).toBeNull()
 
     await act(async () => useLocaleStore.getState().setLocale('zh-CN'))
 
     expect(library?.textContent).toContain('长篇连续性与场景推进')
     expect(builtinOptions()).toContain('自然语言润色')
+    expect(library?.querySelector('button[aria-label="「自然语言润色」更多操作"]')).not.toBeNull()
   })
 
   it('keeps builtin skills listed and shows the error when the project skill folder cannot be checked (#964)', async () => {

@@ -8,6 +8,7 @@ export const POST_PROCESS_INTERRUPTED = 'POST_PROCESS_INTERRUPTED'
 export const POST_PROCESS_STEP_FAILED = 'POST_PROCESS_STEP_FAILED'
 
 export const FINALIZATION_CONTENT_FILTERED = 'FINALIZATION_GENERATION_CONTENT_FILTERED'
+export const FINALIZATION_REQUEST_REJECTED = 'FINALIZATION_GENERATION_REQUEST_REJECTED'
 
 const REFRESH_SOURCE_OR_CAST_CHANGED = {
   zh: '角色名单或模型设置刚改过，请点重试按最新内容生成。',
@@ -19,7 +20,7 @@ const FINALIZATION_STEP_ERRORS = [
   { code: /^FINALIZATION_GENERATION_INCOMPLETE$/, retry: 'prompt',
     zh: '这一步没生成完。', en: 'This step did not finish generating.',
     ja: 'このステップは生成の途中で止まりました。' },
-  { code: /^FINALIZATION_GENERATION_(ARTIFACT_REQUIRED|OUTCOME_UNKNOWN)$/, retry: 'prompt',
+  { code: /^FINALIZATION_GENERATION_(ARTIFACT_REQUIRED|OUTCOME_UNKNOWN|REQUEST_REJECTED)$/, retry: 'prompt',
     zh: '定稿已保存，这一步没拿到结果。', en: 'The chapter is final, but this step got no result.',
     ja: '定稿は保存済みですが、このステップの結果を受け取れませんでした。',
     refresh: {
@@ -312,15 +313,28 @@ export function planFinalizationRetry(steps: Readonly<Record<string, { ok: boole
   return { rows: new Map(pick(key => succeeded.has(key)).map(key => [key, withSucceededPredecessors([key])])), card: withSucceededPredecessors(pick(key => succeeded.has(key) || direct.has(key))), retired }
 }
 
+const MANUAL_ONLY_RETRY_CODES: ReadonlySet<string> = new Set([
+  'GENERATION_PROVIDER_AUTH_FAILED',
+  'GENERATION_PROVIDER_NO_BALANCE',
+  'GENERATION_MODEL_REQUIRED',
+  FINALIZATION_CONTENT_FILTERED,
+  FINALIZATION_REQUEST_REJECTED,
+  'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED',
+  'FINALIZATION_GENERATION_ARTIFACT_REQUIRED',
+  'FINALIZATION_GENERATION_OUTCOME_UNKNOWN',
+])
+
 export function canAutomaticallyRetryFinalizationStep(
   error: string,
   stepKey?: string,
   completedSteps: Readonly<Record<string, { ok: boolean; error?: string }>> = {},
 ): boolean {
+  const normalized = error.replace(IPC_PREFIX, '')
+  if (MANUAL_ONLY_RETRY_CODES.has(normalized)) return false
   const targetStepKey = stepKey && CURRENT_STEPS.has(stepKey) ? stepKey : 'chapter_notes'
   const planned = planFinalizationRetry({
     ...completedSteps,
-    [targetStepKey]: { ok: false, error },
+    [targetStepKey]: { ok: false, error: normalized },
   }).rows.get(targetStepKey)
   return planned?.length === 1 && planned[0] === targetStepKey
 }

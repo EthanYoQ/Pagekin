@@ -24,7 +24,6 @@ import {
   localizedSkillDescription,
   localizedSkillLabel,
   shortIncompatibilitySummary,
-  skillLabel,
   SOURCE_COPY,
   STAGE_COPY,
   STAGE_DESC,
@@ -175,7 +174,6 @@ export function SkillLibrarySections({
               )
               const effectiveCompatible = skill.writingSkill.compatible && compatibilityReasons.length === 0
               const displayLabel = localizedSkillLabel(skill, text)
-              const rawLabel = skillLabel(skill)
               const canEditInPlace = canEditWritingSkillInPlace(skill)
               const activeStageText = activeStages.length > 0
                 ? text(
@@ -275,7 +273,7 @@ export function SkillLibrarySections({
                       {text('查看', 'View', '表示')}
                     </Button>
                     <Menu
-                      label={text(`「${rawLabel}」更多操作`, `More actions for ${rawLabel}`, `「${rawLabel}」のその他の操作`)}
+                      label={text(`「${displayLabel}」更多操作`, `More actions for ${displayLabel}`, `「${displayLabel}」のその他の操作`)}
                       icon={<MoreHorizontal size={14} aria-hidden="true" />}
                       size="sm"
                       align="end"

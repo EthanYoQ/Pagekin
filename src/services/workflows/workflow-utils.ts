@@ -11,7 +11,6 @@ import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cance
 import {
   canAutomaticallyRetryFinalizationStep,
   describeFinalizationStepError,
-  FINALIZATION_CONTENT_FILTERED,
   finalizationStepErrorCode,
   findFinalizationRefreshOverride,
   POST_PROCESS_INTERRUPTED,
@@ -47,16 +46,6 @@ function invokeForProjectSession<C extends ProjectScopedInvokeChannel>(
 
 export { stripDraftThinkingTags as stripThinkingTags } from '../../shared/draft-visible-text'
 
-const NO_AUTOMATIC_RETRY: ReadonlySet<string | undefined> = new Set([
-  'GENERATION_PROVIDER_AUTH_FAILED',
-  'GENERATION_PROVIDER_NO_BALANCE',
-  'GENERATION_MODEL_REQUIRED',
-  FINALIZATION_CONTENT_FILTERED,
-  'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED',
-  'FINALIZATION_GENERATION_ARTIFACT_REQUIRED',
-  'FINALIZATION_GENERATION_OUTCOME_UNKNOWN',
-])
-
 export interface RetryStepContext {
   readonly stepKey: string
   readonly completedSteps: Readonly<Record<string, { ok: boolean; error?: string }>>
@@ -84,8 +73,8 @@ export async function withRetry(
       const errMsg = err instanceof Error ? err.message : String(err)
       const stepCode = finalizationStepErrorCode(errMsg)
       const code = stepCode ?? errorCodeOf(err)
-      const canAutoRetry = !NO_AUTOMATIC_RETRY.has(code)
-        && (code === undefined || canAutomaticallyRetryFinalizationStep(code, stepContext?.stepKey, stepContext?.completedSteps))
+      const canAutoRetry = code === undefined
+        || canAutomaticallyRetryFinalizationStep(code, stepContext?.stepKey, stepContext?.completedSteps)
       if (attempt < maxRetries && !cancelled && canAutoRetry) {
         const reason = stepCode ? '' : displayedErrorMessage(interfaceLocale, err)
         callbacks.log(text(

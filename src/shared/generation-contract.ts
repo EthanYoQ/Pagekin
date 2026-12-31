@@ -25,6 +25,10 @@ export function transportTimedOut(diagnostics: Partial<GenerationTransportDiagno
     || timeoutCodes.has(diagnostics.causeCode ?? '') || timeoutNames.has(diagnostics.errorName ?? '')
 }
 
+export function isNonTransientProviderHttpStatus(httpStatus: number | undefined): boolean {
+  return typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500 && httpStatus !== 408 && httpStatus !== 429
+}
+
 export function safeTransportError(error: unknown): Pick<GenerationTransportDiagnostics, 'errorName' | 'errorCode' | 'causeCode'> {
   const codes = new Set([...timeoutCodes, 'UND_ERR_SOCKET',
     'ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ABORT_ERR', 'ERR_STREAM_PREMATURE_CLOSE'])
