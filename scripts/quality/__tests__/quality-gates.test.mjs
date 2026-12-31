@@ -15,10 +15,14 @@ function removeDir(dir) {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 }
 
+const NULL_GIT_CONFIG = process.platform === 'win32' ? 'NUL' : '/dev/null'
+const ISOLATED_GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: NULL_GIT_CONFIG, GIT_CONFIG_NOSYSTEM: '1' }
+
 function runNode(scriptPath, args = [], options = {}) {
   const result = spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: options.cwd ?? REPO_ROOT,
     input: options.input,
+    env: ISOLATED_GIT_ENV,
     encoding: 'utf8',
     timeout: 60_000,
     maxBuffer: 16 * 1024 * 1024,
@@ -35,13 +39,11 @@ function writeFile(root, relPath, content) {
 
 function initTempGitRepo() {
   const dir = mkdtempSync(path.join(tmpdir(), 'quality-gates-test-'))
-  const nullConfig = process.platform === 'win32' ? 'NUL' : '/dev/null'
-  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: nullConfig, GIT_CONFIG_NOSYSTEM: '1' }
   const git = (...args) => {
     const res = spawnSync(
       'git',
       ['-c', 'user.name=Quality Gate Test', '-c', 'user.email=quality@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=', ...args],
-      { cwd: dir, encoding: 'utf8', env: gitEnv },
+      { cwd: dir, encoding: 'utf8', env: ISOLATED_GIT_ENV },
     )
     assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`)
     return res.stdout.trim()
@@ -193,6 +195,12 @@ describe('check-change-scope.mjs', () => {
     assert.equal(binaryImpl.status, 1)
     assert.ok(JSON.parse(binaryImpl.stdout).unexpectedBinaryImplFiles.includes('electron/services/generated-blob.ts'))
 
+    const binaryImplWithWarn = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], {
+      input: '-\t-\tsrc/components/editor/a.ts\n801\t0\tsrc/components/editor/b.ts\n',
+    })
+    assert.equal(binaryImplWithWarn.status, 1)
+    assert.equal(JSON.parse(binaryImplWithWarn.stdout).status, 'BLOCK')
+
     const binaryAsset = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], {
       input: '-\t-\tpublic/icon.png\n500\t100\tsrc/i18n/messages/zh-CN.ts\n',
     })
@@ -207,6 +215,9 @@ describe('check-change-scope.mjs', () => {
     const body = JSON.parse(res.stdout)
     assert.ok(body.touchedProtectedPaths.includes('contracts/product/import-recovery.json'))
     assert.ok(body.touchedProductImplPaths.includes('electron/services/import-parser.ts'))
+
+    const missingTerminalNul = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: '1\t0\tsrc/a.ts\u00002\t0\tsrc/b.ts' })
+    assert.equal(missingTerminalNul.status, 2)
 
     const malformed = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: 'not-a-valid-numstat-line\n' })
     assert.equal(malformed.status, 2)
@@ -292,12 +303,45 @@ describe('check-contract-changes.mjs', () => {
       assert.ok(JSON.parse(skipIfRes.stdout).violations.some(v => v.includes('skipIf')))
 
       repo.git('reset', '--hard', 'with-contract')
-      writeFile(repo.dir, 'test/product-contracts/empty.test.ts', "it('[import.extra]', () => {})\n")
+      writeFile(repo.dir, 'test/product-contracts/bare-expect.test.ts', "it('[import.extra]', () => { expect(1) })\n")
       repo.git('add', '.')
-      repo.git('commit', '-q', '-m', 'add assertion-less test')
-      const noAssertRes = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'with-contract', '--head', 'HEAD', '--cwd', repo.dir, '--json'])
-      assert.equal(noAssertRes.status, 1)
-      assert.ok(JSON.parse(noAssertRes.stdout).violations.some(v => v.includes('expect/assert')))
+      repo.git('commit', '-q', '-m', 'add bare expect test')
+      const bareExpectRes = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'with-contract', '--head', 'HEAD', '--cwd', repo.dir, '--json'])
+      assert.equal(bareExpectRes.status, 1)
+      assert.ok(JSON.parse(bareExpectRes.stdout).violations.some(v => v.includes('matcher')))
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('blocks incomplete protected-path coverage in migration manifests and rejects malformed NUL name-status records', async () => {
+    const { parseNameStatusZ } = await import('../check-contract-changes.mjs')
+    assert.throws(() => parseNameStatusZ('M\u0000src/a.ts'), /missing terminal NUL/)
+    assert.throws(() => parseNameStatusZ('Mgarbage\u0000src/a.ts\u0000'), /Malformed git name-status/)
+    assert.throws(() => parseNameStatusZ('M\u0000\u0000'), /Empty path/)
+
+    const repo = initTempGitRepo()
+    try {
+      writeFile(repo.dir, 'contracts/product/schema.json', REAL_SCHEMA)
+      writeFile(repo.dir, 'contracts/product/import-recovery.json', sampleContract())
+      writeFile(repo.dir, 'test/product-contracts/import-recovery.test.ts', "it('[import.multi-chapter-split]', () => { expect(1).toBe(1) })\n")
+      writeFile(repo.dir, 'scripts/quality/change-policy.json', { version: 1 })
+      repo.git('add', '.')
+      repo.git('commit', '-q', '-m', 'base')
+      const baseSha = repo.git('rev-parse', 'HEAD')
+      repo.git('tag', 'base')
+
+      writeFile(repo.dir, 'test/product-contracts/import-recovery.test.ts', "it('[import.multi-chapter-split]', () => { expect(2).toBe(2) })\n")
+      writeFile(repo.dir, 'scripts/quality/change-policy.json', { version: 2 })
+      writeFile(repo.dir, 'contracts/product/migration.json', validMigrationManifest({
+        boundBaseCommit: baseSha,
+        affectedPaths: ['test/product-contracts/import-recovery.test.ts'],
+      }))
+      repo.git('add', '.')
+      repo.git('commit', '-q', '-m', 'omit scripts/quality from affectedPaths')
+      const uncoveredRes = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'base', '--head', 'HEAD', '--cwd', repo.dir, '--json'])
+      assert.equal(uncoveredRes.status, 1)
+      assert.ok(JSON.parse(uncoveredRes.stdout).violations.some(v => v.includes('scripts/quality/change-policy.json')))
     } finally {
       repo.cleanup()
     }
@@ -408,13 +452,29 @@ describe('run-product-contracts.mjs', () => {
         testResults: [{
           name: inDirFile,
           assertionResults: [
-            { fullName: '[import.multi-chapter-split] [import.no-duplicate-dispatch] smoke', title: '[import.multi-chapter-split] [import.no-duplicate-dispatch] smoke', status: 'passed' },
+            { fullName: '[import.multi-chapter-split] [unregistered.other] smoke', title: '[import.multi-chapter-split] [unregistered.other] smoke', status: 'passed' },
+            { fullName: '[import.no-duplicate-dispatch]', title: '[import.no-duplicate-dispatch]', status: 'passed' },
           ],
         }],
       })
       const multiRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--report-file', multiIdReport, '--json'])
       assert.equal(multiRes.status, 1)
-      assert.ok(JSON.parse(multiRes.stdout).errors.some(e => e.includes('multiple registered testIds')))
+      assert.ok(JSON.parse(multiRes.stdout).errors.some(e => e.includes('multiple testIds')))
+
+      const unboundReport = writeReport('unbound', {
+        success: true,
+        testResults: [{
+          name: inDirFile,
+          assertionResults: [
+            { fullName: '[import.multi-chapter-split]', title: '[import.multi-chapter-split]', status: 'passed' },
+            { fullName: '[import.no-duplicate-dispatch]', title: '[import.no-duplicate-dispatch]', status: 'passed' },
+            { fullName: 'unbound helper test', title: 'unbound helper test', status: 'passed' },
+          ],
+        }],
+      })
+      const unboundRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--report-file', unboundReport, '--json'])
+      assert.equal(unboundRes.status, 1)
+      assert.ok(JSON.parse(unboundRes.stdout).errors.some(e => e.includes('Unbound test cases')))
 
       const suiteOnlyReport = writeReport('suite-only', {
         success: true,
@@ -516,6 +576,43 @@ describe('run-product-contracts.mjs', () => {
       const failRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
       assert.equal(failRes.status, 1)
       assert.ok(JSON.parse(failRes.stdout).errors.some(e => e.includes('import.multi-chapter-split (failed)')))
+
+      writeFile(
+        temp,
+        'test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          "describe('import-recovery', () => {",
+          "  it('[import.multi-chapter-split] empty body', () => {})",
+          "  it('[import.no-duplicate-dispatch] valid case', () => { expect(1).toBe(1) })",
+          '})',
+          '',
+        ].join('\n'),
+      )
+      const mixedEmptyRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(mixedEmptyRes.status, 1)
+      assert.ok(JSON.parse(mixedEmptyRes.stdout).errors.some(e => e.includes('import.multi-chapter-split (failed)')))
+
+      writeFile(
+        temp,
+        'test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          "describe('import-recovery', () => {",
+          "  it('[import.multi-chapter-split] valid case', () => { expect(1).toBe(1) })",
+          "  it('[import.no-duplicate-dispatch] bare expect', () => { expect(1) })",
+          '})',
+          '',
+        ].join('\n'),
+      )
+      const bareExpectRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(bareExpectRes.status, 1)
+      assert.ok(JSON.parse(bareExpectRes.stdout).errors.some(e => e.includes('bare expect(...)')))
+
+      writeFile(temp, 'contracts/product/empty-clauses.json', sampleContract({ id: 'empty-clauses', must: [], mustNot: [] }))
+      const emptyContractRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(emptyContractRes.status, 1)
+      assert.ok(JSON.parse(emptyContractRes.stdout).errors.some(e => e.includes('empty-clauses.json') && e.includes('schema branch')))
     } finally {
       removeDir(temp)
     }

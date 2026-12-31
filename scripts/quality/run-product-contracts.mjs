@@ -10,17 +10,94 @@ const TEST_ID_EXACT = /^[a-z0-9]+(?:[.-][a-z0-9]+)+$/u
 const BRACKET_TEST_ID = /\[([a-z0-9]+(?:[.-][a-z0-9]+)+)\]/gu
 const IGNORED_CONTRACT_JSONS = new Set(['schema.json', 'migration.json'])
 
+function extractSimpleString(source, start, quote) {
+  if (quote === '`') return null
+  const end = source.indexOf(quote, start + 1)
+  if (end < 0) return null
+  const body = source.slice(start + 1, end)
+  return /^[A-Za-z]+$/u.test(body) ? { token: body, end } : null
+}
+
+export function stripCommentsAndStrings(source) {
+  let out = ''
+  let quote = null
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]
+    if (quote) {
+      if (ch === '\\') i += 1
+      else if (ch === quote || (ch === '\n' && quote !== '`')) {
+        quote = null
+        out += ' '
+      }
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '/') {
+      const end = source.indexOf('\n', i)
+      i = end < 0 ? source.length : end
+      out += '\n'
+    } else if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      i = end < 0 ? source.length : end + 1
+      out += ' '
+    } else if (ch === '"' || ch === "'" || ch === '`') {
+      const bracketKey = out.trimEnd().endsWith('[') ? extractSimpleString(source, i, ch) : null
+      if (bracketKey !== null) {
+        out += bracketKey.token
+        i = bracketKey.end
+      } else {
+        quote = ch
+        out += ' '
+      }
+    } else {
+      out += ch
+    }
+  }
+  return out
+}
+
+export function findBareExpectCalls(strippedSource) {
+  const hits = []
+  const pattern = /(?<![.\w$])expect\s*\(/gu
+  for (const match of strippedSource.matchAll(pattern)) {
+    let depth = 1
+    let pos = match.index + match[0].length
+    while (pos < strippedSource.length && depth > 0) {
+      if (strippedSource[pos] === '(') depth += 1
+      else if (strippedSource[pos] === ')') depth -= 1
+      pos += 1
+    }
+    while (pos < strippedSource.length && /\s/u.test(strippedSource[pos])) pos += 1
+    if (strippedSource[pos] !== '.') {
+      const line = strippedSource.slice(0, match.index).split('\n').length
+      hits.push(line)
+    }
+  }
+  return hits
+}
+
 function loadDefaultSchema() {
   return JSON.parse(readFileSync(DEFAULT_SCHEMA_PATH, 'utf8'))
 }
 
 function validateAgainstSchema(value, schema, label, errors) {
   if (!schema || typeof schema !== 'object') return
-  if (schema.type === 'object') {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      errors.push(`${label} must be an object.`)
-      return
-    }
+  if (schema.type === 'object' && (!value || typeof value !== 'object' || Array.isArray(value))) {
+    errors.push(`${label} must be an object.`)
+    return
+  }
+  if (schema.type === 'array' && !Array.isArray(value)) {
+    errors.push(`${label} must be an array.`)
+    return
+  }
+  if (schema.type === 'string' && typeof value !== 'string') {
+    errors.push(`${label} must be a string.`)
+    return
+  }
+  if (schema.type === 'integer' && !Number.isInteger(value)) {
+    errors.push(`${label} must be an integer.`)
+    return
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
     const props = schema.properties ?? {}
     if (schema.additionalProperties === false) {
       for (const key of Object.keys(value)) {
@@ -33,11 +110,8 @@ function validateAgainstSchema(value, schema, label, errors) {
     for (const [key, propSchema] of Object.entries(props)) {
       if (key in value) validateAgainstSchema(value[key], propSchema, `${label}.${key}`, errors)
     }
-  } else if (schema.type === 'array') {
-    if (!Array.isArray(value)) {
-      errors.push(`${label} must be an array.`)
-      return
-    }
+  }
+  if (Array.isArray(value)) {
     if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
       errors.push(`${label} must contain at least ${schema.minItems} item(s).`)
     }
@@ -52,30 +126,22 @@ function validateAgainstSchema(value, schema, label, errors) {
     if (schema.items) {
       value.forEach((item, index) => validateAgainstSchema(item, schema.items, `${label}[${index}]`, errors))
     }
-  } else if (schema.type === 'string') {
-    if (typeof value !== 'string') {
-      errors.push(`${label} must be a string.`)
-      return
-    }
+  }
+  if (typeof value === 'string') {
     if (typeof schema.minLength === 'number' && value.trim().length < schema.minLength) {
       errors.push(`${label} must be a non-empty string (minLength ${schema.minLength}).`)
     }
     if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern, 'u').test(value)) {
       errors.push(`${label} must match pattern "${schema.pattern}".`)
     }
-  } else if (schema.type === 'integer') {
-    if (!Number.isInteger(value)) {
-      errors.push(`${label} must be an integer.`)
-      return
-    }
-    if (typeof schema.minimum === 'number' && value < schema.minimum) {
-      errors.push(`${label} must be >= ${schema.minimum}.`)
-    }
+  }
+  if (typeof value === 'number' && typeof schema.minimum === 'number' && value < schema.minimum) {
+    errors.push(`${label} must be >= ${schema.minimum}.`)
   }
   if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
     const anyPassed = schema.anyOf.some(branch => {
       const branchErrors = []
-      validateAgainstSchema(value, { type: schema.type, ...branch }, label, branchErrors)
+      validateAgainstSchema(value, branch, label, branchErrors)
       return branchErrors.length === 0
     })
     if (!anyPassed) errors.push(`${label} must satisfy at least one schema branch (e.g. non-empty "must" or "mustNot").`)
@@ -154,22 +220,34 @@ export function evaluateVitestContractReport({ registeredTestIds, report, exitSt
   const matchesById = new Map(registeredTestIds.map(id => [id, []]))
   const multiIdAssertions = []
   const outOfBoundsAssertions = []
+  const unboundAssertions = []
+  const unknownTestIds = []
 
   for (const suite of report?.testResults ?? []) {
     const suiteFile = suite.name ?? ''
     const inside = absTestsDir === null ? true : isFileInsideDir(suiteFile, absTestsDir, cwd)
     for (const assertion of suite.assertionResults ?? []) {
-      const leafIds = [...new Set(extractLeafTitleTestIds(assertion.title ?? ''))].filter(id => registeredSet.has(id))
-      if (leafIds.length === 0) continue
+      const extractedIds = [...new Set(extractLeafTitleTestIds(assertion.title ?? ''))]
       if (!inside) {
-        outOfBoundsAssertions.push({ file: suiteFile, title: assertion.title ?? '', testIds: leafIds })
+        if (extractedIds.some(id => registeredSet.has(id))) {
+          outOfBoundsAssertions.push({ file: suiteFile, title: assertion.title ?? '', testIds: extractedIds })
+        }
         continue
       }
-      if (leafIds.length > 1) {
-        multiIdAssertions.push({ file: suiteFile, title: assertion.title ?? '', testIds: leafIds })
+      if (extractedIds.length === 0) {
+        unboundAssertions.push({ file: suiteFile, title: assertion.title ?? '' })
         continue
       }
-      matchesById.get(leafIds[0]).push({ file: suiteFile, title: assertion.title ?? '', status: assertion.status ?? 'unknown' })
+      if (extractedIds.length > 1) {
+        multiIdAssertions.push({ file: suiteFile, title: assertion.title ?? '', testIds: extractedIds })
+        continue
+      }
+      const [singleId] = extractedIds
+      if (!registeredSet.has(singleId)) {
+        unknownTestIds.push({ file: suiteFile, title: assertion.title ?? '', testId: singleId })
+        continue
+      }
+      matchesById.get(singleId).push({ file: suiteFile, title: assertion.title ?? '', status: assertion.status ?? 'unknown' })
     }
   }
 
@@ -191,6 +269,8 @@ export function evaluateVitestContractReport({ registeredTestIds, report, exitSt
       && report?.success === true
       && multiIdAssertions.length === 0
       && outOfBoundsAssertions.length === 0
+      && unboundAssertions.length === 0
+      && unknownTestIds.length === 0
       && missingTestIds.length === 0
       && duplicateExecutedTestIds.length === 0
       && failedOrSkippedTestIds.length === 0,
@@ -203,6 +283,8 @@ export function evaluateVitestContractReport({ registeredTestIds, report, exitSt
     failedOrSkippedTestIds,
     multiIdAssertions,
     outOfBoundsAssertions,
+    unboundAssertions,
+    unknownTestIds,
   }
 }
 
@@ -275,6 +357,17 @@ export function runProductContracts({
     if (testFiles.length === 0) {
       return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds, errors: [`${contractFiles.length} contract(s) registered but no test files found under ${testsDir}.`] }
     }
+    for (const file of testFiles) {
+      const stripped = stripCommentsAndStrings(readFileSync(file, 'utf8'))
+      const bareLines = findBareExpectCalls(stripped)
+      if (bareLines.length > 0) {
+        const rel = path.relative(cwd, file).replace(/\\/gu, '/')
+        errors.push(`${rel}: bare expect(...) without a matcher at line(s) ${bareLines.join(', ')}.`)
+      }
+    }
+    if (errors.length > 0) {
+      return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds, errors }
+    }
     const repoRoot = path.resolve(import.meta.dirname, '../..')
     const vitestBin = existsSync(path.join(cwd, 'node_modules/vitest/vitest.mjs'))
       ? path.join(cwd, 'node_modules/vitest/vitest.mjs')
@@ -285,7 +378,7 @@ export function runProductContracts({
       const relFiles = testFiles.map(file => path.relative(cwd, file).replace(/\\/gu, '/'))
       const run = spawnSync(
         process.execPath,
-        [vitestBin, 'run', ...relFiles, '--reporter=default', '--reporter=json', `--outputFile.json=${tempReport}`],
+        [vitestBin, 'run', ...relFiles, '--expect.requireAssertions=true', '--reporter=default', '--reporter=json', `--outputFile.json=${tempReport}`],
         { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 300_000 },
       )
       exitStatus = run.status ?? 1
@@ -304,7 +397,9 @@ export function runProductContracts({
   const execution = evaluateVitestContractReport({ registeredTestIds, report, exitStatus, absTestsDir, cwd })
   if (!execution.passed) {
     if (execution.outOfBoundsAssertions.length > 0) errors.push(`Contract testIds matched outside ${testsDir}: ${execution.outOfBoundsAssertions.map(o => `${o.file} (${o.testIds.join(', ')})`).join('; ')}`)
-    if (execution.multiIdAssertions.length > 0) errors.push(`Single test case cannot claim multiple registered testIds: ${execution.multiIdAssertions.map(m => `${m.title} (${m.testIds.join(', ')})`).join('; ')}`)
+    if (execution.multiIdAssertions.length > 0) errors.push(`Single test case cannot claim multiple testIds: ${execution.multiIdAssertions.map(m => `${m.title} (${m.testIds.join(', ')})`).join('; ')}`)
+    if (execution.unboundAssertions.length > 0) errors.push(`Unbound test cases inside ${testsDir} must declare a registered testId: ${execution.unboundAssertions.map(u => u.title).join(', ')}`)
+    if (execution.unknownTestIds.length > 0) errors.push(`Unknown unregistered testIds inside ${testsDir}: ${execution.unknownTestIds.map(u => u.testId).join(', ')}`)
     if (execution.missingTestIds.length > 0) errors.push(`Missing contract testIds (never executed): ${execution.missingTestIds.join(', ')}`)
     if (execution.duplicateExecutedTestIds.length > 0) errors.push(`Duplicate executed contract testIds: ${execution.duplicateExecutedTestIds.map(d => `${d.testId} (${d.count}x)`).join(', ')}`)
     if (execution.failedOrSkippedTestIds.length > 0) errors.push(`Failed or skipped contract testIds: ${execution.failedOrSkippedTestIds.map(f => `${f.testId} (${f.status})`).join(', ')}`)

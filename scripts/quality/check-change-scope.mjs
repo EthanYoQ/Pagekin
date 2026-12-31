@@ -43,8 +43,8 @@ function parseCounts(addedRaw, deletedRaw, context) {
 
 export function parseNumstatZ(output) {
   if (!output) return []
-  const tokens = output.split('\0')
-  if (tokens[tokens.length - 1] === '') tokens.pop()
+  if (!output.endsWith('\0')) throw new Error('Malformed NUL numstat output: missing terminal NUL byte.')
+  const tokens = output.slice(0, -1).split('\0')
   const entries = []
   for (let i = 0; i < tokens.length; i += 1) {
     const record = tokens[i]
@@ -61,6 +61,7 @@ export function parseNumstatZ(output) {
       entries.push({ paths: oldPath === newPath ? [newPath] : [oldPath, newPath], displayPath: newPath, renamedFrom: oldPath, ...counts })
     } else {
       const normalized = normalizePosix(rest)
+      if (!normalized) throw new Error('Empty path in NUL numstat record.')
       entries.push({ paths: [normalized], displayPath: normalized, renamedFrom: null, ...counts })
     }
   }
@@ -219,7 +220,7 @@ export function evaluateChangeScope({
 
   const reasons = []
   const warnings = []
-  let status = 'PASS'
+  let highRiskWarning = false
   const protectedList = [...touchedProtectedPaths].sort()
   const exceptionResult = mechanicalException !== null ? validateMechanicalException(mechanicalException, policy, { expectedCommits }) : null
   const migrationResult = migrationManifest !== null
@@ -229,7 +230,6 @@ export function evaluateChangeScope({
   const hasValidException = Boolean(exceptionResult?.valid)
 
   if (unexpectedBinaryImplFiles.length > 0 && !hasValidException) {
-    status = 'BLOCK'
     reasons.push(`Unexpected binary-classified product implementation file(s): ${unexpectedBinaryImplFiles.sort().join(', ')}. Binary files under src/ or electron/ cannot bypass handwritten line limits.`)
   }
 
@@ -237,19 +237,17 @@ export function evaluateChangeScope({
     if (hasValidException) {
       warnings.push(`Handwritten diff (${handwrittenLines} lines) exceeds ${policy.maxHandwrittenLines} lines, allowed by verified mechanical exception (${mechanicalException.type}).`)
     } else {
-      status = 'BLOCK'
       const detail = exceptionResult && !exceptionResult.valid ? ` Invalid mechanical exception: ${exceptionResult.errors.join(' ')}` : ''
       reasons.push(`Handwritten diff has ${handwrittenLines} changed lines (limit: ${policy.maxHandwrittenLines}). Split this PR into smaller independently verifiable PRs under ${policy.maxHandwrittenLines} handwritten lines each, or supply a verified commit-bound ${exceptionMarkerFile} for pure mechanical changes.${detail}`)
     }
   } else if (handwrittenLines > policy.highRiskHandwrittenLines) {
-    status = 'WARN'
+    highRiskWarning = true
     warnings.push(`Handwritten diff has ${handwrittenLines} changed lines (high-risk threshold: ${policy.highRiskHandwrittenLines}). Trigger independent high-risk cross-model review before merge.`)
   }
 
   const domainList = [...affectedDomains].sort()
   if (domainList.length > policy.maxBusinessDomains) {
     if (!hasValidException) {
-      status = 'BLOCK'
       reasons.push(`PR touches ${domainList.length} independent business domains (${domainList.join(', ')}), exceeding limit ${policy.maxBusinessDomains}. Split into separate PRs with at most ${policy.maxBusinessDomains} business domains each.`)
     } else {
       warnings.push(`PR touches ${domainList.length} business domains (${domainList.join(', ')}), allowed by verified mechanical exception (${mechanicalException.type}).`)
@@ -257,10 +255,11 @@ export function evaluateChangeScope({
   }
 
   if (touchedProductImplPaths.size > 0 && protectedList.length > 0 && !hasValidMigration) {
-    status = 'BLOCK'
     const detail = migrationResult && !migrationResult.valid ? ` Invalid migration manifest: ${migrationResult.errors.join(' ')}` : ''
     reasons.push(`PR simultaneously modifies product implementation (${[...touchedProductImplPaths].sort().slice(0, 5).join(', ')}) and protected paths (${protectedList.slice(0, 5).join(', ')}). Split product changes from protected path changes, or add a fresh verified ${migrationMarkerFile} manifest.${detail}`)
   }
+
+  const status = reasons.length > 0 ? 'BLOCK' : (highRiskWarning ? 'WARN' : 'PASS')
 
   return {
     status,
