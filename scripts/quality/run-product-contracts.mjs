@@ -1,14 +1,74 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { takeFlagValue } from './check-change-scope.mjs'
 
 const DEFAULT_SCHEMA_PATH = path.resolve(import.meta.dirname, '../../contracts/product/schema.json')
+const CONTRACTS_VITEST_CONFIG = path.resolve(import.meta.dirname, 'vitest.contracts.config.mjs')
 const TEST_ID_EXACT = /^[a-z0-9]+(?:[.-][a-z0-9]+)+$/u
 const BRACKET_TEST_ID = /\[([a-z0-9]+(?:[.-][a-z0-9]+)+)\]/gu
 const IGNORED_CONTRACT_JSONS = new Set(['schema.json', 'migration.json'])
+const SKIP_DIRECTIVE_NAMES = new Set(['skip', 'todo', 'only', 'skipIf', 'runIf'])
+const TEST_OWNER_NAMES = new Set(['it', 'test', 'describe', 'suite', 'ctx', 't'])
+const REGEX_PRECEDER = /(?:^|[([=,;:!&|?{}\n]|\b(?:return|case|throw|in|of|typeof|void|delete|new))$/u
+
+function tryLoadTypeScript(cwd) {
+  const roots = [cwd, path.resolve(import.meta.dirname, '../..')]
+  for (const root of roots) {
+    const pkgJson = path.join(root, 'package.json')
+    if (!existsSync(pkgJson)) continue
+    try {
+      return createRequire(pkgJson)('typescript')
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+function scanWithTypeScript(ts, source, fileName) {
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true)
+  const bareExpectLines = []
+  const skipDirectiveLines = []
+  let hasAssertionCall = false
+  const lineOf = node => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+  const memberName = node => ts.isPropertyAccessExpression(node)
+    ? node.name.text
+    : (ts.isElementAccessExpression(node) && node.argumentExpression && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null)
+  const rootIdent = node => {
+    let cur = node
+    while (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur)) cur = cur.expression
+    return ts.isIdentifier(cur) ? cur.text : null
+  }
+  const visit = node => {
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const name = memberName(node)
+      if (name && SKIP_DIRECTIVE_NAMES.has(name) && TEST_OWNER_NAMES.has(rootIdent(node.expression))) {
+        skipDirectiveLines.push(lineOf(node))
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      if (ts.isIdentifier(node.expression) && node.expression.text === 'expect') {
+        let cur = node
+        let chained = false
+        while (cur.parent && (ts.isPropertyAccessExpression(cur.parent) || ts.isElementAccessExpression(cur.parent)) && cur.parent.expression === cur) {
+          chained = true
+          cur = cur.parent
+        }
+        if (chained && cur.parent && ts.isCallExpression(cur.parent) && cur.parent.expression === cur) hasAssertionCall = true
+        else bareExpectLines.push(lineOf(node))
+      } else if (rootIdent(node.expression) === 'assert') {
+        hasAssertionCall = true
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return { bareExpectLines, skipDirectiveLines, hasAssertionCall }
+}
 
 function extractSimpleString(source, start, quote) {
   if (quote === '`') return null
@@ -39,6 +99,16 @@ export function stripCommentsAndStrings(source) {
       const end = source.indexOf('*/', i + 2)
       i = end < 0 ? source.length : end + 1
       out += ' '
+    } else if (ch === '/' && REGEX_PRECEDER.test(out.trimEnd())) {
+      let inClass = false
+      for (i += 1; i < source.length; i += 1) {
+        if (source[i] === '\\') i += 1
+        else if (source[i] === '[') inClass = true
+        else if (source[i] === ']') inClass = false
+        else if (source[i] === '/' && !inClass) break
+        else if (source[i] === '\n') break
+      }
+      out += ' '
     } else if (ch === '"' || ch === "'" || ch === '`') {
       const bracketKey = out.trimEnd().endsWith('[') ? extractSimpleString(source, i, ch) : null
       if (bracketKey !== null) {
@@ -67,13 +137,22 @@ export function findBareExpectCalls(strippedSource) {
       pos += 1
     }
     const tail = strippedSource.slice(pos)
-    const chain = /^(?:\s*\.\s*[A-Za-z_$][\w$]*)+\s*\(/u.exec(tail)
-    if (!chain) {
-      const line = strippedSource.slice(0, match.index).split('\n').length
-      hits.push(line)
-    }
+    const chain = /^(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[A-Za-z_$][\w$]*\s*\]))+\s*\(/u.exec(tail)
+    if (!chain) hits.push(strippedSource.slice(0, match.index).split('\n').length)
   }
   return hits
+}
+
+export function scanContractTestSource(source, fileName = 'contract.test.ts', cwd = process.cwd()) {
+  const ts = tryLoadTypeScript(cwd)
+  if (ts) return scanWithTypeScript(ts, source, fileName)
+  const stripped = stripCommentsAndStrings(source)
+  const bareExpectLines = findBareExpectCalls(stripped)
+  const skipPattern = /\b(?:it|test|describe|suite|ctx|t)\s*(?:\.\s*(?:skip|todo|only|skipIf|runIf)\b|\[\s*(?:skip|todo|only|skipIf|runIf)\s*\])/gu
+  const skipDirectiveLines = [...stripped.matchAll(skipPattern)].map(m => stripped.slice(0, m.index).split('\n').length)
+  const expectCalls = [...stripped.matchAll(/(?<![.\w$])expect\s*\(/gu)].length
+  const hasAssert = /\bassert(?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*[A-Za-z_$][\w$]*\s*\]))*\s*\(/u.test(stripped)
+  return { bareExpectLines, skipDirectiveLines, hasAssertionCall: hasAssert || expectCalls > bareExpectLines.length }
 }
 
 function loadDefaultSchema() {
@@ -248,7 +327,14 @@ export function evaluateVitestContractReport({ registeredTestIds, report, exitSt
         unknownTestIds.push({ file: suiteFile, title: assertion.title ?? '', testId: singleId })
         continue
       }
-      matchesById.get(singleId).push({ file: suiteFile, title: assertion.title ?? '', status: assertion.status ?? 'unknown' })
+      const priorFailures = Array.isArray(assertion.failureMessages) ? assertion.failureMessages.length : 0
+      const retryCount = Array.isArray(assertion.retryReasons) ? assertion.retryReasons.length : 0
+      const attempts = Math.max(
+        typeof assertion.invocations === 'number' ? assertion.invocations : 1,
+        assertion.status === 'passed' && priorFailures > 0 ? priorFailures + 1 : 1,
+        retryCount + 1,
+      )
+      matchesById.get(singleId).push({ file: suiteFile, title: assertion.title ?? '', status: assertion.status ?? 'unknown', attempts })
     }
   }
 
@@ -259,8 +345,9 @@ export function evaluateVitestContractReport({ registeredTestIds, report, exitSt
 
   for (const testId of registeredTestIds) {
     const matches = matchesById.get(testId) ?? []
+    const totalAttempts = matches.reduce((sum, entry) => sum + entry.attempts, 0)
     if (matches.length === 0) missingTestIds.push(testId)
-    else if (matches.length > 1) duplicateExecutedTestIds.push({ testId, count: matches.length })
+    else if (matches.length > 1 || totalAttempts > 1) duplicateExecutedTestIds.push({ testId, count: totalAttempts })
     else if (matches[0].status !== 'passed') failedOrSkippedTestIds.push({ testId, status: matches[0].status })
     else passedTestIds.push(testId)
   }
@@ -368,11 +455,10 @@ export function runProductContracts({
       return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds, errors: [`${contractFiles.length} contract(s) registered but no test files found under ${testsDir}.`] }
     }
     for (const file of testFiles) {
-      const stripped = stripCommentsAndStrings(readFileSync(file, 'utf8'))
-      const bareLines = findBareExpectCalls(stripped)
-      if (bareLines.length > 0) {
+      const scan = scanContractTestSource(readFileSync(file, 'utf8'), file, cwd)
+      if (scan.bareExpectLines.length > 0) {
         const rel = path.relative(cwd, file).replace(/\\/gu, '/')
-        errors.push(`${rel}: bare expect(...) without a matcher at line(s) ${bareLines.join(', ')}.`)
+        errors.push(`${rel}: bare expect(...) without a matcher at line(s) ${scan.bareExpectLines.join(', ')}.`)
       }
     }
     if (errors.length > 0) {
@@ -388,7 +474,7 @@ export function runProductContracts({
       const relFiles = testFiles.map(file => path.relative(cwd, file).replace(/\\/gu, '/'))
       const run = spawnSync(
         process.execPath,
-        [vitestBin, 'run', ...relFiles, '--expect.requireAssertions=true', '--reporter=default', '--reporter=json', `--outputFile.json=${tempReport}`],
+        [vitestBin, 'run', ...relFiles, '--config', CONTRACTS_VITEST_CONFIG, '--root', cwd, '--reporter=default', '--reporter=json', `--outputFile.json=${tempReport}`],
         { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 300_000 },
       )
       exitStatus = run.status ?? 1

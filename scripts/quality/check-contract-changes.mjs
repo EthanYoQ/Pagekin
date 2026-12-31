@@ -2,15 +2,13 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { gitPathExists, loadPolicy, runGit, takeFlagValue, validateMigrationManifest } from './check-change-scope.mjs'
-import { findBareExpectCalls, stripCommentsAndStrings, validateContractDocument } from './run-product-contracts.mjs'
+import { scanContractTestSource, validateContractDocument } from './run-product-contracts.mjs'
 
 const DEFAULT_POLICY_PATH = path.resolve(import.meta.dirname, 'change-policy.json')
 const CONTRACTS_PREFIX = 'contracts/product/'
 const CONTRACT_TESTS_PREFIX = 'test/product-contracts/'
 const SCHEMA_FILE = 'contracts/product/schema.json'
 const README_FILE = 'contracts/product/README.md'
-const SKIP_OR_CONDITIONAL_DIRECTIVE = /\b(?:it|test|describe|suite|ctx|t)\s*\.\s*(?:skip|todo|only|skipIf|runIf)\b|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(|\[\s*(?:skip|todo|only|skipIf|runIf)\s*\]/gu
-const ASSERTION_CALL = /\bexpect\s*\([\s\S]*?\)\s*(?:\.\s*(?:not|resolves|rejects))*\s*\.\s*[A-Za-z_]\w*\s*\(|\bassert(?:\s*\.\s*[A-Za-z_]\w*)?\s*\(/u
 const VALID_STATUS_TOKEN = /^(?:[ADMTUXB]|[RC]\d{1,3})$/u
 const matchesPrefix = (filePath, prefixes) => prefixes.some(prefix => filePath === prefix || filePath.startsWith(prefix))
 const normalizePosix = filePath => filePath.replace(/\\/gu, '/').replace(/\/+/gu, '/').replace(/^\.\//u, '')
@@ -169,16 +167,14 @@ export function checkContractChanges({ base = 'origin/master', head = 'HEAD', po
   for (const change of contractTestChanges) {
     if (change.status === 'A') {
       const headText = readGitFileStrict(head, change.newPath, cwd) ?? ''
-      const stripped = stripCommentsAndStrings(headText)
-      if (SKIP_OR_CONDITIONAL_DIRECTIVE.test(stripped)) {
-        weakeningViolations.push(`${change.newPath}: new contract test must not contain skip, todo, only, skipIf, or runIf directives.`)
+      const scan = scanContractTestSource(headText, change.newPath, cwd)
+      if (scan.skipDirectiveLines.length > 0) {
+        weakeningViolations.push(`${change.newPath}: new contract test must not contain skip, todo, only, skipIf, or runIf directives (line ${scan.skipDirectiveLines.join(', ')}).`)
       }
-      SKIP_OR_CONDITIONAL_DIRECTIVE.lastIndex = 0
       if (/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(change.newPath)) {
-        const bareLines = findBareExpectCalls(stripped)
-        if (bareLines.length > 0) {
-          weakeningViolations.push(`${change.newPath}: bare expect(...) without a matcher at line(s) ${bareLines.join(', ')}.`)
-        } else if (!ASSERTION_CALL.test(stripped)) {
+        if (scan.bareExpectLines.length > 0) {
+          weakeningViolations.push(`${change.newPath}: bare expect(...) without a matcher at line(s) ${scan.bareExpectLines.join(', ')}.`)
+        } else if (!scan.hasAssertionCall) {
           weakeningViolations.push(`${change.newPath}: new contract test must contain explicit expect(...).matcher() or assert() assertions.`)
         }
       }

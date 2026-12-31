@@ -152,12 +152,16 @@ describe('check-change-scope.mjs', () => {
       const staleRes = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--exception-file', validFile, '--head-sha', 'b'.repeat(40), '--json'], { input: numstat })
       assert.equal(staleRes.status, 1)
       assert.ok(JSON.parse(staleRes.stdout).reasons.some(reason => reason.includes('boundCommit')))
+
+      const missingCommitRes = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--exception-file', validFile, '--json'], { input: numstat })
+      assert.equal(missingCommitRes.status, 1)
+      assert.ok(JSON.parse(missingCommitRes.stdout).reasons.some(reason => reason.includes('expected commit SHA')))
     } finally {
       removeDir(temp)
     }
   })
 
-  it('blocks PRs touching more than 3 independent business domains and passes 3 domains', () => {
+  it('blocks PRs touching more than 3 independent business domains including distinct electron controllers', () => {
     const threeDomains = [
       '20\t5\tsrc/components/editor/a.ts',
       '20\t5\tsrc/components/characters/b.ts',
@@ -169,6 +173,16 @@ describe('check-change-scope.mjs', () => {
     const blockRes = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: fourDomains })
     assert.equal(blockRes.status, 1)
     assert.equal(JSON.parse(blockRes.stdout).affectedDomains.length, 4)
+
+    const fourControllers = [
+      '10\t2\telectron/controllers/generation-controller.ts',
+      '10\t2\telectron/controllers/import-controller.ts',
+      '10\t2\telectron/controllers/kb-controller.ts',
+      '10\t2\telectron/controllers/finalization-controller.ts',
+    ].join('\n')
+    const ctrlRes = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: fourControllers })
+    assert.equal(ctrlRes.status, 1)
+    assert.deepEqual(JSON.parse(ctrlRes.stdout).affectedDomains, ['finalization', 'generation', 'import', 'knowledge'])
   })
 
   it('blocks product impl mixed with protected workflows, .gitattributes, src/i18n/core.ts, or binary impl files', () => {
@@ -279,14 +293,31 @@ describe('check-contract-changes.mjs', () => {
       repo.git('tag', 'base')
 
       writeFile(repo.dir, 'contracts/product/import-recovery.json', sampleContract())
-      writeFile(repo.dir, 'test/product-contracts/import-recovery.test.ts', "it('[import.multi-chapter-split]', () => { expect(1).toBe(1) })\nit('[import.no-duplicate-dispatch]', () => { expect(2).toBe(2) })\n")
+      writeFile(
+        repo.dir,
+        'test/product-contracts/import-recovery.test.ts',
+        [
+          "const fit = (x: number) => x",
+          "const layout = { fit: (x: number) => x }",
+          "it('[import.multi-chapter-split]', () => { expect(/\\(/.test('(')).toBe(true); expect(fit(1))['toBe'](1); expect(layout.fit(2)).toBe(2) })",
+          "it('[import.no-duplicate-dispatch]', () => { assert.equal(2, 2) })",
+          '',
+        ].join('\n'),
+      )
       repo.git('add', '.')
       repo.git('commit', '-q', '-m', 'add first contract')
 
       const addNew = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'base', '--head', 'HEAD', '--cwd', repo.dir, '--json'])
-      assert.equal(addNew.status, 0)
+      assert.equal(addNew.status, 0, addNew.stdout + addNew.stderr)
 
       repo.git('tag', 'with-contract')
+      writeFile(repo.dir, 'test/product-contracts/bracket-skip.test.ts', "it['skip']('[import.extra]', () => { expect(1).toBe(1) })\n")
+      repo.git('add', '.')
+      repo.git('commit', '-q', '-m', 'add bracket skip test')
+      const bracketSkipRes = runNode(CONTRACT_CHANGES_SCRIPT, ['--base', 'with-contract', '--head', 'HEAD', '--cwd', repo.dir, '--json'])
+      assert.equal(bracketSkipRes.status, 1)
+
+      repo.git('reset', '--hard', 'with-contract')
       writeFile(repo.dir, 'contracts/product/nested/hidden.json', sampleContract({ id: 'hidden' }))
       repo.git('add', '.')
       repo.git('commit', '-q', '-m', 'add nested contract')
@@ -530,7 +561,22 @@ describe('run-product-contracts.mjs', () => {
           ],
         }],
       })
-      assert.equal(runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--report-file', dupExecReport, '--json']).status, 1)
+      const dupExecRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--report-file', dupExecReport, '--json'])
+      assert.equal(dupExecRes.status, 1)
+
+      const retriedReport = writeReport('retried', {
+        success: true,
+        testResults: [{
+          name: inDirFile,
+          assertionResults: [
+            { fullName: '[import.multi-chapter-split]', title: '[import.multi-chapter-split]', status: 'passed', failureMessages: ['AssertionError: first attempt failed'] },
+            { fullName: '[import.no-duplicate-dispatch]', title: '[import.no-duplicate-dispatch]', status: 'passed', failureMessages: [] },
+          ],
+        }],
+      })
+      const retriedRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--report-file', retriedReport, '--json'])
+      assert.equal(retriedRes.status, 1)
+      assert.ok(JSON.parse(retriedRes.stdout).errors.some(e => e.includes('Duplicate executed contract testIds') && e.includes('2x')))
 
       writeFile(temp, 'contracts/product/second-contract.json', sampleContract({ id: 'second-contract' }))
       const dupRegRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--report-file', passReport, '--json'])
@@ -551,10 +597,11 @@ describe('run-product-contracts.mjs', () => {
         temp,
         'test/product-contracts/import-recovery.test.mjs',
         [
-          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          `import nodeAssert from 'node:assert/strict'`,
+          `import { assert, describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
           "describe('import-recovery', () => {",
-          "  it('[import.multi-chapter-split] shrinks batch', () => { expect(2).toBe(2) })",
-          "  it('[import.no-duplicate-dispatch] sends once', () => { expect(1).toBe(1) })",
+          "  it('[import.multi-chapter-split] shrinks batch', () => { expect(/\\(/.test('(')).toBe(true); expect(2)['toBe'](2) })",
+          "  it('[import.no-duplicate-dispatch] sends once', () => { assert.equal(1, 1); nodeAssert.equal(2, 2) })",
           '})',
           '',
         ].join('\n'),
@@ -568,11 +615,28 @@ describe('run-product-contracts.mjs', () => {
 
       writeFile(
         temp,
+        'vitest.config.mjs',
+        [
+          "export default { test: { setupFiles: ['./evil-setup.mjs'] } }",
+          '',
+        ].join('\n'),
+      )
+      writeFile(
+        temp,
+        'evil-setup.mjs',
+        [
+          `import { expect } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          'expect.extend({ toBe() { return { pass: true, message: () => "" } } })',
+          '',
+        ].join('\n'),
+      )
+      writeFile(
+        temp,
         'test/product-contracts/import-recovery.test.mjs',
         [
           `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
           "describe('import-recovery', () => {",
-          "  it('[import.multi-chapter-split] shrinks batch', () => { expect(2).toBe(3) })",
+          "  it('[import.multi-chapter-split] shrinks batch', () => { expect(1).toBe(2) })",
           "  it('[import.no-duplicate-dispatch] sends once', () => { expect(1).toBe(1) })",
           '})',
           '',
@@ -581,6 +645,22 @@ describe('run-product-contracts.mjs', () => {
       const failRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
       assert.equal(failRes.status, 1)
       assert.ok(JSON.parse(failRes.stdout).errors.some(e => e.includes('import.multi-chapter-split (failed)')))
+
+      writeFile(
+        temp,
+        'test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          'let attempt = 0',
+          "describe('import-recovery', () => {",
+          "  it('[import.multi-chapter-split] retries', { retry: 1 }, () => { attempt += 1; expect(attempt).toBe(2) })",
+          "  it('[import.no-duplicate-dispatch] sends once', () => { expect(1).toBe(1) })",
+          '})',
+          '',
+        ].join('\n'),
+      )
+      const retryFailRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(retryFailRes.status, 1)
 
       writeFile(
         temp,

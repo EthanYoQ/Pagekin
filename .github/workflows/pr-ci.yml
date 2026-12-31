@@ -137,8 +137,8 @@ jobs:
             git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
             BASE_QUALITY_FILES="$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)"
             if [ -n "$BASE_QUALITY_FILES" ]; then
-              if ! git cat-file -e "$BASE_SHA:scripts/quality/run-product-contracts.mjs" 2>/dev/null; then
-                echo "Missing baseline scripts/quality/run-product-contracts.mjs on $BASE_SHA; refusing to fall back to PR runner." >&2
+              if ! git cat-file -e "$BASE_SHA:scripts/quality/run-product-contracts.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/vitest.contracts.config.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/vitest.contracts.setup.mjs" 2>/dev/null; then
+                echo "Missing baseline scripts/quality/ contract runner files on $BASE_SHA; refusing to fall back to PR runner." >&2
                 exit 1
               fi
               TRUSTED_DIR="$RUNNER_TEMP/trusted-quality"

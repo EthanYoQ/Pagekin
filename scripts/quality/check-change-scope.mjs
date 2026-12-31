@@ -105,7 +105,9 @@ export function validateMechanicalException(raw, policy, { expectedCommits = [] 
   if (isNonEmptyString(raw.type) && !spec.allowedTypes.includes(raw.type)) {
     errors.push(`Mechanical exception type "${raw.type}" must be one of: ${spec.allowedTypes.join(', ')}.`)
   }
-  if (expectedCommits.length > 0 && isNonEmptyString(raw.boundCommit)) {
+  if (expectedCommits.length === 0) {
+    errors.push('Mechanical exception cannot be verified without an expected commit SHA (pass --head-sha or run against a git diff).')
+  } else if (isNonEmptyString(raw.boundCommit)) {
     const normalized = raw.boundCommit.trim().toLowerCase()
     if (!expectedCommits.some(commit => commit.toLowerCase() === normalized)) {
       errors.push(`Mechanical exception boundCommit "${raw.boundCommit}" does not match current commit (${expectedCommits.join(' or ')}).`)
