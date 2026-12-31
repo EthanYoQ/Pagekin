@@ -24,9 +24,37 @@ const { afterEach, test } = process.env.VITEST ? await import('vitest') : await 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DRIVE_CLI = path.join(REPO_ROOT, 'scripts', 'redesign', 'drive.mjs')
 const SHRINK_CLI = path.join(REPO_ROOT, 'scripts', 'check-baseline-shrink.mjs')
+const RECEIPT_SCHEMA = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'evidence', 'schema', 'receipt.schema.json'), 'utf8'))
 const tempDirs = []
 const makeTempDir = prefix => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); tempDirs.push(dir); return dir }
 const writeJson = (filePath, data) => { fs.mkdirSync(path.dirname(filePath), { recursive: true }); fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8') }
+
+function collectStrings(value, out = []) {
+  if (typeof value === 'string') out.push(value)
+  else if (Array.isArray(value)) for (const item of value) collectStrings(item, out)
+  else if (value && typeof value === 'object') for (const child of Object.values(value)) collectStrings(child, out)
+  return out
+}
+
+function assertMatchesReceiptSchema(record) {
+  for (const field of RECEIPT_SCHEMA.required) {
+    assert.equal(Object.hasOwn(record, field), true, `receipt missing required schema field: ${field}`)
+  }
+  assert.ok(RECEIPT_SCHEMA.properties.theme.enum.includes(record.theme))
+  assert.ok(RECEIPT_SCHEMA.properties.mode.enum.includes(record.mode))
+  if (record.externalRequestsState !== undefined) {
+    assert.ok(RECEIPT_SCHEMA.properties.externalRequestsState.enum.includes(record.externalRequestsState))
+  }
+  if (Object.hasOwn(record, 'provenance')) {
+    assert.ok(record.provenance && typeof record.provenance === 'object', 'provenance must be an object when present')
+    for (const field of RECEIPT_SCHEMA.properties.provenance.required) {
+      assert.equal(Object.hasOwn(record.provenance, field), true, `provenance missing required schema field: ${field}`)
+    }
+    assert.match(record.provenance.headSha, new RegExp(RECEIPT_SCHEMA.properties.provenance.properties.headSha.pattern, 'u'))
+    assert.equal(typeof record.provenance.buildId === 'string' && record.provenance.buildId.length > 0, true)
+    assert.ok(RECEIPT_SCHEMA.properties.provenance.properties.targetKind.enum.includes(record.provenance.targetKind))
+  }
+}
 
 function createBuiltTempRepo() {
   const repo = makeTempDir('pagekin-drive-repo-')
@@ -100,11 +128,19 @@ test('drive.mjs pre-launch build verification passes on clean manifest and fails
   const missingManifest = runDrive(['--build-manifest', path.join(repo, 'no-such-manifest.json')])
   assert.equal(missingManifest.status, 1)
   assert.ok(missingManifest.records[0].buildVerification.reasons.includes('BUILD_MANIFEST_UNREADABLE'))
+  assert.equal(Object.hasOwn(missingManifest.records[0], 'provenance'), false)
+  assertMatchesReceiptSchema(missingManifest.records[0])
+
+  assert.throws(() => parseArgs(['--scenario', 'settings', '--target-kind', 'packaged-app']), /仅支持 source-dev-build/)
+  const reqDialog = parseArgs(['--scenario', 'settings', '--require-dialog-visible'])
+  assert.equal(reqDialog.checkDialogVisibility, true)
+  assert.equal(reqDialog.requireDialogVisible, true)
 
   fs.writeFileSync(path.join(repo, 'dist/assets/app.js'), 'console.log("tampered")\n', 'utf8')
   const tampered = runDrive(['--build-manifest', manifestPath, '--expected-sha', manifest.sourceSha])
   assert.equal(tampered.status, 1)
   assert.ok(tampered.records[0].buildVerification.reasons.includes('OUTPUT_HASH_MISMATCH:dist/assets/app.js'))
+  assertMatchesReceiptSchema(tampered.records[0])
   fs.writeFileSync(path.join(repo, 'dist/assets/app.js'), 'console.log("app-v1")\n', 'utf8')
 
   fs.writeFileSync(path.join(repo, 'dirty.txt'), 'untracked\n', 'utf8')
@@ -137,7 +173,12 @@ test('drive.mjs emits sanitized provenance and 3-state externalRequests that val
   assert.equal(provenance.userDataDir, 'iso-123/userData')
   assert.equal(provenance.keySourceLabel, 'real-env:SILICONFLOW_API_KEY')
   assert.equal(provenance.host, 'agy')
-  assert.equal(JSON.stringify(provenance).includes(os.tmpdir()), false)
+  const normalizedTmp = path.resolve(os.tmpdir()).replace(/\\/gu, '/').toLowerCase()
+  for (const text of collectStrings(provenance)) {
+    const normalized = text.replace(/\\/gu, '/').toLowerCase()
+    assert.equal(normalized.includes(normalizedTmp), false, `provenance leaked tmpdir: ${text}`)
+  }
+  assert.equal(buildSanitizedProvenance({ buildContext: null, appRoot: repo, userDataDir: fakeUserData }), null)
 
   const evidenceDir = makeTempDir('pagekin-ev-dir-')
   const catalogPath = path.join(makeTempDir('pagekin-cat-'), 'single.json')
@@ -175,6 +216,8 @@ test('drive.mjs emits sanitized provenance and 3-state externalRequests that val
     process.stderr.write = origErr
   }
   assert.equal(code, 0)
+  const writtenRecords = JSON.parse(fs.readFileSync(path.join(evidenceDir, 'settings-light.json'), 'utf8'))
+  assertMatchesReceiptSchema(writtenRecords[0])
   const verified = await verifyEvidence({
     expectedSha: manifest.sourceSha, profile: 'single-settings', evidenceDir,
     catalogFile: catalogPath, expectedCatalogDigest: digest, buildManifestPath: manifestPath,
@@ -236,34 +279,49 @@ test('3-state externalRequests fails closed on DETECTED and UNKNOWN and drive.mj
   }
 })
 
-test('structural .paper-ink dialog visibility check enforces non-zero bbox, 1280px zero-clipping, opacity/visibility, and non-occlusion', async () => {
+test('structural .paper-ink dialog visibility check enforces non-zero bbox, 1280px width budget, viewport clipping, ancestor opacity/visibility, and non-occlusion', async () => {
   const validSurface = {
-    label: '导入对话框', insidePaperInk: true, display: 'block', visibility: 'visible', opacity: 1,
+    label: '导入对话框', insidePaperInk: true, display: 'block', visibility: 'visible', opacity: 1, ancestorHidden: false,
     rect: { left: 160, top: 100, right: 920, bottom: 640, width: 760, height: 540 }, hitContained: true, hitTag: 'div',
   }
   const pass = evaluateSurfaceGeometry([validSurface], { viewport: { width: 1280, height: 900 }, maxWidth: 1280, scrollWidth: 1280, requireVisible: true })
   assert.equal(pass.ok, true)
   assert.deepEqual(pass.violations, [])
 
+  const rightPopover1440 = {
+    label: '右侧弹层', insidePaperInk: true, display: 'block', visibility: 'visible', opacity: 1, ancestorHidden: false,
+    rect: { left: 1100, top: 80, right: 1420, bottom: 420, width: 320, height: 340 }, hitContained: true, hitTag: 'div',
+  }
+  const pass1440 = evaluateSurfaceGeometry([rightPopover1440], { viewport: { width: 1440, height: 900 }, maxWidth: 1280, scrollWidth: 1440, requireVisible: true })
+  assert.equal(pass1440.ok, true)
+  assert.deepEqual(pass1440.violations, [])
+
   const badCases = [
     [{ ...validSurface, insidePaperInk: false }, 'OUTSIDE_PAPER_INK_ROOT'],
     [{ ...validSurface, rect: { left: 100, top: 100, right: 100, bottom: 300, width: 0, height: 200 } }, 'ZERO_BOUNDING_BOX'],
-    [{ ...validSurface, rect: { left: 800, top: 100, right: 1320, bottom: 600, width: 520, height: 500 } }, 'EXCEEDS_MAX_WIDTH'],
+    [{ ...validSurface, rect: { left: 800, top: 100, right: 1320, bottom: 600, width: 520, height: 500 } }, 'CLIPPED_OUTSIDE_VIEWPORT'],
+    [{ ...validSurface, rect: { left: 40, top: 100, right: 1360, bottom: 600, width: 1320, height: 500 } }, 'EXCEEDS_MAX_WIDTH'],
     [{ ...validSurface, hitContained: false, hitTag: 'aside' }, 'OCCLUDED_BY_OTHER_ELEMENT'],
     [{ ...validSurface, opacity: 0 }, 'INVISIBLE_STYLE'],
     [{ ...validSurface, visibility: 'hidden' }, 'INVISIBLE_STYLE'],
+    [{ ...validSurface, ancestorHidden: true }, 'INVISIBLE_STYLE'],
   ]
   for (const [surface, expectedCode] of badCases) {
-    const result = evaluateSurfaceGeometry([surface], { viewport: { width: 1280, height: 900 }, maxWidth: 1280 })
+    const viewport = expectedCode === 'EXCEEDS_MAX_WIDTH' ? { width: 1440, height: 900 } : { width: 1280, height: 900 }
+    const result = evaluateSurfaceGeometry([surface], { viewport, maxWidth: 1280 })
     assert.equal(result.ok, false, expectedCode)
     assert.ok(result.violations.some(v => v.code === expectedCode), `expected ${expectedCode}, got ${JSON.stringify(result.violations)}`)
   }
+
+  const missingDialog = evaluateSurfaceGeometry([], { viewport: { width: 1280, height: 900 }, maxWidth: 1280, requireVisible: true })
+  assert.equal(missingDialog.ok, false)
+  assert.ok(missingDialog.violations.some(v => v.code === 'NO_VISIBLE_SURFACE'))
 
   const overflow = evaluateSurfaceGeometry([validSurface], { viewport: { width: 1280, height: 900 }, maxWidth: 1280, scrollWidth: 1340 })
   assert.equal(overflow.ok, false)
   assert.ok(overflow.violations.some(v => v.code === 'HORIZONTAL_OVERFLOW'))
 
-  const fakePage = { evaluate: async () => ({ viewport: { width: 1280, height: 900 }, scrollWidth: 1280, surfaces: [validSurface] }) }
+  const fakePage = { evaluate: async () => ({ viewport: { width: 1280, height: 900 }, scrollWidth: 1280, surfaces: [validSurface], hiddenCount: 0 }) }
   const asserted = await assertPaperInkDialogVisibility(fakePage, { maxWidth: 1280, checkHorizontalOverflow: true, requireVisible: true })
   assert.equal(asserted.ok, true)
 })
@@ -310,9 +368,30 @@ test('check-baseline-shrink.mjs enforces shrink-only TAILWIND_COLOR_SCALE_BASELI
   const ratcheted = spawnSync(process.execPath, [copiedScript, 'HEAD'], { cwd: repo, encoding: 'utf8' })
   assert.equal(ratcheted.status, 1)
   assert.match(ratcheted.stderr, /TAILWIND|bg-red-500\/10/)
+
+  fs.writeFileSync(colorFile, `export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({\n  'src/a.tsx': Object.freeze(['bg-red-500/[0.15]', 'bg-red-500/10', 'bg-blue-500/10']),\n})\n`, 'utf8')
+  const bracketed = spawnSync(process.execPath, [copiedScript, 'HEAD'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(bracketed.status, 1)
+  assert.match(bracketed.stderr, /bg-red-500\/\[0\.15\]/)
+  assert.match(bracketed.stderr, /bg-blue-500\/10/)
+
+  fs.writeFileSync(colorFile, "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({\n  'src/a.tsx': Object.freeze([`bg-red-500/10`, `bg-green-500/[0.2]`]),\n})\n", 'utf8')
+  const templateLit = spawnSync(process.execPath, [copiedScript, 'HEAD'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(templateLit.status, 1)
+  assert.match(templateLit.stderr, /bg-green-500\/\[0\.2\]/)
+
+  for (const dynamicSource of [
+    "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': EXTRA })\n",
+    "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': ['bg-red-500/10', ...EXTRA] })\n",
+    "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': [`bg-red-${level}`] })\n",
+  ]) {
+    fs.writeFileSync(colorFile, dynamicSource, 'utf8')
+    const dynamicRes = spawnSync(process.execPath, [copiedScript, 'HEAD'], { cwd: repo, encoding: 'utf8' })
+    assert.equal(dynamicRes.status, 1, `dynamic syntax must fail closed: ${dynamicSource}`)
+  }
 })
 
-test('generateBuildManifest tolerates preserved mtime on verbatim public/ copies while rejecting diverged stale public copies', () => {
+test('generateBuildManifest tolerates preserved mtime on verbatim public/ copies while rejecting diverged or symlinked public/ copies', () => {
   const { repo } = createBuiltTempRepo()
   const pubFile = path.join(repo, 'public', 'fonts', 'sample.woff2')
   const distFile = path.join(repo, 'dist', 'fonts', 'sample.woff2')
@@ -337,6 +416,19 @@ test('generateBuildManifest tolerates preserved mtime on verbatim public/ copies
   fs.utimesSync(distFile, oldDate, oldDate)
   assert.throws(
     () => generateBuildManifest({ repoRoot: repo, buildId: 'b-pub-stale', targetKind: 'source-dev-build', platform: process.platform, arch: process.arch }),
+    /STALE_BUILD_OUTPUTS/,
+  )
+
+  const symRepo = createBuiltTempRepo().repo
+  const oldSymDate = new Date(Date.now() - 600_000)
+  const freshSymNow = new Date(Date.now() + 2_000)
+  fs.utimesSync(path.join(symRepo, 'dist/assets/app.js'), oldSymDate, oldSymDate)
+  for (const rel of ['dist/index.html', 'dist-electron/main.js', 'dist-electron/preload.mjs']) {
+    fs.utimesSync(path.join(symRepo, rel), freshSymNow, freshSymNow)
+  }
+  fs.symlinkSync(path.join(symRepo, 'dist'), path.join(symRepo, 'public'), process.platform === 'win32' ? 'junction' : 'dir')
+  assert.throws(
+    () => generateBuildManifest({ repoRoot: symRepo, buildId: 'b-pub-symlink', targetKind: 'source-dev-build', platform: process.platform, arch: process.arch }),
     /STALE_BUILD_OUTPUTS/,
   )
 })

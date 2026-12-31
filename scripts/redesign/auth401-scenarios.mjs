@@ -90,6 +90,10 @@ export const AUTH401_SCENARIOS = {
     const statuses = (await chatStatuses(app)).slice(before)
     assert.deepEqual(statuses, [401], `硅基流动只回一次 401，不自动重发：${statuses.join('、')}`)
     expectedSessionChats.set(context, { before, expected: [401] })
+    context.onCleanup?.(async () => {
+      const observed = (await chatStatuses(context.app)).slice(before)
+      assertNoSpuriousAuthRetries({ observed, expected: [401], label: 'real-auth401-invalid-key(teardown)' })
+    })
     return { shown, statuses }
   }, after: async context => {
     const guard = expectedSessionChats.get(context)
@@ -113,6 +117,10 @@ export const AUTH401_SCENARIOS = {
     const chats = chatKinds(fake, before)
     assert.deepEqual(chats, ['chat-401'], `密钥被拒后不自动重发：${chats.join('、')}`)
     expectedSessionChats.set(context, { before, expected: ['chat-401'] })
+    context.onCleanup?.(() => {
+      const observed = chatKinds(context.fake, before)
+      assertNoSpuriousAuthRetries({ observed, expected: ['chat-401'], label: 'auth401-draft(teardown)' })
+    })
     return { shown, chats }
   }, after: async context => {
     const guard = expectedSessionChats.get(context)
@@ -146,6 +154,10 @@ export const AUTH401_SCENARIOS = {
     assert.deepEqual(chats, ['outline', 'prose'], `改回正确 Key 后重写一次成功：${chats.join('、')}`)
     await shoot('auth403-fix-key-written')
     expectedSessionChats.set(context, { before, expected: ['chat-403', 'outline', 'prose'] })
+    context.onCleanup?.(() => {
+      const observed = chatKinds(context.fake, before)
+      assertNoSpuriousAuthRetries({ observed, expected: ['chat-403', 'outline', 'prose'], label: 'auth403-fix-key(teardown)' })
+    })
     return { shown, rejected, chats }
   }, after: async context => {
     const guard = expectedSessionChats.get(context)

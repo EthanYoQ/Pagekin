@@ -7,7 +7,7 @@ export function evaluateSurfaceGeometry(
   { viewport, maxWidth = 1280, tolerance = 1, requirePaperInkRoot = true, requireVisible = false, scrollWidth = null } = {},
 ) {
   const violations = []
-  const effectiveMaxWidth = typeof maxWidth === 'number' && maxWidth > 0 ? Math.min(viewport.width, maxWidth) : viewport.width
+  const widthLimit = typeof maxWidth === 'number' && maxWidth > 0 ? maxWidth : null
 
   if (requireVisible && surfaces.length === 0) {
     violations.push({ code: 'NO_VISIBLE_SURFACE', label: 'document' })
@@ -22,13 +22,19 @@ export function evaluateSurfaceGeometry(
     if (!(rect.width > 0 && rect.height > 0)) {
       violations.push({ code: 'ZERO_BOUNDING_BOX', label, rect })
     }
-    if (surface.display === 'none' || surface.visibility !== 'visible' || !(Number(surface.opacity) > 0)) {
+    if (
+      surface.display === 'none'
+      || surface.visibility !== 'visible'
+      || !(Number(surface.opacity) > 0)
+      || surface.ancestorHidden === true
+    ) {
       violations.push({
         code: 'INVISIBLE_STYLE',
         label,
         display: surface.display,
         visibility: surface.visibility,
         opacity: surface.opacity,
+        ancestorHidden: Boolean(surface.ancestorHidden),
       })
     }
     if (
@@ -39,36 +45,53 @@ export function evaluateSurfaceGeometry(
     ) {
       violations.push({ code: 'CLIPPED_OUTSIDE_VIEWPORT', label, rect, viewport })
     }
-    if (typeof maxWidth === 'number' && maxWidth > 0 && rect.right > effectiveMaxWidth + tolerance) {
-      violations.push({ code: 'EXCEEDS_MAX_WIDTH', label, right: rect.right, maxWidth: effectiveMaxWidth })
+    if (widthLimit !== null && rect.width > widthLimit + tolerance) {
+      violations.push({ code: 'EXCEEDS_MAX_WIDTH', label, width: rect.width, maxWidth: widthLimit })
     }
     if (surface.hitContained !== true) {
       violations.push({ code: 'OCCLUDED_BY_OTHER_ELEMENT', label, hitTag: surface.hitTag ?? null })
     }
   }
 
-  if (typeof scrollWidth === 'number' && scrollWidth > effectiveMaxWidth + tolerance) {
-    violations.push({ code: 'HORIZONTAL_OVERFLOW', label: 'document', scrollWidth, maxWidth: effectiveMaxWidth })
+  if (typeof scrollWidth === 'number' && scrollWidth > viewport.width + tolerance) {
+    violations.push({ code: 'HORIZONTAL_OVERFLOW', label: 'document', scrollWidth, viewportWidth: viewport.width })
   }
 
   return {
     ok: violations.length === 0,
     checkedCount: surfaces.length,
     viewport,
-    maxWidth: effectiveMaxWidth,
+    maxWidth: widthLimit,
     violations,
   }
 }
 
-export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SELECTOR } = {}) {
-  return page.evaluate(query => {
+export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SELECTOR, includeHidden = false } = {}) {
+  return page.evaluate(({ query, includeHidden }) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight }
     const scrollWidth = document.documentElement.scrollWidth
     const elements = [...document.querySelectorAll(query)]
     const surfaces = []
+    let hiddenCount = 0
     for (const element of elements) {
       const style = window.getComputedStyle(element)
-      if (style.display === 'none') continue
+      if (style.display === 'none') {
+        hiddenCount += 1
+        if (!includeHidden) continue
+      }
+      let ancestorHidden = false
+      for (let cur = element.parentElement; cur; cur = cur.parentElement) {
+        const curStyle = window.getComputedStyle(cur)
+        if (
+          curStyle.display === 'none'
+          || curStyle.visibility === 'hidden'
+          || curStyle.visibility === 'collapse'
+          || !(Number.parseFloat(curStyle.opacity) > 0)
+        ) {
+          ancestorHidden = true
+          break
+        }
+      }
       const rect = element.getBoundingClientRect()
       const label = (
         element.getAttribute('aria-label')
@@ -85,7 +108,7 @@ export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SE
       ]
       let hitContained = false
       let hitTag = null
-      if (rect.width > 0 && rect.height > 0) {
+      if (rect.width > 0 && rect.height > 0 && !ancestorHidden && style.display !== 'none') {
         for (const [x, y] of points) {
           const hit = document.elementFromPoint(x, y)
           if (hit) hitTag = hit.tagName.toLowerCase()
@@ -101,6 +124,7 @@ export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SE
         display: style.display,
         visibility: style.visibility,
         opacity: Number.parseFloat(style.opacity),
+        ancestorHidden,
         rect: {
           left: Math.round(rect.left * 100) / 100,
           top: Math.round(rect.top * 100) / 100,
@@ -113,18 +137,19 @@ export async function collectDialogSurfaces(page, { selector = DIALOG_SURFACE_SE
         hitTag,
       })
     }
-    return { viewport, scrollWidth, surfaces }
-  }, selector)
+    return { viewport, scrollWidth, surfaces, hiddenCount }
+  }, { query: selector, includeHidden })
 }
 
 export async function checkPaperInkDialogVisibility(page, options = {}) {
-  const { selector = DIALOG_SURFACE_SELECTOR, checkHorizontalOverflow = false, ...rest } = options
-  const collected = await collectDialogSurfaces(page, { selector })
-  return evaluateSurfaceGeometry(collected.surfaces, {
+  const { selector = DIALOG_SURFACE_SELECTOR, checkHorizontalOverflow = false, includeHidden = false, ...rest } = options
+  const collected = await collectDialogSurfaces(page, { selector, includeHidden })
+  const evaluated = evaluateSurfaceGeometry(collected.surfaces, {
     viewport: collected.viewport,
     scrollWidth: checkHorizontalOverflow ? collected.scrollWidth : null,
     ...rest,
   })
+  return { ...evaluated, hiddenCount: collected.hiddenCount }
 }
 
 export async function assertPaperInkDialogVisibility(page, options = {}) {

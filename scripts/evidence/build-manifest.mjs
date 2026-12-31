@@ -166,10 +166,25 @@ export function computeLockfileDigest(repoRoot) {
 
 function isVerbatimPublicCopy(repoRoot, output) {
   if (!output.path.startsWith('dist/')) return false
-  const pubPath = path.join(repoRoot, 'public', output.path.slice('dist/'.length))
+  const publicRoot = path.join(repoRoot, 'public')
+  const relFromDist = output.path.slice('dist/'.length)
+  if (!relFromDist) return false
   try {
-    const stat = fs.lstatSync(pubPath)
-    return stat.isFile() && !stat.isSymbolicLink() && sha256File(pubPath) === output.sha256
+    const rootStat = fs.lstatSync(publicRoot)
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return false
+    const realPublicRoot = fs.realpathSync.native(publicRoot)
+    let current = publicRoot
+    for (const segment of relFromDist.split('/')) {
+      if (!segment || segment === '.' || segment === '..') return false
+      current = path.join(current, segment)
+      if (fs.lstatSync(current).isSymbolicLink()) return false
+    }
+    const stat = fs.lstatSync(current)
+    if (!stat.isFile() || stat.isSymbolicLink()) return false
+    const realTarget = fs.realpathSync.native(current)
+    const realRel = path.relative(realPublicRoot, realTarget)
+    if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) return false
+    return sha256File(realTarget) === output.sha256
   } catch { return false }
 }
 
@@ -296,6 +311,7 @@ function parseArgs(argv) {
   const reqVal = (flag, value) => { if (!nonEmpty(value) || value.startsWith('--')) throw new Error(`Missing value for ${flag}`); return value }
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]
+    if (arg === '--') continue
     if (arg in valueFlags) {
       const value = reqVal(arg, rest[++i])
       if (arg === '--target-kind' && !TARGET_KINDS.includes(value)) throw new Error(`Invalid --target-kind: ${value}`)

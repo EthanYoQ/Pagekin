@@ -10,44 +10,121 @@ export const countAdditions = (current, previous) => Object.entries(current)
   .filter(([path, counts]) => legacySum(counts) > legacySum(previous[path]))
   .map(([path, counts]) => `${path} 的旧约定合计（${legacySum(previous[path])} → ${legacySum(counts)}）`)
 
-function extractBalancedObject(source, openBraceIndex) {
-  let depth = 0
-  let quote = null
-  for (let i = openBraceIndex; i < source.length; i += 1) {
+function skipWsAndComments(source, index) {
+  let i = index
+  while (i < source.length) {
     const ch = source[i]
-    if (quote) {
-      if (ch === '\\') { i += 1; continue }
-      if (ch === quote) quote = null
+    if (/\s/u.test(ch)) { i += 1; continue }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2
+      while (i < source.length && source[i] !== '\n') i += 1
       continue
     }
-    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue }
-    if (ch === '{') depth += 1
-    else if (ch === '}') {
-      depth -= 1
-      if (depth === 0) return source.slice(openBraceIndex, i + 1)
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      if (end < 0) throw new Error('TAILWIND_COLOR_SCALE_BASELINE 注释未闭合')
+      i = end + 2
+      continue
     }
+    break
   }
-  throw new Error('TAILWIND_COLOR_SCALE_BASELINE 对象括号未闭合')
+  return i
+}
+
+function readStringLiteral(source, start) {
+  const quote = source[start]
+  if (quote !== '\'' && quote !== '"' && quote !== '`') {
+    throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 期望字符串字面量，位置 ${start}`)
+  }
+  let i = start + 1
+  let value = ''
+  while (i < source.length) {
+    const ch = source[i]
+    if (quote === '`' && ch === '$' && source[i + 1] === '{') {
+      throw new Error('TAILWIND_COLOR_SCALE_BASELINE 不允许模板插值表达式')
+    }
+    if (ch === quote) return { value, next: i + 1 }
+    if (ch === '\n' && quote !== '`') throw new Error('TAILWIND_COLOR_SCALE_BASELINE 字符串未闭合')
+    if (ch === '\\') {
+      i += 1
+      if (i >= source.length) throw new Error('TAILWIND_COLOR_SCALE_BASELINE 字符串转义截断')
+      const esc = source[i]
+      if (esc === 'n') { value += '\n'; i += 1 }
+      else if (esc === 'r') { value += '\r'; i += 1 }
+      else if (esc === 't') { value += '\t'; i += 1 }
+      else if (esc === 'u' && /^[0-9a-fA-F]{4}/u.test(source.slice(i + 1, i + 5))) {
+        value += String.fromCharCode(Number.parseInt(source.slice(i + 1, i + 5), 16))
+        i += 5
+      } else if (esc === 'x' && /^[0-9a-fA-F]{2}/u.test(source.slice(i + 1, i + 3))) {
+        value += String.fromCharCode(Number.parseInt(source.slice(i + 1, i + 3), 16))
+        i += 3
+      } else { value += esc; i += 1 }
+      continue
+    }
+    value += ch
+    i += 1
+  }
+  throw new Error('TAILWIND_COLOR_SCALE_BASELINE 字符串字面量未闭合')
+}
+
+function tryConsumeFreezeOpen(source, index) {
+  const i = skipWsAndComments(source, index)
+  if (!source.startsWith('Object.freeze', i)) return { frozen: false, next: i }
+  const afterName = skipWsAndComments(source, i + 'Object.freeze'.length)
+  if (source[afterName] !== '(') return { frozen: false, next: i }
+  return { frozen: true, next: skipWsAndComments(source, afterName + 1) }
+}
+
+function parseTokenArray(source, start) {
+  const { frozen, next } = tryConsumeFreezeOpen(source, start)
+  let i = next
+  if (source[i] !== '[') throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 期望数组字面量，位置 ${i}`)
+  i = skipWsAndComments(source, i + 1)
+  const tokens = []
+  while (i < source.length && source[i] !== ']') {
+    const str = readStringLiteral(source, i)
+    tokens.push(str.value)
+    i = skipWsAndComments(source, str.next)
+    if (source[i] === ',') {
+      i = skipWsAndComments(source, i + 1)
+      continue
+    }
+    if (source[i] !== ']') throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 数组缺少逗号或右括号，位置 ${i}`)
+  }
+  if (source[i] !== ']') throw new Error('TAILWIND_COLOR_SCALE_BASELINE 数组未闭合')
+  i = skipWsAndComments(source, i + 1)
+  if (frozen) {
+    if (source[i] !== ')') throw new Error('TAILWIND_COLOR_SCALE_BASELINE Object.freeze 数组缺少右括号')
+    i = skipWsAndComments(source, i + 1)
+  }
+  return { tokens, next: i }
 }
 
 export function parseTailwindColorScaleBaseline(source) {
-  const header = /export\s+const\s+TAILWIND_COLOR_SCALE_BASELINE\s*=\s*(?:Object\.freeze\s*\(\s*)?\{/u.exec(source)
+  const header = /export\s+const\s+TAILWIND_COLOR_SCALE_BASELINE\s*=/u.exec(source)
   if (!header) throw new Error('未找到 TAILWIND_COLOR_SCALE_BASELINE 导出')
-  const openBrace = header.index + header[0].lastIndexOf('{')
-  const rawBlock = extractBalancedObject(source, openBrace)
+  const { frozen, next } = tryConsumeFreezeOpen(source, header.index + header[0].length)
+  let i = next
+  if (source[i] !== '{') throw new Error('TAILWIND_COLOR_SCALE_BASELINE 必须是静态对象字面量')
+  i = skipWsAndComments(source, i + 1)
   const result = {}
-  const entryRegex = /(?:'([^'\\]+)'|"([^"\\]+)")\s*:\s*(?:Object\.freeze\s*\(\s*)?\[([\s\S]*?)\](?:\s*\))?/gu
-  let match
-  while ((match = entryRegex.exec(rawBlock)) !== null) {
-    const file = match[1] ?? match[2]
-    const tokens = []
-    const tokenRegex = /(?:'([^'\\]+)'|"([^"\\]+)")/gu
-    let tokenMatch
-    while ((tokenMatch = tokenRegex.exec(match[3])) !== null) {
-      tokens.push(tokenMatch[1] ?? tokenMatch[2])
+  while (i < source.length && source[i] !== '}') {
+    const key = readStringLiteral(source, i)
+    if (Object.hasOwn(result, key.value)) throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 存在重复文件键：${key.value}`)
+    i = skipWsAndComments(source, key.next)
+    if (source[i] !== ':') throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 键后缺少冒号：${key.value}`)
+    const arr = parseTokenArray(source, i + 1)
+    result[key.value] = arr.tokens
+    i = skipWsAndComments(source, arr.next)
+    if (source[i] === ',') {
+      i = skipWsAndComments(source, i + 1)
+      continue
     }
-    result[file] = tokens
+    if (source[i] !== '}') throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 对象缺少逗号或右花括号，位置 ${i}`)
   }
+  if (source[i] !== '}') throw new Error('TAILWIND_COLOR_SCALE_BASELINE 对象括号未闭合')
+  i = skipWsAndComments(source, i + 1)
+  if (frozen && source[i] !== ')') throw new Error('TAILWIND_COLOR_SCALE_BASELINE Object.freeze 对象缺少右括号')
   return result
 }
 

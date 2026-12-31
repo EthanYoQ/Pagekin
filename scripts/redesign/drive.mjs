@@ -67,7 +67,8 @@ const IDLE_SAMPLE_INTERVAL_MS = 1_000
 export const SHELF_BOOKS = 20
 const ALL_SCENARIOS = [...Object.keys(SCENARIOS), 'baseline-all', ...PREPARED_SESSIONS]
 const SHA1_HEX = /^[0-9a-f]{40}$/u
-const USAGE = `用法: node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind <类型>] [--allow-dirty] [--host <宿主>] [--check-dialog-visibility]
+const DRIVE_TARGET_KINDS = Object.freeze(['source-dev-build'])
+const USAGE = `用法: node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--allow-dirty] [--host <宿主>] [--check-dialog-visibility] [--require-dialog-visible]
 --real-model 只用于 real-* 场景。REAL_MODEL_PROVIDER 可选 siliconflow（默认）、deepseek 或 gemini。设置 REAL_API_KEY 或对应服务商的密钥环境变量，可用 REAL_GENERATION_MODEL 指定生成模型
 场景: ${ALL_SCENARIOS.join(', ')}`
 
@@ -75,7 +76,7 @@ export function parseArgs(argv) {
   const options = { scenario: null, theme: 'light', out: path.join(repository, '.runtime', 'redesign-baseline'),
     dumpDom: false, console: false, video: false, appRoot: repository, realModel: false,
     buildManifest: null, expectedSha: null, verifyBuild: false, targetKind: 'source-dev-build',
-    allowDirty: false, host: null, checkDialogVisibility: false }
+    allowDirty: false, host: null, checkDialogVisibility: false, requireDialogVisible: false }
   const valueOf = (flag, index) => {
     const value = argv[index + 1]
     if (value === undefined || value.startsWith('--')) throw new Error(`${flag} 缺少取值\n${USAGE}`)
@@ -95,6 +96,7 @@ export function parseArgs(argv) {
     else if (arg === '--verify-build') options.verifyBuild = true
     else if (arg === '--allow-dirty') options.allowDirty = true
     else if (arg === '--check-dialog-visibility') options.checkDialogVisibility = true
+    else if (arg === '--require-dialog-visible') { options.checkDialogVisibility = true; options.requireDialogVisible = true }
     else if (arg === '--dump-dom') options.dumpDom = true
     else if (arg === '--console') options.console = true
     else if (arg === '--video') options.video = true
@@ -104,7 +106,9 @@ export function parseArgs(argv) {
   if (!ALL_SCENARIOS.includes(options.scenario)) throw new Error(`未知或缺少场景 ${options.scenario}\n${USAGE}`)
   if (!THEMES.includes(options.theme)) throw new Error(`--theme 只接受 ${THEMES.join('|')}`)
   if (options.expectedSha && !SHA1_HEX.test(options.expectedSha)) throw new Error(`--expected-sha 必须是 40 位十六进制 SHA：${options.expectedSha}`)
-  if (!TARGET_KINDS.includes(options.targetKind)) throw new Error(`--target-kind 只接受 ${TARGET_KINDS.join('|')}`)
+  if (!DRIVE_TARGET_KINDS.includes(options.targetKind)) {
+    throw new Error(`drive.mjs 仅支持 ${DRIVE_TARGET_KINDS.join('|')}，不支持 --target-kind ${options.targetKind}`)
+  }
   if (Boolean(SCENARIOS[options.scenario]?.real) !== options.realModel) {
     throw new Error(options.realModel ? `--real-model 只用于真实模型场景，${options.scenario} 不是` : `${options.scenario} 是真实模型场景，要带 --real-model`)
   }
@@ -161,9 +165,10 @@ export function buildSanitizedProvenance({
   const headSha = manifest?.sourceSha && SHA1_HEX.test(manifest.sourceSha) ? manifest.sourceSha : bestEffortHeadSha(appRoot, readGit)
   const buildId = typeof manifest?.buildId === 'string' && manifest.buildId.trim().length > 0 ? manifest.buildId : null
   const effectiveKind = manifest?.targetKind && TARGET_KINDS.includes(manifest.targetKind) ? manifest.targetKind : targetKind
+  if (!headSha || !buildId || !TARGET_KINDS.includes(effectiveKind)) return null
   return {
-    ...(headSha ? { headSha } : {}),
-    ...(buildId ? { buildId } : {}),
+    headSha,
+    buildId,
     targetKind: effectiveKind,
     buildKind: effectiveKind,
     manifestFile: buildContext?.manifestFile ?? null,
@@ -219,36 +224,39 @@ export function verifyBuildBeforeLaunch(options, deps = {}) {
 
 export function buildMismatchRecords({ sessions, options, buildCheck, platform = process.platform, arch = process.arch }) {
   const errorText = `BUILD_MISMATCH: ${buildCheck.reasons.join(', ')}`
-  return sessions.flatMap(([sessionName, names]) => names.map(scenario => ({
-    scenario,
-    theme: options.theme,
-    session: sessionName,
-    platform,
-    architecture: arch,
-    locale: DEFAULT_CATALOG_DEFAULTS.locale,
-    mode: classifyScenarioMode(scenario, SCENARIOS[scenario]),
-    variant: DEFAULT_CATALOG_DEFAULTS.variant,
-    rc: 1,
-    exitCode: 1,
-    code: 'BUILD_MISMATCH',
-    buildMismatch: true,
-    buildVerification: buildCheck.verification,
-    quit: { forced: false },
-    residualProcesses: [],
-    externalWrites: [],
-    externalRequests: null,
-    externalRequestsState: EXTERNAL_REQUEST_STATES.UNKNOWN,
-    externalRequestsMonitorActive: false,
-    monitorLostAfterRestart: false,
-    externalRequestsCoverageIncomplete: true,
-    earlyCrash: false,
-    provenance: buildSanitizedProvenance({
+  return sessions.flatMap(([sessionName, names]) => names.map(scenario => {
+    const provenance = buildSanitizedProvenance({
       buildContext: buildCheck, appRoot: options.appRoot, targetKind: options.targetKind,
       keySourceLabel: options.realModel ? 'real-env' : SCENARIOS[scenario]?.model ? 'fake-model' : 'none',
       host: options.host, platform, arch,
-    }),
-    error: errorText,
-  })))
+    })
+    return {
+      scenario,
+      theme: options.theme,
+      session: sessionName,
+      platform,
+      architecture: arch,
+      locale: DEFAULT_CATALOG_DEFAULTS.locale,
+      mode: classifyScenarioMode(scenario, SCENARIOS[scenario]),
+      variant: DEFAULT_CATALOG_DEFAULTS.variant,
+      rc: 1,
+      exitCode: 1,
+      code: 'BUILD_MISMATCH',
+      buildMismatch: true,
+      buildVerification: buildCheck.verification,
+      quit: { forced: false },
+      residualProcesses: [],
+      externalWrites: [],
+      externalRequests: null,
+      externalRequestsState: EXTERNAL_REQUEST_STATES.UNKNOWN,
+      externalRequestsMonitorActive: false,
+      monitorLostAfterRestart: false,
+      externalRequestsCoverageIncomplete: true,
+      earlyCrash: false,
+      ...(provenance ? { provenance } : {}),
+      error: errorText,
+    }
+  }))
 }
 
 export function createIsolatedRoots(parent) {
@@ -525,12 +533,24 @@ async function applyAppearance(page, theme) {
   await waitForShell(page, TIMEOUT)
 }
 
-async function prepareProfile({ roots, appRoot, diagnostics, failureBase }, theme, shelfBooks = 0) {
-  const prepared = await launch({ roots, appRoot, diagnostics, failureBase })
+async function prepareProfile({ roots, appRoot, fetchPolicy, diagnostics, failureBase }, theme, shelfBooks = 0) {
+  const prepared = await launch({ roots, appRoot, fetchPolicy, diagnostics, failureBase })
+  let monitorLost = prepared.monitorActive !== true
+  let requests = []
+  let forcedQuit = false
   try {
     await applyAppearance(prepared.page, theme)
     if (shelfBooks > 0) await seedShelf(prepared, roots, shelfBooks)
-  } finally { await quit(prepared.app) }
+  } finally {
+    try {
+      const snap = await readExternalMonitorSnapshot(prepared.app)
+      if (snap.active !== true || !Array.isArray(snap.requests)) monitorLost = true
+      else requests = snap.requests
+    } catch { monitorLost = true }
+    const preparedQuit = await quit(prepared.app)
+    forcedQuit = Boolean(preparedQuit?.forced)
+  }
+  return { monitorActive: !monitorLost, monitorLost, requests, forcedQuit }
 }
 
 async function seedShelf({ app, page }, roots, count) {
@@ -690,6 +710,7 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
   let coverageIncomplete = false
   let earlyCrash = false
   let harvestedExternal = false
+  let anyForcedQuit = false
   let collectedExternalRequests = null
   let actualAppPath = null
   const restartRequests = []
@@ -703,9 +724,20 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
   try {
     const shelfBooks = sessionName === 'library-timing' ? SHELF_BOOKS : 0
     const failureBase = base(sessionName)
-    if (PREPARED_SESSIONS.has(sessionName)) await prepareProfile({ roots, appRoot: options.appRoot, diagnostics, failureBase }, options.theme, shelfBooks)
+    if (PREPARED_SESSIONS.has(sessionName)) {
+      const preparedResult = await prepareProfile({ roots, appRoot: options.appRoot, fetchPolicy: fetchPolicy(), diagnostics, failureBase }, options.theme, shelfBooks)
+      restartRequests.push(...preparedResult.requests)
+      if (preparedResult.monitorLost || !preparedResult.monitorActive) {
+        monitorLostAfterRestart = true
+        monitorActive = false
+      }
+      if (preparedResult.forcedQuit) {
+        anyForcedQuit = true
+        throw new Error('预置启动后应用没有正常退出')
+      }
+    }
     launched = await launch({ roots, appRoot: options.appRoot, fetchPolicy: fetchPolicy(), diagnostics, failureBase, shelfBooks, renderTiming: TIMED_SESSIONS.has(sessionName) })
-    monitorActive = launched.monitorActive === true
+    monitorActive = !monitorLostAfterRestart && launched.monitorActive === true
     actualAppPath = launched.appPath ?? options.appRoot
     shared.timing = launched.timing
     const shellShown = page => page.locator('[data-shell-presentation]').first().getAttribute('data-shell-presentation')
@@ -738,19 +770,38 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
           modelLog.push(...await launched.app.evaluate(() => globalThis.__driveModelRequests))
           await recording?.pause()
           if (killed) await kill(launched.app, roots.userData)
-          else assert.equal((await quit(launched.app)).forced, false, '重启前应用没有正常退出')
+          else {
+            const restartQuit = await quit(launched.app)
+            if (restartQuit.forced) anyForcedQuit = true
+            assert.equal(restartQuit.forced, false, '重启前应用没有正常退出')
+          }
           await beforeLaunch?.()
           if (buildContext?.manifest) {
-            const recheck = verifyBuildManifest({
-              repoRoot: appRoot, manifest: buildContext.manifest, expectedSha: options.expectedSha,
-              requireClean: !options.allowDirty, expectedPlatform: process.platform, expectedArch: process.arch,
-              expectedTargetKind: options.targetKind,
-            })
-            if (!recheck.ok) {
-              shared.buildMismatch = true
-              shared.code = 'BUILD_MISMATCH'
-              shared.buildVerification = recheck
-              throw new Error(`BUILD_MISMATCH: ${recheck.reasons.join(', ')}`)
+            const sameRoot = path.resolve(appRoot) === path.resolve(options.appRoot)
+            if (sameRoot) {
+              const recheck = verifyBuildManifest({
+                repoRoot: appRoot, manifest: buildContext.manifest, expectedSha: options.expectedSha,
+                requireClean: !options.allowDirty, expectedPlatform: process.platform, expectedArch: process.arch,
+                expectedTargetKind: options.targetKind,
+              })
+              if (!recheck.ok) {
+                shared.buildMismatch = true
+                shared.code = 'BUILD_MISMATCH'
+                shared.buildVerification = recheck
+                throw new Error(`BUILD_MISMATCH: ${recheck.reasons.join(', ')}`)
+              }
+            } else {
+              const crossCheck = verifyBuildBeforeLaunch({
+                appRoot, buildManifest: null, verifyBuild: true, expectedSha: null,
+                targetKind: options.targetKind, allowDirty: options.allowDirty,
+              })
+              if (!crossCheck.ok) {
+                shared.buildMismatch = true
+                shared.code = 'BUILD_MISMATCH'
+                shared.buildVerification = crossCheck.verification
+                throw new Error(`BUILD_MISMATCH: ${crossCheck.reasons.join(', ')}`)
+              }
+              shared.crossBuildRestart = true
             }
           }
           launched = await launch({ roots, appRoot, fetchPolicy: fetchPolicy(), diagnostics, failureBase })
@@ -778,7 +829,17 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
         if (recording) results[index].video = await recording.stop(`${base(name)}.mp4`, roots.temp)
         recording = null
         if (measured) results[index].measured = measured
-        if (options.checkDialogVisibility) await assertPaperInkDialogVisibility(context.page, { maxWidth: 1280 })
+        if (options.checkDialogVisibility) {
+          const visibilityReport = await assertPaperInkDialogVisibility(context.page, {
+            maxWidth: 1280,
+            requireVisible: options.requireDialogVisible === true,
+          })
+          results[index].dialogVisibility = {
+            checkedCount: visibilityReport.checkedCount,
+            ok: visibilityReport.ok,
+            violations: visibilityReport.violations,
+          }
+        }
         await shoot(context.page, results[index].screenshot)
         if (options.dumpDom) await dumpDom(context.page, base(name))
         await SCENARIOS[name].after?.(context)
@@ -807,34 +868,43 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
   } finally {
     for (const release of cleanups.splice(0).reverse()) await Promise.resolve().then(release).catch(error => sessionErrors.push(`场景登记的清理失败：${messageOf(error)}`))
     fake?.gate.release()
-    if (!harvestedExternal) {
-      if (launched) {
-        try {
-          const snap = await readExternalMonitorSnapshot(launched.app)
-          if (snap.active !== true || !Array.isArray(snap.requests)) {
-            monitorActive = false
-            coverageIncomplete = true
-            collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
-          } else {
-            collectedExternalRequests = [...restartRequests, ...snap.requests]
-            if (failedAt !== null || sessionErrors.length > 0) coverageIncomplete = true
-          }
-        } catch {
-          earlyCrash = true
-          coverageIncomplete = true
+    if (launched) {
+      try {
+        const snap = await readExternalMonitorSnapshot(launched.app)
+        if (snap.active !== true || !Array.isArray(snap.requests)) {
           monitorActive = false
+          coverageIncomplete = true
           collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+        } else {
+          collectedExternalRequests = [...restartRequests, ...snap.requests]
+          if (harvestedExternal && collectedExternalRequests.length > 0) {
+            sessionErrors.push('收尾清理期间检测到未授权外部请求')
+          } else if (!harvestedExternal && (failedAt !== null || sessionErrors.length > 0)) {
+            coverageIncomplete = true
+          }
         }
-      } else {
-        earlyCrash = true
+      } catch {
+        earlyCrash = !harvestedExternal
         coverageIncomplete = true
         monitorActive = false
-        collectedExternalRequests = null
+        if (!harvestedExternal) {
+          collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+        }
       }
+    } else if (!harvestedExternal) {
+      earlyCrash = true
+      coverageIncomplete = true
+      monitorActive = false
+      collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
     }
     if (options.console) writeConsoleLog(`${base(sessionName)}.console.log`, diagnostics, sessionErrors, realKey)
     if (launched && realKey) await harvestModelLog(launched.app, modelLog, sessionErrors)
-    if (launched) shared.quit = await quit(launched.app).catch(error => { sessionErrors.push(messageOf(error)); return null })
+    if (launched) {
+      const finalQuit = await quit(launched.app).catch(error => { sessionErrors.push(messageOf(error)); return null })
+      shared.quit = finalQuit ? { forced: anyForcedQuit || finalQuit.forced } : (anyForcedQuit ? { forced: true } : null)
+    } else if (anyForcedQuit) {
+      shared.quit = { forced: true }
+    }
     await fake?.close()
     if (fake) shared.modelRequests = fake.requests.length
     if (realKey) finishRealSession({ shared, sessionErrors, modelLog, canonical: roots.canonical, realKey })
@@ -852,7 +922,7 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
   shared.monitorLostAfterRestart = monitorLostAfterRestart
   shared.externalRequestsCoverageIncomplete = coverageIncomplete
   shared.earlyCrash = earlyCrash
-  shared.provenance = buildSanitizedProvenance({
+  const provenance = buildSanitizedProvenance({
     buildContext,
     appRoot: currentAppRoot,
     appPath: actualAppPath ?? currentAppRoot,
@@ -861,6 +931,7 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
     keySourceLabel,
     host: options.host ?? null,
   })
+  if (provenance) shared.provenance = provenance
   try {
     shared.residualProcesses = await residualProcesses(roots.userData)
     Object.assign(shared, profileWrites(before))
