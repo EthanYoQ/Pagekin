@@ -40,11 +40,8 @@ import {
   estimateStyleAnalysisTokens,
   type StyleSampleSelectionStats,
 } from '../../shared/style-sample-selection'
-import {
-  planBlueprintInferenceBatches,
-  utf8ByteLength,
-} from '../../shared/finalized-blueprint-inference'
-import { resolveOperationContextWindowTokens } from '../model-routing'
+import { blueprintChapterOversizedNote } from '../../shared/finalized-blueprint-inference'
+import { planImportBlueprintBatches } from './blueprint-inference-task'
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -324,17 +321,15 @@ function productionDependencies(
         true,
       ).execute({ step: {} as never, context, callbacks })
     },
-    planBlueprintBatches: chapters => planBlueprintInferenceBatches(
-      chapters.map(chapter => ({
-        chapter,
-        chapterNumber: chapter.number,
-        contentBytes: utf8ByteLength(chapter.content),
-      })),
-      {
-        contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', context.generationModelId),
-        maxBatchSize: IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
-      },
-    ).batches.map(items => items.map(entry => entry.chapter)),
+    planBlueprintBatches: chapters => {
+      const planned = planImportBlueprintBatches(chapters, context.generationModelId)
+      if (planned.oversizedChapters.length > 0) {
+        throw authorError(context.interfaceLocale, {
+          note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
+        })
+      }
+      return planned.batches
+    },
     listBlueprintChapterNumbers: async () => new Set(
       (await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath))
         .map(blueprint => blueprint.chapterNumber),

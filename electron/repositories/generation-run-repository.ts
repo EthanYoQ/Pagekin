@@ -972,11 +972,9 @@ export class GenerationRunRepository {
             const run = this.get(id);
             if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
         }
-        const retirePrimary = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split','$."$importSplitAt"',?) WHERE run_id=?`);
-        const retireSuperseded = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split') WHERE run_id=?`);
+        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split','$."$importSplitAt"',?) WHERE run_id=?`);
         for (const id of toRetire) {
-            if (id === primaryRunId) retirePrimary.run(splitAt, id);
-            else retireSuperseded.run(id);
+            retire.run(splitAt, id);
         }
     }
     importRetirementReason(runId: string): 'blueprints-cleared' | 'legacy-batch-resized' | 'blueprint-batch-split' | null {
@@ -1015,6 +1013,7 @@ export class GenerationRunRepository {
         const completedSet = new Set(completedBlueprintBatches);
         const preparedSet = new Set(preparedBlueprints);
         const splitBatches: Record<string, number> = {};
+        const missingSplitAtBatches = new Set<string>();
         const activeBatches = new Set<string>();
         const rootStatuses = new Map<string, string | null>();
         const readMeta = this.db().prepare(
@@ -1050,17 +1049,25 @@ export class GenerationRunRepository {
             if (retirement === 'blueprint-batch-split') {
                 activeBatches.delete(batchId);
                 if (parsed.contentFingerprintPrefixes.length > 1) {
-                    const splitAt = typeof splitAtValue === 'number'
+                    if (splitAtValue === null || splitAtValue === undefined) {
+                        missingSplitAtBatches.add(batchId);
+                    } else if (typeof splitAtValue === 'number'
                         && Number.isSafeInteger(splitAtValue)
                         && splitAtValue > 0
-                        && splitAtValue < parsed.contentFingerprintPrefixes.length
-                        ? splitAtValue
-                        : Math.floor(parsed.contentFingerprintPrefixes.length / 2);
-                    splitBatches[batchId] = splitAt;
+                        && splitAtValue < parsed.contentFingerprintPrefixes.length) {
+                        if (splitBatches[batchId] !== undefined && splitBatches[batchId] !== splitAtValue) {
+                            fail(GENERATION_LEDGER_UNREADABLE);
+                        }
+                        splitBatches[batchId] = splitAtValue;
+                        missingSplitAtBatches.delete(batchId);
+                    } else {
+                        fail(GENERATION_LEDGER_UNREADABLE);
+                    }
                 }
                 continue;
             }
             delete splitBatches[batchId];
+            missingSplitAtBatches.delete(batchId);
             if (retirement !== null && retirement !== undefined) {
                 activeBatches.delete(batchId);
                 continue;
@@ -1071,6 +1078,7 @@ export class GenerationRunRepository {
                 activeBatches.delete(batchId);
             }
         }
+        if (missingSplitAtBatches.size > 0) fail(GENERATION_LEDGER_UNREADABLE);
         const activeBatch = [...activeBatches].at(-1);
         return { splitBatches, ...(activeBatch ? { activeBatch } : {}) };
     }

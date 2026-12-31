@@ -186,8 +186,11 @@ export const B19_ANNODISK_SCENARIOS = {
       if (await close.count()) {
         await close.click()
         const closing = page.getByRole('dialog', { name: '放弃未保存的修改？' })
-        await closing.getByRole('button', { name: /放弃/ }).click()
-        await closing.waitFor({ state: 'hidden' })
+        if (await closing.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false)) {
+          await closing.getByRole('button', { name: /放弃/ }).click()
+          await closing.waitFor({ state: 'hidden' })
+        }
+        await close.waitFor({ state: 'detached', timeout: 5_000 })
       }
     },
   },

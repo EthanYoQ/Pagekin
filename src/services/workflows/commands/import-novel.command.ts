@@ -8,12 +8,7 @@ import {
   isReferenceIsolatedBlueprintReceipt,
   type ReferenceIsolatedBlueprintReceipt,
 } from '../../../shared/import-run'
-import {
-  blueprintChapterOversizedNote,
-  planBlueprintInferenceBatches,
-  utf8ByteLength,
-} from '../../../shared/finalized-blueprint-inference'
-import { resolveOperationContextWindowTokens } from '../../model-routing'
+import { blueprintChapterOversizedNote } from '../../../shared/finalized-blueprint-inference'
 import { structuredContractDiagnostic } from '../../../shared/structured-contract-diagnostic'
 import type { NovelConfig } from '../../../shared/ipc-channels'
 import type { ImportGenerationContext, ImportGenerationSlot } from '../../../shared/import-generation'
@@ -81,7 +76,7 @@ import {
   preservesStructuredJsonEvidence,
   recoverStructuredJsonPunctuation,
 } from '../structured-syntax-repair'
-import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
+import { buildBlueprintInferenceTask, planImportBlueprintBatches } from '../blueprint-inference-task'
 import { ImportBlueprintBatchSplitRequestedError } from '../import-run-orchestrator'
 import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
 
@@ -787,19 +782,13 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
 
   async execute(params: CommandExecuteParams): Promise<void> {
     if (!params.context.data.importGenerationSlot && Array.isArray(params.context.data.chapters)) {
-      const precheck = planBlueprintInferenceBatches(
-        (params.context.data.chapters as ImportedChapter[]).map(chapter => ({
-          chapterNumber: chapter.number,
-          contentBytes: utf8ByteLength(chapter.content),
-        })),
-        {
-          contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', params.context.generationModelId),
-          maxBatchSize: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
-        },
+      const precheck = planImportBlueprintBatches(
+        params.context.data.chapters as ImportedChapter[],
+        params.context.generationModelId,
       )
       if (precheck.oversizedChapters.length > 0) {
         throw authorError(params.context.interfaceLocale, {
-          note: blueprintChapterOversizedNote(precheck.oversizedChapters[0]!.chapterNumber),
+          note: blueprintChapterOversizedNote(precheck.oversizedChapters[0]!.number),
         })
       }
     }
@@ -850,23 +839,13 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
-    const planned = planBlueprintInferenceBatches(
-      orderedChapters.map(chapter => ({
-        chapter,
-        chapterNumber: chapter.number,
-        contentBytes: utf8ByteLength(chapter.content),
-      })),
-      {
-        contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', context.generationModelId),
-        maxBatchSize: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
-      },
-    )
+    const planned = planImportBlueprintBatches(orderedChapters, context.generationModelId)
     if (planned.oversizedChapters.length > 0) {
       throw authorError(context.interfaceLocale, {
-        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.chapterNumber),
+        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
       })
     }
-    const plannedBatches = planned.batches.map(items => items.map(entry => entry.chapter))
+    const plannedBatches = planned.batches
     const estimatedCalls = plannedBatches.length
     callbacks.log(text(
       `开始分批推演蓝图（共 ${chapters.length} 章，预计至多 ${estimatedCalls} 次调用）...`,
@@ -991,7 +970,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
               importBlueprintRetryMode: 'compact-single',
               ...currentImportSelection,
             })
-            return 'continue'
+            return 'continue-fresh-run'
           }
           return 'stop'
         }
@@ -1014,9 +993,6 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     if (!batch.ok) {
       if (handoffSplitAt !== undefined) {
         throw new ImportBlueprintBatchSplitRequestedError(handoffSplitAt)
-      }
-      if (batch.failure.splitHandoffAt !== undefined) {
-        throw new ImportBlueprintBatchSplitRequestedError(batch.failure.splitHandoffAt)
       }
       if (batch.failure.terminal) throw batch.failure.terminal
       if (batch.failure.code === 'invalid_output') await this.discardRejectedImportOutput(callbacks)

@@ -142,7 +142,6 @@ export interface StructuredBatchFailure {
     actualCharacters?: number
     maxCharacters?: number
   }
-  splitHandoffAt?: number
   terminal?: TerminalProviderFailureError | WorkflowCancelledError
 }
 
@@ -195,7 +194,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   allowPostDispatchIncompleteRetry?: boolean
   onBeforePostDispatchLengthRecovery?: (
     event: StructuredBatchLengthRecoveryEvent<TInput>,
-  ) => Promise<'continue' | 'handoff' | 'stop'>
+  ) => Promise<'continue' | 'continue-fresh-run' | 'handoff' | 'stop'>
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
@@ -396,7 +395,6 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               code: 'limit_exceeded',
               reason: 'output_limit',
               failure: { note: OUTPUT_TOO_LONG },
-              splitHandoffAt: midpoint,
             })
           }
           if (action === 'stop') {
@@ -422,23 +420,22 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                 code: 'limit_exceeded',
                 reason: 'output_limit',
                 failure: { note: OUTPUT_TOO_LONG },
-                ...(action === 'handoff' && input.items.length > 1 ? { splitHandoffAt: Math.floor(input.items.length / 2) } : {}),
               })
             }
+            if (action === 'continue-fresh-run') repairUsed = false
             await runCompactFallback()
             return
           }
           if (input.items.length > 1) {
-            const action = await dependencies.onBeforePostDispatchLengthRecovery?.({
+            await dependencies.onBeforePostDispatchLengthRecovery?.({
               kind: 'single-exhausted',
               item: items[0]!,
               validatedCount: validated.length,
-            }) ?? 'stop'
+            })
             throw new ExecutionFailure({
               code: 'limit_exceeded',
               reason: 'output_limit',
               failure: { note: OUTPUT_TOO_LONG },
-              ...(action === 'handoff' ? { splitHandoffAt: Math.floor(input.items.length / 2) } : {}),
             })
           }
           throw new ExecutionFailure({

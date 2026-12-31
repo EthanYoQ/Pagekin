@@ -201,16 +201,32 @@ export class ImportGeneration {
       if (receipt?.state !== 'committed') throw new Error('GENERATION_IMPORT_PREVIOUS_EFFECT_REQUIRED')
     }
     const latest = records.at(-1)
-    const splitLineage = latest !== undefined && this.splitRetired(latest)
-    const lineage = latest && (!this.runs.importRetired(latest.runId) || splitLineage) ? latest : undefined
+    const latestSplitRetired = latest !== undefined && this.splitRetired(latest)
+    const lineage = latest && (!this.runs.importRetired(latest.runId) || latestSplitRetired) ? latest : undefined
+    const rootRecords = lineage ? records.filter(run => run.rootActionId === lineage.rootActionId) : []
+    const splitLineage = lineage !== undefined
+      && rootRecords.some(run => this.splitRetired(run))
+      && !rootRecords.some(run => {
+        const prior = this.context(run).slot
+        return prior.stage === 'blueprints'
+          && !this.runs.importRetired(run.runId)
+          && ImportRunRepository.getEffectReceipt(prior.runId, prior.stage, prior.batchId)?.state === 'committed'
+      })
     if (selection.parentRootActionId && selection.parentRootActionId !== lineage?.rootActionId) throw new Error('GENERATION_IMPORT_ROOT_CHANGED')
     if (splitLineage && lineage) {
       const budget = this.runs.budget(lineage.rootActionId)
-      if (budget.blockedCode || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
+      if (!['active', 'paused'].includes(budget.root.status) || budget.blockedCode
+        || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
         throw new Error(budget.blockedCode ?? 'ROOT_BUDGET_EXHAUSTED')
       }
       if (!budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))) {
         throw new Error('GENERATION_LEDGER_UNREADABLE')
+      }
+      if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }
+      return {
+        retryOf: existing,
+        parentRootActionId: selection.parentRootActionId ?? lineage.rootActionId,
+        modelId: latest && modelOf(latest),
       }
     }
     if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }

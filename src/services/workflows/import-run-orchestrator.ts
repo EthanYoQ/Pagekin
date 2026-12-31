@@ -693,6 +693,24 @@ export class ImportRunOrchestrator {
     )
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
+    if (this.dependencies.planBlueprintBatches && page.length > 0) {
+      planPendingBlueprintBatches(
+        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
+        { splitBatches, activeBatchId, planSegment },
+      )
+      if (page.length === IMPORT_CHAPTER_PAGE_SIZE) {
+        let preflightAfter = page.at(-1)!.number
+        let preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
+        while (preflightPage.length > 0) {
+          planPendingBlueprintBatches(
+            preflightPage.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
+            { splitBatches, activeBatchId, planSegment },
+          )
+          preflightAfter = preflightPage.at(-1)!.number
+          preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
+        }
+      }
+    }
     while (page.length > 0) {
       const pendingBatches = planPendingBlueprintBatches(
         page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),

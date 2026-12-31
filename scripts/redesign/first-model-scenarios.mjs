@@ -138,7 +138,17 @@ const connect = locale => ({ model: false, run: async ({ app, page, shoot, invok
   const saved = (await invoke(page, 'llm:list-models')).map(({ provider, baseUrl, modelName }) => ({ provider, baseUrl, modelName }))
   assert.deepEqual(saved, [{ provider: copy.provider, baseUrl: form.baseUrl, modelName: copy.model }])
   assert.deepEqual(await stub.tests(), [false, true], '每次点保存只测一次')
-  assert.ok((await stub.probes()).every(Boolean), '后台推理探测只带有效 Key')
+  if (copy.provider === 'deepseek') {
+    assert.deepEqual(await stub.probes(), [], '预设模型不触发后台推理探测')
+  } else {
+    const deadline = Date.now() + 5_000
+    let probes = await stub.probes()
+    while (probes.length === 0 && Date.now() < deadline) {
+      await page.waitForTimeout(100)
+      probes = await stub.probes()
+    }
+    assert.ok(probes.length > 0 && probes.every(Boolean), '后台推理探测已触发且只带有效 Key')
+  }
   assert.deepEqual(await opened(), [copy.keyUrl], 'Key 链接打开默认服务商的后台')
   return { form, saved, ratios }
 } })
