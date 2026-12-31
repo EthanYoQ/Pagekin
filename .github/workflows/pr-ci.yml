@@ -87,7 +87,8 @@ jobs:
         run: |
           git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
           git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$HEAD_SHA"
-          if [ -n "$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)" ]; then
+          BASE_QUALITY_FILES="$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)"
+          if [ -n "$BASE_QUALITY_FILES" ]; then
             if ! git cat-file -e "$BASE_SHA:scripts/quality/check-change-scope.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/check-contract-changes.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/change-policy.json" 2>/dev/null; then
               echo "Incomplete baseline scripts/quality/ on $BASE_SHA; refusing to fall back to PR scripts." >&2
               exit 1
@@ -132,15 +133,21 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -n "$BASE_SHA" ] && [ -n "$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)" ]; then
-            if ! git cat-file -e "$BASE_SHA:scripts/quality/run-product-contracts.mjs" 2>/dev/null; then
-              echo "Missing baseline scripts/quality/run-product-contracts.mjs on $BASE_SHA; refusing to fall back to PR runner." >&2
-              exit 1
+          if [ -n "$BASE_SHA" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
+            BASE_QUALITY_FILES="$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)"
+            if [ -n "$BASE_QUALITY_FILES" ]; then
+              if ! git cat-file -e "$BASE_SHA:scripts/quality/run-product-contracts.mjs" 2>/dev/null; then
+                echo "Missing baseline scripts/quality/run-product-contracts.mjs on $BASE_SHA; refusing to fall back to PR runner." >&2
+                exit 1
+              fi
+              TRUSTED_DIR="$RUNNER_TEMP/trusted-quality"
+              mkdir -p "$TRUSTED_DIR"
+              git archive "$BASE_SHA" scripts/quality | tar -x -C "$TRUSTED_DIR"
+              node "$TRUSTED_DIR/scripts/quality/run-product-contracts.mjs" --cwd "$GITHUB_WORKSPACE"
+            else
+              node scripts/quality/run-product-contracts.mjs
             fi
-            TRUSTED_DIR="$RUNNER_TEMP/trusted-quality"
-            mkdir -p "$TRUSTED_DIR"
-            git archive "$BASE_SHA" scripts/quality | tar -x -C "$TRUSTED_DIR"
-            node "$TRUSTED_DIR/scripts/quality/run-product-contracts.mjs" --cwd "$GITHUB_WORKSPACE"
           else
             node scripts/quality/run-product-contracts.mjs
           fi
