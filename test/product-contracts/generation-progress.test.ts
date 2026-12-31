@@ -117,11 +117,17 @@ async function runHistorical8fda60e8aFixedWallMutant(options: {
   intervalMs: number
   staticCharCap: number
   staticPreAnswerLimitMs: number
-}): Promise<{ receipt: GenerationExecutionReceipt; deliveredReasoningChars: number }> {
-  const fixture = createGenerationFixture({ maxActiveElapsedMs: 10_000 })
+}): Promise<{
+  receipt: GenerationExecutionReceipt
+  deliveredReasoningChars: number
+  elapsedBeforeStopMs: number
+  triggeredBy: 'char-cap' | 'time-wall' | 'none'
+}> {
+  const fixture = createGenerationFixture({ maxActiveElapsedMs: 15_000 })
   let deliveredReasoningChars = 0
   let reasoningChars = 0
   let elapsedBeforeAnswerMs = 0
+  let triggeredBy: 'char-cap' | 'time-wall' | 'none' = 'none'
   const service = createGenerationRunService({
     repository: fixture.repository,
     onReasoning: ({ text }) => {
@@ -131,7 +137,12 @@ async function runHistorical8fda60e8aFixedWallMutant(options: {
       for (let index = 0; index < options.chunkCount; index += 1) {
         const chunk = '思'.repeat(options.chunkSize)
         reasoningChars += chunk.length
-        if (reasoningChars > options.staticCharCap || elapsedBeforeAnswerMs >= options.staticPreAnswerLimitMs) {
+        if (reasoningChars > options.staticCharCap) {
+          triggeredBy = 'char-cap'
+          throw new Error('GENERATION_REASONING_LIMIT_EXCEEDED')
+        }
+        if (elapsedBeforeAnswerMs >= options.staticPreAnswerLimitMs) {
+          triggeredBy = 'time-wall'
           throw new Error('GENERATION_REASONING_LIMIT_EXCEEDED')
         }
         callbacks.onReasoning?.(chunk)
@@ -144,7 +155,12 @@ async function runHistorical8fda60e8aFixedWallMutant(options: {
   })
   const run = service.open(fixture.openRequest)
   const receipt = await service.execute(fixture.makeRequest(run.runId))
-  return { receipt, deliveredReasoningChars }
+  return {
+    receipt,
+    deliveredReasoningChars,
+    elapsedBeforeStopMs: elapsedBeforeAnswerMs,
+    triggeredBy,
+  }
 }
 
 describe('product contract: generation-progress (#1539)', () => {
@@ -170,18 +186,19 @@ describe('product contract: generation-progress (#1539)', () => {
     const receipt = await service.execute(fixture.makeRequest(run.runId))
     assertContinuousThinkingCompleted(receipt, '终稿正文', deliveredReasoningChars, 20_000)
 
-    const historical = await runHistorical8fda60e8aFixedWallMutant({
+    const historicalCharCap = await runHistorical8fda60e8aFixedWallMutant({
       chunkCount: 10,
       chunkSize: 2_000,
       intervalMs: 4_000,
       staticCharCap: 6_144,
-      staticPreAnswerLimitMs: 90_000,
+      staticPreAnswerLimitMs: Number.POSITIVE_INFINITY,
     })
-    expect(historical.receipt.failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED')
+    expect(historicalCharCap.triggeredBy).toBe('char-cap')
+    expect(historicalCharCap.receipt.failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED')
     expect(() => assertContinuousThinkingCompleted(
-      historical.receipt,
+      historicalCharCap.receipt,
       '终稿正文',
-      historical.deliveredReasoningChars,
+      historicalCharCap.deliveredReasoningChars,
       20_000,
     )).toThrow()
   })
@@ -303,19 +320,38 @@ describe('product contract: generation-progress (#1539)', () => {
     const receipt = await service.execute(fixture.makeRequest(run.runId))
     assertContinuousThinkingCompleted(receipt, '长推理后的稳定正文', deliveredReasoningChars, 22_500)
 
-    const historicalTimeWall = await runHistorical8fda60e8aFixedWallMutant({
+    const historicalCharCap = await runHistorical8fda60e8aFixedWallMutant({
       chunkCount: 15,
       chunkSize: 1_500,
       intervalMs: 8_000,
       staticCharCap: 16_384,
+      staticPreAnswerLimitMs: Number.POSITIVE_INFINITY,
+    })
+    expect(historicalCharCap.triggeredBy).toBe('char-cap')
+    expect(historicalCharCap.elapsedBeforeStopMs).toBeLessThan(90_000)
+    expect(historicalCharCap.receipt.failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED')
+    expect(() => assertContinuousThinkingCompleted(
+      historicalCharCap.receipt,
+      '长推理后的稳定正文',
+      historicalCharCap.deliveredReasoningChars,
+      22_500,
+    )).toThrow()
+
+    const historicalTimeWall = await runHistorical8fda60e8aFixedWallMutant({
+      chunkCount: 15,
+      chunkSize: 400,
+      intervalMs: 8_000,
+      staticCharCap: Number.POSITIVE_INFINITY,
       staticPreAnswerLimitMs: 90_000,
     })
+    expect(historicalTimeWall.triggeredBy).toBe('time-wall')
+    expect(historicalTimeWall.elapsedBeforeStopMs).toBeGreaterThanOrEqual(90_000)
     expect(historicalTimeWall.receipt.failureCode).toBe('GENERATION_REASONING_LIMIT_EXCEEDED')
     expect(() => assertContinuousThinkingCompleted(
       historicalTimeWall.receipt,
       '长推理后的稳定正文',
       historicalTimeWall.deliveredReasoningChars,
-      22_500,
+      6_000,
     )).toThrow()
   })
 })

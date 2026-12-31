@@ -1,25 +1,95 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { prepareCanonicalStorageFixture } from '../helpers/canonical-project-fixture'
 
-const { generateEmbeddingsMock } = vi.hoisted(() => ({
+type IpcHandler = (...args: unknown[]) => Promise<unknown>
+
+const mocks = vi.hoisted(() => ({
+  currentProjectPath: '',
+  handlers: new Map<string, IpcHandler>(),
   generateEmbeddingsMock: vi.fn(),
+  configuredModels: [] as Array<Record<string, unknown>>,
+}))
+
+vi.mock('electron', () => ({
+  app: { getLocale: vi.fn(() => 'zh-CN') },
+  dialog: { showOpenDialog: vi.fn() },
+  ipcMain: {
+    handle: vi.fn((channel: string, handler: IpcHandler) => {
+      mocks.handlers.set(channel, handler)
+    }),
+  },
+}))
+
+vi.mock('../../electron/database', async importOriginal => {
+  const original = await importOriginal<typeof import('../../electron/database')>()
+  return {
+    ...original,
+    getCurrentProjectPath: () => mocks.currentProjectPath,
+    onProjectDatabaseBeforeClose: vi.fn(),
+  }
+})
+
+vi.mock('../../electron/services/project-access', () => ({
+  projectAccess: {
+    assertCurrentProjectContext: (context: { projectPath?: string } | undefined, currentPath: string) => {
+      if (!context?.projectPath) throw new Error('PROJECT_SESSION_REQUIRED')
+      if (context.projectPath !== currentPath) throw new Error('PROJECT_SESSION_DATABASE_MISMATCH')
+      return { rootPath: currentPath }
+    },
+  },
+}))
+
+vi.mock('../../electron/services/project-storage-preflight', () => ({
+  assertKnowledgeBaseStoragePathSupported: vi.fn(),
+  projectStoragePreflightFailure: vi.fn(() => undefined),
+}))
+
+vi.mock('../../electron/utils/config-utils', () => ({
+  readJsonFile: (filePath: string, fallback: unknown) => {
+    if (filePath === 'global.json') {
+      return {
+        defaultEmbeddingModelId: mocks.configuredModels[0]?.id ?? '',
+      }
+    }
+    if (filePath === 'models.json') {
+      return mocks.configuredModels
+    }
+    return fallback
+  },
+  GLOBAL_CONFIG_PATH: 'global.json',
+  DEFAULT_GLOBAL_CONFIG: {},
+  MODELS_CONFIG_PATH: 'models.json',
+}))
+
+vi.mock('../../electron/i18n', () => ({
+  mainText: vi.fn((_locale: string, zh: string) => zh),
+  mainErrorDisplayLocale: vi.fn((locale: string | undefined) => locale ?? 'zh-CN'),
 }))
 
 vi.mock('../../electron/embedding', () => ({
   chunkText: (text: string) => [text],
-  generateEmbeddings: generateEmbeddingsMock,
+  generateEmbeddings: mocks.generateEmbeddingsMock,
 }))
 
+import * as realKnowledgeBase from '../../electron/knowledge-base'
+
+vi.mock('../../electron/services/knowledge-base-loader', () => ({
+  knowledgeBaseLoader: {
+    run: <T>(operation: (kb: typeof realKnowledgeBase) => Promise<T> | T) => operation(realKnowledgeBase),
+  },
+}))
+
+import { registerKBController } from '../../electron/controllers/kb-controller'
 import {
   backfillVectors,
-  getKnowledgeStats,
-  getVectorlessCount,
   importText,
   searchKnowledge,
   searchKnowledgeFTS,
 } from '../../electron/knowledge-base'
+import { stopKnowledgeRebuild } from '../../electron/services/knowledge-rebuild'
+import { deactivateProjectData } from '../../electron/services/project-data-locator'
 import { closeConnection, type SearchResult } from '../../electron/vector-store'
 import { removeDirectoryWithWindowsRetry } from '../../electron/utils/remove-directory'
 import { EmbeddingResponseValidationError } from '../../electron/services/embedding-response-error'
@@ -28,10 +98,14 @@ import type { VectorRebuildStatus } from '../../src/services/knowledge-service'
 
 const CACHE_ROOT = path.resolve('.runtime', '.cache')
 const CONFIGURED_MODEL = {
+  id: 'embed-contract-1',
+  name: '契约向量模型',
   provider: 'openai' as const,
+  protocol: 'openai' as const,
   baseUrl: 'https://embedding.contract.invalid/v1',
   apiKey: 'contract-embedding-key',
   modelName: 'contract-embed-v1',
+  purposes: ['embedding'],
   embeddingOptions: { batchSize: 1 },
 }
 const UNCONFIGURED_MODEL = {
@@ -47,17 +121,35 @@ const VAULT_VECTOR = [0.99, 0.01, 0, 0]
 const TAVERN_VECTOR = [0.01, 0.99, 0, 0]
 const QUERY_VECTOR = [0.98, 0.02, 0, 0]
 
+const LANCE_TEST_TIMEOUT_MS = 30_000
 const projects: string[] = []
 
 beforeAll(() => {
   fs.mkdirSync(CACHE_ROOT, { recursive: true })
+  registerKBController()
+})
+
+beforeEach(() => {
+  mocks.generateEmbeddingsMock.mockReset()
+  mocks.configuredModels = []
+  mocks.currentProjectPath = ''
 })
 
 afterEach(async () => {
-  generateEmbeddingsMock.mockReset()
+  mocks.generateEmbeddingsMock.mockReset()
+  mocks.configuredModels = []
+  mocks.currentProjectPath = ''
   for (const projectPath of projects.splice(0)) {
-    closeConnection(projectPath)
-    await removeDirectoryWithWindowsRetry(projectPath)
+    try {
+      await stopKnowledgeRebuild(projectPath)
+    } finally {
+      try {
+        closeConnection(projectPath)
+      } finally {
+        deactivateProjectData(projectPath)
+        await removeDirectoryWithWindowsRetry(projectPath)
+      }
+    }
   }
 })
 
@@ -65,21 +157,25 @@ function createTempProject(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(CACHE_ROOT, prefix))
   projects.push(dir)
   prepareCanonicalStorageFixture(dir)
+  mocks.currentProjectPath = dir
   return dir
+}
+
+async function queryRealVectorRebuildStatus(projectPath: string): Promise<VectorRebuildStatus> {
+  const handler = mocks.handlers.get('kb:get-vector-rebuild-status')
+  if (!handler) throw new Error('kb:get-vector-rebuild-status handler was not registered')
+  mocks.currentProjectPath = projectPath
+  return await handler({}, projectPath, {
+    projectId: 'contract-kb-project',
+    leaseId: 'contract-kb-lease',
+    projectPath,
+  }) as VectorRebuildStatus
 }
 
 function vectorForText(text: string): number[] {
   if (text === NON_LEXICAL_SEMANTIC_QUERY) return QUERY_VECTOR
   if (text.includes('青铜密匣')) return VAULT_VECTOR
   return TAVERN_VECTOR
-}
-
-function deriveMeaningSearchReady(status: VectorRebuildStatus | null): boolean {
-  return status?.embeddingConfigured === true
-    && status.activeVectorDimension > 0
-    && !status.resumable
-    && status.totalChunks > 0
-    && status.vectorlessCount < status.totalChunks
 }
 
 function assertSemanticSearchHitsNonLexicalDoc(
@@ -94,7 +190,7 @@ function assertSemanticSearchHitsNonLexicalDoc(
 describe('product contract: knowledge-semantic-search (#1535)', () => {
   it('[knowledge.semantic-query-hits-non-lexical] returns semantically matching record when query has zero lexical overlap', async () => {
     const projectPath = createTempProject('contract-kb-semantic-')
-    generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(vectorForText))
+    mocks.generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(vectorForText))
 
     await expect(importText(
       VAULT_DOC_TEXT,
@@ -126,20 +222,32 @@ describe('product contract: knowledge-semantic-search (#1535)', () => {
     assertSemanticSearchHitsNonLexicalDoc(semanticResults, 'ancient-vault.md')
 
     expect(() => assertSemanticSearchHitsNonLexicalDoc(lexicalOnly, 'ancient-vault.md')).toThrow()
-  })
+  }, LANCE_TEST_TIMEOUT_MS)
 
-  it('[knowledge.truthful-index-states] distinguishes unconfigured, unindexed, failed-resumable, and ready states from real backend state', async () => {
+  it('[knowledge.truthful-index-states] drives real kb:get-vector-rebuild-status across unconfigured, empty, unindexed, failed-resumable, and ready states', async () => {
     const projectPath = createTempProject('contract-kb-states-')
 
-    const unconfiguredStatus: VectorRebuildStatus = {
+    mocks.configuredModels = []
+    const unconfiguredStatus = await queryRealVectorRebuildStatus(projectPath)
+    expect(unconfiguredStatus).toMatchObject({
       embeddingConfigured: false,
       canRebuild: false,
       totalChunks: 0,
       vectorlessCount: 0,
       activeVectorDimension: 0,
-    }
+    })
     expect(getVectorRebuildPresentation(unconfiguredStatus)).toBeNull()
-    expect(deriveMeaningSearchReady(unconfiguredStatus)).toBe(false)
+
+    mocks.configuredModels = [CONFIGURED_MODEL]
+    const emptyConfiguredStatus = await queryRealVectorRebuildStatus(projectPath)
+    expect(emptyConfiguredStatus).toMatchObject({
+      embeddingConfigured: true,
+      canRebuild: false,
+      totalChunks: 0,
+      vectorlessCount: 0,
+      activeVectorDimension: 0,
+    })
+    expect(getVectorRebuildPresentation(emptyConfiguredStatus)).toBeNull()
 
     await expect(importText(
       VAULT_DOC_TEXT,
@@ -158,27 +266,22 @@ describe('product contract: knowledge-semantic-search (#1535)', () => {
       'author-material',
     )).resolves.toMatchObject({ success: true, chunkCount: 1 })
 
-    const unindexedStats = await getKnowledgeStats(projectPath)
-    const unindexedCount = await getVectorlessCount(projectPath, 'openai', CONFIGURED_MODEL)
-    const unindexedStatus: VectorRebuildStatus = {
+    const unindexedStatus = await queryRealVectorRebuildStatus(projectPath)
+    expect(unindexedStatus).toMatchObject({
       embeddingConfigured: true,
-      canRebuild: unindexedStats.totalChunks > 0,
-      totalChunks: unindexedStats.totalChunks,
-      vectorlessCount: unindexedCount.count,
-      activeVectorDimension: unindexedStats.vectorDimension,
-      resumable: unindexedCount.resumable,
-    }
-    expect(unindexedStats.totalChunks).toBe(2)
-    expect(unindexedStats.vectorDimension).toBe(0)
-    expect(unindexedCount.count).toBe(2)
+      canRebuild: true,
+      totalChunks: 2,
+      vectorlessCount: 2,
+      activeVectorDimension: 0,
+    })
+    expect(unindexedStatus.resumable).toBeFalsy()
     expect(getVectorRebuildPresentation(unindexedStatus)?.kind).toBe('missing-vectors')
-    expect(deriveMeaningSearchReady(unindexedStatus)).toBe(false)
 
     let failAttempt = 0
-    generateEmbeddingsMock.mockImplementation(async (texts: string[]) => {
+    mocks.generateEmbeddingsMock.mockImplementation(async (texts: string[]) => {
       failAttempt += 1
       if (failAttempt === 2) {
-        throw new EmbeddingResponseValidationError('EMBEDDING_RESPONSE_INVALID', 'simulated partial failure')
+        throw new EmbeddingResponseValidationError('OpenAI', 'simulated partial failure')
       }
       return texts.map(vectorForText)
     })
@@ -187,41 +290,31 @@ describe('product contract: knowledge-semantic-search (#1535)', () => {
     expect(partialRebuild.processed).toBe(1)
     expect(partialRebuild.failed).toBe(1)
 
-    const partialStats = await getKnowledgeStats(projectPath)
-    const partialCount = await getVectorlessCount(projectPath, 'openai', CONFIGURED_MODEL)
-    const partialStatus: VectorRebuildStatus = {
+    const partialStatus = await queryRealVectorRebuildStatus(projectPath)
+    expect(partialStatus).toMatchObject({
       embeddingConfigured: true,
-      canRebuild: partialStats.totalChunks > 0,
-      totalChunks: partialStats.totalChunks,
-      vectorlessCount: partialCount.count,
-      activeVectorDimension: partialStats.vectorDimension,
-      resumable: partialCount.resumable,
-    }
-    expect(partialCount.count).toBe(1)
-    expect(partialCount.resumable).toBe(true)
+      canRebuild: true,
+      totalChunks: 2,
+      vectorlessCount: 1,
+      resumable: true,
+    })
     expect(getVectorRebuildPresentation(partialStatus)?.kind).toBe('resumable')
-    expect(deriveMeaningSearchReady(partialStatus)).toBe(false)
 
-    generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(vectorForText))
+    mocks.generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(vectorForText))
     const completedRebuild = await backfillVectors(projectPath, 'openai', CONFIGURED_MODEL)
     expect(completedRebuild.success).toBe(true)
     expect(completedRebuild.failed).toBe(0)
 
-    const readyStats = await getKnowledgeStats(projectPath)
-    const readyCount = await getVectorlessCount(projectPath, 'openai', CONFIGURED_MODEL)
-    const readyStatus: VectorRebuildStatus = {
+    const readyStatus = await queryRealVectorRebuildStatus(projectPath)
+    expect(readyStatus).toMatchObject({
       embeddingConfigured: true,
-      canRebuild: readyStats.totalChunks > 0,
-      totalChunks: readyStats.totalChunks,
-      vectorlessCount: readyCount.count,
-      activeVectorDimension: readyStats.vectorDimension,
-      resumable: readyCount.resumable,
-    }
-    expect(readyStats.vectorDimension).toBe(4)
-    expect(readyCount.count).toBe(0)
-    expect(readyCount.resumable).toBeFalsy()
+      canRebuild: true,
+      totalChunks: 2,
+      vectorlessCount: 0,
+      activeVectorDimension: 4,
+    })
+    expect(readyStatus.resumable).toBeFalsy()
     expect(getVectorRebuildPresentation(readyStatus)?.kind).toBe('check-current-model')
-    expect(deriveMeaningSearchReady(readyStatus)).toBe(true)
 
     const semanticAfterRebuild = await searchKnowledge(
       NON_LEXICAL_SEMANTIC_QUERY,
@@ -231,11 +324,11 @@ describe('product contract: knowledge-semantic-search (#1535)', () => {
       5,
     )
     assertSemanticSearchHitsNonLexicalDoc(semanticAfterRebuild, 'ancient-vault.md')
-  })
+  }, LANCE_TEST_TIMEOUT_MS)
 
-  it('[knowledge.no-keyword-only-degradation] catches 431df9e47 keyword-only regression against indexed semantic store', async () => {
+  it('[knowledge.no-keyword-only-degradation] catches configured-model degradation to keyword-only retrieval (431df9e47 negative control)', async () => {
     const projectPath = createTempProject('contract-kb-no-degrade-')
-    generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(vectorForText))
+    mocks.generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(vectorForText))
 
     await expect(importText(
       VAULT_DOC_TEXT,
@@ -255,72 +348,67 @@ describe('product contract: knowledge-semantic-search (#1535)', () => {
     )
     assertSemanticSearchHitsNonLexicalDoc(semanticHit, 'ancient-vault.md')
 
-    const historical431df9e47KeywordOnlyResult = await searchKnowledge(
+    mocks.generateEmbeddingsMock.mockImplementationOnce(async () => [])
+    const configuredVectorDroppedResult = await searchKnowledge(
       NON_LEXICAL_SEMANTIC_QUERY,
       projectPath,
       'openai',
-      UNCONFIGURED_MODEL,
+      CONFIGURED_MODEL,
       5,
     )
-    expect(historical431df9e47KeywordOnlyResult).toEqual([])
+    expect(configuredVectorDroppedResult).toEqual([])
     expect(() => assertSemanticSearchHitsNonLexicalDoc(
-      historical431df9e47KeywordOnlyResult,
+      configuredVectorDroppedResult,
       'ancient-vault.md',
     )).toThrow()
-  })
 
-  it('[knowledge.no-false-ready-status] never reports semantic search ready when unconfigured, empty, unindexed, or resumable', async () => {
+    const lexicalOnlyDegraded = await searchKnowledgeFTS(NON_LEXICAL_SEMANTIC_QUERY, projectPath, 5)
+    expect(lexicalOnlyDegraded).toEqual([])
+    expect(() => assertSemanticSearchHitsNonLexicalDoc(
+      lexicalOnlyDegraded,
+      'ancient-vault.md',
+    )).toThrow()
+  }, LANCE_TEST_TIMEOUT_MS)
+
+  it('[knowledge.no-false-ready-status] never reports complete vector status from real backend when unconfigured, empty, partially unindexed, or resumable', async () => {
     const projectPath = createTempProject('contract-kb-no-false-ready-')
+
+    mocks.configuredModels = []
+    const unconfigured = await queryRealVectorRebuildStatus(projectPath)
+    expect(unconfigured.embeddingConfigured).toBe(false)
+    expect(getVectorRebuildPresentation(unconfigured)).toBeNull()
+
+    mocks.configuredModels = [CONFIGURED_MODEL]
+    const emptyBook = await queryRealVectorRebuildStatus(projectPath)
+    expect(emptyBook.canRebuild).toBe(false)
+    expect(emptyBook.totalChunks).toBe(0)
+    expect(getVectorRebuildPresentation(emptyBook)).toBeNull()
+
+    mocks.generateEmbeddingsMock.mockImplementation(async (texts: string[]) => texts.map(vectorForText))
     await expect(importText(
       VAULT_DOC_TEXT,
       'ancient-vault.md',
       projectPath,
       'openai',
-      UNCONFIGURED_MODEL,
+      CONFIGURED_MODEL,
       'author-material',
     )).resolves.toMatchObject({ success: true })
 
-    const realStats = await getKnowledgeStats(projectPath)
-    const realMissing = await getVectorlessCount(projectPath, 'openai', CONFIGURED_MODEL)
+    mocks.generateEmbeddingsMock.mockRejectedValueOnce(new EmbeddingResponseValidationError('OpenAI', 'transient failure on second doc'))
+    await expect(importText(
+      TAVERN_DOC_TEXT,
+      'tavern-menu.md',
+      projectPath,
+      'openai',
+      CONFIGURED_MODEL,
+      'author-material',
+    )).resolves.toMatchObject({ success: true })
 
-    const notReadyStatuses: VectorRebuildStatus[] = [
-      {
-        embeddingConfigured: false,
-        canRebuild: false,
-        totalChunks: realStats.totalChunks,
-        vectorlessCount: realMissing.count,
-        activeVectorDimension: 0,
-      },
-      {
-        embeddingConfigured: true,
-        canRebuild: false,
-        totalChunks: 0,
-        vectorlessCount: 0,
-        activeVectorDimension: 0,
-      },
-      {
-        embeddingConfigured: true,
-        canRebuild: true,
-        totalChunks: realStats.totalChunks,
-        vectorlessCount: realMissing.count,
-        activeVectorDimension: realStats.vectorDimension,
-      },
-      {
-        embeddingConfigured: true,
-        canRebuild: true,
-        totalChunks: 2,
-        vectorlessCount: 1,
-        activeVectorDimension: 4,
-        resumable: true,
-      },
-    ]
-
-    for (const status of notReadyStatuses) {
-      expect(deriveMeaningSearchReady(status)).toBe(false)
-    }
-    expect(getVectorRebuildPresentation(notReadyStatuses[0])).toBeNull()
-    expect(getVectorRebuildPresentation(notReadyStatuses[1])).toBeNull()
-    expect(getVectorRebuildPresentation(notReadyStatuses[2])?.kind).toBe('missing-vectors')
-    expect(getVectorRebuildPresentation(notReadyStatuses[3])?.kind).toBe('resumable')
-  })
+    const partiallyIndexed = await queryRealVectorRebuildStatus(projectPath)
+    expect(partiallyIndexed.embeddingConfigured).toBe(true)
+    expect(partiallyIndexed.totalChunks).toBe(2)
+    expect(partiallyIndexed.vectorlessCount).toBe(1)
+    expect(getVectorRebuildPresentation(partiallyIndexed)?.kind).toBe('missing-vectors')
+    expect(getVectorRebuildPresentation(partiallyIndexed)?.kind).not.toBe('check-current-model')
+  }, LANCE_TEST_TIMEOUT_MS)
 })
