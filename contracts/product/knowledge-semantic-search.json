@@ -1,0 +1,34 @@
+{
+  "id": "knowledge-semantic-search",
+  "version": 1,
+  "sourceIssues": [1535],
+  "promise": "配置并建成向量索引后，知识库语义检索必须真实命中字面不重合的相关资料，且未配置、空库、未建索引、重建中断与就绪状态必须基于真实后端状态如实区分",
+  "must": [
+    {
+      "id": "semantic-query-hits-non-lexical",
+      "given": "知识库已配置有效检索模型并完成向量索引，查询与目标资料字面零重合但语义高度相关",
+      "expect": "语义检索真实返回对应资料且排序有效，而不返回空结果",
+      "testId": "knowledge.semantic-query-hits-non-lexical"
+    },
+    {
+      "id": "truthful-index-states",
+      "given": "知识库依次处于未配置模型、空库、已配置未建索引、重建中途失败可续传与重建完成就绪五种真实状态",
+      "expect": "真实后端状态接口 kb:get-vector-rebuild-status 与展示模型严格区分未配置、不可重建、待补全（missing-vectors）、待续传（resumable）与可复检（check-current-model）状态，仅在完整建完向量索引后才返回 vectorlessCount=0 且 activeVectorDimension>0",
+      "testId": "knowledge.truthful-index-states"
+    }
+  ],
+  "mustNot": [
+    {
+      "id": "no-keyword-only-degradation",
+      "given": "知识库已配置检索模型并具备有效向量索引空间，执行字面零重合语义查询",
+      "expect": "不得退化为仅字词匹配导致字面不重合的语义查询失效",
+      "testId": "knowledge.no-keyword-only-degradation"
+    },
+    {
+      "id": "no-false-ready-status",
+      "given": "检索模型未配置、知识库为空、存在未建向量分片或重建中断尚未完成",
+      "expect": "真实后端状态接口与展示模型不得在缺少完整向量索引时返回已完成状态（vectorlessCount=0 且 check-current-model）",
+      "testId": "knowledge.no-false-ready-status"
+    }
+  ]
+}

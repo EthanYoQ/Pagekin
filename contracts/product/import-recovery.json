@@ -1,0 +1,34 @@
+{
+  "id": "import-recovery",
+  "version": 1,
+  "sourceIssues": [1615, 1618],
+  "promise": "长篇小说导入遇到输出超长截断时，保留多章自动拆批恢复与单章可执行恢复指引，不盲目重发也不丢章重章",
+  "must": [
+    {
+      "id": "multi-chapter-split",
+      "given": "一次导入多个章节，模型因输出上限截断（finishReason 为 length）",
+      "expect": "自动将批次拆小并继续完成全部章节，或在主进程槽位模式下发出拆批交接",
+      "testId": "import.multi-chapter-split"
+    },
+    {
+      "id": "single-chapter-recovery",
+      "given": "单章仍然触发输出超长截断",
+      "expect": "在预算内执行精简单章恢复；仍无法恢复时向用户返回可执行的调大最大输出或换模型提示",
+      "testId": "import.single-chapter-recovery"
+    }
+  ],
+  "mustNot": [
+    {
+      "id": "duplicate-dispatch",
+      "given": "请求已派发并因输出超限、服务错误或安全拦截结束且无剩余恢复预算",
+      "expect": "不得在无预算情况下重复发送相同的已派发请求",
+      "testId": "import.no-duplicate-dispatch"
+    },
+    {
+      "id": "silent-loss",
+      "given": "多章导入经历多级自动拆批与单章精简恢复，或某子批发生不可恢复失败",
+      "expect": "不得静默丢失章节、打乱章节顺序或重复写入同一章节",
+      "testId": "import.no-data-loss"
+    }
+  ]
+}
