@@ -119,6 +119,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     const jobs = listJobs(workflow)
     expect(jobs).toEqual([
       'changes',
+      'quality-policy',
       'quality-gates',
       'desktop-tests',
       'desktop-checks',
@@ -129,11 +130,18 @@ describe('PR CI parallel topology and merge gate completeness', () => {
       'master-guards',
     ])
 
+    const policyBlock = jobBlock(workflow, 'quality-policy')
+    expect(policyBlock).toContain('git archive "$BASE_SHA" scripts/quality')
+    expect(policyBlock).toContain('check-change-scope.mjs')
+    expect(policyBlock).toContain('check-contract-changes.mjs')
+    expect(policyBlock).not.toContain('pnpm install')
+    expect(policyBlock).not.toContain('quality-gates.test.mjs')
+
     const qualityBlock = jobBlock(workflow, 'quality-gates')
+    expect(qualityBlock).toContain('needs: [changes, quality-policy]')
+    expect(qualityBlock).toContain('run-product-contracts.mjs')
     expect(qualityBlock).toContain('node --test scripts/quality/__tests__/quality-gates.test.mjs')
-    expect(qualityBlock).toContain('node scripts/quality/run-product-contracts.mjs')
-    expect(qualityBlock).toContain('check-change-scope.mjs')
-    expect(qualityBlock).toContain('check-contract-changes.mjs')
+    expect(qualityBlock.indexOf('run-product-contracts.mjs')).toBeLessThan(qualityBlock.indexOf('quality-gates.test.mjs'))
 
     const unitBlock = jobBlock(workflow, 'desktop-tests')
     for (const mode of ['1', '4', '9'] as const) {
@@ -274,6 +282,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     const { needs, envBindings, script } = desktopGateSpec(workflow)
     expect(needs).toEqual([
       'changes',
+      'quality-policy',
       'quality-gates',
       'desktop-tests',
       'desktop-checks',
@@ -283,6 +292,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     ])
     expect(envBindings).toEqual({
       CHANGES_RESULT: '${{ needs.changes.result }}',
+      QUALITY_POLICY_RESULT: '${{ needs.quality-policy.result }}',
       QUALITY_GATES_RESULT: '${{ needs.quality-gates.result }}',
       DOCS_ONLY: '${{ needs.changes.outputs.docs_only }}',
       SHARD_RESULT: '${{ needs.desktop-tests.result }}',
@@ -294,6 +304,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
 
     const allGreenCodePr = {
       CHANGES_RESULT: 'success',
+      QUALITY_POLICY_RESULT: 'success',
       QUALITY_GATES_RESULT: 'success',
       DOCS_ONLY: 'false',
       SHARD_RESULT: 'success',
@@ -305,7 +316,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
     expect(evaluateDesktopGate(script, allGreenCodePr)).toBe(0)
     expect(evaluateDesktopGate(script, { ...allGreenCodePr, DOCS_ONLY: '' })).toBe(0)
 
-    for (const key of ['CHANGES_RESULT', 'QUALITY_GATES_RESULT', 'SHARD_RESULT', 'CHECKS_RESULT', 'BROWSER_RESULT', 'LINUX_RESULT'] as const) {
+    for (const key of ['CHANGES_RESULT', 'QUALITY_POLICY_RESULT', 'QUALITY_GATES_RESULT', 'SHARD_RESULT', 'CHECKS_RESULT', 'BROWSER_RESULT', 'LINUX_RESULT'] as const) {
       for (const bad of ['failure', 'cancelled', 'skipped']) {
         expect(
           evaluateDesktopGate(script, { ...allGreenCodePr, [key]: bad }),
@@ -316,6 +327,7 @@ describe('PR CI parallel topology and merge gate completeness', () => {
 
     const allGreenDocsPr = {
       CHANGES_RESULT: 'success',
+      QUALITY_POLICY_RESULT: 'success',
       QUALITY_GATES_RESULT: 'success',
       DOCS_ONLY: 'true',
       SHARD_RESULT: 'skipped',
@@ -325,6 +337,8 @@ describe('PR CI parallel topology and merge gate completeness', () => {
       DOCS_TESTS_RESULT: 'success',
     }
     expect(evaluateDesktopGate(script, allGreenDocsPr)).toBe(0)
+    expect(evaluateDesktopGate(script, { ...allGreenDocsPr, QUALITY_POLICY_RESULT: 'failure' })).not.toBe(0)
+    expect(evaluateDesktopGate(script, { ...allGreenDocsPr, QUALITY_POLICY_RESULT: 'skipped' })).not.toBe(0)
     expect(evaluateDesktopGate(script, { ...allGreenDocsPr, QUALITY_GATES_RESULT: 'failure' })).not.toBe(0)
     expect(evaluateDesktopGate(script, { ...allGreenDocsPr, QUALITY_GATES_RESULT: 'skipped' })).not.toBe(0)
     expect(evaluateDesktopGate(script, { ...allGreenDocsPr, DOCS_TESTS_RESULT: 'failure' })).not.toBe(0)

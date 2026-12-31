@@ -11,18 +11,18 @@
     "test/evidence/",
     ".github/workflows/pr-ci.yml",
     ".github/workflows/cross-platform-runtime-artifact-promotion.yml",
-    ".github/workflows/release-acceptance.yml"
+    ".github/workflows/release-acceptance.yml",
+    ".gitattributes"
   ],
-  "contractAndGatePaths": ["contracts/product/", "test/product-contracts/", "scripts/quality/"],
   "productImplPaths": ["src/", "electron/"],
   "testPathPatterns": ["^test/", "(?:^|/)__tests__/", "\\.(?:test|spec|browser)\\.[cm]?[jt]sx?$"],
   "generatedOrResourcePatterns": [
     "^pnpm-lock\\.yaml$",
     "^package-lock\\.json$",
     "^yarn\\.lock$",
-    "\\.(?:svg|png|jpe?g|webp|ico)$",
+    "\\.(?:svg|png|jpe?g|webp|ico|woff2?)$",
     "^docs/",
-    "^src/i18n/",
+    "^src/i18n/messages/",
     "\\.md$",
     "__snapshots__/"
   ],
@@ -39,6 +39,7 @@
     { "domain": "editor", "prefixes": ["src/components/editor/", "src/stores/draft-store.ts", "src/stores/editor-unsaved.ts"] },
     { "domain": "stage-workflow", "prefixes": ["src/components/stage/", "src/services/workflows/"] },
     { "domain": "settings", "prefixes": ["src/components/settings/"] },
+    { "domain": "i18n", "prefixes": ["src/i18n/"] },
     { "domain": "ipc-shell", "prefixes": ["electron/main.ts", "electron/preload.ts", "electron/ipc-handlers.ts", "electron/ipc/", "electron/controllers/"] },
     { "domain": "shared-contracts", "prefixes": ["src/shared/"] }
   ],
@@ -50,7 +51,8 @@
   },
   "contractMigrationMarker": {
     "file": "contracts/product/migration.json",
-    "requiredFields": ["reason", "oldDefects", "equivalenceProof", "negativeControlReplay", "independentReview"],
+    "requiredFields": ["boundBaseCommit", "reason", "oldDefects", "equivalenceProof", "negativeControlReplay", "independentReview"],
+    "affectedPathsField": "affectedPaths",
     "capabilityDecreaseField": "userCapabilityDecreased",
     "decisionCardField": "maintainerDecisionCard",
     "decisionCardRequiredFields": ["decision", "beforeExperience", "afterImpact", "options", "reversibility", "defaultIfNoReply"]

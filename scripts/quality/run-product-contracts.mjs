@@ -3,80 +3,122 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { takeFlagValue } from './check-change-scope.mjs'
 
-const ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u
-const TEST_ID_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)+$/u
-const ALLOWED_ROOT_KEYS = new Set(['id', 'version', 'sourceIssues', 'promise', 'must', 'mustNot'])
-const ALLOWED_CLAUSE_KEYS = new Set(['id', 'given', 'expect', 'testId'])
+const DEFAULT_SCHEMA_PATH = path.resolve(import.meta.dirname, '../../contracts/product/schema.json')
+const TEST_ID_EXACT = /^[a-z0-9]+(?:[.-][a-z0-9]+)+$/u
+const BRACKET_TEST_ID = /\[([a-z0-9]+(?:[.-][a-z0-9]+)+)\]/gu
 const IGNORED_CONTRACT_JSONS = new Set(['schema.json', 'migration.json'])
-const isNonEmptyString = value => typeof value === 'string' && value.trim().length > 0
-const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 
-export function validateContractDocument(contract, fileName = null) {
-  const errors = []
-  if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
-    return { valid: false, errors: ['Contract document must be a JSON object.'], testIds: [] }
-  }
-  for (const key of Object.keys(contract)) {
-    if (!ALLOWED_ROOT_KEYS.has(key)) errors.push(`Unexpected top-level property "${key}".`)
-  }
-  for (const requiredKey of ALLOWED_ROOT_KEYS) {
-    if (!(requiredKey in contract)) errors.push(`Missing required property "${requiredKey}".`)
-  }
-  if (!isNonEmptyString(contract.id) || !ID_PATTERN.test(contract.id)) {
-    errors.push('Field "id" must be a non-empty kebab-case identifier.')
-  } else if (fileName && path.basename(fileName, '.json') !== contract.id) {
-    errors.push(`Field "id" ("${contract.id}") must match filename "${path.basename(fileName)}".`)
-  }
-  if (!Number.isInteger(contract.version) || contract.version < 1) errors.push('Field "version" must be an integer >= 1.')
-  if (!Array.isArray(contract.sourceIssues) || contract.sourceIssues.length < 1) {
-    errors.push('Field "sourceIssues" must be a non-empty array of positive integers.')
-  } else {
-    const seenIssues = new Set()
-    for (const issue of contract.sourceIssues) {
-      if (!Number.isInteger(issue) || issue < 1) errors.push(`Invalid issue number in "sourceIssues": ${String(issue)}.`)
-      else if (seenIssues.has(issue)) errors.push(`Duplicate issue number in "sourceIssues": ${issue}.`)
-      seenIssues.add(issue)
-    }
-  }
-  if (!isNonEmptyString(contract.promise)) errors.push('Field "promise" must be a non-empty string.')
+function loadDefaultSchema() {
+  return JSON.parse(readFileSync(DEFAULT_SCHEMA_PATH, 'utf8'))
+}
 
-  const testIds = []
-  const clauseIds = new Set()
-  const validateClauses = (list, kind, requireGiven) => {
-    if (!Array.isArray(list)) {
-      errors.push(`Field "${kind}" must be an array.`)
+function validateAgainstSchema(value, schema, label, errors) {
+  if (!schema || typeof schema !== 'object') return
+  if (schema.type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      errors.push(`${label} must be an object.`)
       return
     }
-    list.forEach((clause, index) => {
-      const label = `${kind}[${index}]`
-      if (!clause || typeof clause !== 'object' || Array.isArray(clause)) {
-        errors.push(`${label} must be an object.`)
-        return
+    const props = schema.properties ?? {}
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(value)) {
+        if (!(key in props)) errors.push(`${label} has unexpected property "${key}".`)
       }
-      for (const key of Object.keys(clause)) {
-        if (!ALLOWED_CLAUSE_KEYS.has(key)) errors.push(`${label} has unexpected property "${key}".`)
+    }
+    for (const req of schema.required ?? []) {
+      if (!(req in value)) errors.push(`${label} missing required property "${req}".`)
+    }
+    for (const [key, propSchema] of Object.entries(props)) {
+      if (key in value) validateAgainstSchema(value[key], propSchema, `${label}.${key}`, errors)
+    }
+  } else if (schema.type === 'array') {
+    if (!Array.isArray(value)) {
+      errors.push(`${label} must be an array.`)
+      return
+    }
+    if (typeof schema.minItems === 'number' && value.length < schema.minItems) {
+      errors.push(`${label} must contain at least ${schema.minItems} item(s).`)
+    }
+    if (schema.uniqueItems) {
+      const seen = new Set()
+      for (const item of value) {
+        const key = JSON.stringify(item)
+        if (seen.has(key)) errors.push(`${label} contains duplicate item ${key}.`)
+        seen.add(key)
       }
-      if (!isNonEmptyString(clause.id) || !ID_PATTERN.test(clause.id)) {
-        errors.push(`${label}.id must be a non-empty kebab-case identifier.`)
-      } else if (clauseIds.has(`${kind}:${clause.id}`)) {
-        errors.push(`Duplicate clause id "${clause.id}" in "${kind}".`)
-      } else {
-        clauseIds.add(`${kind}:${clause.id}`)
-      }
-      if (requireGiven && !isNonEmptyString(clause.given)) errors.push(`${label}.given must be a non-empty string.`)
-      else if (!requireGiven && 'given' in clause && !isNonEmptyString(clause.given)) errors.push(`${label}.given must be a non-empty string when provided.`)
-      if (!isNonEmptyString(clause.expect)) errors.push(`${label}.expect must be a non-empty string.`)
-      if (!isNonEmptyString(clause.testId) || !TEST_ID_PATTERN.test(clause.testId)) errors.push(`${label}.testId must match "${TEST_ID_PATTERN.source}".`)
-      else testIds.push(clause.testId)
-    })
+    }
+    if (schema.items) {
+      value.forEach((item, index) => validateAgainstSchema(item, schema.items, `${label}[${index}]`, errors))
+    }
+  } else if (schema.type === 'string') {
+    if (typeof value !== 'string') {
+      errors.push(`${label} must be a string.`)
+      return
+    }
+    if (typeof schema.minLength === 'number' && value.trim().length < schema.minLength) {
+      errors.push(`${label} must be a non-empty string (minLength ${schema.minLength}).`)
+    }
+    if (typeof schema.pattern === 'string' && !new RegExp(schema.pattern, 'u').test(value)) {
+      errors.push(`${label} must match pattern "${schema.pattern}".`)
+    }
+  } else if (schema.type === 'integer') {
+    if (!Number.isInteger(value)) {
+      errors.push(`${label} must be an integer.`)
+      return
+    }
+    if (typeof schema.minimum === 'number' && value < schema.minimum) {
+      errors.push(`${label} must be >= ${schema.minimum}.`)
+    }
   }
-  validateClauses(contract.must, 'must', true)
-  validateClauses(contract.mustNot, 'mustNot', false)
-  if (Array.isArray(contract.must) && Array.isArray(contract.mustNot) && contract.must.length + contract.mustNot.length === 0) {
-    errors.push('Contract must define at least one clause in "must" or "mustNot".')
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
+    const anyPassed = schema.anyOf.some(branch => {
+      const branchErrors = []
+      validateAgainstSchema(value, { type: schema.type, ...branch }, label, branchErrors)
+      return branchErrors.length === 0
+    })
+    if (!anyPassed) errors.push(`${label} must satisfy at least one schema branch (e.g. non-empty "must" or "mustNot").`)
+  }
+}
+
+export function validateContractDocument(contract, fileName = null, schema = null) {
+  const activeSchema = schema ?? loadDefaultSchema()
+  const errors = []
+  validateAgainstSchema(contract, activeSchema, 'contract', errors)
+  const testIds = []
+  if (contract && typeof contract === 'object' && !Array.isArray(contract)) {
+    if (fileName && typeof contract.id === 'string' && path.basename(fileName, '.json') !== contract.id) {
+      errors.push(`Field "id" ("${contract.id}") must match filename "${path.basename(fileName)}".`)
+    }
+    const clauseIds = new Set()
+    for (const kind of ['must', 'mustNot']) {
+      for (const clause of Array.isArray(contract[kind]) ? contract[kind] : []) {
+        if (!clause || typeof clause !== 'object') continue
+        if (typeof clause.id === 'string') {
+          const scoped = `${kind}:${clause.id}`
+          if (clauseIds.has(scoped)) errors.push(`Duplicate clause id "${clause.id}" in "${kind}".`)
+          clauseIds.add(scoped)
+        }
+        if (typeof clause.testId === 'string' && TEST_ID_EXACT.test(clause.testId)) testIds.push(clause.testId)
+      }
+    }
   }
   return { valid: errors.length === 0, errors, testIds }
+}
+
+function discoverContractsFlat(absContractsDir) {
+  const contractFiles = []
+  const nestedViolations = []
+  if (!existsSync(absContractsDir)) return { contractFiles, nestedViolations }
+  for (const entry of readdirSync(absContractsDir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      nestedViolations.push(`Nested directory "${entry.name}" is not allowed under contracts/product/. Store contracts flat as <id>.json.`)
+    } else if (entry.name.endsWith('.json') && !IGNORED_CONTRACT_JSONS.has(entry.name)) {
+      contractFiles.push(entry.name)
+    }
+  }
+  return { contractFiles: contractFiles.sort(), nestedViolations: nestedViolations.sort() }
 }
 
 function collectTestFiles(dirPath) {
@@ -93,27 +135,51 @@ function collectTestFiles(dirPath) {
   return files.sort()
 }
 
-function assertionMatchesTestId(assertion, testId) {
-  const fullName = typeof assertion.fullName === 'string' ? assertion.fullName.trim() : ''
-  const title = typeof assertion.title === 'string' ? assertion.title.trim() : ''
-  if (fullName === testId || title === testId || fullName.includes(`[${testId}]`) || title.includes(`[${testId}]`)) return true
-  const tokenPattern = new RegExp(`(?:^|\\s|\\[)${escapeRegExp(testId)}(?:$|\\s|\\])`, 'u')
-  return tokenPattern.test(fullName) || tokenPattern.test(title)
+export function extractLeafTitleTestIds(title) {
+  const trimmed = typeof title === 'string' ? title.trim() : ''
+  if (!trimmed) return []
+  if (TEST_ID_EXACT.test(trimmed)) return [trimmed]
+  return [...trimmed.matchAll(BRACKET_TEST_ID)].map(match => match[1])
 }
 
-export function evaluateVitestContractReport({ registeredTestIds, report, exitStatus = 0 }) {
-  const assertions = (report?.testResults ?? []).flatMap(suite =>
-    (suite.assertionResults ?? []).map(a => ({
-      file: suite.name ?? '', fullName: a.fullName ?? '', title: a.title ?? '', status: a.status ?? 'unknown',
-    })),
-  )
+function isFileInsideDir(filePath, absDir, cwd) {
+  if (!filePath) return false
+  const resolvedFile = path.resolve(cwd, filePath)
+  const rel = path.relative(absDir, resolvedFile)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+export function evaluateVitestContractReport({ registeredTestIds, report, exitStatus = 0, absTestsDir = null, cwd = process.cwd() }) {
+  const registeredSet = new Set(registeredTestIds)
+  const matchesById = new Map(registeredTestIds.map(id => [id, []]))
+  const multiIdAssertions = []
+  const outOfBoundsAssertions = []
+
+  for (const suite of report?.testResults ?? []) {
+    const suiteFile = suite.name ?? ''
+    const inside = absTestsDir === null ? true : isFileInsideDir(suiteFile, absTestsDir, cwd)
+    for (const assertion of suite.assertionResults ?? []) {
+      const leafIds = [...new Set(extractLeafTitleTestIds(assertion.title ?? ''))].filter(id => registeredSet.has(id))
+      if (leafIds.length === 0) continue
+      if (!inside) {
+        outOfBoundsAssertions.push({ file: suiteFile, title: assertion.title ?? '', testIds: leafIds })
+        continue
+      }
+      if (leafIds.length > 1) {
+        multiIdAssertions.push({ file: suiteFile, title: assertion.title ?? '', testIds: leafIds })
+        continue
+      }
+      matchesById.get(leafIds[0]).push({ file: suiteFile, title: assertion.title ?? '', status: assertion.status ?? 'unknown' })
+    }
+  }
+
   const missingTestIds = []
   const duplicateExecutedTestIds = []
   const failedOrSkippedTestIds = []
   const passedTestIds = []
 
   for (const testId of registeredTestIds) {
-    const matches = assertions.filter(assertion => assertionMatchesTestId(assertion, testId))
+    const matches = matchesById.get(testId) ?? []
     if (matches.length === 0) missingTestIds.push(testId)
     else if (matches.length > 1) duplicateExecutedTestIds.push({ testId, count: matches.length })
     else if (matches[0].status !== 'passed') failedOrSkippedTestIds.push({ testId, status: matches[0].status })
@@ -121,7 +187,13 @@ export function evaluateVitestContractReport({ registeredTestIds, report, exitSt
   }
 
   return {
-    passed: exitStatus === 0 && report?.success === true && missingTestIds.length === 0 && duplicateExecutedTestIds.length === 0 && failedOrSkippedTestIds.length === 0,
+    passed: exitStatus === 0
+      && report?.success === true
+      && multiIdAssertions.length === 0
+      && outOfBoundsAssertions.length === 0
+      && missingTestIds.length === 0
+      && duplicateExecutedTestIds.length === 0
+      && failedOrSkippedTestIds.length === 0,
     exitStatus,
     reportSuccess: Boolean(report?.success),
     totalRegisteredTestIds: registeredTestIds.length,
@@ -129,6 +201,8 @@ export function evaluateVitestContractReport({ registeredTestIds, report, exitSt
     missingTestIds,
     duplicateExecutedTestIds,
     failedOrSkippedTestIds,
+    multiIdAssertions,
+    outOfBoundsAssertions,
   }
 }
 
@@ -147,15 +221,17 @@ export function runProductContracts({
   if (!existsSync(absSchemaPath)) {
     return { status: 'FAIL', contractCount: 0, registeredTestIds: [], errors: [`Missing contract schema: ${schemaPath}`] }
   }
+  let schema
   try {
-    JSON.parse(readFileSync(absSchemaPath, 'utf8'))
+    schema = JSON.parse(readFileSync(absSchemaPath, 'utf8'))
   } catch (error) {
     return { status: 'FAIL', contractCount: 0, registeredTestIds: [], errors: [`Invalid JSON in ${schemaPath}: ${error instanceof Error ? error.message : String(error)}`] }
   }
 
-  const contractFiles = existsSync(absContractsDir)
-    ? readdirSync(absContractsDir).filter(name => name.endsWith('.json') && !IGNORED_CONTRACT_JSONS.has(name)).sort()
-    : []
+  const { contractFiles, nestedViolations } = discoverContractsFlat(absContractsDir)
+  if (nestedViolations.length > 0) {
+    return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds: [], errors: nestedViolations }
+  }
   if (contractFiles.length === 0) {
     return { status: 'PASS', contractCount: 0, registeredTestIds: [], message: '0 contracts registered', errors: [] }
   }
@@ -171,7 +247,7 @@ export function runProductContracts({
       errors.push(`${fileName}: invalid JSON (${error instanceof Error ? error.message : String(error)})`)
       continue
     }
-    const validation = validateContractDocument(doc, fileName)
+    const validation = validateContractDocument(doc, fileName, schema)
     if (!validation.valid) {
       errors.push(...validation.errors.map(err => `${fileName}: ${err}`))
       continue
@@ -195,7 +271,8 @@ export function runProductContracts({
     if (!existsSync(absReport)) return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds, errors: [`Vitest report file not found: ${reportFile}`] }
     report = JSON.parse(readFileSync(absReport, 'utf8'))
   } else {
-    if (collectTestFiles(absTestsDir).length === 0) {
+    const testFiles = collectTestFiles(absTestsDir)
+    if (testFiles.length === 0) {
       return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds, errors: [`${contractFiles.length} contract(s) registered but no test files found under ${testsDir}.`] }
     }
     const repoRoot = path.resolve(import.meta.dirname, '../..')
@@ -205,9 +282,16 @@ export function runProductContracts({
     const tempDir = mkdtempSync(path.join(tmpdir(), 'product-contracts-'))
     const tempReport = path.join(tempDir, 'vitest-report.json')
     try {
-      const targetArg = path.relative(cwd, absTestsDir).replace(/\\/gu, '/')
-      const run = spawnSync(process.execPath, [vitestBin, 'run', targetArg, '--reporter=default', '--reporter=json', `--outputFile.json=${tempReport}`], { cwd, encoding: 'utf8' })
+      const relFiles = testFiles.map(file => path.relative(cwd, file).replace(/\\/gu, '/'))
+      const run = spawnSync(
+        process.execPath,
+        [vitestBin, 'run', ...relFiles, '--reporter=default', '--reporter=json', `--outputFile.json=${tempReport}`],
+        { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 300_000 },
+      )
       exitStatus = run.status ?? 1
+      if (run.error) {
+        return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds, errors: [`Vitest execution error: ${run.error.message}`] }
+      }
       if (!existsSync(tempReport)) {
         return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds, errors: [`Vitest did not produce a JSON report (exit=${exitStatus}): ${(run.stderr || run.stdout || '').trim()}`] }
       }
@@ -217,8 +301,10 @@ export function runProductContracts({
     }
   }
 
-  const execution = evaluateVitestContractReport({ registeredTestIds, report, exitStatus })
+  const execution = evaluateVitestContractReport({ registeredTestIds, report, exitStatus, absTestsDir, cwd })
   if (!execution.passed) {
+    if (execution.outOfBoundsAssertions.length > 0) errors.push(`Contract testIds matched outside ${testsDir}: ${execution.outOfBoundsAssertions.map(o => `${o.file} (${o.testIds.join(', ')})`).join('; ')}`)
+    if (execution.multiIdAssertions.length > 0) errors.push(`Single test case cannot claim multiple registered testIds: ${execution.multiIdAssertions.map(m => `${m.title} (${m.testIds.join(', ')})`).join('; ')}`)
     if (execution.missingTestIds.length > 0) errors.push(`Missing contract testIds (never executed): ${execution.missingTestIds.join(', ')}`)
     if (execution.duplicateExecutedTestIds.length > 0) errors.push(`Duplicate executed contract testIds: ${execution.duplicateExecutedTestIds.map(d => `${d.testId} (${d.count}x)`).join(', ')}`)
     if (execution.failedOrSkippedTestIds.length > 0) errors.push(`Failed or skipped contract testIds: ${execution.failedOrSkippedTestIds.map(f => `${f.testId} (${f.status})`).join(', ')}`)
@@ -232,9 +318,13 @@ function parseCliArgs(argv) {
   const valueFlags = new Map([['--contracts-dir', 'contractsDir'], ['--tests-dir', 'testsDir'], ['--schema', 'schemaPath'], ['--report-file', 'reportFile']])
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    if (valueFlags.has(arg)) opts[valueFlags.get(arg)] = argv[++i]
-    else if (arg === '--cwd') opts.cwd = path.resolve(argv[++i])
-    else if (arg === '--json') opts.json = true
+    if (valueFlags.has(arg)) {
+      opts[valueFlags.get(arg)] = takeFlagValue(argv, i, arg)
+      i += 1
+    } else if (arg === '--cwd') {
+      opts.cwd = path.resolve(takeFlagValue(argv, i, arg))
+      i += 1
+    } else if (arg === '--json') opts.json = true
     else throw new Error(`Unknown argument: ${arg}`)
   }
   return opts
