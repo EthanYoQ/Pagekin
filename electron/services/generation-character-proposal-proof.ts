@@ -52,11 +52,15 @@ function importCharacterEntriesFromArtifacts(
     if (!round || round.repair !== undefined) return null
     round.repair = output(row)
   }
-  const accepted = rounds.map(round => round.repair === undefined ? recoverStructuredJsonPunctuation(round.inference)
-    : preservesStructuredJsonEvidence(round.inference, round.repair) ? round.repair : null)
+  const acceptRound = (round: { inference: string; repair?: string }, allowBareScalars: boolean): string | null => (
+    round.repair === undefined
+      ? recoverStructuredJsonPunctuation(round.inference, { allowBareScalars })
+      : preservesStructuredJsonEvidence(round.inference, round.repair, { allowBareScalars }) ? round.repair : null
+  )
+  const earlierAccepted = rounds.slice(0, -1).map(round => acceptRound(round, false))
   if (!rounds.length || rounds.length > IMPORT_INFERENCE_ROUNDS
-    || accepted.slice(0, -1).some(text => text !== null)) return null
-  const original = accepted.at(-1)
+    || earlierAccepted.some(text => text !== null)) return null
+  const original = acceptRound(rounds.at(-1)!, true)
   if (!original) return null
   try {
     const deltas = endpoint.map(output)

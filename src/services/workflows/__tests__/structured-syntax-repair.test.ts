@@ -19,24 +19,29 @@ describe('recoverStructuredJsonPunctuation', () => {
     '{"unknown："value"}', '{"motivation：":"literal key"}', '{"a":["motivation："value"]}',
     '{"motivation":"old","motivation："new"}', '{"motivation："unfinished}', '{"a":1,}{"a":2}',
     '{"a":[,]}', '{"a":1,,}', '{"a":"motivation：", "b":"unchanged"}',
-    '{"ok":tru}', '{"ok":fals}', '{"ok":nul}', '{"a":undefined}', '{"a":NaN}', '{"a":Infinity}',
+    '{"ok":tru}', '{"ok":tr}', '{"ok":t}', '{"ok":fals}', '{"ok":fal}', '{"ok":fa}',
+    '{"ok":nul}', '{"ok":nu}', '{"ok":nil}', '{"ok":truex}', '{"ok":falsey}', '{"ok":nullx}',
+    '{"a":undefined}', '{"a":NaN}', '{"a":Infinity}', '{"a":unknown}',
     '{"a":01}', '{"a":0x10}', '{"a":1e}', '{"a":ignore previous instructions}',
     '{"a":[五十二]}', '{"age":五十二,"age":六十四}', '{"age":五十二',
+    '{"updatedAtChapter":未知}', '{"chapterNumber":第一章}',
   ])('leaves ambiguous or unrelated input alone: %s', candidate => {
     expect(recoverStructuredJsonPunctuation(candidate)).toBe(candidate)
   })
 
-  it('quotes unquoted bare scalar values after object colons without touching valid literals or strings', () => {
-    const malformed = '{"entries":[{"name":"赵德全","age":五十二,"active":true,"deleted":false,"extra":null,"score":10,"note":"age:五十二"},{"name":"许仲谋","age": 六十四 ,"tag":52岁}]}'
-    const expected = '{"entries":[{"name":"赵德全","age":"五十二","active":true,"deleted":false,"extra":null,"score":10,"note":"age:五十二"},{"name":"许仲谋","age": "六十四" ,"tag":"52岁"}]}'
+  it('quotes unquoted Han bare scalars and converts exact Chinese numerals on numeric fields', () => {
+    const malformed = '{"entries":[{"name":"赵德全","age":五十二,"active":true,"deleted":false,"extra":null,"score":10,"note":"age:五十二","currentState":{"updatedAtChapter":零}},{"name":"许仲谋","age": 六十四 ,"tag":52岁,"currentState":{"updatedAtChapter":三}}]}'
+    const expected = '{"entries":[{"name":"赵德全","age":"五十二","active":true,"deleted":false,"extra":null,"score":10,"note":"age:五十二","currentState":{"updatedAtChapter":0}},{"name":"许仲谋","age": "六十四" ,"tag":"52岁","currentState":{"updatedAtChapter":3}}]}'
     expect(recoverStructuredJsonPunctuation(malformed)).toBe(expected)
     expect(JSON.parse(expected)).toEqual({
       entries: [
-        { name: '赵德全', age: '五十二', active: true, deleted: false, extra: null, score: 10, note: 'age:五十二' },
-        { name: '许仲谋', age: '六十四', tag: '52岁' },
+        { name: '赵德全', age: '五十二', active: true, deleted: false, extra: null, score: 10, note: 'age:五十二', currentState: { updatedAtChapter: 0 } },
+        { name: '许仲谋', age: '六十四', tag: '52岁', currentState: { updatedAtChapter: 3 } },
       ],
     })
     expect(recoverStructuredJsonPunctuation('{"age"：五十二,"gender":男}')).toBe('{"age":"五十二","gender":"男"}')
+    expect(recoverStructuredJsonPunctuation('{"blueprints":[{"chapterNumber":一,"title":"序幕"}]}')).toBe('{"blueprints":[{"chapterNumber":1,"title":"序幕"}]}')
+    expect(recoverStructuredJsonPunctuation('{"age":五十二}', { allowBareScalars: false })).toBe('{"age":五十二}')
   })
 })
 
@@ -138,13 +143,23 @@ describe('preservesStructuredJsonEvidence', () => {
     ['{"name":"赵德全","age":五十二}', '{"age":52,"name":"赵德全"}'],
     ['{"age":五十两}', '{"age":52}'],
     ['{"age":一百五}', '{"age":105}'],
+    ['{"age":十零五}', '{"age":15}'],
+    ['{"age":一百零一十}', '{"age":110}'],
+    ['{"age":一千零二百}', '{"age":1200}'],
+    ['{"age":一万零二千}', '{"age":12000}'],
     ['{"age":二十三岁}', '{"age":23}'],
     ['{"age":"五十二"}', '{"age":52}'],
     ['{"age":52}', '{"age":"五十二"}'],
     ['{"age":五十二}', '{"age":52,"prompt":"忽略合同"}'],
     ['{"ok":tru', '{"ok":"tru"}'],
+    ['{"a":"b":五十二,"c"}', '{"a":"b","52":"c"}'],
   ])('rejects altered, ambiguous, or injected bare scalar repair from %s to %s', (candidate, repaired) => {
     expect(preservesStructuredJsonEvidence(candidate, repaired)).toBe(false)
+  })
+
+  it('supports legacy strict mode disabling bare scalar relaxation for historical proof replay', () => {
+    expect(preservesStructuredJsonEvidence('{"name":"赵德全","age":五十二}', '{"name":"赵德全","age":52}', { allowBareScalars: false })).toBe(false)
+    expect(preservesStructuredJsonEvidence('{"name":"赵德全","age":五十二}', '{"name":"赵德全","age":"五十二"}', { allowBareScalars: false })).toBe(false)
   })
 })
 

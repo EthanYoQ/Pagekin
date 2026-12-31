@@ -114,6 +114,10 @@ const IMPORT_STRING_KEYS = new Set([
   'keyItems', 'recentEvents', 'note', 'rawName', 'reason', 'mergedInto',
 ])
 
+const NUMERIC_BARE_SCALAR_KEYS = new Set([
+  'updatedAtChapter', 'chapterNumber', 'totalChapters', 'wordsPerChapter',
+])
+
 const CHINESE_NUMERAL_DIGITS: Readonly<Record<string, number>> = {
   零: 0, 〇: 0, 一: 1, 壹: 1, 二: 2, 贰: 2, 三: 3, 叁: 3,
   四: 4, 肆: 4, 五: 5, 伍: 5, 六: 6, 陆: 6, 七: 7, 柒: 7, 八: 8, 捌: 8, 九: 9, 玖: 9,
@@ -124,9 +128,10 @@ const CHINESE_SECTION_UNITS: Readonly<Record<string, number>> = {
 }
 
 const BARE_SCALAR_RE = /[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\-·~～]*[\p{L}\p{N}])?/uy
-const BARE_SCALAR_FORBIDDEN = new Set([
-  'true', 'false', 'null', 'none', 'undefined', 'nan', 'infinity', 'tru', 'fals', 'nul',
-])
+
+export interface StructuredJsonEvidenceOptions {
+  allowBareScalars?: boolean
+}
 
 type EvidenceToken =
   | { kind: 'exact'; value: string }
@@ -143,6 +148,7 @@ function parseChineseNumeralSection(
   let pendingDigit: number | null = null
   let pendingIsLiang = false
   let maxNextUnit = 1000
+  let lastUnit: number | null = null
   let sawZero = false
   let sawAnyUnit = false
   for (const char of section) {
@@ -169,6 +175,10 @@ function parseChineseNumeralSection(
       const unit = CHINESE_SECTION_UNITS[char]!
       if (unit > maxNextUnit) return undefined
       if (pendingIsLiang && unit < 100) return undefined
+      if (sawZero) {
+        const expectedAdjacent = lastUnit === null ? 1000 : lastUnit / 10
+        if (unit >= expectedAdjacent) return undefined
+      }
       let digit: number
       if (pendingDigit !== null) {
         digit = pendingDigit
@@ -180,6 +190,7 @@ function parseChineseNumeralSection(
       total += digit * unit
       pendingDigit = null
       pendingIsLiang = false
+      lastUnit = unit
       maxNextUnit = unit / 10
       sawZero = false
       sawAnyUnit = true
@@ -189,6 +200,7 @@ function parseChineseNumeralSection(
   }
   if (pendingIsLiang) return undefined
   if (pendingDigit === null) return sawZero ? undefined : total
+  if (sawZero && lastUnit !== null && lastUnit < 100) return undefined
   if (total > 0 && maxNextUnit >= 10 && !sawZero) return undefined
   return total + pendingDigit
 }
@@ -216,13 +228,9 @@ function matchUnquotedBareScalar(source: string, index: number): { raw: string; 
   const raw = BARE_SCALAR_RE.exec(source)?.[0]
   if (!raw) return undefined
   const end = BARE_SCALAR_RE.lastIndex
-  if (BARE_SCALAR_FORBIDDEN.has(raw.toLowerCase())) return undefined
-  if (!/[\p{L}〇]/u.test(raw)) return undefined
-  const hasHan = /\p{Script=Han}|〇/u.test(raw)
-  if (/^[0-9]/u.test(raw) && !hasHan) return undefined
+  if (!/\p{Script=Han}|〇/u.test(raw)) return undefined
   const tail = source.slice(end)
-  if (/^\s*[,}\]]/u.test(tail)) return { raw, end }
-  if (/^\s*$/u.test(tail) && hasHan) return { raw, end }
+  if (/^\s*(?:[,}\]]|$)/u.test(tail)) return { raw, end }
   return undefined
 }
 
@@ -235,11 +243,17 @@ function evidenceTokenMatches(before: EvidenceToken, after: EvidenceToken): bool
   return after.value === numericText || after.value === JSON.stringify(numericText)
 }
 
-function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys = false) {
+function lexicalEvidence(
+  source: string,
+  normalize = false,
+  checkDuplicateKeys = false,
+  allowBareScalars = true,
+) {
   const tokens: EvidenceToken[] = []
   const containers: (Set<string> | null)[] = []
   const scalar = /"(?:[^"\\]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/uy
   let previous = ''
+  let currentKey: string | undefined
   let corrected = ''
   let copied = 0
   for (let index = 0; index < source.length;) {
@@ -257,11 +271,21 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
         corrected += source.slice(copied, index)
         copied = index + 1
       }
+      if (character === ',') {
+        currentKey = undefined
+        previous = ','
+      } else {
+        previous = previous === 'k' ? ':' : ''
+        if (previous !== ':') currentKey = undefined
+      }
+      index++
+      continue
     } else if ('{}[]'.includes(character)) {
       tokens.push({ kind: 'exact', value: character })
       if (character === '{') containers.push(new Set())
       else if (character === '[') containers.push(null)
       else containers.pop()
+      currentKey = undefined
     } else {
       scalar.lastIndex = index
       const raw = scalar.exec(source)?.[0]
@@ -271,15 +295,19 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
         || /[\s,}\]]/u.test(source[scalar.lastIndex]!)
       )
       if (!validStandardScalar) {
-        if (normalize && previous === ':' && containers.at(-1) != null && character !== '"') {
+        if (normalize && allowBareScalars && previous === ':' && containers.at(-1) != null && character !== '"') {
           const bare = matchUnquotedBareScalar(source, index)
           if (bare) {
-            corrected += source.slice(copied, index) + JSON.stringify(bare.raw)
-            copied = index = bare.end
             const numericValue = parseChineseNumeral(bare.raw)
+            const numericField = currentKey !== undefined && NUMERIC_BARE_SCALAR_KEYS.has(currentKey)
+            if (numericField && numericValue === undefined) return undefined
+            const replacement = numericField ? String(numericValue) : JSON.stringify(bare.raw)
+            corrected += source.slice(copied, index) + replacement
+            copied = index = bare.end
             tokens.push(numericValue === undefined
               ? { kind: 'bare-scalar', raw: bare.raw }
               : { kind: 'bare-scalar', raw: bare.raw, numericValue })
+            currentKey = undefined
             previous = 'v'
             continue
           }
@@ -298,6 +326,7 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
           if (checkDuplicateKeys && keys!.has(key)) return undefined
           keys!.add(key)
           tokens.push({ kind: 'exact', value: JSON.stringify(key) })
+          currentKey = key
           previous = ':'
           continue
         }
@@ -307,29 +336,36 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
             if (checkDuplicateKeys && keys!.has(value)) return undefined
             keys!.add(value)
             keyToken = true
+            currentKey = value
+          } else {
+            currentKey = undefined
           }
           tokens.push({ kind: 'exact', value: JSON.stringify(value) })
         } catch {
           return undefined
         }
       } else {
+        currentKey = undefined
         tokens.push({ kind: 'exact', value: raw })
       }
       index = scalar.lastIndex
       previous = keyToken ? 'k' : character
       continue
     }
-    previous = character === '：' ? ':' : character
+    previous = character
     index++
   }
   return { tokens, text: corrected + source.slice(copied) }
 }
 
-export function recoverStructuredJsonPunctuation(content: string): string {
+export function recoverStructuredJsonPunctuation(
+  content: string,
+  options?: StructuredJsonEvidenceOptions,
+): string {
   if (!isRepairableDirectJsonSyntaxFailure(content)) return content
-  const normalized = lexicalEvidence(content, true, false)?.text
+  const normalized = lexicalEvidence(content, true, false, options?.allowBareScalars ?? true)?.text
   if (!normalized || normalized === content || isRepairableDirectJsonSyntaxFailure(normalized)) return content
-  if (!lexicalEvidence(normalized, false, true)) return content
+  if (!lexicalEvidence(normalized, false, true, false)) return content
   return normalized
 }
 
@@ -432,14 +468,18 @@ export function recoverSingleTerminalClosingDelimiter(content: string): string {
   return repaired
 }
 
-export function preservesStructuredJsonEvidence(candidate: string, repaired: string): boolean {
+export function preservesStructuredJsonEvidence(
+  candidate: string,
+  repaired: string,
+  options?: StructuredJsonEvidenceOptions,
+): boolean {
   try {
     JSON.parse(repaired.trim())
   } catch {
     return false
   }
-  const before = lexicalEvidence(candidate.trim(), true, false)?.tokens
-  const after = lexicalEvidence(repaired.trim(), false, true)?.tokens
+  const before = lexicalEvidence(candidate.trim(), true, false, options?.allowBareScalars ?? true)?.tokens
+  const after = lexicalEvidence(repaired.trim(), false, true, false)?.tokens
   if (!before || !after || after.length < before.length) return false
   if (before.some((token, index) => !evidenceTokenMatches(token, after[index]!))) return false
   return after.slice(before.length).every(token => token.kind === 'exact' && (token.value === '}' || token.value === ']'))

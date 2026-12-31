@@ -2309,6 +2309,25 @@ describe('accepted artifact provenance', () => {
       receipt: { calls: 2 },
     })
   })
+
+  it('recovers unquoted Chinese numeral chapterNumber as an integer without failing blueprint decode', async () => {
+    const complete = vi.fn<GenerationSession['complete']>(async () => batchOutcome(
+      '{"blueprints":[{"chapterNumber":一,"title":"序幕"}]}',
+      1,
+      200,
+      200,
+      'stop',
+    ))
+    const result = await createStructuredBatchExecutor({ contract: blueprintContract, session: { complete } }).execute({
+      items: [1],
+      limits: { maxBatchItems: 1 },
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '序幕' }],
+      receipt: { calls: 1, splitCount: 0 },
+    })
+  })
 })
 
 const shownText = (result: Awaited<ReturnType<StructuredBatchExecutor<number, unknown>['execute']>>) =>
