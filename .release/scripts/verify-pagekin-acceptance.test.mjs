@@ -15,6 +15,7 @@ import {
   validateDecisionCard,
   verifyPagekinAcceptance,
 } from './verify-pagekin-acceptance.mjs'
+import { BUILTIN_PROFILES } from '../../scripts/evidence/scenario-catalog.mjs'
 
 const registerTest = process.env.VITEST
   ? (await import('vitest')).test
@@ -208,6 +209,7 @@ registerTest('safety violations, conflicting duplicate metrics, bad workflow/che
     ['non-empty reasons on PASS', acc => { acc.reasons = ['CHECK_FAILED:productContracts'] }, 'ACCEPTANCE_REASONS_NON_EMPTY'],
     ['mismatched runId', acc => { acc.runId = 9999 }, 'ACCEPTANCE_RUN_ID_MISMATCH'],
     ['disallowed partial profile', acc => { acc.evidence.evidenceProfile = 'prepared' }, 'DISALLOWED_EVIDENCE_PROFILE:prepared'],
+    ['conflicting evidenceProfile', acc => { acc.evidenceProfile = 'baseline'; acc.evidence.evidenceProfile = 'prepared' }, 'CONFLICTING_ACCEPTANCE_METRICS:evidenceProfile'],
     ['missing evidenceProfile', acc => { delete acc.evidence.evidenceProfile }, 'MISSING_EVIDENCE_PROFILE'],
   ]
   for (const [label, mutate, expectedCode] of cases) {
@@ -378,13 +380,18 @@ registerTest('build-summary enforces strict review, digest, bypass-flag, missing
   }
 })
 
-registerTest('acceptance policy matches release-profile.json platform contract', () => {
+registerTest('acceptance policy matches release-profile.json platform contract and BUILTIN_PROFILES', () => {
   const policy = loadAcceptancePolicy(POLICY_PATH)
   const releaseProfile = JSON.parse(readFileSync(RELEASE_PROFILE_PATH, 'utf8'))
   const validation = validateAcceptancePolicy(policy, releaseProfile)
   assert.equal(validation.valid, true, validation.errors.join(', '))
   assert.equal(policy.protectedEnvironment, 'production')
   assert.deepEqual(Object.keys(policy.requiredPlatforms).sort(), ['macos-arm64', 'macos-x64', 'windows'])
+  for (const profile of policy.evidenceRequirements.allowedEvidenceProfiles) {
+    assert.ok(BUILTIN_PROFILES.includes(profile), `Unknown evidence profile in policy: ${profile}`)
+  }
+  assert.ok(policy.evidenceRequirements.allowedEvidenceProfiles.includes('full'))
+  assert.ok(!policy.evidenceRequirements.allowedEvidenceProfiles.includes('prepared'))
 })
 
 registerTest('workflow static contracts enforce privilege separation, default-branch provenance, merge-multiple, cache-safe checkout, and untouched shared promotion script', () => {

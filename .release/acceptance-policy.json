@@ -28,7 +28,7 @@
     "requireMatchingFrozenSha": true,
     "requireNonEmptyArtifactDigests": true,
     "requireAssetDigestParity": true,
-    "allowedEvidenceProfiles": ["full-mock", "real-model", "release-full", "baseline"],
+    "allowedEvidenceProfiles": ["full", "full-mock", "real-model", "baseline", "baseline-all"],
     "maxUnresolvedBlockers": 0,
     "allowedExternalRequestStates": ["CLEAR"],
     "blockedExternalRequestStates": ["DETECTED", "UNKNOWN"],

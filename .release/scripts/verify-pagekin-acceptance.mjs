@@ -412,7 +412,7 @@ export function buildAcceptanceSummary({
   extraFailReasons = [],
   extraUnverifiedReasons = [],
   requireAssetDigests = true,
-  allowedEvidenceProfiles = ['full-mock', 'real-model', 'release-full', 'baseline'],
+  allowedEvidenceProfiles = ['full', 'full-mock', 'real-model', 'baseline', 'baseline-all'],
 }) {
   if (!SHA1_HEX.test(String(expectedSha || ''))) throw new Error(`INVALID_EXPECTED_SHA:${expectedSha}`)
   const normalizedChecks = Object.fromEntries(Object.entries(checks).sort((a, b) => cmp(a[0], b[0])))
@@ -572,10 +572,15 @@ export function verifyPagekinAcceptance({
     }
 
     const req = policy?.evidenceRequirements ?? {}
-    const accProfile = acceptance.evidence?.evidenceProfile ?? acceptance.evidenceProfile ?? acceptance.profile ?? null
+    const profileConflicts = []
+    const profileVals = [acceptance.evidence?.evidenceProfile, acceptance.evidenceProfile, acceptance.profile]
+      .filter(v => v !== undefined && v !== null)
+      .map(v => (isNonEmptyString(v) ? v.trim() : '__INVALID__'))
+    const accProfile = resolveUniqueValue(profileVals, profileConflicts, 'evidenceProfile')
+    failReasons.push(...profileConflicts)
     if (Array.isArray(req.allowedEvidenceProfiles)) {
-      if (!isNonEmptyString(accProfile)) (accVerdict === 'PASS' ? failReasons : unverifiedReasons).push('MISSING_EVIDENCE_PROFILE')
-      else if (!req.allowedEvidenceProfiles.includes(accProfile.trim())) failReasons.push(`DISALLOWED_EVIDENCE_PROFILE:${accProfile.trim()}`)
+      if (!accProfile) (accVerdict === 'PASS' ? failReasons : unverifiedReasons).push('MISSING_EVIDENCE_PROFILE')
+      else if (accProfile === '__INVALID__' || !req.allowedEvidenceProfiles.includes(accProfile)) failReasons.push(`DISALLOWED_EVIDENCE_PROFILE:${accProfile}`)
     }
     const metrics = extractSafetyMetrics(acceptance)
     failReasons.push(...metrics.conflicts)
