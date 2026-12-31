@@ -1960,7 +1960,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       })
       if (run.runId === runId) return payload()
       if (imports.splitRetired(run)) return null
-      if (options?.recoverPendingBlueprintSplit && imports.pendingBlueprintSplit(run)) return payload()
+      if (options?.recoverPendingBlueprintSplit && imports.pendingBlueprintLengthRecovery(run)) return payload()
       if (imports.retryable(run)) return null
       return payload()
     },

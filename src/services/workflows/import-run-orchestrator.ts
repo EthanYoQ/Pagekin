@@ -657,6 +657,8 @@ export class ImportRunOrchestrator {
   }
 
   private async executeBlueprints(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+    const initialSplitBatches = run.splitBlueprintBatches
+    const initialActiveBatch = run.activeBlueprintBatch
     const committedIds = run.completedBatches.blueprints ?? []
     const committedSet = new Set(committedIds)
     const preparedIds = (run.preparedBlueprintBatches ?? []).filter(checkpoint => !committedSet.has(checkpoint))
@@ -678,8 +680,12 @@ export class ImportRunOrchestrator {
       : await this.blueprintChapterFilter()
     const uncommitted = (chapter: ImportRunChapterSnapshot) => !checkpointed
       .some(({ range }) => range.startChapter <= chapter.number && chapter.number <= range.endChapter)
-    const splitBatches = new Map(Object.entries(run.splitBlueprintBatches ?? {}))
-    let activeBatchId = run.activeBlueprintBatch
+    const splitBatches = new Map(Object.entries(run.splitBlueprintBatches ?? initialSplitBatches ?? {}))
+    const checkpointedSet = new Set(checkpointed.map(({ checkpoint }) => checkpoint))
+    const candidateActiveBatch = run.activeBlueprintBatch ?? initialActiveBatch
+    let activeBatchId = candidateActiveBatch && !checkpointedSet.has(candidateActiveBatch)
+      ? candidateActiveBatch
+      : undefined
     const planSegment = (segment: ImportRunChapterSnapshot[]) => (
       this.dependencies.planBlueprintBatches
         ? this.dependencies.planBlueprintBatches(segment)

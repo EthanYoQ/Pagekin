@@ -91,22 +91,35 @@ export class ImportGeneration {
   hasAttempts(run: DurableGenerationRun): boolean {
     return this.runs.attemptCount(run.runId) > 0
   }
-  pendingBlueprintSplit(run: DurableGenerationRun): boolean {
+  pendingBlueprintLengthRecovery(run: DurableGenerationRun): boolean {
     if (this.runs.importRetired(run.runId)) return false
     const slot = this.context(run).slot
     if (slot.stage !== 'blueprints') return false
     const parsed = parseImportRunChapterBatchCheckpointId(slot.batchId)
-    if (!parsed || parsed.contentFingerprintPrefixes.length <= 1) return false
+    if (!parsed || parsed.contentFingerprintPrefixes.length === 0) return false
+    const singleChapter = parsed.contentFingerprintPrefixes.length === 1
+    if (singleChapter && this.runs.importBlueprintRetryMode(run.runId) === 'compact-single') return false
     if (ImportRunRepository.getEffectReceipt(slot.runId, slot.stage, slot.batchId)) return false
+    if (!this.rootCanDispatch(run.rootActionId)) return false
     const budget = this.runs.budget(run.rootActionId)
-    if (budget.root.status === 'cancelled') return false
     if (budget.attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))) return false
     if (!this.sourcesCurrent(run) || this.modelRemoved(run)) return false
-    const attemptIds = this.attemptIds(run)
-    if (attemptIds.length === 0) return false
-    let latest
-    try { latest = this.runs.receipt(attemptIds.at(-1)!, budget) } catch { return false }
-    return !latest.failureCode && latest.result?.finishReason === 'length'
+    const activeAttempts = this.attemptIds(run).flatMap(attemptId => {
+      try {
+        const receipt = this.runs.receipt(attemptId, budget)
+        return receipt.attempt.supersededByCompatibilityRetry ? [] : [{ attemptId, receipt }]
+      } catch {
+        return []
+      }
+    })
+    if (activeAttempts.length === 0) return false
+    const latest = activeAttempts.at(-1)!
+    if (latest.receipt.failureCode || latest.receipt.result?.finishReason !== 'length') return false
+    if (singleChapter) {
+      if (activeAttempts.length === 1) return true
+      return activeAttempts.length === 2 && String(this.purpose(latest.attemptId) ?? '').endsWith(':structured-syntax-repair')
+    }
+    return true
   }
   retryable(run: DurableGenerationRun): boolean {
     if (this.splitRetired(run)) return false
