@@ -6,10 +6,10 @@ import {
   type FinalizationGenerationSlot,
   type FinalizationGenerationRecovery,
 } from '../shared/finalization-generation'
-import { FINALIZATION_CONTENT_FILTERED } from '../shared/finalization-step-error'
+import { FINALIZATION_CONTENT_FILTERED, FINALIZATION_REQUEST_REJECTED } from '../shared/finalization-step-error'
 import type { FinalizedCharacterArtifact } from '../shared/finalized-character-generation'
 import type { MainGenerationRunHandle } from './generation/generation-runtime'
-import { isNonRetryableGenerationFailure, isRootBudgetExhaustedFailure } from '../shared/generation-contract'
+import { isNonRetryableGenerationFailure, isNonTransientProviderHttpStatus, isRootBudgetExhaustedFailure } from '../shared/generation-contract'
 import { throwIfTerminalProviderFailure } from './generation/generation-harness'
 
 export async function runFinalizationGeneration(options: {
@@ -92,7 +92,13 @@ export async function runFinalizationGeneration(options: {
       throwIfTerminalProviderFailure(receipt.outcome.receipt)
       if (isRootBudgetExhaustedFailure(receipt.outcome.receipt.failureCode)) throw new Error(receipt.outcome.receipt.failureCode)
       if (receipt.outcome.finishReason === 'content_filter') throw new Error(FINALIZATION_CONTENT_FILTERED)
-      if (receipt.outcome.status !== 'completed' || receipt.outcome.finishReason !== 'stop') throw new Error('FINALIZATION_GENERATION_INCOMPLETE')
+      if (receipt.outcome.status !== 'completed' || receipt.outcome.finishReason !== 'stop') {
+        throw new Error(
+          isNonTransientProviderHttpStatus(receipt.outcome.receipt.diagnostics?.httpStatus)
+            ? FINALIZATION_REQUEST_REJECTED
+            : 'FINALIZATION_GENERATION_INCOMPLETE',
+        )
+      }
       candidates = receipt.run.candidates ?? receipt.run.artifacts
       const reference = receipt.outcome.receipt.visibleArtifact
       candidate = candidates.find(item => item.artifactId === reference.artifactId && item.revision === reference.revision && item.textHash === reference.textHash)

@@ -1214,7 +1214,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       ],
     }
 
-    useLocaleStore.setState({ locale: 'en-US', initialized: true })
+    await act(async () => useLocaleStore.getState().setLocale('en-US'))
     await act(async () => root.render(<RunCard run={enRun} primary />))
     const row = host.querySelector<HTMLButtonElement>('button.run-step-row')!
     await act(async () => row.click())
@@ -1222,18 +1222,18 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     expect(errorsInEn[0]).toBe('Blueprints were not generated')
     expect(errorsInEn.join(' ')).not.toMatch(/\p{Script=Han}/u)
 
-    await act(async () => useLocaleStore.setState({ locale: 'zh-CN', initialized: true }))
+    await act(async () => useLocaleStore.getState().setLocale('zh-CN'))
     const errorsAfterSwitchToZh = [...host.querySelectorAll('.run-step-error')].map(el => el.textContent ?? '')
     expect(errorsAfterSwitchToZh).toEqual(errorsInEn)
     expect(errorsAfterSwitchToZh.join(' ')).not.toMatch(/\p{Script=Han}/u)
 
-    await act(async () => useLocaleStore.setState({ locale: 'ja-JP', initialized: true }))
+    await act(async () => useLocaleStore.getState().setLocale('ja-JP'))
     const errorsInJa = [...host.querySelectorAll('.run-step-error')].map(el => el.textContent ?? '')
     expect(errorsInJa[0]).toBe('ブループリントを生成できませんでした')
 
     const zhRun: WorkflowRun = { ...enRun, id: 'import-bp-zh-1', importRunId: 'import-bp-zh-1', uiLocale: 'zh-CN' }
     await act(async () => {
-      useLocaleStore.setState({ locale: 'en-US', initialized: true })
+      await useLocaleStore.getState().setLocale('en-US')
       root.render(<RunCard run={zhRun} primary />)
     })
     const zhRow = host.querySelector<HTMLButtonElement>('button.run-step-row')!

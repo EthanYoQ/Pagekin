@@ -326,7 +326,7 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
     ? formatPromptBudgetFailure(step.promptBudgetReport, copyLocale(locale))
     : step.failure || step.status === 'failed' ? failureText(locale, step.failure) : undefined
   const blueprintFailureSummary = isBlueprintStepFailure(step)
-    ? text('蓝图没生成出来', 'Blueprints were not generated', 'ブループリントを生成できませんでした')
+    ? localize(locale, '蓝图没生成出来', 'Blueprints were not generated', 'ブループリントを生成できませんでした')
     : undefined
   const cleanedRawFailed = blueprintFailureSummary ? stripImportDialogRedirect(rawFailed) : rawFailed
   const failed = blueprintFailureSummary ?? rawFailed
