@@ -56,8 +56,11 @@ it.each(['删表失败', '列举失败', '已有两表'])('恢复定稿时保留
     else names.mockRejectedValueOnce(new Error('EIO'))
     throw original
   }
+  const prototype = Object.getPrototypeOf(await db.openTable((await db.tableNames())[0])) as { optimize: () => Promise<void> }
+  const optimize = vi.spyOn(prototype, 'optimize')
   await expect(restoreFinalChapterChunks(projectPath, 'lost', '钟楼.txt', [CHAPTER_TEXT(1)],
     { chapterNumber: 1, chapterTitle: '钟楼' }, commit)).rejects.toBe(original)
+  expect(optimize).not.toHaveBeenCalled()
   if (scenario === '删表失败') {
     expect(drop.mock.calls.map(([table]) => table)).toEqual(['documents', 'chunks'])
     expect(await db.tableNames()).toEqual(['documents'])
