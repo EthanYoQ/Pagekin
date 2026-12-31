@@ -16,7 +16,9 @@ async function shownFailure(page) {
   const row = failedStep(page).locator('.run-step-row')
   await row.waitFor({ state: 'visible', timeout: 120_000 })
   if (await row.getAttribute('aria-expanded') !== 'true') await row.click()
-  return failedStep(page).locator('.run-step-error').innerText()
+  const errors = failedStep(page).locator('.run-step-error')
+  await errors.first().waitFor({ state: 'visible' })
+  return (await errors.allInnerTexts()).join('\n')
 }
 
 async function backToBook(page) {
@@ -83,6 +85,7 @@ async function startReferenceImport({ app, page, roots }) {
   const dialog = page.getByRole('dialog')
   await dialog.getByTestId('import-purpose-reference').click()
   await dialog.getByTestId('import-step-next').click()
+  await dialog.getByTestId('reference-modules-option').getByText('逐章细纲样本', { exact: true }).click()
   await dialog.getByTestId('import-target-current').click()
   await dialog.getByTestId('import-source-choose').click()
   await dialog.getByRole('button', { name: `开始拆解（${CHAPTERS.length} 章）`, exact: true, disabled: false }).click()
@@ -112,12 +115,23 @@ function assertAsksForModel({ outcome, error, requests }) {
 
 const blueprintNumbers = async context => (await readBook(context)).blueprints.map(blueprint => blueprint.chapterNumber)
 
+async function referenceBlueprintNumbers({ app, page, invoke }) {
+  const session = await app.evaluate(() => globalThis.__driveOpened)
+  assert.ok(session?.leaseId, '记下了界面打开作品的会话')
+  const archives = await invoke(page, 'db:import-run-list-reference-archives', session.projectPath, session)
+  assert.equal(archives.length, 1, '参考拆解有一条独立归档')
+  const detail = await invoke(page, 'db:import-run-get-reference-archive', archives[0].runId, session.projectPath, session)
+  return (detail?.blueprints ?? []).map(blueprint => blueprint.chapterNumber)
+}
+
 async function stoppedAtBlueprints(context, purpose) {
   const { page, fake, shoot } = context
   fake.replyReview(withoutSecondBatch)
   const first = purpose === 'author' ? await startAuthorImport(context, CHAPTERS) : await startReferenceImport(context)
   assert.match(first, /还差蓝图/u)
-  assert.deepEqual(await blueprintNumbers(context), [1, 2, 3, 4, 5])
+  const savedBefore = purpose === 'author' ? await blueprintNumbers(context) : await referenceBlueprintNumbers(context)
+  assert.deepEqual(savedBefore, [1, 2, 3])
+  if (purpose === 'reference') assert.deepEqual(await blueprintNumbers(context), [])
   fake.replyReview(inferenceReply)
   await deleteModel(page)
 
@@ -128,8 +142,9 @@ async function stoppedAtBlueprints(context, purpose) {
   const resumed = await continueImport(context, purpose)
   assert.equal(resumed.outcome, 'done', resumed.error ?? '')
   assert.deepEqual(resumed.models, [REPLACEMENT])
-  const blueprints = await blueprintNumbers(context)
+  const blueprints = purpose === 'author' ? await blueprintNumbers(context) : await referenceBlueprintNumbers(context)
   assert.deepEqual(blueprints, [1, 2, 3, 4, 5, 6, 7])
+  if (purpose === 'reference') assert.deepEqual(await blueprintNumbers(context), [])
   await shoot(`i1293-${purpose}-done`)
   return { first, noModel, resumed, blueprints }
 }

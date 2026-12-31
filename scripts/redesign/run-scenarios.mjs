@@ -495,11 +495,12 @@ export const RUN_SCENARIOS = {
     await stage.openSettings(page)
     const models = page.getByRole('list', { name: 'AI 模型' })
     await models.getByRole('button', { name: `编辑「${FAKE_MODEL.name}」` }).click()
+    await page.locator('input[role="combobox"]').fill('gpt-4.1-mini')
     await page.getByRole('button', { name: '保存配置' }).click()
     const prompt = page.getByRole('dialog', { name: '这个模型正在生成' })
     await prompt.waitFor({ state: 'visible' })
     const message = await prompt.innerText()
-    assert.match(message, /当前有生成在用这个模型（「.+」），保存后这次生成会在下一章停下/)
+    assert.match(message, /当前有生成在用这个模型（「.+」）。保存后，在途请求将在下一次模型调用时因配置变更停止，已落盘章节与候选会保留。等它结束再保存就没事。/)
     return { message: message.replace(/\s+/g, ' ') }
   }, after: async ({ page, fake }) => {
     const before = fake.requests.length

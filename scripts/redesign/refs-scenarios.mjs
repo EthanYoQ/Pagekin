@@ -200,10 +200,10 @@ export const REFS_SCENARIOS = {
     await chapterView.finalize(page, 3, { untilReadOnly: false })
     await runSheet.waitForRunDone(page)
     await refs.open(page, 'knowledge')
-    const shelves = page.getByRole('group', { name: '资料书架' })
-    await shelves.getByRole('button', { name: '定稿章节 1' }).waitFor({ state: 'visible', timeout: 30_000 })
-    assert.equal(await shelves.getByRole('button', { name: /^创作资料/ }).innerText(), '创作资料 0', '定稿章节不进「创作资料」')
-    await shelves.getByRole('button', { name: '定稿章节 1' }).click()
+    const shelves = page.getByRole('radiogroup', { name: '资料书架' })
+    await shelves.getByRole('radio', { name: '定稿章节 1' }).waitFor({ state: 'visible', timeout: 30_000 })
+    assert.equal((await shelves.getByRole('radio', { name: /^创作资料/ }).innerText()).replace(/\s+/gu, ' ').trim(), '创作资料 0', '定稿章节不进「创作资料」')
+    await shelves.getByRole('radio', { name: '定稿章节 1' }).click()
     await refs.materialButton(page, /雾钟/).click()
     await page.getByText('这一章由定稿自动收入').waitFor({ state: 'visible' })
     assert.equal(await refs.copyEditor(page).count(), 0, '定稿章节在知识库里只读')
@@ -283,7 +283,7 @@ export const REFS_SCENARIOS = {
     await page.getByLabel('Quote from the final').fill('这句话不在定稿里')
     await page.getByLabel('Why').fill('Testing a quote that is not in the final.')
     await page.getByRole('button', { name: 'Record', exact: true }).click()
-    const alert = page.locator('.stage-plot-error[role="alert"]')
+    const alert = page.locator('.stage-threads-form .stage-plot-error[role="alert"]')
     await alert.waitFor({ state: 'visible' })
     const observed = { alert: await alert.innerText(), lang: await page.evaluate(() => document.documentElement.lang) }
     await shoot('refs-thread-evidence-en')
@@ -334,6 +334,16 @@ export const REFS_SCENARIOS = {
     assert.match(index.alert, /The search index is damaged/)
     englishOnly(index, 'alert')
     return { saved, index }
+  }, after: async ({ page }) => {
+    await page.keyboard.press('Escape')
+    await page.getByRole('navigation', { name: 'Settings sections' }).waitFor({ state: 'detached' })
+    const close = page.getByRole('tablist').getByRole('button', { name: /^Close “Knowledge base”/u })
+    if (await close.count()) {
+      await close.click()
+      const confirm = page.getByRole('dialog', { name: 'Discard unsaved changes?' })
+      await confirm.getByRole('button', { name: 'Discard and close', exact: true }).click()
+      await confirm.waitFor({ state: 'hidden' })
+    }
   } },
   'models-test-connection-en': { model: true, setup: seedStageSample, run: async ({ page, fake, shoot }) => {
     await stage.openSettings(page)
@@ -361,12 +371,12 @@ export const REFS_SCENARIOS = {
     const fieldOrder = await combobox.evaluate(input => {
       const form = input.closest('div:has(> h3)')
       return Array.from(form?.querySelectorAll('label') ?? []).map(label => label.textContent?.trim())
-        .filter(label => ['服务商', '调用协议', 'Base URL', 'API Key', 'model（模型名称）'].includes(label))
+        .filter(label => ['服务商', '调用协议', 'Base URL', 'API Key', '模型名称'].includes(label))
     })
     await combobox.evaluate(element => element.closest('div:has(> h3)')?.scrollIntoView({ block: 'start' }))
     const draft = { modelName: await combobox.inputValue(), saveHint: await page.getByText(/^保存前还需填写：/u).innerText() }
     await shoot('models-name-new')
-    assert.deepEqual(fieldOrder, ['服务商', '调用协议', 'Base URL', 'API Key', 'model（模型名称）'])
+    assert.deepEqual(fieldOrder, ['服务商', '调用协议', 'Base URL', 'API Key', '模型名称'])
     assert.equal(draft.modelName, '', '新建配置的模型名留空')
     assert.equal(draft.saveHint, '保存前还需填写：API Key、模型名称。')
     await page.getByRole('button', { name: '展开候选模型', exact: true }).click()
@@ -405,7 +415,7 @@ export const REFS_SCENARIOS = {
   'models-name-failed': { model: true, setup: seedStageSample, run: async ({ page, shoot }) => {
     await openNewModelForm(page)
     await page.getByPlaceholder('sk-...').fill('wrong-key-for-model-list')
-    const status = page.getByText('API Key 不可用，请检查或换一个。', { exact: true })
+    const status = page.getByText('取不到模型列表，可直接输入模型名称。', { exact: true })
     await status.waitFor({ state: 'visible', timeout: 15_000 })
     await page.getByRole('button', { name: '展开候选模型', exact: true }).click()
     await page.locator('input[role="combobox"]').evaluate(element => element.closest('div:has(> h3)')?.scrollIntoView({ block: 'start' }))
@@ -479,7 +489,7 @@ export const REFS_SCENARIOS = {
     await page.locator('select').filter({ has: page.locator('option[value="gemini"]') }).first().selectOption('gemini')
     assert.equal(await page.locator('input[role="combobox"]').inputValue(), '', '切换服务商后模型名留空')
     await page.locator('input[role="combobox"]').fill('gemini-3.8-flash')
-    await page.getByRole('button', { name: '高级设置', exact: true }).click()
+    await page.locator('summary', { hasText: '高级设置' }).click()
     await page.getByLabel('模型推理覆盖', { exact: true }).selectOption('off')
     const settings = page.locator('[data-model-reasoning-override-settings]')
     await settings.evaluate(element => element.scrollIntoView({ block: 'center' }))
@@ -499,11 +509,11 @@ export const REFS_SCENARIOS = {
     const started = Date.now()
     await page.getByRole('button', { name: '测试连接', exact: true }).click()
     const result = stage.connectionFailure(page)
-    await result.waitFor({ state: 'visible', timeout: 60_000 })
+    await result.waitFor({ state: 'visible', timeout: 90_000 })
     const observed = { result: await result.innerText(), elapsedMs: Date.now() - started, waiting: fake.gate.waiting }
     await shoot('models-test-connection-timeout')
     assert.equal(observed.result, '测试超时。请检查网络或代理，本地模型等启动完再试。')
-    assert.ok(observed.elapsedMs >= 29_000 && observed.elapsedMs < 45_000, JSON.stringify(observed))
+    assert.ok(observed.elapsedMs >= 59_000 && observed.elapsedMs < 75_000, JSON.stringify(observed))
     return observed
   }, after: async ({ fake }) => { fake.gate.release() } },
   'refs-delete': { model: false, setup: seedRefs, run: async ({ page }) => {

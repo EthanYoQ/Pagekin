@@ -15,6 +15,15 @@ import { seedWithCandidate } from './run-scenarios.mjs'
 import { STAGE_SAMPLE } from './stage-sample.mjs'
 import { seedStageSample } from './scenarios.mjs'
 
+function findToastStackChunk(appPath) {
+  const dir = path.join(appPath, 'dist', 'assets')
+  return fs.readdirSync(dir).find(name => {
+    if (!name.endsWith('.js')) return false
+    const code = fs.readFileSync(path.join(dir, name), 'utf8')
+    return code.includes('ai-novel-ink-toasts') && code.includes('exiting:!1')
+  })
+}
+
 const DEAD = ['林岚', '守塔人', '阿潮']
 const LONG_NAME = '雾钟每晚提前一刻响起'.repeat(8)
 
@@ -117,6 +126,7 @@ const promptAndExit = ({ promptFirst }) => ({ model: false, setup: seedStageSamp
   await restoreClear(app)
   if (await stage.exitDialog(page).count()) await stage.exitDialog(page).getByText('取消', { exact: true }).click()
   await page.keyboard.press('Escape')
+  await stage.saveWithCtrlS(page)
 } })
 
 async function setViewport(page, width, height) {
@@ -372,7 +382,7 @@ export const RDX3_SCENARIOS = {
 
   'rdx3-toast-resize': { model: false, setup: seedStageSample, run: async ({ app, page, shoot }) => {
     const appPath = await app.evaluate(({ app: electronApp }) => electronApp.getAppPath())
-    const chunk = fs.readdirSync(path.join(appPath, 'dist', 'assets')).find(name => /^ToastStack-.*\.js$/.test(name))
+    const chunk = findToastStackChunk(appPath)
     assert.ok(chunk, '构建产物里有提示栈模块')
     const pushed = await page.evaluate(async ({ chunkName, count }) => {
       const module = await import(new URL(`./assets/${chunkName}`, location.href).href)
@@ -459,7 +469,8 @@ export const RDX3_SCENARIOS = {
 
   'rdx3-toast-wheel': { model: false, setup: seedStageSample, run: async ({ app, page, shoot }) => {
     const appPath = await app.evaluate(({ app: electronApp }) => electronApp.getAppPath())
-    const chunk = fs.readdirSync(path.join(appPath, 'dist', 'assets')).find(name => /^ToastStack-.*\.js$/.test(name))
+    const chunk = findToastStackChunk(appPath)
+    assert.ok(chunk, '构建产物里有提示栈模块')
     await stage.openWorkMenuItem(page, STAGE_SAMPLE.name, '清除生成内容…')
     await page.getByRole('dialog').first().waitFor({ state: 'visible' })
     const pushed = await page.evaluate(async ({ chunkName, count }) => {
@@ -578,7 +589,7 @@ export const RDX3_SCENARIOS = {
       { line: '◇◆◇\u2003\u2003\u2003\u2003', inEditor: true },
     ], `Tab 插空格，Esc 后 Tab 移出，按了别的键 Tab 又插空格：${JSON.stringify(result)}`)
     return result
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
 
   'rdx3-write-after-discard': writeAfterDiscard(),
   'rdx3-write-after-discard-sheet': writeAfterDiscard({ focusBefore: page => runSheet.tab(page, '历史').click() }),

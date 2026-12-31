@@ -92,9 +92,9 @@ const knowledgeColumn = page => page.evaluate(() => {
     if (button.scrollWidth > button.clientWidth) problems.push(`${name}：文字伸出按钮 ${button.scrollWidth - button.clientWidth}px`)
     if (rect.left < frame.left - 0.5 || rect.right > frame.right + 0.5) problems.push(`${name}：伸出所在的框`)
   }
-  for (const item of column.querySelectorAll('.pi-seg-item')) if (item.scrollHeight > item.clientHeight) problems.push(`${item.textContent}：折行`)
+  for (const item of column.querySelectorAll('[role="radio"]')) if (item.scrollHeight > item.clientHeight) problems.push(`${item.textContent}：折行`)
   return { width: Math.round(column.getBoundingClientRect().width), overflow: column.scrollWidth - column.clientWidth, problems,
-    segments: [...column.querySelectorAll('.pi-seg-item')].map(item => item.textContent) }
+    segments: [...column.querySelectorAll('[role="radio"]')].map(item => item.textContent) }
 })
 
 const noHorizontalOverflow = page => page.evaluate(() => {
@@ -218,7 +218,7 @@ export const RD10_SCENARIOS = {
         await page.getByRole('navigation', { name: 'Writing flow' }).waitFor({ state: 'visible' })
       }
       await palette(page, knowledge)
-      await page.locator('.stage-kb-docs .pi-seg-item').first().waitFor({ state: 'visible' })
+      await page.locator('.stage-kb-docs [role="radio"]').first().waitFor({ state: 'visible' })
       await palette(page, sheet)
       await runSheet.sheet(page).waitFor({ state: 'visible' })
       await page.waitForTimeout(400)
@@ -350,5 +350,5 @@ export const RD10_SCENARIOS = {
     await cdp.detach()
     assert.deepEqual(results.filter(result => result.typed <= 0 || !result.left || result.emSpacesAdded !== 0), [], `打字后立刻 Esc、Tab：${JSON.stringify(results)}`)
     return { results }
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
 }

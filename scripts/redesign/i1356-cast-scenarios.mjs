@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
 import { switchInterface } from './err914-scenarios.mjs'
-import { actions, assign, batches, buttonNames, CHANGE_FIRST, CONTINUE, PASSAGES, press, recovery, restartToBatch, scenario, SWITCH, YI } from './i1356-scenarios.mjs'
+import { actions, assign, batches, buttonNames, CHANGE_FIRST, CONTINUE, OPEN_SETTINGS, PASSAGES, press, recovery, restartToBatch, scenario, SWITCH, YI } from './i1356-scenarios.mjs'
 import { uiSession } from './opened-session.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
@@ -32,9 +32,9 @@ const failure = page => runSheet.lastRun(page).locator('.pi-notice[data-tone="da
 const toRetry = page => runSheet.lastRun(page).getByRole('button', { name: '去重试', exact: true })
 const castChapters = texts => texts.filter(item => item.kind === '角色').map(item => chapterOf(item.text))
 
-async function stoppedAfterChapter3(context, requests) {
-  assert.deepEqual(requests.take(), FIRST)
-  assert.deepEqual(castChapters(requests.takeTexts()), [3])
+async function stoppedAfterChapter3(context, requests, attempts = 1) {
+  assert.deepEqual(requests.take(), ['细纲→甲', '正文→甲', '要点→甲', ...Array(attempts).fill('角色→甲')])
+  assert.deepEqual(castChapters(requests.takeTexts()), Array(attempts).fill(3))
   assert.deepEqual(await batches(context), [{ next: 4, saved: [[3, true]] }])
   assert.equal(await toRetry(context.page).count(), 0)
   return failure(context.page).innerText()
@@ -51,10 +51,10 @@ async function finished(context, requests) {
 const blocked = shape => scenario({ kind: '角色', shape, cast }, async (context, requests) => {
   const { page, shoot } = context
   const failed = await stoppedAfterChapter3(context, requests)
-  assert.deepEqual(await buttonNames(page), [CONTINUE])
-  await actions(page).getByRole('button', { name: CONTINUE, exact: true }).click()
-  await recovery(page).getByRole('alert').filter({ hasText: CHANGE_FIRST }).waitFor({ state: 'visible' })
-  assert.deepEqual(requests.take(), [], '模型没换，点继续不发请求')
+  assert.deepEqual(await buttonNames(page), [CONTINUE, OPEN_SETTINGS])
+  assert.equal(await actions(page).getByRole('button', { name: CONTINUE, exact: true }).isDisabled(), true)
+  await recovery(page).getByText(CHANGE_FIRST, { exact: true }).waitFor({ state: 'visible' })
+  assert.deepEqual(requests.take(), [], '模型没换，不发请求')
   await shoot(`i1356-cast-${shape}-same-model`)
   await assign(page, 'finalization', YI.id)
   await runSheet.openFromPalette(page)
@@ -88,14 +88,14 @@ const inLanguage = (locale, resume, retry) => {
   const block = { kind: '角色', shape: '503', passage: PASSAGES[0], cast }
   return scenario(block, async (context, requests) => {
     const { page, shoot } = context
-    await stoppedAfterChapter3(context, requests)
+    await stoppedAfterChapter3(context, requests, 3)
     await switchInterface(page, locale)
     block.passage = PASSAGES[1]
     await actions(page).getByRole('button', { name: resume, exact: true }).click()
     const button = page.locator('.run-card[data-state="failed"] .run-notice-actions').getByRole('button', { name: retry, exact: true })
     await button.waitFor({ state: 'visible', timeout: 60_000 })
-    assert.deepEqual(requests.take(), ['角色→甲', ...FIRST])
-    assert.deepEqual(castChapters(requests.takeTexts()), [3, 4])
+    assert.deepEqual(requests.take(), ['角色→甲', '细纲→甲', '正文→甲', '要点→甲', '角色→甲', '角色→甲', '角色→甲'])
+    assert.deepEqual(castChapters(requests.takeTexts()), [3, 4, 4, 4])
     await shoot(`i1356-cast-last-${locale.slice(0, 2)}`)
   })
 }
@@ -105,11 +105,11 @@ export const I1356_CAST_SCENARIOS = {
   'i1356-cast-400': blocked('400'),
   'i1356-cast-503': scenario({ kind: '角色', shape: '503', cast }, async (context, requests) => {
     const { page, shoot } = context
-    const failed = await stoppedAfterChapter3(context, requests)
+    const failed = await stoppedAfterChapter3(context, requests, 3)
     assert.deepEqual(await buttonNames(page), [CONTINUE])
     await press(page, CONTINUE)
-    assert.deepEqual(requests.take(), ['角色→甲'], '只补第 3 章的角色，不写第 4 章')
-    assert.deepEqual(castChapters(requests.takeTexts()), [3])
+    assert.deepEqual(requests.take(), ['角色→甲', '角色→甲', '角色→甲'], '只补第 3 章的角色，不写第 4 章')
+    assert.deepEqual(castChapters(requests.takeTexts()), [3, 3, 3])
     assert.equal(await failure(page).innerText(), failed, '补不成时的提示和首次一致')
     assert.deepEqual(await batches(context), [{ next: 4, saved: [[3, true]] }])
     await assign(page, 'finalization', YI.id)

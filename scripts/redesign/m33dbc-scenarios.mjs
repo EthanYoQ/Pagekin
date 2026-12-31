@@ -51,5 +51,9 @@ export const M33DBC_SCENARIOS = {
     assert.doesNotMatch(shown, /malformed|SqliteError|SQLITE_/u)
     assert.equal(await background.inputValue(), '林岚在灯塔下长大，记得每一次涨潮。', '作者的修改还在编辑框里')
     return { shown }
-  }, after: ({ samplePath }) => withBook(samplePath, database => database.exec('DROP TRIGGER m33dbc_fail')) },
+  }, after: async ({ page, samplePath }) => {
+    withBook(samplePath, database => database.exec('DROP TRIGGER m33dbc_fail'))
+    await stage.root(page).getByRole('button', { name: 'Save character' }).click()
+    await stage.saveStatus(page).filter({ hasText: /^Saved$/ }).waitFor({ state: 'visible' })
+  } },
 }

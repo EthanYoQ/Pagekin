@@ -9,7 +9,7 @@ import * as stage from './pages/stage.mjs'
 import { FIXTURE_PROSE } from './fake-model.mjs'
 import { characterStateReply, openChapter } from './f491-scenarios.mjs'
 import { trackOpenedSession, uiSession } from './opened-session.mjs'
-import { firstLine, seedStageSample } from './scenarios.mjs'
+import { firstLine, runsSettled, seedStageSample } from './scenarios.mjs'
 import { countUnits, STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
 
 const RETITLE = '改章名…'
@@ -62,7 +62,7 @@ export const RTTAIL_SCENARIOS = {
     const files = fs.readdirSync(context.samplePath).filter(name => name.startsWith('第3章'))
     assert.deepEqual(files, ['第3章.txt'], '确认框写还没有章名，定稿文件名里就没有章名')
     return { files, tabs: await tabNames(page) }
-  } },
+  }, after: ({ page }) => runsSettled(page) },
   'rttail-written-then-renamed': { model: true, setup: finalizedFirst, run: async context => {
     const { page, shoot } = context
     await blueprint.open(page)

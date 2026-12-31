@@ -160,7 +160,11 @@ async function startRevision(page, request) {
   await dialog.getByRole('button', { name: '开始修稿', exact: true }).click()
 }
 
-const usedCell = (name, trigger) => ({ model: true, setup: seedDraft((context, _projectPath, session) => importMaterials(context, [HAND, BELL_TONGUE], session)), run: async context => {
+const usedCell = (name, trigger) => ({ model: true, setup: seedDraft(async (context, projectPath, session) => {
+  const current = await context.invoke(context.page, 'db:blueprint-get', CHAPTER, projectPath, session)
+  assert.equal((await context.invoke(context.page, 'db:blueprint-upsert', { ...current, keyEvents: `${current.keyEvents}守塔人也提起雾钟的钟舌。` }, projectPath, session)).success, true)
+  await importMaterials(context, [HAND, BELL_TONGUE], session)
+}), run: async context => {
   const expected = [HAND, BELL_TONGUE].map(([fileName]) => fileName.replace('.txt', '')).sort()
   await openChapter(context.page, CHAPTER)
   const prompt = await promptFrom(context, () => trigger(context), name)

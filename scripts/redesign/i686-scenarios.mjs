@@ -178,7 +178,7 @@ export const I686_SCENARIOS = {
     const after = await allCards(context.page)
     assert.ok(!after.some(card => card.title === '编辑器选区建议'), '送达气泡的选区建议不再列出')
     return { before, after }
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
   'i686-continue-selection-changed': { model: true, setup: context => seedStageSample(context), run: async context => {
     const before = await continueInterruptedSelection(context, async () => {
       await chapterView.prose(context.page).getByText('你父亲也问过钟的事').first().click()
@@ -191,7 +191,7 @@ export const I686_SCENARIOS = {
     await card.locator('.run-card-buttons').scrollIntoViewIfNeeded()
     await context.shoot('i686-continue-card')
     return { before, after: await allCards(context.page) }
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
 }
 
 async function continueInterruptedSelection(context, beforeContinue = async () => {}) {
