@@ -25,12 +25,10 @@ const APPROVAL_FRAMING_PATTERN = /(?:批准|同意|审批|采用|通过|是否)/
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
 
 export function summarizeDispositions(dispositions = [], { expectedIssueIds = null } = {}) {
-  const counts = Object.fromEntries(Object.keys(DISPOSITION_STATUSES).map(status => [status, 0]))
-  const seenIds = new Set()
+  const counts = Object.fromEntries(Object.keys(DISPOSITION_STATUSES).map(s => [s, 0])), seenIds = new Set()
   for (const item of dispositions) {
     if (!item || typeof item !== 'object') throw new Error('DISPOSITION_INVALID')
-    const validId = (typeof item.issueId === 'number' && Number.isInteger(item.issueId)) || nonEmpty(item.issueId)
-    if (!validId) throw new Error('DISPOSITION_ISSUE_ID_MISSING')
+    if (!((typeof item.issueId === 'number' && Number.isInteger(item.issueId)) || nonEmpty(item.issueId))) throw new Error('DISPOSITION_ISSUE_ID_MISSING')
     const idKey = String(item.issueId)
     if (seenIds.has(idKey)) throw new Error(`DUPLICATE_DISPOSITION_ISSUE_ID:${idKey}`)
     seenIds.add(idKey)
@@ -44,10 +42,8 @@ export function summarizeDispositions(dispositions = [], { expectedIssueIds = nu
     for (const id of expectedSet) if (!seenIds.has(id)) throw new Error(`MISSING_EXPECTED_ISSUE_DISPOSITION:${id}`)
     for (const id of seenIds) if (!expectedSet.has(id)) throw new Error(`UNEXPECTED_ISSUE_DISPOSITION:${id}`)
   }
-  return {
-    total: dispositions.length, counts, fixedCount: counts.FIXED, scopeChangedCount: counts.SCOPE_CHANGED,
-    unresolvedCount: counts.MITIGATED + counts.DEFERRED + counts.UNVERIFIED + counts.FAILED,
-  }
+  return { total: dispositions.length, counts, fixedCount: counts.FIXED, scopeChangedCount: counts.SCOPE_CHANGED,
+    unresolvedCount: counts.MITIGATED + counts.DEFERRED + counts.UNVERIFIED + counts.FAILED }
 }
 
 export function validateDecisionCard(card) {
@@ -58,18 +54,14 @@ export function validateDecisionCard(card) {
       if (!Array.isArray(value) || value.length < 1 || value.length > 3 || value.some(o => !nonEmpty(o))) throw new Error('DECISION_CARD_OPTIONS_INVALID')
     } else if (!nonEmpty(value)) throw new Error(`DECISION_CARD_FIELD_MISSING:${key}`)
   }
-  if (TECHNICAL_DOMAIN_PATTERN.test(card.whatToDecide) && APPROVAL_FRAMING_PATTERN.test(card.whatToDecide)) {
-    throw new Error(`FORBIDDEN_TECHNICAL_DECISION_TITLE:${card.whatToDecide}`)
-  }
+  if (TECHNICAL_DOMAIN_PATTERN.test(card.whatToDecide) && APPROVAL_FRAMING_PATTERN.test(card.whatToDecide)) throw new Error(`FORBIDDEN_TECHNICAL_DECISION_TITLE:${card.whatToDecide}`)
   return true
 }
 
 export function renderDecisionCard(card) {
   validateDecisionCard(card)
   const lines = [`### 决策卡：${card.whatToDecide.trim()}`, '']
-  for (const { key, heading } of DECISION_CARD_FIELDS) {
-    lines.push(`**${heading}**`, ...(key === 'options' ? card.options.map(o => `- ${o.trim()}`) : [card[key].trim()]), '')
-  }
+  for (const { key, heading } of DECISION_CARD_FIELDS) lines.push(`**${heading}**`, ...(key === 'options' ? card.options.map(o => `- ${o.trim()}`) : [card[key].trim()]), '')
   return lines.join('\n').trimEnd()
 }
 
@@ -80,14 +72,11 @@ export function renderEvidenceSummary(report, { review = null, dispositions = []
     if (review.headSha !== report.headSha) throw new Error(`REVIEW_SHA_MISMATCH:${review.headSha}!=${report.headSha}`)
     if (review.verdict !== report.verdict) throw new Error(`REVIEW_VERDICT_MISMATCH:${review.verdict}!=${report.verdict}`)
   }
-  const effectiveDispositions = review ? review.dispositions : dispositions
-  const effectiveCards = review?.decisionCards ?? decisionCards
+  const effectiveDispositions = review ? review.dispositions : dispositions, effectiveCards = review?.decisionCards ?? decisionCards
   const percent = report.coverage.expected === 0 ? '0.00%' : `${((report.coverage.passed / report.coverage.expected) * 100).toFixed(2)}%`
   const lines = [
     '# 统一证据核验汇总', '',
-    `- 总体裁决：\`${report.verdict}\`（退出码 \`${report.exitCode}\`）`,
-    `- 冻结提交：\`${report.headSha}\``,
-    `- 验收配置：\`${report.profile}\``,
+    `- 总体裁决：\`${report.verdict}\`（退出码 \`${report.exitCode}\`）`, `- 冻结提交：\`${report.headSha}\``, `- 验收配置：\`${report.profile}\``,
     `- 有效覆盖：\`${report.coverage.passed}/${report.coverage.expected}\`（${percent}）`,
     `- 构建校验：\`${report.build ? `${report.build.status} (${report.build.code})` : 'NOT_PROVIDED'}\``,
     `- 外连三态：CLEAR \`${report.externalRequests.clear}\` / DETECTED \`${report.externalRequests.detected}\` / UNKNOWN \`${report.externalRequests.unknown}\``,
@@ -97,22 +86,15 @@ export function renderEvidenceSummary(report, { review = null, dispositions = []
     ['未达标预期场景', report.missing, '条'], ['明确失败记录', report.failed, '条'], ['证据不足记录', report.unverified, '条']]) {
     if (list.length > 0) lines.push(`- ${label}：${list.length} ${suffix}`)
   }
-
   if (effectiveDispositions.length > 0 || Array.isArray(expectedIssueIds)) {
     const summary = summarizeDispositions(effectiveDispositions, { expectedIssueIds })
-    lines.push('', '## 问题处置统计', '',
-      `- 计入已修复（FIXED）：${summary.fixedCount}`,
-      `- 范围变更（SCOPE_CHANGED，单独统计）：${summary.scopeChangedCount}`,
-      `- 尚未彻底修复（MITIGATED / DEFERRED / UNVERIFIED / FAILED）：${summary.unresolvedCount}`, '',
-      '| 状态 | 说明 | 数量 | 计入已修复 |', '|---|---|---:|---|')
+    lines.push('', '## 问题处置统计', '', `- 计入已修复（FIXED）：${summary.fixedCount}`, `- 范围变更（SCOPE_CHANGED，单独统计）：${summary.scopeChangedCount}`,
+      `- 尚未彻底修复（MITIGATED / DEFERRED / UNVERIFIED / FAILED）：${summary.unresolvedCount}`, '', '| 状态 | 说明 | 数量 | 计入已修复 |', '|---|---|---:|---|')
     for (const [status, meta] of Object.entries(DISPOSITION_STATUSES)) {
       lines.push(`| \`${status}\` | ${meta.label} | ${summary.counts[status]} | ${meta.countsAsFixed ? '是' : meta.separateSection ? '单独统计' : '否'} |`)
     }
   }
-  if (effectiveCards.length > 0) {
-    lines.push('', '## 待维护者决策事项', '')
-    for (const card of effectiveCards) lines.push(renderDecisionCard(card), '')
-  }
+  if (effectiveCards.length > 0) { lines.push('', '## 待维护者决策事项', ''); for (const card of effectiveCards) lines.push(renderDecisionCard(card), '') }
   return `${lines.join('\n').trimEnd()}\n`
 }
 

@@ -76,39 +76,26 @@ export function validateReceiptRecord(receipt, options = {}) {
     }
   }
 
-  const failReasons = []
-  const unverifiedReasons = []
-  const nonEmpty = value => typeof value === 'string' && value.length > 0
+  const failReasons = [], unverifiedReasons = [], nonEmpty = value => typeof value === 'string' && value.length > 0
   const scenarioId = nonEmpty(receipt.scenario) ? receipt.scenario : nonEmpty(receipt.scenarioId) ? receipt.scenarioId : null
   if (!scenarioId) unverifiedReasons.push('MISSING_SCENARIO_ID')
-
-  for (const field of REQUIRED_IDENTITY_FIELDS) {
-    if (!nonEmpty(receipt[field])) unverifiedReasons.push(`MISSING_IDENTITY_FIELD:${field}`)
-  }
+  for (const field of REQUIRED_IDENTITY_FIELDS) if (!nonEmpty(receipt[field])) unverifiedReasons.push(`MISSING_IDENTITY_FIELD:${field}`)
   const hasFullIdentity = Boolean(scenarioId) && REQUIRED_IDENTITY_FIELDS.every(field => nonEmpty(receipt[field]))
-  const runKey = hasFullIdentity ? scenarioRunKey({
-    scenarioId, platform: receipt.platform, architecture: receipt.architecture,
-    locale: receipt.locale, theme: receipt.theme, mode: receipt.mode, variant: receipt.variant,
-  }) : null
-
-  const hasRc = typeof receipt.rc === 'number' && Number.isInteger(receipt.rc)
-  const hasExitCode = typeof receipt.exitCode === 'number' && Number.isInteger(receipt.exitCode)
-  if (!hasRc && !hasExitCode) unverifiedReasons.push('MISSING_EXIT_STATUS')
+  const runKey = hasFullIdentity ? scenarioRunKey({ scenarioId, platform: receipt.platform, architecture: receipt.architecture,
+    locale: receipt.locale, theme: receipt.theme, mode: receipt.mode, variant: receipt.variant }) : null
+  if (!(typeof receipt.rc === 'number' && Number.isInteger(receipt.rc)) && !(typeof receipt.exitCode === 'number' && Number.isInteger(receipt.exitCode))) unverifiedReasons.push('MISSING_EXIT_STATUS')
   if (receipt.rc !== undefined && receipt.rc !== null && receipt.rc !== 0) failReasons.push(`NON_ZERO_RC:${receipt.rc}`)
   if (receipt.exitCode !== undefined && receipt.exitCode !== null && receipt.exitCode !== 0) failReasons.push(`NON_ZERO_EXIT_CODE:${receipt.exitCode}`)
   if (typeof receipt.error === 'string' ? receipt.error.trim().length > 0 : Boolean(receipt.error)) failReasons.push('RECEIPT_ERROR')
   if (Array.isArray(receipt.errors) && receipt.errors.length > 0) failReasons.push('RECEIPT_ERRORS')
-
   const forcedQuit = receipt.quit?.forced === true
   if (forcedQuit) failReasons.push('FORCED_QUIT')
   else if (!receipt.quit || typeof receipt.quit !== 'object' || typeof receipt.quit.forced !== 'boolean') unverifiedReasons.push('MISSING_QUIT_STATUS')
-
   if (Array.isArray(receipt.notRun) ? receipt.notRun.length > 0 : Boolean(receipt.notRun)) failReasons.push('SCENARIO_NOT_RUN')
   if (!Array.isArray(receipt.residualProcesses)) unverifiedReasons.push('MISSING_RESIDUAL_PROCESSES_CHECK')
   else if (receipt.residualProcesses.length > 0) failReasons.push('RESIDUAL_PROCESSES')
   if (!Array.isArray(receipt.externalWrites)) unverifiedReasons.push('MISSING_EXTERNAL_WRITES_CHECK')
   else if (receipt.externalWrites.length > 0) failReasons.push('EXTERNAL_WRITES')
-
   const ks = receipt.keyScan
   if (ks && (ks.hits?.length > 0 || ks.unreadable?.length > 0 || ks.removeFailures?.length > 0 || Boolean(ks.error))) failReasons.push('KEY_SCAN_FAILED')
   if (receipt.secretRedacted === true) failReasons.push('SECRET_REDACTED')

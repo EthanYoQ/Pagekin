@@ -18,24 +18,22 @@ const writeJson = (filePath, data) => { fs.mkdirSync(path.dirname(filePath), { r
 
 function createRepoWithBuild(extraFiles = {}, { targetKind = 'source-dev-build', extraOutputs = [] } = {}) {
   const repo = makeTempDir('pagekin-ev-repo-')
-  const files = {
+  const write = map => { for (const [rel, content] of Object.entries(map)) { const f = path.join(repo, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, content, 'utf8') } }
+  write({
+    '.gitignore': 'dist/\ndist-electron/\nnode_modules/\n',
     'package.json': JSON.stringify({ name: 'pagekin-ev', packageManager: 'pnpm@11.11.0', devDependencies: { electron: '44.9.3' } }),
     'tsconfig.json': '{}', 'vite.config.ts': 'export default {}\n', 'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
-    'dist/index.html': '<!doctype html><script src="./assets/app.js"></script>\n', 'dist/assets/app.js': 'console.log("app-v1")\n',
-    'dist-electron/main.js': 'console.log("main-v1")\n', 'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
-    'electron/security/windows-safe-file-system.exe': 'MZ-stub',
-    'node_modules/electron/package.json': JSON.stringify({ name: 'electron', version: '44.9.3' }),
-    'node_modules/.modules.yaml': JSON.stringify({ packageManager: 'pnpm@11.11.0' }),
-    ...extraFiles,
-  }
-  for (const [rel, content] of Object.entries(files)) {
-    const full = path.join(repo, rel)
-    fs.mkdirSync(path.dirname(full), { recursive: true })
-    fs.writeFileSync(full, content, 'utf8')
-  }
+    'electron/security/windows-safe-file-system.exe': 'MZ-stub', ...extraFiles,
+  })
   for (const args of [['init', '-q'], ['config', 'user.email', 't@e.co'], ['config', 'user.name', 'T'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
     execFileSync('git', args, { cwd: repo, windowsHide: true })
   }
+  write({
+    'dist/index.html': '<!doctype html><script src="./assets/app.js"></script>\n', 'dist/assets/app.js': 'console.log("app-v1")\n',
+    'dist-electron/main.js': 'console.log("main-v1")\n', 'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
+    'node_modules/electron/package.json': JSON.stringify({ name: 'electron', version: '44.9.3' }),
+    'node_modules/.modules.yaml': JSON.stringify({ packageManager: 'pnpm@11.11.0' }),
+  })
   const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'b-valid', targetKind, platform: 'win32', arch: 'x64', extraOutputs })
   const manifestPath = path.join(makeTempDir('pagekin-man-'), 'manifest.json')
   writeJson(manifestPath, manifest)
@@ -151,9 +149,14 @@ test('case 6: duplicate 830/829 never >100%; rejects unregistered duplicates, da
   assert.deepEqual([hidden.verdict, hidden.coverage.passed, hidden.failed.length], ['FAIL', 0, 1])
 
   const badSingleDir = makeTempDir('pagekin-ev-single-retry-')
-  writeJson(path.join(badSingleDir, 'r.json'), [makeCleanReceipt('sc-0001', { headSha: sha, extra: { attemptId: 'a1', retryOf: 'a1' } })])
+  writeJson(path.join(badSingleDir, 'r.json'), [
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { attemptId: 'a1' } }),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { attemptId: 'a1', retryOf: 'a1' } }),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { attemptId: 'a1', retryOf: 'a1' } }),
+  ])
   const badSingle = await verifyEvidence({ expectedSha: sha, profile: 'synthetic', evidenceDir: badSingleDir, catalogFile: smallCat.catalogPath, expectedCatalogDigest: smallCat.digest, buildManifest: manifest, repoRoot: repo })
-  assert.ok(badSingle.verdict === 'FAIL' && badSingle.reasons.includes('INVALID_RETRY_REFERENCE'))
+  assert.ok(badSingle.verdict === 'FAIL' && badSingle.reasons.includes('DUPLICATE_ATTEMPT_ID') && badSingle.reasons.includes('INVALID_RETRY_REFERENCE'))
+  assert.deepEqual([badSingle.duplicates[0].count, badSingle.duplicates[0].unregisteredCount], [3, 2])
 })
 
 test('case 7, 8, 9: forced quit, residual processes, unauthorized external request, and self-authorized/host:port bypass fail', () => {

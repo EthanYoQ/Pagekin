@@ -23,41 +23,52 @@ function createFakeRepo(extraFiles = {}, { withNodeModules = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-manifest-'))
   tempDirs.push(dir)
   writeFiles(dir, {
+    '.gitignore': 'dist/\ndist-electron/\nnode_modules/\n',
     'package.json': JSON.stringify({ name: 'pagekin-fixture', packageManager: 'pnpm@11.11.0', devDependencies: { electron: '^44.9.3' } }),
     'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true } }),
     'vite.config.ts': 'export default {}\n',
     'electron-builder.json5': '{ appId: "ai.novel.writer" }\n',
     'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
-    'dist/index.html': '<!doctype html><script src="./assets/index-aaa.js"></script>\n',
-    'dist/assets/index-aaa.js': 'console.log("renderer-v1")\n',
-    'dist-electron/main.js': 'console.log("main-v1")\n',
-    'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
+    'src/app.ts': 'export const app = 1\n',
     [WIN_HELPER]: 'MZ-stub-binary',
-    ...(withNodeModules ? {
-      'node_modules/electron/package.json': JSON.stringify({ name: 'electron', version: '44.9.3' }),
-      'node_modules/.modules.yaml': JSON.stringify({ packageManager: 'pnpm@11.11.0' }),
-    } : {}),
     ...extraFiles,
   })
   for (const args of [['init', '-q'], ['config', 'user.email', 't@e.co'], ['config', 'user.name', 'T'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
     execFileSync('git', args, { cwd: dir, windowsHide: true })
   }
+  writeFiles(dir, {
+    'dist/index.html': '<!doctype html><script src="./assets/index-aaa.js"></script>\n',
+    'dist/assets/index-aaa.js': 'console.log("renderer-v1")\n',
+    'dist-electron/main.js': 'console.log("main-v1")\n',
+    'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
+    ...(withNodeModules ? {
+      'node_modules/electron/package.json': JSON.stringify({ name: 'electron', version: '44.9.3' }),
+      'node_modules/.modules.yaml': JSON.stringify({ packageManager: 'pnpm@11.11.0' }),
+    } : {}),
+  })
   return dir
 }
 
 afterEach(() => { for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }) })
 
-test('generates/verifies clean manifests; rejects incomplete builds, mixed-case/node_modules bypasses, missing electron install, and duplicate casing', () => {
+test('generates/verifies clean manifests; rejects incomplete, stale, mixed-case/node_modules bypasses, missing electron install, and duplicate casing', () => {
   const noNmRepo = createFakeRepo({}, { withNodeModules: false })
   assert.throws(() => generateBuildManifest({ repoRoot: noNmRepo, buildId: 'b-no-nm', platform: 'win32', arch: 'x64' }), /TOOLCHAIN_METADATA_INCOMPLETE/)
 
   const repo = createFakeRepo({
-    'docs/sample.zip': 'x', 'node_modules/electron/dist/electron.exe': 'MZ',
+    'docs/sample.zip': 'x',
     'release/Pagekin.app/Contents/Resources/app.asar': 'asar', 'release/Pagekin.app/Contents/MacOS/Pagekin': 'bin',
   })
+  writeFiles(repo, { 'node_modules/electron/dist/electron.exe': 'MZ' })
   const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-001', targetKind: 'source-dev-build', platform: 'win32', arch: 'x64' })
   assert.deepEqual([manifest.schemaVersion, manifest.dirty, manifest.toolchain.pnpm, manifest.toolchain.electron], [1, false, '11.11.0', '44.9.3'])
   assert.equal(verifyBuildManifest({ repoRoot: repo, manifest, expectedSha: manifest.sourceSha, expectedPlatform: 'win32', expectedArch: 'x64', expectedTargetKind: 'source-dev-build' }).ok, true)
+
+  const oldTime = new Date(Date.now() - 120_000)
+  fs.utimesSync(path.join(repo, 'dist/index.html'), oldTime, oldTime)
+  assert.throws(() => generateBuildManifest({ repoRoot: repo, buildId: 'b-stale-gen', platform: 'win32', arch: 'x64' }), /STALE_BUILD_OUTPUTS/)
+  const now = new Date()
+  fs.utimesSync(path.join(repo, 'dist/index.html'), now, now)
 
   const macPkg = generateBuildManifest({
     repoRoot: repo, buildId: 'b-mac', targetKind: 'packaged-app', platform: 'darwin', arch: 'arm64',
@@ -76,7 +87,7 @@ test('generates/verifies clean manifests; rejects incomplete builds, mixed-case/
   assert.ok(!cssOnly.ok && cssOnly.reasons.includes('REQUIRED_OUTPUT_MISSING:dist/assets/*.js'))
 })
 
-test('fails with BUILD_MISMATCH on stale build, swapped renderer output, or dirty worktree and enforces CLI flags', () => {
+test('fails with BUILD_MISMATCH on stale build, swapped renderer, dist-as-file ENOTDIR, or dirty worktree and enforces CLI flags', () => {
   const repo = createFakeRepo()
   const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-stale', platform: 'win32', arch: 'x64' })
   fs.writeFileSync(path.join(repo, 'dist/assets/index-aaa.js'), 'console.log("tampered")\n', 'utf8')
@@ -85,8 +96,12 @@ test('fails with BUILD_MISMATCH on stale build, swapped renderer output, or dirt
   fs.writeFileSync(path.join(repo, 'dist/assets/index-bbb.js'), 'console.log("v2")\n', 'utf8')
   const swapped = verifyBuildManifest({ repoRoot: repo, manifest, requireClean: false })
   assert.ok(swapped.reasons.includes('MISSING_OUTPUT:dist/assets/index-aaa.js') && swapped.reasons.includes('UNEXPECTED_OUTPUT:dist/assets/index-bbb.js'))
-  fs.unlinkSync(path.join(repo, 'dist/assets/index-bbb.js'))
-  fs.writeFileSync(path.join(repo, 'dist/assets/index-aaa.js'), 'console.log("renderer-v1")\n', 'utf8')
+  fs.rmSync(path.join(repo, 'dist'), { recursive: true, force: true })
+  fs.writeFileSync(path.join(repo, 'dist'), 'not-a-dir', 'utf8')
+  const enotdir = verifyBuildManifest({ repoRoot: repo, manifest, requireClean: false })
+  assert.ok(!enotdir.ok && enotdir.code === 'BUILD_MISMATCH' && enotdir.reasons.includes('OUTPUT_SCAN_ERROR:ENOTDIR') && enotdir.reasons.includes('MISSING_OUTPUT:dist/index.html'))
+  fs.unlinkSync(path.join(repo, 'dist'))
+  writeFiles(repo, { 'dist/index.html': '<!doctype html><script src="./assets/index-aaa.js"></script>\n', 'dist/assets/index-aaa.js': 'console.log("renderer-v1")\n' })
 
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-manifest-out-'))
   tempDirs.push(outDir)
@@ -96,7 +111,6 @@ test('fails with BUILD_MISMATCH on stale build, swapped renderer output, or dirt
   assert.equal(spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', ''], { encoding: 'utf8' }).status, 2)
   const wrongKind = spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', 'packaged-app'], { encoding: 'utf8' })
   assert.ok(wrongKind.status === 1 && JSON.parse(wrongKind.stdout).reasons.some(r => r.startsWith('TARGET_KIND_MISMATCH:')))
-
   writeFiles(repo, { 'README.md': 'new commit\n' })
   assert.equal(spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest], { encoding: 'utf8' }).status, 1)
   execFileSync('git', ['add', 'README.md'], { cwd: repo, windowsHide: true })

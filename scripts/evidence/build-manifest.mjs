@@ -29,24 +29,28 @@ function canonicalRelativeOutput(repoRoot, relativePath) {
   const resolvedTarget = path.resolve(resolvedRoot, relativePath)
   const rel = path.relative(resolvedRoot, resolvedTarget)
   if (rel.length === 0 || rel.startsWith('..') || path.isAbsolute(rel)) return null
-  if (fs.existsSync(resolvedTarget)) {
-    const realRoot = fs.realpathSync.native(resolvedRoot)
-    let current = resolvedRoot
-    for (const segment of rel.split(path.sep)) {
-      current = path.join(current, segment)
-      if (fs.lstatSync(current).isSymbolicLink()) return null
+  try {
+    if (fs.existsSync(resolvedTarget)) {
+      const realRoot = fs.realpathSync.native(resolvedRoot)
+      let current = resolvedRoot
+      for (const segment of rel.split(path.sep)) {
+        current = path.join(current, segment)
+        if (fs.lstatSync(current).isSymbolicLink()) return null
+      }
+      const realRel = path.relative(realRoot, fs.realpathSync.native(resolvedTarget))
+      if (realRel.length === 0 || realRel.startsWith('..') || path.isAbsolute(realRel)) return null
+      return toPosix(realRel)
     }
-    const realRel = path.relative(realRoot, fs.realpathSync.native(resolvedTarget))
-    if (realRel.length === 0 || realRel.startsWith('..') || path.isAbsolute(realRel)) return null
-    return toPosix(realRel)
-  }
+  } catch { return toPosix(rel) }
   return toPosix(rel)
 }
 
 function scanSubdir(rootDir, subDir) {
   const base = path.join(rootDir, subDir)
   if (!fs.existsSync(base)) return { files: [], symlinks: [] }
-  if (fs.lstatSync(base).isSymbolicLink()) return { files: [], symlinks: [toPosix(subDir)] }
+  const baseStat = fs.lstatSync(base)
+  if (baseStat.isSymbolicLink()) return { files: [], symlinks: [toPosix(subDir)] }
+  if (!baseStat.isDirectory()) throw Object.assign(new Error('NOT_A_DIRECTORY'), { code: 'ENOTDIR' })
   const files = [], symlinks = []
   const walk = current => {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
@@ -60,39 +64,51 @@ function scanSubdir(rootDir, subDir) {
   return { files, symlinks }
 }
 
+function newestSourceMtimeMs(repoRoot) {
+  const helperSet = new Set(Object.values(SECURITY_HELPERS).map(p => p.toLowerCase()))
+  let newest = 0
+  const walk = current => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue
+      const full = path.join(current, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile() && !helperSet.has(toPosix(path.relative(repoRoot, full)).toLowerCase())) newest = Math.max(newest, fs.statSync(full).mtimeMs)
+    }
+  }
+  for (const dir of ['src', 'electron', 'public']) { const base = path.join(repoRoot, dir); if (fs.existsSync(base) && fs.lstatSync(base).isDirectory()) walk(base) }
+  return newest
+}
+
 export function validateRequiredOutputs(outputPaths, targetKind, platform) {
-  const missing = []
-  const set = new Set(outputPaths.map(p => (platform === 'win32' ? p.toLowerCase() : p)))
+  const missing = [], set = new Set(outputPaths.map(p => (platform === 'win32' ? p.toLowerCase() : p)))
   const has = target => set.has(platform === 'win32' ? target.toLowerCase() : target)
   if (targetKind === 'source-dev-build') {
-    if (!has('dist/index.html')) missing.push('REQUIRED_OUTPUT_MISSING:dist/index.html')
-    if (!outputPaths.some(p => /^dist\/assets\/.+\.(?:js|mjs)$/iu.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist/assets/*.js')
-    if (!has('dist-electron/main.js')) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/main.js')
-    if (!outputPaths.some(p => /^dist-electron\/preload\.(?:js|mjs|cjs)$/iu.test(p))) missing.push('REQUIRED_OUTPUT_MISSING:dist-electron/preload.*')
-    const helper = SECURITY_HELPERS[platform]
-    if (helper && !has(helper)) missing.push(`REQUIRED_OUTPUT_MISSING:${helper}`)
+    for (const [ok, code] of [
+      [has('dist/index.html'), 'REQUIRED_OUTPUT_MISSING:dist/index.html'],
+      [outputPaths.some(p => /^dist\/assets\/.+\.(?:js|mjs)$/iu.test(p)), 'REQUIRED_OUTPUT_MISSING:dist/assets/*.js'],
+      [has('dist-electron/main.js'), 'REQUIRED_OUTPUT_MISSING:dist-electron/main.js'],
+      [outputPaths.some(p => /^dist-electron\/preload\.(?:js|mjs|cjs)$/iu.test(p)), 'REQUIRED_OUTPUT_MISSING:dist-electron/preload.*'],
+      [!SECURITY_HELPERS[platform] || has(SECURITY_HELPERS[platform]), `REQUIRED_OUTPUT_MISSING:${SECURITY_HELPERS[platform]}`],
+    ]) if (!ok) missing.push(code)
   } else if (targetKind === 'packaged-app') {
     const clean = outputPaths.filter(p => !NON_ARTIFACT_DIR.test(p))
     if (!clean.some(p => PACKAGED_BUNDLE.test(p))) missing.push('REQUIRED_ARTIFACT_MISSING:packaged-app:app.asar')
     if (!clean.some(p => PACKAGED_BIN.test(p))) missing.push('REQUIRED_ARTIFACT_MISSING:packaged-app:executable')
   } else if (targetKind === 'installed-artifact') {
-    const clean = outputPaths.filter(p => !NON_ARTIFACT_DIR.test(p))
-    if (!clean.some(p => INSTALLER_ARTIFACT.test(p))) missing.push('REQUIRED_ARTIFACT_MISSING:installed-artifact:installer')
+    if (!outputPaths.some(p => !NON_ARTIFACT_DIR.test(p) && INSTALLER_ARTIFACT.test(p))) missing.push('REQUIRED_ARTIFACT_MISSING:installed-artifact:installer')
   }
   return missing
 }
 
 export function collectBuildOutputs(repoRoot, { extraOutputs = [] } = {}) {
-  const distScan = scanSubdir(repoRoot, 'dist')
-  const electronScan = scanSubdir(repoRoot, 'dist-electron')
-  const symlinks = [...distScan.symlinks, ...electronScan.symlinks]
-  const candidates = new Set([...distScan.files, ...electronScan.files])
+  const distScan = scanSubdir(repoRoot, 'dist'), electronScan = scanSubdir(repoRoot, 'dist-electron')
+  const symlinks = [...distScan.symlinks, ...electronScan.symlinks], candidates = new Set([...distScan.files, ...electronScan.files])
   for (const helper of Object.values(SECURITY_HELPERS)) {
     const full = path.join(repoRoot, helper)
     if (!fs.existsSync(full)) continue
     const canonical = canonicalRelativeOutput(repoRoot, helper)
-    if (!canonical) { symlinks.push(helper); continue }
-    if (fs.statSync(full).isFile()) candidates.add(canonical)
+    if (!canonical) symlinks.push(helper)
+    else if (fs.statSync(full).isFile()) candidates.add(canonical)
   }
   for (const extra of extraOutputs) {
     const canonical = canonicalRelativeOutput(repoRoot, extra)
@@ -107,33 +123,31 @@ export function collectBuildOutputs(repoRoot, { extraOutputs = [] } = {}) {
 
 export function readGitState(repoRoot) {
   const run = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', windowsHide: true }).trim()
-  return { headSha: run(['rev-parse', 'HEAD']), dirty: run(['status', '--porcelain']).length > 0 }
+  const commitSec = Number(run(['show', '-s', '--format=%ct', 'HEAD']))
+  return { headSha: run(['rev-parse', 'HEAD']), dirty: run(['status', '--porcelain']).length > 0, commitSec: Number.isFinite(commitSec) ? commitSec : null }
 }
 
 function probeLivePnpmVersion() {
   if (cachedLivePnpm !== undefined) return cachedLivePnpm
   try {
-    const raw = process.platform === 'win32'
-      ? execFileSync('cmd', ['/c', 'pnpm', '--version'], { encoding: 'utf8', windowsHide: true }).trim()
-      : execFileSync('pnpm', ['--version'], { encoding: 'utf8', windowsHide: true }).trim()
+    const raw = (process.platform === 'win32'
+      ? execFileSync('cmd', ['/c', 'pnpm', '--version'], { encoding: 'utf8', windowsHide: true })
+      : execFileSync('pnpm', ['--version'], { encoding: 'utf8', windowsHide: true })).trim()
     cachedLivePnpm = SEMVER_CORE.test(raw) ? raw : ''
   } catch { cachedLivePnpm = '' }
   return cachedLivePnpm
 }
 
 export function readToolchain(repoRoot) {
-  const pkgPath = path.join(repoRoot, 'package.json')
-  const pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {}
+  const pkgPath = path.join(repoRoot, 'package.json'), pkg = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')) : {}
   const declaredPm = typeof pkg.packageManager === 'string' ? /^pnpm@(\d+\.\d+\.\d+(?:[-+][^\s]+)?)$/u.exec(pkg.packageManager)?.[1] ?? '' : ''
   const modulesYaml = path.join(repoRoot, 'node_modules', '.modules.yaml')
   const installedPm = fs.existsSync(modulesYaml)
-    ? /"?packageManager"?:\s*"?pnpm@(\d+\.\d+\.\d+(?:[-+][^\s"',}]+)?)/u.exec(fs.readFileSync(modulesYaml, 'utf8'))?.[1] ?? ''
-    : probeLivePnpmVersion()
+    ? /"?packageManager"?:\s*"?pnpm@(\d+\.\d+\.\d+(?:[-+][^\s"',}]+)?)/u.exec(fs.readFileSync(modulesYaml, 'utf8'))?.[1] ?? '' : probeLivePnpmVersion()
   const pnpm = installedPm && (!declaredPm || installedPm === declaredPm) ? installedPm : ''
   const electronPkgPath = path.join(repoRoot, 'node_modules', 'electron', 'package.json')
   const rawElectron = fs.existsSync(electronPkgPath) ? JSON.parse(fs.readFileSync(electronPkgPath, 'utf8')).version : ''
-  const electron = typeof rawElectron === 'string' && SEMVER_CORE.test(rawElectron) ? rawElectron : ''
-  return { node: process.version, pnpm, electron }
+  return { node: process.version, pnpm, electron: typeof rawElectron === 'string' && SEMVER_CORE.test(rawElectron) ? rawElectron : '' }
 }
 
 export function computeInputDigest(repoRoot) {
@@ -163,6 +177,12 @@ export function generateBuildManifest({
   if (outputs.symlinks.length > 0) throw new Error(`SYMLINK_OUTPUT_FORBIDDEN:${outputs.symlinks.join(',')}`)
   const missingReq = validateRequiredOutputs(outputs.map(o => o.path), targetKind, platform)
   if (missingReq.length > 0) throw new Error(`INCOMPLETE_BUILD:${missingReq.join(',')}`)
+  if (targetKind === 'source-dev-build') {
+    const core = outputs.filter(o => o.path.startsWith('dist/') || o.path.startsWith('dist-electron/'))
+    const oldestMtime = Math.min(...core.map(o => fs.statSync(path.join(resolvedRoot, o.path)).mtimeMs))
+    if (typeof git.commitSec === 'number' && Math.floor(oldestMtime / 1000) < git.commitSec) throw new Error('STALE_BUILD_OUTPUTS:OLDER_THAN_HEAD_COMMIT')
+    if (newestSourceMtimeMs(resolvedRoot) > oldestMtime) throw new Error('STALE_BUILD_OUTPUTS:OLDER_THAN_SOURCE')
+  }
   const toolchain = readToolchain(resolvedRoot)
   if (!toolchain.node || !toolchain.pnpm || !toolchain.electron) throw new Error('TOOLCHAIN_METADATA_INCOMPLETE')
   return {
@@ -232,19 +252,26 @@ export function verifyBuildManifest({
       dedupKeys.add(dedupKey)
       declaredPaths.add(canonical)
       const fullPath = path.join(resolvedRoot, canonical)
-      if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) { reasons.push(`MISSING_OUTPUT:${canonical}`); continue }
-      if (sha256File(fullPath) !== item.sha256) reasons.push(`OUTPUT_HASH_MISMATCH:${canonical}`)
+      let stat = null
+      try { stat = fs.statSync(fullPath) } catch { stat = null }
+      if (!stat || !stat.isFile()) { reasons.push(`MISSING_OUTPUT:${canonical}`); continue }
+      try { if (sha256File(fullPath) !== item.sha256) reasons.push(`OUTPUT_HASH_MISMATCH:${canonical}`) }
+      catch (e) { reasons.push(`OUTPUT_READ_ERROR:${canonical}:${e.code ?? 'READ_ERROR'}`) }
     }
     if (TARGET_KINDS.includes(manifest.targetKind) && nonEmpty(manifest.platform)) reasons.push(...validateRequiredOutputs([...declaredPaths], manifest.targetKind, manifest.platform))
   }
-  const liveOutputs = collectBuildOutputs(resolvedRoot)
-  for (const link of liveOutputs.symlinks) reasons.push(`SYMLINK_OUTPUT_FORBIDDEN:${link}`)
-  for (const output of liveOutputs) if (!dedupKeys.has(process.platform === 'win32' ? output.path.toLowerCase() : output.path)) reasons.push(`UNEXPECTED_OUTPUT:${output.path}`)
+  let liveOutputsCount = 0
+  try {
+    const liveOutputs = collectBuildOutputs(resolvedRoot)
+    liveOutputsCount = liveOutputs.length
+    for (const link of liveOutputs.symlinks) reasons.push(`SYMLINK_OUTPUT_FORBIDDEN:${link}`)
+    for (const output of liveOutputs) if (!dedupKeys.has(process.platform === 'win32' ? output.path.toLowerCase() : output.path)) reasons.push(`UNEXPECTED_OUTPUT:${output.path}`)
+  } catch (e) { reasons.push(`OUTPUT_SCAN_ERROR:${e.code ?? 'SCAN_ERROR'}`) }
   const sortedReasons = [...new Set(reasons)].sort(cmp), ok = sortedReasons.length === 0
   return {
     ok, status: ok ? 'PASS' : 'FAIL', code: ok ? 'OK' : 'BUILD_MISMATCH', reasons: sortedReasons,
     details: { buildId: manifest.buildId ?? null, sourceSha: manifest.sourceSha ?? null, liveHeadSha: liveGit?.headSha ?? null,
-      dirty: manifest.dirty ?? null, liveDirty: liveGit?.dirty ?? null, checkedOutputs: declaredPaths.size, liveOutputs: liveOutputs.length },
+      dirty: manifest.dirty ?? null, liveDirty: liveGit?.dirty ?? null, checkedOutputs: declaredPaths.size, liveOutputs: liveOutputsCount },
   }
 }
 

@@ -36,28 +36,30 @@ function emptyErrorReport(expectedSha, profile, reason, file = null) {
 }
 
 function auditAttemptChain(records) {
-  const byId = new Map(), reasons = [], retried = new Set()
-  let unregistered = 0, roots = 0
+  const byId = new Map(), reasons = [], retried = new Set(), invalid = new Set()
+  let rootSeen = false
   for (const rec of records) {
     if (rec.attemptId) {
-      if (byId.has(rec.attemptId)) { reasons.push('DUPLICATE_ATTEMPT_ID'); unregistered += 1 }
+      if (byId.has(rec.attemptId)) { reasons.push('DUPLICATE_ATTEMPT_ID'); invalid.add(rec) }
       else byId.set(rec.attemptId, rec)
     }
-    if (!rec.retryOf) roots += 1
+    if (!rec.retryOf) {
+      if (rootSeen) { reasons.push('UNREGISTERED_DUPLICATE_EXECUTION'); invalid.add(rec) }
+      else rootSeen = true
+    }
   }
-  if (roots > 1) { reasons.push('UNREGISTERED_DUPLICATE_EXECUTION'); unregistered += roots - 1 }
-  else if (roots === 0) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1 }
+  if (!rootSeen && records.length > 0) { reasons.push('INVALID_RETRY_REFERENCE'); invalid.add(records[0]) }
   for (const rec of records) {
     if (!rec.retryOf) continue
-    if (!byId.has(rec.retryOf) || rec.retryOf === rec.attemptId || retried.has(rec.retryOf)) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1; continue }
+    if (!byId.has(rec.retryOf) || rec.retryOf === rec.attemptId || retried.has(rec.retryOf)) { reasons.push('INVALID_RETRY_REFERENCE'); invalid.add(rec); continue }
     retried.add(rec.retryOf)
     const seen = new Set(rec.attemptId ? [rec.attemptId] : [])
     for (let cur = byId.get(rec.retryOf); cur?.retryOf; cur = byId.get(cur.retryOf)) {
-      if (seen.has(cur.attemptId ?? cur.retryOf)) { reasons.push('INVALID_RETRY_REFERENCE'); unregistered += 1; break }
+      if (seen.has(cur.attemptId ?? cur.retryOf)) { reasons.push('INVALID_RETRY_REFERENCE'); invalid.add(rec); break }
       if (cur.attemptId) seen.add(cur.attemptId)
     }
   }
-  return { unregistered, reasons: [...new Set(reasons)].sort(cmp) }
+  return { unregistered: invalid.size, reasons: [...new Set(reasons)].sort(cmp) }
 }
 
 export async function verifyEvidence({
