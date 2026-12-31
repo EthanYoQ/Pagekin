@@ -12,31 +12,24 @@
     "dispositions": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["issueId", "title", "status", "summary"],
+        "type": "object", "additionalProperties": false, "required": ["issueId", "title", "status", "summary"],
         "properties": {
-          "issueId": { "type": ["string", "integer"] },
-          "title": { "type": "string", "minLength": 1 },
+          "issueId": { "type": ["string", "integer"] }, "title": { "type": "string", "minLength": 1 },
           "status": { "type": "string", "enum": ["FIXED", "MITIGATED", "DEFERRED", "SCOPE_CHANGED", "UNVERIFIED", "FAILED"] },
-          "summary": { "type": "string", "minLength": 1 },
-          "evidenceRefs": { "type": "array", "items": { "type": "string" } }
+          "summary": { "type": "string", "minLength": 1 }, "evidenceRefs": { "type": "array", "items": { "type": "string" } }
         }
       }
     },
     "decisionCards": {
       "type": "array",
       "items": {
-        "type": "object",
-        "additionalProperties": false,
+        "type": "object", "additionalProperties": false,
         "required": ["whatToDecide", "beforeExperience", "afterGainOrLoss", "options", "reversibility", "ifNoReply"],
         "properties": {
-          "whatToDecide": { "type": "string", "minLength": 1 },
-          "beforeExperience": { "type": "string", "minLength": 1 },
+          "whatToDecide": { "type": "string", "minLength": 1 }, "beforeExperience": { "type": "string", "minLength": 1 },
           "afterGainOrLoss": { "type": "string", "minLength": 1 },
           "options": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "minLength": 1 } },
-          "reversibility": { "type": "string", "minLength": 1 },
-          "ifNoReply": { "type": "string", "minLength": 1 }
+          "reversibility": { "type": "string", "minLength": 1 }, "ifNoReply": { "type": "string", "minLength": 1 }
         }
       }
     }

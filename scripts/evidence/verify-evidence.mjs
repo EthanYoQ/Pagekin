@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { verifyBuildManifest } from './build-manifest.mjs'
-import { buildExpectedCatalog, BUILTIN_PROFILES, DEFAULT_CATALOG_DEFAULTS, loadCatalogFile } from './scenario-catalog.mjs'
+import { buildExpectedCatalog, BUILTIN_PROFILES, DEFAULT_CATALOG_DEFAULTS, loadCatalogFile, normalizeCatalogObject } from './scenario-catalog.mjs'
 import { EXTERNAL_REQUEST_STATES, parseReceiptFile, RECEIPT_VERDICTS, validateReceiptRecord } from './validate-receipt.mjs'
 
 export const EXIT_CODES = Object.freeze({ PASS: 0, FAIL: 1, UNVERIFIED: 2 })
@@ -35,40 +35,65 @@ function emptyErrorReport(expectedSha, profile, reason, file = null) {
   }
 }
 
+function countUnregisteredDuplicates(records) {
+  const seenAttempts = new Set()
+  const retriedAttempts = new Set()
+  let unregistered = 0
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i]
+    if (i > 0) {
+      const validRetry = Boolean(rec.retryOf) && seenAttempts.has(rec.retryOf)
+        && rec.retryOf !== rec.attemptId && !retriedAttempts.has(rec.retryOf)
+      if (!validRetry) unregistered += 1
+      else retriedAttempts.add(rec.retryOf)
+    }
+    if (rec.attemptId) seenAttempts.add(rec.attemptId)
+  }
+  return unregistered
+}
+
 export async function verifyEvidence({
   expectedSha, profile = 'baseline', evidenceDir,
   repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'),
   catalogFile = null, catalog = null, expectedCatalogDigest = null,
   buildManifestPath = null, buildManifest = null, requireClean = true, requireProvenanceSha = true,
-  allowedExternalHosts = [],
+  expectedTargetKind = 'source-dev-build', allowedExternalHosts = [],
   platform = DEFAULT_CATALOG_DEFAULTS.platform, architecture = DEFAULT_CATALOG_DEFAULTS.architecture,
   locale = DEFAULT_CATALOG_DEFAULTS.locale, themes = ['light'], variant = DEFAULT_CATALOG_DEFAULTS.variant,
   gitState = null,
 }) {
   if (typeof expectedSha !== 'string' || !SHA1_HEX.test(expectedSha)) throw new Error(`INVALID_EXPECTED_SHA:${expectedSha}`)
+  if (!Array.isArray(themes) || themes.length === 0) return emptyErrorReport(expectedSha, profile, 'INVALID_THEMES')
 
-  const defaults = { platform, architecture, locale, theme: themes[0] ?? 'light', variant }
+  const defaults = { platform, architecture, locale, theme: themes[0], variant }
   const catalogFailures = []
   const topUnverified = []
   let resolvedCatalog
   try {
-    resolvedCatalog = catalog ?? (catalogFile ? loadCatalogFile(catalogFile, defaults)
-      : await buildExpectedCatalog({ repoRoot, profile, platform, architecture, locale, themes, variant }))
+    resolvedCatalog = catalog !== null
+      ? normalizeCatalogObject(catalog, defaults)
+      : catalogFile
+        ? loadCatalogFile(catalogFile, defaults)
+        : await buildExpectedCatalog({ repoRoot, profile, platform, architecture, locale, themes, variant })
   } catch (error) {
     return emptyErrorReport(expectedSha, profile, `CATALOG_LOAD_ERROR:${error.code ?? 'INVALID'}`, catalogFile ? path.basename(catalogFile) : null)
   }
 
-  if (catalogFile || catalog) {
-    const redesignDir = path.join(repoRoot, 'scripts', 'redesign')
-    const hasAuthoritativeRepo = fs.existsSync(path.join(redesignDir, 'scenarios.mjs'))
-    if (BUILTIN_PROFILES.includes(profile) && hasAuthoritativeRepo) {
-      const authoritative = await buildExpectedCatalog({ repoRoot, profile, platform, architecture, locale, themes, variant })
+  if (expectedCatalogDigest !== null) {
+    if (typeof expectedCatalogDigest !== 'string' || !SHA256_HEX.test(expectedCatalogDigest) || resolvedCatalog.digest !== expectedCatalogDigest) {
+      catalogFailures.push('CATALOG_DIGEST_MISMATCH')
+    }
+  }
+  if (catalogFile || catalog !== null) {
+    const hasRepo = fs.existsSync(path.join(repoRoot, 'scripts', 'redesign', 'scenarios.mjs'))
+    const isBuiltin = BUILTIN_PROFILES.includes(profile) || BUILTIN_PROFILES.includes(resolvedCatalog.profile)
+    if (isBuiltin && hasRepo) {
+      const targetProfile = BUILTIN_PROFILES.includes(profile) ? profile : resolvedCatalog.profile
+      const authoritative = await buildExpectedCatalog({ repoRoot, profile: targetProfile, platform, architecture, locale, themes, variant })
       const providedKeys = new Set(resolvedCatalog.entries.map(e => e.key))
       const dropped = authoritative.entries.filter(e => !providedKeys.has(e.key))
-      if (dropped.length > 0) catalogFailures.push(`CATALOG_SCENARIOS_DROPPED:${dropped.length}`)
-    } else if (typeof expectedCatalogDigest === 'string' && SHA256_HEX.test(expectedCatalogDigest)) {
-      if (resolvedCatalog.digest !== expectedCatalogDigest) catalogFailures.push('CATALOG_DIGEST_MISMATCH')
-    } else {
+      if (authoritative.entries.length === 0 || dropped.length > 0) catalogFailures.push(`CATALOG_SCENARIOS_DROPPED:${dropped.length}`)
+    } else if (expectedCatalogDigest === null) {
       topUnverified.push({ file: catalogFile ? path.basename(catalogFile) : null, reasons: ['UNTRUSTED_CATALOG_FILE'] })
     }
   }
@@ -89,7 +114,10 @@ export async function verifyEvidence({
     }
     if (manifestReadable) {
       expectedBuildId = manifestObj && typeof manifestObj === 'object' && typeof manifestObj.buildId === 'string' ? manifestObj.buildId : null
-      buildResult = verifyBuildManifest({ repoRoot, manifest: manifestObj, expectedSha, requireClean, gitState })
+      buildResult = verifyBuildManifest({
+        repoRoot, manifest: manifestObj, expectedSha, requireClean,
+        expectedPlatform: platform, expectedArch: architecture, expectedTargetKind, gitState,
+      })
     }
   } else {
     topUnverified.push({ file: null, reasons: ['MISSING_BUILD_MANIFEST'] })
@@ -125,11 +153,8 @@ export async function verifyEvidence({
   const unregisteredDuplicates = []
   for (const [key, records] of [...byKey.entries()].sort((a, b) => cmp(a[0], b[0]))) {
     if (records.length > 1) {
-      const unregistered = records.slice(1).filter(r => !r.retryOf).length
-      const entry = {
-        key, count: records.length, unregisteredCount: unregistered,
-        verdicts: records.map(r => r.verdict), files: [...new Set(records.map(r => r.sourceFile))].sort(cmp),
-      }
+      const unregistered = countUnregisteredDuplicates(records)
+      const entry = { key, count: records.length, unregisteredCount: unregistered, verdicts: records.map(r => r.verdict), files: [...new Set(records.map(r => r.sourceFile))].sort(cmp) }
       duplicates.push(entry)
       if (unregistered > 0) unregisteredDuplicates.push(entry)
     }
@@ -152,8 +177,7 @@ export async function verifyEvidence({
   ].sort(byKeyFile)
   const forced = validatedRecords.filter(r => r.forcedQuit).map(r => ({ key: r.runKey, file: r.sourceFile })).sort(byKeyFile)
   const unverified = [
-    ...topUnverified,
-    ...unreadableFiles,
+    ...topUnverified, ...unreadableFiles,
     ...validatedRecords.filter(r => r.verdict === RECEIPT_VERDICTS.UNVERIFIED).map(r => ({ key: r.runKey, file: r.sourceFile, reasons: r.unverifiedReasons })),
   ].sort(byKeyFile)
 
@@ -181,7 +205,7 @@ export async function verifyEvidence({
   const verdict = hasHardFailure ? RECEIPT_VERDICTS.FAIL : hasUnverified ? RECEIPT_VERDICTS.UNVERIFIED : RECEIPT_VERDICTS.PASS
 
   return {
-    schemaVersion: 1, verdict, exitCode: EXIT_CODES[verdict], headSha: expectedSha, profile: resolvedCatalog.profile,
+    schemaVersion: 1, verdict, exitCode: EXIT_CODES[verdict], headSha: expectedSha, profile,
     catalogDigest: resolvedCatalog.digest, reasons: [...new Set(reasons)].sort(cmp),
     build: buildResult ? { status: buildResult.status, code: buildResult.code, reasons: buildResult.reasons, buildId: buildResult.details.buildId } : null,
     coverage: { expected: expectedKeys.size, passed: effectivePassed.length, ratio: expectedKeys.size === 0 ? 0 : Number((effectivePassed.length / expectedKeys.size).toFixed(6)) },
@@ -193,32 +217,35 @@ export function parseCliArgs(argv) {
   const options = {
     expectedSha: null, profile: 'baseline', evidenceDir: null, catalogFile: null, expectedCatalogDigest: null,
     buildManifestPath: null, repoRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'),
-    requireClean: true, allowedExternalHosts: [],
+    requireClean: true, expectedTargetKind: 'source-dev-build', allowedExternalHosts: [],
     platform: DEFAULT_CATALOG_DEFAULTS.platform, architecture: DEFAULT_CATALOG_DEFAULTS.architecture,
     locale: DEFAULT_CATALOG_DEFAULTS.locale, themes: ['light'], variant: DEFAULT_CATALOG_DEFAULTS.variant, json: false,
   }
-  const next = (flag, index) => {
-    const value = argv[index + 1]
-    if (value === undefined || value.startsWith('--')) throw new Error(`Missing value for ${flag}`)
-    return value
+  const valueFlags = {
+    '--sha': ['expectedSha', false], '--profile': ['profile', false], '--evidence-dir': ['evidenceDir', true],
+    '--catalog-file': ['catalogFile', true], '--catalog-digest': ['expectedCatalogDigest', false],
+    '--build-manifest': ['buildManifestPath', true], '--repo': ['repoRoot', true], '--target-kind': ['expectedTargetKind', false],
+    '--platform': ['platform', false], '--arch': ['architecture', false], '--locale': ['locale', false], '--variant': ['variant', false],
   }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
-    if (arg === '--sha') options.expectedSha = next(arg, i++)
-    else if (arg === '--profile') options.profile = next(arg, i++)
-    else if (arg === '--evidence-dir') options.evidenceDir = path.resolve(next(arg, i++))
-    else if (arg === '--catalog-file') options.catalogFile = path.resolve(next(arg, i++))
-    else if (arg === '--catalog-digest') options.expectedCatalogDigest = next(arg, i++)
-    else if (arg === '--build-manifest') options.buildManifestPath = path.resolve(next(arg, i++))
-    else if (arg === '--repo') options.repoRoot = path.resolve(next(arg, i++))
-    else if (arg === '--platform') options.platform = next(arg, i++)
-    else if (arg === '--arch') options.architecture = next(arg, i++)
-    else if (arg === '--locale') options.locale = next(arg, i++)
-    else if (arg === '--themes') options.themes = next(arg, i++).split(',').map(v => v.trim()).filter(Boolean)
-    else if (arg === '--variant') options.variant = next(arg, i++)
-    else if (arg === '--allowed-host') options.allowedExternalHosts.push(next(arg, i++))
-    else if (arg === '--host') next(arg, i++)
-    else if (arg === '--require-clean') options.requireClean = true
+    if (arg in valueFlags) {
+      const value = argv[++i]
+      if (value === undefined || value.startsWith('--')) throw new Error(`Missing value for ${arg}`)
+      const [key, isPath] = valueFlags[arg]
+      options[key] = isPath ? path.resolve(value) : value
+    } else if (arg === '--themes') {
+      const value = argv[++i]
+      if (value === undefined || value.startsWith('--')) throw new Error('Missing value for --themes')
+      options.themes = value.split(',').map(v => v.trim()).filter(Boolean)
+    } else if (arg === '--allowed-host') {
+      const value = argv[++i]
+      if (value === undefined || value.startsWith('--')) throw new Error('Missing value for --allowed-host')
+      options.allowedExternalHosts.push(value)
+    } else if (arg === '--host') {
+      const value = argv[++i]
+      if (value === undefined || value.startsWith('--')) throw new Error('Missing value for --host')
+    } else if (arg === '--require-clean') options.requireClean = true
     else if (arg === '--json') options.json = true
     else throw new Error(`Unknown argument: ${arg}`)
   }

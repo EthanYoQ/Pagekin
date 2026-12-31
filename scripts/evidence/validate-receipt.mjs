@@ -4,6 +4,7 @@ import { scenarioRunKey } from './scenario-catalog.mjs'
 export const EXTERNAL_REQUEST_STATES = Object.freeze({ CLEAR: 'CLEAR', DETECTED: 'DETECTED', UNKNOWN: 'UNKNOWN' })
 export const RECEIPT_VERDICTS = Object.freeze({ PASS: 'PASS', FAIL: 'FAIL', UNVERIFIED: 'UNVERIFIED' })
 const REQUIRED_IDENTITY_FIELDS = Object.freeze(['theme', 'platform', 'architecture', 'locale', 'mode', 'variant'])
+const MONITOR_BOOL_FLAGS = Object.freeze(['externalRequestsMonitorActive', 'monitorLostAfterRestart', 'externalRequestsCoverageIncomplete', 'earlyCrash'])
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 function parseHostIdentity(raw) {
@@ -14,8 +15,7 @@ function parseHostIdentity(raw) {
     try {
       const parsed = new URL(trimmed)
       if (!parsed.hostname || parsed.origin === 'null') return null
-      const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80')
-      return { origin: parsed.origin.toLowerCase(), hostname: parsed.hostname.toLowerCase(), port }
+      return { origin: parsed.origin.toLowerCase(), hostname: parsed.hostname.toLowerCase(), port: parsed.port || (parsed.protocol === 'https:' ? '443' : '80') }
     } catch { return null }
   }
   const match = /^([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?)(?::(\d{1,5}))?$/iu.exec(trimmed)
@@ -33,8 +33,7 @@ function isAllowedHost(requestValue, allowedEntries) {
     if (!allowed) return false
     if (allowed.origin && target.origin) return allowed.origin === target.origin
     if (allowed.origin && !target.origin) return false
-    if (allowed.hostname !== target.hostname) return false
-    return allowed.port === null || allowed.port === target.port
+    return allowed.hostname === target.hostname && (allowed.port === null || allowed.port === target.port)
   })
 }
 
@@ -54,14 +53,19 @@ export function evaluateExternalRequests(receipt, { expectedMode = null, allowed
   if (receipt.externalRequestsState === EXTERNAL_REQUEST_STATES.DETECTED) {
     return { state: EXTERNAL_REQUEST_STATES.DETECTED, reasons: ['EXTERNAL_REQUESTS_DECLARED_DETECTED'], requests, unauthorized: [] }
   }
+  if (receipt.externalRequestsState !== undefined && (typeof receipt.externalRequestsState !== 'string' || !Object.hasOwn(EXTERNAL_REQUEST_STATES, receipt.externalRequestsState))) {
+    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_STATE_INVALID'], requests, unauthorized: null }
+  }
+  for (const flag of MONITOR_BOOL_FLAGS) {
+    if (receipt[flag] !== undefined && typeof receipt[flag] !== 'boolean') {
+      return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: [`EXTERNAL_REQUESTS_FLAG_INVALID:${flag}`], requests, unauthorized: null }
+    }
+  }
   if (receipt.externalRequestsMonitorActive === false || receipt.monitorLostAfterRestart === true) {
     return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_MONITOR_INACTIVE'], requests, unauthorized: null }
   }
   if (receipt.externalRequestsState === EXTERNAL_REQUEST_STATES.UNKNOWN) {
     return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_DECLARED_UNKNOWN'], requests, unauthorized: null }
-  }
-  if (receipt.externalRequestsState !== undefined && !Object.hasOwn(EXTERNAL_REQUEST_STATES, receipt.externalRequestsState)) {
-    return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_STATE_INVALID'], requests, unauthorized: null }
   }
   if (receipt.externalRequestsCoverageIncomplete === true || receipt.earlyCrash === true) {
     return { state: EXTERNAL_REQUEST_STATES.UNKNOWN, reasons: ['EXTERNAL_REQUESTS_COVERAGE_INCOMPLETE'], requests, unauthorized: null }
@@ -83,7 +87,7 @@ export function validateReceiptRecord(receipt, options = {}) {
 
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
     return {
-      verdict: RECEIPT_VERDICTS.UNVERIFIED, scenarioId: null, runKey: null, sourceFile, retryOf: null,
+      verdict: RECEIPT_VERDICTS.UNVERIFIED, scenarioId: null, runKey: null, sourceFile, attemptId: null, retryOf: null,
       externalRequestsState: EXTERNAL_REQUEST_STATES.UNKNOWN, unauthorizedExternalRequests: [],
       forcedQuit: false, failReasons: [], unverifiedReasons: ['MALFORMED_RECEIPT'],
     }
@@ -148,7 +152,9 @@ export function validateReceiptRecord(receipt, options = {}) {
   const sortedUnverified = [...new Set(unverifiedReasons)].sort(cmp)
   const verdict = sortedFail.length > 0 ? RECEIPT_VERDICTS.FAIL : sortedUnverified.length > 0 ? RECEIPT_VERDICTS.UNVERIFIED : RECEIPT_VERDICTS.PASS
   return {
-    verdict, scenarioId, runKey, sourceFile, retryOf: nonEmpty(receipt.retryOf) ? receipt.retryOf : null,
+    verdict, scenarioId, runKey, sourceFile,
+    attemptId: nonEmpty(receipt.attemptId) ? receipt.attemptId : null,
+    retryOf: nonEmpty(receipt.retryOf) ? receipt.retryOf : null,
     externalRequestsState: external.state, unauthorizedExternalRequests: external.unauthorized ?? [],
     forcedQuit, failReasons: sortedFail, unverifiedReasons: sortedUnverified,
   }
@@ -159,16 +165,12 @@ export function parseReceiptFile(filePath) {
   try { text = fs.readFileSync(filePath, 'utf8') } catch (error) {
     return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'RECEIPT_UNREADABLE', error: error.code ?? 'READ_ERROR', records: [] }
   }
-  if (text.trim().length === 0) {
-    return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'TRUNCATED_OR_MALFORMED_RECEIPT', error: 'EMPTY', records: [] }
-  }
+  if (text.trim().length === 0) return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'TRUNCATED_OR_MALFORMED_RECEIPT', error: 'EMPTY', records: [] }
   let parsed
   try { parsed = JSON.parse(text) } catch {
     return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'TRUNCATED_OR_MALFORMED_RECEIPT', error: 'SYNTAX_ERROR', records: [] }
   }
   const records = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' ? [parsed] : null)
-  if (!records || records.length === 0) {
-    return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'EMPTY_OR_MALFORMED_RECEIPT', error: 'EMPTY_RECORDS', records: [] }
-  }
+  if (!records || records.length === 0) return { ok: false, verdict: RECEIPT_VERDICTS.UNVERIFIED, reason: 'EMPTY_OR_MALFORMED_RECEIPT', error: 'EMPTY_RECORDS', records: [] }
   return { ok: true, verdict: null, reason: null, error: null, records }
 }

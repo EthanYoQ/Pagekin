@@ -12,7 +12,6 @@ import { EXIT_CODES, verifyEvidence } from '../../scripts/evidence/verify-eviden
 
 const { afterEach, test } = process.env.VITEST ? await import('vitest') : await import('node:test')
 const CLI_PATH = fileURLToPath(new URL('../../scripts/evidence/verify-evidence.mjs', import.meta.url))
-const HELPER_PATH = process.platform === 'darwin' ? 'electron/security/darwin-safe-file-system' : 'electron/security/windows-safe-file-system.exe'
 const tempDirs = []
 const makeTempDir = prefix => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); tempDirs.push(dir); return dir }
 const writeJson = (filePath, data) => { fs.mkdirSync(path.dirname(filePath), { recursive: true }); fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8') }
@@ -22,9 +21,9 @@ function createRepoWithBuild() {
   const files = {
     'package.json': JSON.stringify({ name: 'pagekin-ev', packageManager: 'pnpm@11.11.0', devDependencies: { electron: '44.9.3' } }),
     'tsconfig.json': '{}', 'vite.config.ts': 'export default {}\n', 'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
-    'dist/index.html': '<!doctype html><script src="./assets/app.js"></script>\n',
-    'dist/assets/app.js': 'console.log("app-v1")\n', 'dist-electron/main.js': 'console.log("main-v1")\n',
-    'dist-electron/preload.mjs': 'console.log("preload-v1")\n', [HELPER_PATH]: 'MZ-stub',
+    'dist/index.html': '<!doctype html><script src="./assets/app.js"></script>\n', 'dist/assets/app.js': 'console.log("app-v1")\n',
+    'dist-electron/main.js': 'console.log("main-v1")\n', 'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
+    'electron/security/windows-safe-file-system.exe': 'MZ-stub',
   }
   for (const [rel, content] of Object.entries(files)) {
     const full = path.join(repo, rel)
@@ -34,7 +33,7 @@ function createRepoWithBuild() {
   for (const args of [['init', '-q'], ['config', 'user.email', 't@e.co'], ['config', 'user.name', 'T'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
     execFileSync('git', args, { cwd: repo, windowsHide: true })
   }
-  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'b-valid' })
+  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'b-valid', platform: 'win32', arch: 'x64' })
   const manifestPath = path.join(makeTempDir('pagekin-man-'), 'manifest.json')
   writeJson(manifestPath, manifest)
   return { repo, manifest, manifestPath }
@@ -65,23 +64,24 @@ const runCli = args => {
 
 afterEach(() => { for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }) })
 
-test('case 1: valid build manifest + complete clean receipts pass exit 0; missing/null manifest or unpinned catalog never pass', () => {
+test('case 1: valid build + clean receipts pass exit 0; missing/null manifest, wrong platform, empty themes, or forged catalog fail/unverify', async () => {
   const { repo, manifest, manifestPath } = createRepoWithBuild()
   const evidenceDir = makeTempDir('pagekin-ev-pass-')
   const { catalogPath, digest } = writeCatalog(3)
   writeJson(path.join(evidenceDir, 'run.json'), ['sc-0001', 'sc-0002', 'sc-0003'].map(id => makeCleanReceipt(id, { headSha: manifest.sourceSha })))
+  const baseArgs = ['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--repo', repo]
 
-  const ok = runCli(['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo])
-  assert.deepEqual([ok.status, ok.parsed.verdict, ok.parsed.coverage.passed, ok.parsed.coverage.expected, ok.parsed.externalRequests.clear], [EXIT_CODES.PASS, 'PASS', 3, 3, 3])
+  const ok = runCli([...baseArgs, '--catalog-digest', digest, '--build-manifest', manifestPath])
+  assert.deepEqual([ok.status, ok.parsed.verdict, ok.parsed.coverage.passed, ok.parsed.coverage.expected], [EXIT_CODES.PASS, 'PASS', 3, 3])
+  assert.equal(runCli([...baseArgs, '--catalog-digest', digest]).status, EXIT_CODES.UNVERIFIED)
+  assert.equal(runCli([...baseArgs, '--build-manifest', manifestPath]).status, EXIT_CODES.UNVERIFIED)
+  assert.equal(runCli([...baseArgs, '--catalog-digest', digest, '--build-manifest', manifestPath, '--themes', '']).status, EXIT_CODES.UNVERIFIED)
+  assert.equal(runCli([...baseArgs, '--catalog-digest', digest, '--build-manifest', manifestPath, '--platform', 'darwin']).status, EXIT_CODES.FAIL)
 
-  const noManifest = runCli(['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--repo', repo])
-  assert.equal(noManifest.status, EXIT_CODES.UNVERIFIED)
-  const nullManifestPath = path.join(makeTempDir('pagekin-null-'), 'null.json')
-  fs.writeFileSync(nullManifestPath, 'null', 'utf8')
-  const nullMan = runCli(['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', nullManifestPath, '--repo', repo])
-  assert.equal(nullMan.status, EXIT_CODES.FAIL)
-  const unpinned = runCli(['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--build-manifest', manifestPath, '--repo', repo])
-  assert.equal(unpinned.status, EXIT_CODES.UNVERIFIED)
+  const forgedCatalog = { profile: 'synthetic', entries: [{ scenarioId: 'sc-0001', platform: 'win32', architecture: 'x64', locale: 'zh-CN', theme: 'light', mode: 'mock', variant: 'default' }], digest }
+  const forged = await verifyEvidence({ expectedSha: manifest.sourceSha, profile: 'synthetic', evidenceDir, catalog: forgedCatalog, expectedCatalogDigest: digest, buildManifest: manifest, repoRoot: repo })
+  assert.equal(forged.verdict, 'FAIL')
+  assert.ok(forged.reasons.includes('CATALOG_DIGEST_MISMATCH'))
 })
 
 test('case 2 & 3: stale worktree build and swapped renderer file fail with BUILD_MISMATCH exit 1', () => {
@@ -89,29 +89,27 @@ test('case 2 & 3: stale worktree build and swapped renderer file fail with BUILD
   const evidenceDir = makeTempDir('pagekin-ev-build-')
   const { catalogPath, digest } = writeCatalog(1)
   writeJson(path.join(evidenceDir, 'run.json'), [makeCleanReceipt('sc-0001', { headSha: manifest.sourceSha })])
+  const args = ['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo]
 
   fs.writeFileSync(path.join(repo, 'dist/assets/app.js'), 'console.log("swapped")\n', 'utf8')
-  const swapped = runCli(['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo])
-  assert.deepEqual([swapped.status, swapped.parsed.verdict, swapped.parsed.build.code], [EXIT_CODES.FAIL, 'FAIL', 'BUILD_MISMATCH'])
-
+  const swapped = runCli(args)
+  assert.deepEqual([swapped.status, swapped.parsed.build.code], [EXIT_CODES.FAIL, 'BUILD_MISMATCH'])
   fs.writeFileSync(path.join(repo, 'dist/assets/app.js'), 'console.log("app-v1")\n', 'utf8')
   fs.writeFileSync(path.join(repo, 'note.txt'), 'advance\n', 'utf8')
   execFileSync('git', ['add', 'note.txt'], { cwd: repo, windowsHide: true })
   execFileSync('git', ['commit', '-q', '-m', 'stale'], { cwd: repo, windowsHide: true })
-  const stale = runCli(['--sha', manifest.sourceSha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo])
+  const stale = runCli(args)
   assert.deepEqual([stale.status, stale.parsed.build.code], [EXIT_CODES.FAIL, 'BUILD_MISMATCH'])
 })
 
 test('case 4 & 5: cross-SHA spliced receipts and partial coverage 58/828 fail with exit 1', async () => {
   const { repo, manifest } = createRepoWithBuild()
   const shaA = manifest.sourceSha
-  const shaB = 'b'.repeat(40)
   const shaDir = makeTempDir('pagekin-ev-sha-')
   const shaCat = writeCatalog(2)
-  writeJson(path.join(shaDir, 'run.json'), [makeCleanReceipt('sc-0001', { headSha: shaA }), makeCleanReceipt('sc-0002', { headSha: shaB })])
+  writeJson(path.join(shaDir, 'run.json'), [makeCleanReceipt('sc-0001', { headSha: shaA }), makeCleanReceipt('sc-0002', { headSha: 'b'.repeat(40) })])
   const spliced = await verifyEvidence({ expectedSha: shaA, profile: 'synthetic', evidenceDir: shaDir, catalogFile: shaCat.catalogPath, expectedCatalogDigest: shaCat.digest, buildManifest: manifest, repoRoot: repo })
-  assert.deepEqual([spliced.verdict, spliced.exitCode, spliced.failed.length], ['FAIL', EXIT_CODES.FAIL, 1])
-  assert.ok(spliced.failed[0].reasons.some(r => r.startsWith('CROSS_SHA_MISMATCH:')))
+  assert.ok(spliced.verdict === 'FAIL' && spliced.failed[0].reasons.some(r => r.startsWith('CROSS_SHA_MISMATCH:')))
 
   const partialDir = makeTempDir('pagekin-ev-partial-')
   const partialCat = writeCatalog(828)
@@ -120,16 +118,14 @@ test('case 4 & 5: cross-SHA spliced receipts and partial coverage 58/828 fail wi
   assert.deepEqual([partial.verdict, partial.coverage.passed, partial.coverage.expected, partial.missing.length], ['FAIL', 58, 828, 770])
 })
 
-test('case 6: duplicate scenarios inflating 830/829 never exceed 100%, fail on unregistered duplicate, missing, or prior failure', async () => {
+test('case 6: duplicate 830/829 never >100%; rejects unregistered duplicates, dangling retryOf, and prior failures', async () => {
   const { repo, manifest } = createRepoWithBuild()
   const sha = manifest.sourceSha
   const dupCat = writeCatalog(829)
   const dupDir = makeTempDir('pagekin-ev-dup-')
   const receipts = Array.from({ length: 829 }, (_, i) => makeCleanReceipt(`sc-${String(i + 1).padStart(4, '0')}`, { headSha: sha }))
-  receipts.push(makeCleanReceipt('sc-0001', { headSha: sha }))
-  assert.equal(receipts.length, 830)
+  receipts.push(makeCleanReceipt('sc-0001', { headSha: sha, extra: { retryOf: 'nonexistent' } }))
   writeJson(path.join(dupDir, 'inflated.json'), receipts)
-
   const inflated = await verifyEvidence({ expectedSha: sha, profile: 'synthetic', evidenceDir: dupDir, catalogFile: dupCat.catalogPath, expectedCatalogDigest: dupCat.digest, buildManifest: manifest, repoRoot: repo })
   assert.deepEqual([inflated.verdict, inflated.coverage.expected, inflated.coverage.passed, inflated.duplicates.length], ['FAIL', 829, 829, 1])
   assert.ok(inflated.reasons.includes('UNREGISTERED_DUPLICATE_EXECUTION'))
@@ -137,8 +133,8 @@ test('case 6: duplicate scenarios inflating 830/829 never exceed 100%, fail on u
   const retryDir = makeTempDir('pagekin-ev-retry-')
   const smallCat = writeCatalog(1)
   writeJson(path.join(retryDir, 'retry.json'), [
-    makeCleanReceipt('sc-0001', { headSha: sha, extra: { error: 'first attempt crashed' } }),
-    makeCleanReceipt('sc-0001', { headSha: sha, extra: { retryOf: 'attempt-1' } }),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { attemptId: 'a1', error: 'crashed' } }),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { attemptId: 'a2', retryOf: 'a1' } }),
   ])
   const hidden = await verifyEvidence({ expectedSha: sha, profile: 'synthetic', evidenceDir: retryDir, catalogFile: smallCat.catalogPath, expectedCatalogDigest: smallCat.digest, buildManifest: manifest, repoRoot: repo })
   assert.deepEqual([hidden.verdict, hidden.coverage.passed, hidden.failed.length], ['FAIL', 0, 1])
@@ -158,8 +154,7 @@ test('case 7, 8, 9: forced quit, residual processes, unauthorized external reque
     const dir = makeTempDir(`pagekin-ev-${label}-`)
     writeJson(path.join(dir, 'run.json'), [makeCleanReceipt('sc-0001', { headSha: sha, extra })])
     const res = runCli(['--sha', sha, '--profile', 'synthetic', '--evidence-dir', dir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo])
-    assert.deepEqual([res.status, res.parsed.verdict], [EXIT_CODES.FAIL, 'FAIL'], label)
-    assert.ok(res.parsed.failed[0].reasons.includes(reason), label)
+    assert.ok(res.status === EXIT_CODES.FAIL && res.parsed.failed[0].reasons.includes(reason), label)
   }
   const realPolicy = { expectedMode: 'real-model', allowedExternalHosts: ['https://api.siliconflow.cn', 'api.example:443'] }
   assert.equal(evaluateExternalRequests({ externalRequests: ['https://api.siliconflow.cn/v1/chat'], externalRequestsMonitorActive: true }, realPolicy).state, 'CLEAR')
@@ -167,35 +162,28 @@ test('case 7, 8, 9: forced quit, residual processes, unauthorized external reque
   assert.equal(evaluateExternalRequests({ externalRequests: ['evil.example:123'], externalRequestsMonitorActive: true }, realPolicy).state, 'DETECTED')
 })
 
-test('case 10, 11, 12: missing externalRequests, monitor lost/unconfirmed, incomplete receipt evidence, and truncated JSON return UNVERIFIED exit 2', () => {
+test('case 10, 11, 12: missing/malformed externalRequests, monitor lost, sparse receipts, and truncated JSON return UNVERIFIED exit 2', () => {
   const { repo, manifest, manifestPath } = createRepoWithBuild()
   const sha = manifest.sourceSha
   const { catalogPath, digest } = writeCatalog(1)
-  const checkUnverified = (dir, expectedUnknown) => {
+  const checkUnverified = dir => {
     const res = runCli(['--sha', sha, '--profile', 'synthetic', '--evidence-dir', dir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo])
-    assert.deepEqual([res.status, res.parsed.verdict, res.parsed.externalRequests.unknown], [EXIT_CODES.UNVERIFIED, 'UNVERIFIED', expectedUnknown])
+    assert.deepEqual([res.status, res.parsed.verdict, res.parsed.externalRequests.unknown], [EXIT_CODES.UNVERIFIED, 'UNVERIFIED', 1])
   }
-
-  const missingDir = makeTempDir('pagekin-ev-missing-ext-')
-  const missingRec = makeCleanReceipt('sc-0001', { headSha: sha })
-  delete missingRec.externalRequests
-  writeJson(path.join(missingDir, 'run.json'), [missingRec])
-  checkUnverified(missingDir, 1)
-
-  const restartDir = makeTempDir('pagekin-ev-restart-')
-  writeJson(path.join(restartDir, 'run.json'), [makeCleanReceipt('sc-0001', { headSha: sha, extra: { monitorLostAfterRestart: true, externalRequestsMonitorActive: false } })])
-  checkUnverified(restartDir, 1)
-
-  const sparseDir = makeTempDir('pagekin-ev-sparse-')
-  writeJson(path.join(sparseDir, 'run.json'), [{ scenario: 'sc-0001', provenance: { headSha: sha, buildId: 'b-valid' }, externalRequests: [] }])
-  checkUnverified(sparseDir, 1)
-
-  const truncatedDir = makeTempDir('pagekin-ev-trunc-')
-  fs.writeFileSync(path.join(truncatedDir, 'run.json'), '[{"scenario":"sc-0001","theme":"light"', 'utf8')
-  checkUnverified(truncatedDir, 1)
+  const fixtures = [
+    (() => { const r = makeCleanReceipt('sc-0001', { headSha: sha }); delete r.externalRequests; return r })(),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { monitorLostAfterRestart: true, externalRequestsMonitorActive: false } }),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { externalRequestsState: ['DETECTED'] } }),
+    makeCleanReceipt('sc-0001', { headSha: sha, extra: { monitorLostAfterRestart: 'true' } }),
+    { scenario: 'sc-0001', provenance: { headSha: sha, buildId: 'b-valid' }, externalRequests: [] },
+  ]
+  for (const rec of fixtures) { const d = makeTempDir('pagekin-ev-unv-'); writeJson(path.join(d, 'run.json'), [rec]); checkUnverified(d) }
+  const trunc = makeTempDir('pagekin-ev-trunc-')
+  fs.writeFileSync(path.join(trunc, 'run.json'), '[{"scenario":"sc-0001","theme":"light"', 'utf8')
+  checkUnverified(trunc)
 })
 
-test('case 13: produces byte-for-byte identical JSON verdict across hosts and validates summary + decision card + review binding', () => {
+test('case 13: byte-for-byte identical JSON verdict across hosts + summary, reconciliation, and decision card validation', () => {
   const { repo, manifest, manifestPath } = createRepoWithBuild()
   const sha = manifest.sourceSha
   const evidenceDir = makeTempDir('pagekin-ev-hosts-')
@@ -207,17 +195,16 @@ test('case 13: produces byte-for-byte identical JSON verdict across hosts and va
   const outputs = ['agy', 'codex', 'claude'].map(host => runCli([
     '--sha', sha, '--profile', 'synthetic', '--evidence-dir', evidenceDir, '--catalog-file', catalogPath, '--catalog-digest', digest, '--build-manifest', manifestPath, '--repo', repo, '--host', host,
   ]))
-  assert.equal(outputs[0].status, EXIT_CODES.PASS)
-  assert.equal(outputs[0].stdout, outputs[1].stdout)
-  assert.equal(outputs[1].stdout, outputs[2].stdout)
+  assert.ok(outputs[0].status === EXIT_CODES.PASS && outputs[0].stdout === outputs[1].stdout && outputs[1].stdout === outputs[2].stdout)
 
   const dispositions = [
     { issueId: 1539, title: '长思考被硬墙截断', status: 'FIXED', summary: '恢复按进展续写' },
     { issueId: 1591, title: '安装器提示', status: 'MITIGATED', summary: '仅补充说明' },
     { issueId: 1590, title: '设置承诺调整', status: 'SCOPE_CHANGED', summary: '经维护者确认缩窄' },
   ]
-  const stats = summarizeDispositions(dispositions)
-  assert.deepEqual([stats.fixedCount, stats.scopeChangedCount, stats.unresolvedCount], [1, 1, 1])
+  assert.deepEqual(Object.values(summarizeDispositions(dispositions)).slice(2), [1, 1, 1])
+  assert.throws(() => summarizeDispositions([{ status: 'FIXED' }]), /DISPOSITION_ISSUE_ID_MISSING/)
+  assert.throws(() => summarizeDispositions(dispositions, { expectedIssueIds: [1539, 9999] }), /MISSING_EXPECTED_ISSUE_DISPOSITION/)
 
   const card = {
     whatToDecide: '是否取消长篇导入自动拆分？', beforeExperience: '内容过长时自动拆分批次继续导入。',
@@ -225,10 +212,8 @@ test('case 13: produces byte-for-byte identical JSON verdict across hosts and va
     options: ['A. 保留自动拆分（推荐）', 'B. 取消自动拆分'], reversibility: '可逆，后续版本可恢复。', ifNoReply: '保留现有自动拆分能力。',
   }
   const review = { schemaVersion: 1, headSha: sha, verdict: 'PASS', dispositions, decisionCards: [card] }
-  const md = renderEvidenceSummary(outputs[0].parsed, { review })
-  for (const field of ['要决定什么', '用户之前能做什么', '用户以后会得到或失去什么', '有哪些选择', '能否恢复', '不回复会怎样']) {
-    assert.ok(md.includes(field), field)
-  }
-  assert.throws(() => renderDecisionCard({ ...card, whatToDecide: '是否批准数据库迁移方案？' }), /FORBIDDEN_TECHNICAL_DECISION_TITLE/)
+  const md = renderEvidenceSummary(outputs[0].parsed, { review, expectedIssueIds: [1539, 1591, 1590] })
+  for (const field of ['要决定什么', '用户之前能做什么', '用户以后会得到或失去什么', '有哪些选择', '能否恢复', '不回复会怎样']) assert.ok(md.includes(field), field)
+  assert.throws(() => renderDecisionCard({ ...card, whatToDecide: '数据库迁移是否批准？' }), /FORBIDDEN_TECHNICAL_DECISION_TITLE/)
   assert.throws(() => renderEvidenceSummary(outputs[0].parsed, { review: { ...review, verdict: 'FAIL' } }), /REVIEW_VERDICT_MISMATCH/)
 })

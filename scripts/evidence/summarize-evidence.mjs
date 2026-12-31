@@ -20,16 +20,29 @@ export const DECISION_CARD_FIELDS = Object.freeze([
   Object.freeze({ key: 'ifNoReply', heading: '不回复会怎样' }),
 ])
 
-const FORBIDDEN_TECHNICAL_TITLES = [
-  /(?:批准|同意|审批).*(?:架构|重构|迁移|技术方案|数据库|并发|锁|框架|拆分|依赖)/u,
-  /(?:架构升级|大规模重构|数据库迁移方案|技术方案审批)/u,
-]
+const TECHNICAL_DOMAIN_PATTERN = /(?:架构|重构|数据库迁移|数据迁移|技术方案|并发|锁机制|代码拆分|框架|依赖选型|实现方案)/u
+const APPROVAL_FRAMING_PATTERN = /(?:批准|同意|审批|采用|通过|是否)/u
+const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
 
-export function summarizeDispositions(dispositions = []) {
+export function summarizeDispositions(dispositions = [], { expectedIssueIds = null } = {}) {
   const counts = Object.fromEntries(Object.keys(DISPOSITION_STATUSES).map(status => [status, 0]))
+  const seenIds = new Set()
   for (const item of dispositions) {
-    if (!item || !Object.hasOwn(DISPOSITION_STATUSES, item.status)) throw new Error(`UNKNOWN_DISPOSITION_STATUS:${item?.status}`)
+    if (!item || typeof item !== 'object') throw new Error('DISPOSITION_INVALID')
+    const validId = (typeof item.issueId === 'number' && Number.isInteger(item.issueId)) || nonEmpty(item.issueId)
+    if (!validId) throw new Error('DISPOSITION_ISSUE_ID_MISSING')
+    const idKey = String(item.issueId)
+    if (seenIds.has(idKey)) throw new Error(`DUPLICATE_DISPOSITION_ISSUE_ID:${idKey}`)
+    seenIds.add(idKey)
+    if (!nonEmpty(item.title)) throw new Error(`DISPOSITION_TITLE_MISSING:${idKey}`)
+    if (!nonEmpty(item.summary)) throw new Error(`DISPOSITION_SUMMARY_MISSING:${idKey}`)
+    if (!Object.hasOwn(DISPOSITION_STATUSES, item.status)) throw new Error(`UNKNOWN_DISPOSITION_STATUS:${item.status}`)
     counts[item.status] += 1
+  }
+  if (Array.isArray(expectedIssueIds)) {
+    for (const id of expectedIssueIds) {
+      if (!seenIds.has(String(id))) throw new Error(`MISSING_EXPECTED_ISSUE_DISPOSITION:${id}`)
+    }
   }
   return {
     total: dispositions.length, counts, fixedCount: counts.FIXED, scopeChangedCount: counts.SCOPE_CHANGED,
@@ -42,14 +55,12 @@ export function validateDecisionCard(card) {
   for (const field of DECISION_CARD_FIELDS) {
     const value = card[field.key]
     if (field.key === 'options') {
-      if (!Array.isArray(value) || value.length < 1 || value.length > 3 || value.some(o => typeof o !== 'string' || o.trim().length === 0)) {
-        throw new Error('DECISION_CARD_OPTIONS_INVALID')
-      }
+      if (!Array.isArray(value) || value.length < 1 || value.length > 3 || value.some(o => !nonEmpty(o))) throw new Error('DECISION_CARD_OPTIONS_INVALID')
       continue
     }
-    if (typeof value !== 'string' || value.trim().length === 0) throw new Error(`DECISION_CARD_FIELD_MISSING:${field.key}`)
+    if (!nonEmpty(value)) throw new Error(`DECISION_CARD_FIELD_MISSING:${field.key}`)
   }
-  if (FORBIDDEN_TECHNICAL_TITLES.some(pattern => pattern.test(card.whatToDecide))) {
+  if (TECHNICAL_DOMAIN_PATTERN.test(card.whatToDecide) && APPROVAL_FRAMING_PATTERN.test(card.whatToDecide)) {
     throw new Error(`FORBIDDEN_TECHNICAL_DECISION_TITLE:${card.whatToDecide}`)
   }
   return true
@@ -67,14 +78,14 @@ export function renderDecisionCard(card) {
   return lines.join('\n').trimEnd()
 }
 
-export function renderEvidenceSummary(report, { review = null, dispositions = [], decisionCards = [] } = {}) {
+export function renderEvidenceSummary(report, { review = null, dispositions = [], decisionCards = [], expectedIssueIds = null } = {}) {
   if (!report || typeof report !== 'object' || !report.coverage || !report.externalRequests) throw new Error('INVALID_EVIDENCE_REPORT')
   if (review !== null) {
-    if (typeof review !== 'object' || review.schemaVersion !== 1) throw new Error('INVALID_REVIEW_RECORD')
+    if (typeof review !== 'object' || review.schemaVersion !== 1 || !Array.isArray(review.dispositions)) throw new Error('INVALID_REVIEW_RECORD')
     if (review.headSha !== report.headSha) throw new Error(`REVIEW_SHA_MISMATCH:${review.headSha}!=${report.headSha}`)
     if (review.verdict !== report.verdict) throw new Error(`REVIEW_VERDICT_MISMATCH:${review.verdict}!=${report.verdict}`)
   }
-  const effectiveDispositions = review?.dispositions ?? dispositions
+  const effectiveDispositions = review ? review.dispositions : dispositions
   const effectiveCards = review?.decisionCards ?? decisionCards
   const percent = report.coverage.expected === 0 ? '0.00%' : `${((report.coverage.passed / report.coverage.expected) * 100).toFixed(2)}%`
   const lines = [
@@ -93,8 +104,8 @@ export function renderEvidenceSummary(report, { review = null, dispositions = []
   if (report.failed.length > 0) lines.push(`- 明确失败记录：${report.failed.length} 条`)
   if (report.unverified.length > 0) lines.push(`- 证据不足记录：${report.unverified.length} 条`)
 
-  if (effectiveDispositions.length > 0) {
-    const summary = summarizeDispositions(effectiveDispositions)
+  if (effectiveDispositions.length > 0 || Array.isArray(expectedIssueIds)) {
+    const summary = summarizeDispositions(effectiveDispositions, { expectedIssueIds })
     lines.push('', '## 问题处置统计', '',
       `- 计入已修复（FIXED）：${summary.fixedCount}`,
       `- 范围变更（SCOPE_CHANGED，单独统计）：${summary.scopeChangedCount}`,

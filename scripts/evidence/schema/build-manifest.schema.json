@@ -13,29 +13,17 @@
     "inputDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "lockfileDigest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "toolchain": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["node", "pnpm", "electron"],
-      "properties": {
-        "node": { "type": "string", "minLength": 1 },
-        "pnpm": { "type": "string", "minLength": 1 },
-        "electron": { "type": "string", "minLength": 1 }
-      }
+      "type": "object", "additionalProperties": false, "required": ["node", "pnpm", "electron"],
+      "properties": { "node": { "type": "string", "minLength": 1 }, "pnpm": { "type": "string", "minLength": 1 }, "electron": { "type": "string", "minLength": 1 } }
     },
     "platform": { "type": "string", "minLength": 1 },
     "arch": { "type": "string", "minLength": 1 },
     "targetKind": { "type": "string", "enum": ["source-dev-build", "packaged-app", "installed-artifact"] },
     "outputs": {
-      "type": "array",
-      "minItems": 1,
+      "type": "array", "minItems": 1,
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["path", "sha256"],
-        "properties": {
-          "path": { "type": "string", "minLength": 1 },
-          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
-        }
+        "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+        "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
       }
     }
   }

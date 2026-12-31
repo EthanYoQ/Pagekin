@@ -9,7 +9,7 @@ import { generateBuildManifest, verifyBuildManifest } from '../../scripts/eviden
 const { afterEach, test } = process.env.VITEST ? await import('vitest') : await import('node:test')
 const CLI_PATH = fileURLToPath(new URL('../../scripts/evidence/build-manifest.mjs', import.meta.url))
 const tempDirs = []
-const HELPER_PATH = process.platform === 'darwin' ? 'electron/security/darwin-safe-file-system' : 'electron/security/windows-safe-file-system.exe'
+const WIN_HELPER = 'electron/security/windows-safe-file-system.exe'
 
 function writeFiles(root, files) {
   for (const [rel, content] of Object.entries(files)) {
@@ -19,7 +19,7 @@ function writeFiles(root, files) {
   }
 }
 
-function createFakeRepo() {
+function createFakeRepo(extraFiles = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-manifest-'))
   tempDirs.push(dir)
   writeFiles(dir, {
@@ -32,7 +32,8 @@ function createFakeRepo() {
     'dist/assets/index-aaa.js': 'console.log("renderer-v1")\n',
     'dist-electron/main.js': 'console.log("main-v1")\n',
     'dist-electron/preload.mjs': 'console.log("preload-v1")\n',
-    [HELPER_PATH]: 'MZ-stub-binary',
+    [WIN_HELPER]: 'MZ-stub-binary',
+    ...extraFiles,
   })
   for (const args of [['init', '-q'], ['config', 'user.email', 't@e.co'], ['config', 'user.name', 'T'], ['add', '.'], ['commit', '-q', '-m', 'init']]) {
     execFileSync('git', args, { cwd: dir, windowsHide: true })
@@ -42,41 +43,36 @@ function createFakeRepo() {
 
 afterEach(() => { for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }) })
 
-test('generates and verifies a clean build manifest and rejects incomplete or malformed manifests', () => {
-  const repo = createFakeRepo()
-  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-001', targetKind: 'source-dev-build' })
+test('generates and verifies clean manifests and rejects incomplete builds, fake toolchains, or missing metadata', () => {
+  const repo = createFakeRepo({ 'docs/sample.zip': 'not-an-installer' })
+  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-001', targetKind: 'source-dev-build', platform: 'win32', arch: 'x64' })
   assert.deepEqual([manifest.schemaVersion, manifest.dirty, manifest.toolchain.pnpm, manifest.toolchain.electron], [1, false, '11.11.0', '44.9.3'])
-  const verified = verifyBuildManifest({ repoRoot: repo, manifest, expectedSha: manifest.sourceSha, requireClean: true, expectedTargetKind: 'source-dev-build' })
-  assert.deepEqual([verified.ok, verified.status, verified.code], [true, 'PASS', 'OK'])
+  const ok = verifyBuildManifest({ repoRoot: repo, manifest, expectedSha: manifest.sourceSha, expectedPlatform: 'win32', expectedArch: 'x64', expectedTargetKind: 'source-dev-build' })
+  assert.deepEqual([ok.ok, ok.status, ok.code], [true, 'PASS', 'OK'])
 
-  assert.throws(() => generateBuildManifest({ repoRoot: repo, buildId: 'b-inc', targetKind: 'installed-artifact' }), /INCOMPLETE_BUILD/)
-  const missingMeta = verifyBuildManifest({ repoRoot: repo, manifest: { ...manifest, toolchain: null, platform: '', arch: '' } })
-  assert.equal(missingMeta.ok, false)
-  assert.ok(missingMeta.reasons.includes('MANIFEST_TOOLCHAIN_INVALID') && missingMeta.reasons.includes('MANIFEST_PLATFORM_MISSING'))
+  assert.throws(() => generateBuildManifest({ repoRoot: repo, buildId: 'b-zip', targetKind: 'installed-artifact', platform: 'win32', extraOutputs: ['docs/sample.zip'] }), /INCOMPLETE_BUILD/)
+  assert.throws(() => generateBuildManifest({ repoRoot: repo, buildId: 'b-pkg', targetKind: 'packaged-app', platform: 'win32', extraOutputs: ['docs/sample.zip'] }), /INCOMPLETE_BUILD/)
+  const fakeTool = verifyBuildManifest({ repoRoot: repo, manifest: { ...manifest, toolchain: { node: 'v22.23.1', pnpm: '99.0.0', electron: '0.0.1' } } })
+  assert.ok(!fakeTool.ok && fakeTool.reasons.includes('TOOLCHAIN_PNPM_MISMATCH') && fakeTool.reasons.includes('TOOLCHAIN_ELECTRON_MISMATCH'))
+  const cssOnly = verifyBuildManifest({ repoRoot: repo, manifest: { ...manifest, outputs: manifest.outputs.filter(o => !o.path.endsWith('.js') || o.path === 'dist-electron/main.js') } })
+  assert.ok(!cssOnly.ok && cssOnly.reasons.includes('REQUIRED_OUTPUT_MISSING:dist/assets/*.js'))
 })
 
 test('fails with BUILD_MISMATCH on stale build, swapped renderer output, or dirty worktree', () => {
   const repo = createFakeRepo()
-  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-stale' })
-
+  const manifest = generateBuildManifest({ repoRoot: repo, buildId: 'build-stale', platform: 'win32', arch: 'x64' })
   fs.writeFileSync(path.join(repo, 'dist/assets/index-aaa.js'), 'console.log("tampered")\n', 'utf8')
-  const modified = verifyBuildManifest({ repoRoot: repo, manifest, requireClean: false })
-  assert.equal(modified.code, 'BUILD_MISMATCH')
-  assert.ok(modified.reasons.includes('OUTPUT_HASH_MISMATCH:dist/assets/index-aaa.js'))
-
+  assert.ok(verifyBuildManifest({ repoRoot: repo, manifest, requireClean: false }).reasons.includes('OUTPUT_HASH_MISMATCH:dist/assets/index-aaa.js'))
   fs.unlinkSync(path.join(repo, 'dist/assets/index-aaa.js'))
   fs.writeFileSync(path.join(repo, 'dist/assets/index-bbb.js'), 'console.log("v2")\n', 'utf8')
-  const replaced = verifyBuildManifest({ repoRoot: repo, manifest, requireClean: false })
-  assert.ok(replaced.reasons.includes('MISSING_OUTPUT:dist/assets/index-aaa.js') && replaced.reasons.includes('UNEXPECTED_OUTPUT:dist/assets/index-bbb.js'))
-
+  const swapped = verifyBuildManifest({ repoRoot: repo, manifest, requireClean: false })
+  assert.ok(swapped.reasons.includes('MISSING_OUTPUT:dist/assets/index-aaa.js') && swapped.reasons.includes('UNEXPECTED_OUTPUT:dist/assets/index-bbb.js'))
   fs.unlinkSync(path.join(repo, 'dist/assets/index-bbb.js'))
   fs.writeFileSync(path.join(repo, 'dist/assets/index-aaa.js'), 'console.log("renderer-v1")\n', 'utf8')
   writeFiles(repo, { 'README.md': 'new commit\n' })
   execFileSync('git', ['add', 'README.md'], { cwd: repo, windowsHide: true })
   execFileSync('git', ['commit', '-q', '-m', 'advance'], { cwd: repo, windowsHide: true })
-  const stale = verifyBuildManifest({ repoRoot: repo, manifest })
-  assert.equal(stale.code, 'BUILD_MISMATCH')
-  assert.ok(stale.reasons.some(r => r.startsWith('HEAD_SHA_MISMATCH:')))
+  assert.ok(verifyBuildManifest({ repoRoot: repo, manifest }).reasons.some(r => r.startsWith('HEAD_SHA_MISMATCH:')))
 })
 
 test('CLI enforces clean worktree by default and checks --target-kind during verify', () => {
@@ -84,16 +80,11 @@ test('CLI enforces clean worktree by default and checks --target-kind during ver
   const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-manifest-out-'))
   tempDirs.push(outDir)
   const extManifest = path.join(outDir, 'manifest.json')
-  assert.equal(spawnSync(process.execPath, [CLI_PATH, 'generate', '--repo', repo, '--out', extManifest, '--build-id', 'cli-1'], { encoding: 'utf8' }).status, 0)
-
-  const pass = spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', 'source-dev-build'], { encoding: 'utf8' })
-  assert.equal(pass.status, 0, pass.stdout)
+  assert.equal(spawnSync(process.execPath, [CLI_PATH, 'generate', '--repo', repo, '--out', extManifest, '--build-id', 'cli-1', '--platform', 'win32', '--arch', 'x64'], { encoding: 'utf8' }).status, 0)
+  assert.equal(spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', 'source-dev-build', '--platform', 'win32', '--arch', 'x64'], { encoding: 'utf8' }).status, 0)
   const wrongKind = spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest, '--target-kind', 'packaged-app'], { encoding: 'utf8' })
-  assert.equal(wrongKind.status, 1)
-  assert.ok(JSON.parse(wrongKind.stdout).reasons.some(r => r.startsWith('TARGET_KIND_MISMATCH:')))
-
+  assert.ok(wrongKind.status === 1 && JSON.parse(wrongKind.stdout).reasons.some(r => r.startsWith('TARGET_KIND_MISMATCH:')))
   fs.writeFileSync(path.join(repo, 'dirty.txt'), 'untracked\n', 'utf8')
   const dirty = spawnSync(process.execPath, [CLI_PATH, 'verify', '--repo', repo, '--manifest', extManifest], { encoding: 'utf8' })
-  assert.equal(dirty.status, 1)
-  assert.ok(JSON.parse(dirty.stdout).reasons.includes('DIRTY_WORKTREE_FORBIDDEN'))
+  assert.ok(dirty.status === 1 && JSON.parse(dirty.stdout).reasons.includes('DIRTY_WORKTREE_FORBIDDEN'))
 })

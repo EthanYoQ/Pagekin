@@ -7,9 +7,7 @@ export const TIMED_SESSIONS = Object.freeze(['startup-timing', 'library-timing']
 export const IDLE_SESSIONS = Object.freeze(['idle-memory'])
 export const PREPARED_SESSIONS = Object.freeze([...TIMED_SESSIONS, ...IDLE_SESSIONS])
 export const BUILTIN_PROFILES = Object.freeze(['baseline', 'baseline-all', 'prepared', 'real-model', 'full-mock', 'full'])
-export const DEFAULT_CATALOG_DEFAULTS = Object.freeze({
-  platform: 'win32', architecture: 'x64', locale: 'zh-CN', theme: 'light', variant: 'default',
-})
+export const DEFAULT_CATALOG_DEFAULTS = Object.freeze({ platform: 'win32', architecture: 'x64', locale: 'zh-CN', theme: 'light', variant: 'default' })
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
 export const isScenarioTable = exportName => /(^|_)SCENARIOS$/u.test(exportName)
@@ -85,18 +83,33 @@ function finalizeCatalog(profile, rawEntries) {
   return { schemaVersion: 1, profile, totalExpected: entries.length, entries, digest: sha256Text(JSON.stringify(entries.map(e => e.key))) }
 }
 
+export function normalizeCatalogObject(raw, defaults = DEFAULT_CATALOG_DEFAULTS) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('CATALOG_FILE_INVALID')
+  const profile = typeof raw.profile === 'string' && raw.profile.length > 0 ? raw.profile : 'custom'
+  const list = Array.isArray(raw.entries) ? raw.entries : Array.isArray(raw.scenarios) ? raw.scenarios : null
+  if (!list) throw new Error('CATALOG_ENTRIES_MISSING')
+  const normalized = list.map(item => {
+    if (typeof item === 'string') return { scenarioId: item, ...defaults, mode: 'static' }
+    if (!item || typeof item !== 'object' || typeof item.scenarioId !== 'string' || item.scenarioId.length === 0) throw new Error('CATALOG_ENTRY_INVALID')
+    return {
+      scenarioId: item.scenarioId,
+      platform: item.platform ?? defaults.platform, architecture: item.architecture ?? defaults.architecture,
+      locale: item.locale ?? defaults.locale, theme: item.theme ?? defaults.theme,
+      mode: item.mode ?? 'static', variant: item.variant ?? defaults.variant,
+    }
+  })
+  return finalizeCatalog(profile, normalized)
+}
+
 export async function buildExpectedCatalog({
   repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..'),
   redesignDir = path.join(repoRoot, 'scripts', 'redesign'),
   profile = 'baseline',
-  platform = DEFAULT_CATALOG_DEFAULTS.platform,
-  architecture = DEFAULT_CATALOG_DEFAULTS.architecture,
-  locale = DEFAULT_CATALOG_DEFAULTS.locale,
-  themes = ['light'],
-  variant = DEFAULT_CATALOG_DEFAULTS.variant,
-  explicitScenarios = null,
-  definitions = null,
+  platform = DEFAULT_CATALOG_DEFAULTS.platform, architecture = DEFAULT_CATALOG_DEFAULTS.architecture,
+  locale = DEFAULT_CATALOG_DEFAULTS.locale, themes = ['light'], variant = DEFAULT_CATALOG_DEFAULTS.variant,
+  explicitScenarios = null, definitions = null,
 } = {}) {
+  if (!Array.isArray(themes) || themes.length === 0) throw new Error('INVALID_THEMES')
   const loaded = definitions ?? await loadRedesignDefinitions(redesignDir)
   const names = Array.isArray(explicitScenarios) ? expandScenarioNames(explicitScenarios, loaded) : selectProfileScenarios(profile, loaded)
   const rawEntries = []
@@ -111,23 +124,5 @@ export async function buildExpectedCatalog({
 }
 
 export function loadCatalogFile(filePath, defaults = DEFAULT_CATALOG_DEFAULTS) {
-  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'))
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('CATALOG_FILE_INVALID')
-  const profile = typeof raw.profile === 'string' && raw.profile.length > 0 ? raw.profile : 'custom'
-  const list = Array.isArray(raw.entries) ? raw.entries : Array.isArray(raw.scenarios) ? raw.scenarios : null
-  if (!list) throw new Error('CATALOG_ENTRIES_MISSING')
-  const normalized = list.map(item => {
-    if (typeof item === 'string') return { scenarioId: item, ...defaults, mode: 'static' }
-    if (!item || typeof item !== 'object' || typeof item.scenarioId !== 'string' || item.scenarioId.length === 0) throw new Error('CATALOG_ENTRY_INVALID')
-    return {
-      scenarioId: item.scenarioId,
-      platform: item.platform ?? defaults.platform,
-      architecture: item.architecture ?? defaults.architecture,
-      locale: item.locale ?? defaults.locale,
-      theme: item.theme ?? defaults.theme,
-      mode: item.mode ?? 'static',
-      variant: item.variant ?? defaults.variant,
-    }
-  })
-  return finalizeCatalog(profile, normalized)
+  return normalizeCatalogObject(JSON.parse(fs.readFileSync(filePath, 'utf8')), defaults)
 }
