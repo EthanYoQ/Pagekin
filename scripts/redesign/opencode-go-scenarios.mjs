@@ -108,9 +108,10 @@ const writeWithFixedSampling = async ({ app, page, fake, invoke, shoot }) => {
   await runSheet.waitForRunDone(page)
   await shoot('opencode-go-fixed-sampling')
   const sent = await requests()
-  assert.ok(sent.length >= 3, '测试连接、细纲、正文都发了')
+  const business = sent.filter(item => !item.isProbe)
+  assert.ok(business.length >= 3, '测试连接、细纲、正文都发了')
   assert.ok(sent.every(({ model, sendsTemperature }) => model === FIXED_SAMPLING_MODEL && !sendsTemperature), '测试连接和写章都不带温度')
-  return { requests: sent.length }
+  return { requests: business.length }
 }
 
 const setup = context => seedStageSample(context, { landOnChapter3: false, beforeReload: deleteChapter3Drafts })
@@ -147,7 +148,7 @@ const connect = locale => ({ model: true, setup,
     await page.locator('.stage-set-model').filter({ hasText: MODEL }).getByText('默认', { exact: true }).waitFor({ state: 'visible' })
     await stage.closeSettings(page)
 
-    const before = (await requests()).length
+    const before = (await requests()).filter(item => !item.isProbe).length
     await blueprint.open(page)
     await blueprint.writeNext(page)
     await runSheet.waitForRunDone(page)
@@ -155,7 +156,7 @@ const connect = locale => ({ model: true, setup,
     await shoot('opencode-go-chapter')
     const all = await requests()
     const business = all.filter(item => !item.isProbe)
-    const chapter = all.slice(before).filter(item => !item.isProbe)
+    const chapter = business.slice(before)
     assert.ok(chapter.length >= 2, '细纲和正文都走 OpenCode Go')
     assert.equal(new Set(chapter.map(({ session }) => session)).size, 1, '一章的几次请求用同一个会话标识')
     assert.ok(all.every(({ session, agent, model }) => session && /^ai-novel-writer\//u.test(agent) && model === MODEL))

@@ -292,7 +292,7 @@ export const EXT653_SCENARIOS = {
     const initial = await draftFacts(context.projectPath)
     const downgradeToSchema9 = initial.userVersion === CURRENT_PROJECT_SCHEMA_VERSION
       ? async () => {
-        assert.equal(CURRENT_PROJECT_SCHEMA_VERSION, 15, '单版本回退仅适配 schema 15，升级 schema 后须同步更新降级步骤')
+        assert.equal(CURRENT_PROJECT_SCHEMA_VERSION, 15, '单版本回退仅适配第 15 版数据结构，升级后须同步更新降级步骤')
         await readProjectDb(context.projectPath, db => {
           db.exec('ALTER TABLE project_core DROP COLUMN story_secrets')
           db.exec('ALTER TABLE characters DROP COLUMN context_inclusion')
@@ -307,7 +307,7 @@ export const EXT653_SCENARIOS = {
         measured.before = await draftFacts(context.projectPath)
         measured.annotationHistoryBefore = await readProjectDb(context.projectPath, db =>
           db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'annotation_history'").get().n)
-        assert.equal(measured.annotationHistoryBefore, 0, '降级到 schema 9 后不含 annotation_history 表')
+        assert.equal(measured.annotationHistoryBefore, 0, '降级到旧版数据结构后不含 annotation_history 表')
       }
       : undefined
     if (!downgradeToSchema9) measured.before = initial

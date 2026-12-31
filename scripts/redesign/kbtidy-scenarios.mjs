@@ -82,6 +82,20 @@ const finishTidy = app => app.evaluate(() => globalThis.__tidy.gate.resolve())
 const tidyStarted = app => app.evaluate(() => globalThis.__tidy.started.promise)
 const tidyStopped = app => app.evaluate(() => globalThis.__tidy.stopped.promise)
 const tidyEnded = app => app.evaluate(() => globalThis.__tidy.ended.promise)
+async function waitForTidyEnd(app, timeoutMs = 5_000) {
+  let timer
+  try {
+    await Promise.race([
+      tidyEnded(app).catch(() => {}),
+      new Promise(resolve => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const tidyCounts = app => app.evaluate(() => ({ optimizeCalls: globalThis.__tidy.calls, stopping: globalThis.__tidy.stopping, shownAfterMs: globalThis.__tidy.startedAt ? Math.round(globalThis.__tidy.shownAt - globalThis.__tidy.startedAt) : null }))
 const capsule = page => stage.root(page).locator('.stage-capsule')
 
@@ -160,7 +174,7 @@ const firstStep = locale => ({ model: true, setup: context => seed(context, loca
   } finally {
     await finishTidy(app).catch(() => {})
     if (await app.evaluate(() => Boolean(globalThis.__tidy?.shownAt)).catch(() => false)) {
-      await tidyEnded(app).catch(() => {})
+      await waitForTidyEnd(app)
     }
     await importing.catch(() => {})
   }
