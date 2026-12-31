@@ -80,10 +80,11 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
     const { resumeHandle, restartHandle, retryNonce, onRunOpened, ...intent } = selection
     if (resumeHandle && restartHandle) throw new Error('GENERATION_RECOVERY_SELECTION_INVALID')
     operation = selection.operation
-    importOrdinal = 0
-    importStage = !!intent.importSlot
     const previousRoot = context.mainGenerationRootHandle, previousRun = context.mainGenerationRunHandle
     const previousModelId = context.generationModelId, previousImportContext = context.data.importGenerationContext
+    const previousImportOrdinal = importOrdinal, previousImportStage = importStage
+    importOrdinal = 0
+    importStage = !!intent.importSlot
     let openedView: MainGenerationRunView | undefined
     let begunModelId: string | null = null
     try {
@@ -151,6 +152,8 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
       context.mainGenerationRunHandle = previousRun
       context.generationModelId = previousModelId
       context.data.importGenerationContext = previousImportContext
+      importOrdinal = previousImportOrdinal
+      importStage = previousImportStage
       throw error
     }
   }

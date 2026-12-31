@@ -1,4 +1,4 @@
-import type { ImportRunExecutionAuthority } from '../../src/shared/import-run'
+import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
 import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
 import type Database from 'better-sqlite3'
@@ -1980,6 +1980,35 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       imports.abandonIfUnableToRequest(run)
       const current = viewOf(run).nonReplayable ? await resume(request.handle) : viewOf(run)
       return execute({ handle: current.handle, invocationNonce, task: request.task }, request.execution)
+    },
+    splitImportBlueprintSlot: (request: import('../../src/shared/import-generation').ImportGenerationChannels['import-generation:split-blueprint-slot']['args'][0]) => {
+      assertCurrent()
+      const run = requireRun(request.handle)
+      const slot = imports.context(run).slot
+      if (slot.stage !== 'blueprints' || run.binding.sourceManifest.operation !== 'import-blueprints') {
+        throw new Error('GENERATION_IMPORT_STAGE_INVALID')
+      }
+      const range = parseImportRunChapterBatchCheckpointId(slot.batchId)
+      if (!range || range.contentFingerprintPrefixes.length <= 1) {
+        throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+      }
+      return deps.database.transaction(() => {
+        imports.assertMutable(run)
+        imports.assertExecution(run, request.execution)
+        if (repository.budget(run.rootActionId).root.status === 'cancelled') {
+          throw new Error('GENERATION_ACTION_CANCELLED')
+        }
+        const attempts = runAttempts(run.runId)
+        if (attempts.length === 0 || attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))) {
+          throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+        }
+        const latest = repository.receipt(attempts.at(-1)!.attemptId)
+        if (latest.failureCode || latest.result?.finishReason !== 'length') {
+          throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+        }
+        repository.retireSplitImportBlueprintRunWithinTransaction(run.runId)
+        return { retired: true as const }
+      }).immediate()
     },
     characterProposals: characters,
     approveCharacterProposal: (request: ApproveCharacterProposalRequest) => {

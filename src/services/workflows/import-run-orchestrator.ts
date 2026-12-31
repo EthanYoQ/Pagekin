@@ -37,6 +37,19 @@ export const IMPORT_KNOWLEDGE_BATCH_SIZE = IMPORT_RUN_KNOWLEDGE_BATCH_SIZE
 export const IMPORT_BLUEPRINT_BATCH_SIZE = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
 const IMPORT_RUN_HEARTBEAT_MAX_INTERVAL_MS = 60_000
 
+export class ImportBlueprintBatchSplitRequestedError extends Error {
+  constructor(readonly splitAt: number) {
+    super(`IMPORT_BLUEPRINT_BATCH_SPLIT:${splitAt}`)
+    this.name = 'ImportBlueprintBatchSplitRequestedError'
+  }
+}
+
+export function isImportBlueprintBatchSplitRequestedError(
+  error: unknown,
+): error is ImportBlueprintBatchSplitRequestedError {
+  return error instanceof ImportBlueprintBatchSplitRequestedError
+}
+
 export interface ImportRunExecutionContext {
   cancelled: boolean
   cancelRequested?: boolean
@@ -619,23 +632,42 @@ export class ImportRunOrchestrator {
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
     while (page.length > 0) {
-      for (const batch of splitContiguousBatches(page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)), IMPORT_BLUEPRINT_BATCH_SIZE)) {
+      const pendingBatches = splitContiguousBatches(
+        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
+        IMPORT_BLUEPRINT_BATCH_SIZE,
+      )
+      while (pendingBatches.length > 0) {
+        const batch = pendingBatches.shift()!
         const checkpoint = createImportRunChapterBatchCheckpointId(batch)
         stopIfCancelled(context, run.locale)
-        const result = await this.executeDurableEffect(
-          run,
-          execution,
-          'blueprints',
-          checkpoint,
-          `blueprints:${checkpoint}`,
-          'chapter-blueprint-range',
-          commit => this.dependencies.inferBlueprints(batch, checkpoint, run, commit),
-        )
-        run = result.run
-        execution.current = result.execution
-        visited += batch.length
-        callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
-        stopIfCancelled(context, run.locale)
+        try {
+          const result = await this.executeDurableEffect(
+            run,
+            execution,
+            'blueprints',
+            checkpoint,
+            `blueprints:${checkpoint}`,
+            'chapter-blueprint-range',
+            commit => this.dependencies.inferBlueprints(batch, checkpoint, run, commit),
+          )
+          run = result.run
+          execution.current = result.execution
+          visited += batch.length
+          callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
+          stopIfCancelled(context, run.locale)
+        } catch (error) {
+          if (
+            isImportBlueprintBatchSplitRequestedError(error)
+            && batch.length > 1
+            && error.splitAt > 0
+            && error.splitAt < batch.length
+          ) {
+            stopIfCancelled(context, run.locale)
+            pendingBatches.unshift(batch.slice(0, error.splitAt), batch.slice(error.splitAt))
+            continue
+          }
+          throw error
+        }
       }
       after = page.at(-1)!.number
       page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)

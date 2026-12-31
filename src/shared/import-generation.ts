@@ -32,4 +32,5 @@ export interface ImportGenerationRecovery {
 export interface ImportGenerationChannels {
   'import-generation:read': { args: [{ slot: ImportGenerationSlot; runId?: string }]; return: ImportGenerationRecovery | null }
   'import-generation:execute': { args: [{ handle: MainGenerationRunHandle; ordinal: number; task: GenerationTask; execution?: ImportRunExecutionAuthority }]; return: MainGenerationExecuteReceipt }
+  'import-generation:split-blueprint-slot': { args: [{ handle: MainGenerationRunHandle; execution: ImportRunExecutionAuthority }]; return: { retired: true } }
 }

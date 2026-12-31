@@ -153,7 +153,8 @@ export class ImportGeneration {
       if (receipt?.state !== 'committed') throw new Error('GENERATION_IMPORT_PREVIOUS_EFFECT_REQUIRED')
     }
     const latest = records.at(-1)
-    const lineage = latest && !this.runs.importRetired(latest.runId) ? latest : undefined
+    const lineage = latest && (!this.runs.importRetired(latest.runId)
+      || this.runs.importRetirementReason(latest.runId) === 'blueprint-batch-split') ? latest : undefined
     if (selection.parentRootActionId && selection.parentRootActionId !== lineage?.rootActionId) throw new Error('GENERATION_IMPORT_ROOT_CHANGED')
     if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }
     const parentRootActionId = selection.parentRootActionId

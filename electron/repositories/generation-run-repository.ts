@@ -961,6 +961,20 @@ export class GenerationRunRepository {
             if (!hasEffectReceipt(slot.batchId)) retire.run(run.runId);
         }
     }
+    retireSplitImportBlueprintRunWithinTransaction(runId: string): void {
+        if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
+        const run = this.get(runId);
+        if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
+        this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split') WHERE run_id=?`).run(runId);
+    }
+    importRetirementReason(runId: string): 'blueprints-cleared' | 'legacy-batch-resized' | 'blueprint-batch-split' | null {
+        const entry = this.bindingAt(runId, '$."$importRetirement"');
+        if (!entry || entry.type !== 'text') return null;
+        if (entry.value === 'blueprints-cleared' || entry.value === 'legacy-batch-resized' || entry.value === 'blueprint-batch-split') {
+            return entry.value;
+        }
+        return null;
+    }
     importRetired(runId: string): boolean {
         return this.bindingAt(runId, '$."$importRetirement"')?.type != null;
     }

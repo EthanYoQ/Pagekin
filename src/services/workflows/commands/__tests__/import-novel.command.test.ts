@@ -709,7 +709,12 @@ describe('InferBlueprintsPerChapterCommand', () => {
   }
 
   it('automatically splits multi-chapter length truncation down to single chapters and commits all blueprints in standalone mode', async () => {
-    stubIpcInvoke(() => ({ success: true }))
+    stubIpcInvoke(channel => {
+      if (channel === 'db:blueprint-character-sync-get') {
+        return { status: 'completed', completionReceipt: { operationId: 'sync-1', status: 'committed' } }
+      }
+      return { success: true }
+    })
     useLLMStore.setState({ defaultModelId: 'model-a' })
     const requestedChapters: number[][] = []
     useFakeModelStream.setState({
@@ -965,6 +970,104 @@ describe('InferBlueprintsPerChapterCommand', () => {
     expect(lines).toContain('Blueprint inference did not finish: Too long for the model. In Settings, raise its max output or use another model.')
     expect(lines.some(line => line.includes('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE'))).toBe(false)
     expect(lines.some(line => line.includes('Retrying Chapter 1 with validation feedback'))).toBe(false)
+  })
+
+  it('completes and commits a single chapter when compact retry succeeds after initial length truncation', async () => {
+    stubIpcInvoke(channel => {
+      if (channel === 'db:blueprint-character-sync-get') {
+        return { status: 'completed', completionReceipt: { operationId: 'sync-1', status: 'committed' } }
+      }
+      return { success: true }
+    })
+    useLLMStore.setState({ defaultModelId: 'model-a' })
+    let call = 0
+    useFakeModelStream.setState({
+      generateStream: vi.fn<FakeGenerateStream>(async (_messages, streamCallbacks) => {
+        call += 1
+        if (call === 1) {
+          streamCallbacks.onDone?.('{"blueprints":[{"chapterNumber":1,"title":"匿名信"', undefined, 'length')
+          return 'length-single-1'
+        }
+        streamCallbacks.onDone?.(JSON.stringify({
+          blueprints: [{
+            chapterNumber: 1,
+            title: '匿名信',
+            role: '起',
+            purpose: '引出悬案',
+            keyEvents: '主角收到雨夜匿名信。',
+            characters: ['主角'],
+            relationships: [],
+            suspenseHook: '门外脚步声停住。',
+          }],
+        }), undefined, 'stop')
+        return 'stop-compact-2'
+      }),
+    })
+    const slot = { runId: 'import-run-1', stage: 'blueprints' as const, batchId: '1-1-11111111' }
+    const { deps, attempts, advances } = createImportSlotEnforcingDeps({ mainOwned: true })
+    const context = createContext()
+    context.data.importGenerationSlot = slot
+    context.data.importRunExecution = { owner: 'owner-1', epoch: 1 }
+    context.data.importGenerationContext = {
+      slot,
+      manifestFingerprint: 'a'.repeat(64),
+      totalChapters: 1,
+      totalWords: 5,
+      core: {
+        projectName: '测试书',
+        writingLanguage: 'zh-CN',
+        creativeStrategy: 'balanced',
+        narrativeThreadDormantChapterThreshold: 5,
+        genre: '悬疑',
+        subGenre: '',
+        targetAudience: '',
+        totalChapters: 1,
+        wordsPerChapter: 1000,
+        plotStructure: 'three_act',
+        narrativePov: 'third_limited',
+        writingStyle: '',
+        referenceWorks: '',
+        globalGuidance: '',
+        goldenFinger: '',
+        coreOutline: '',
+        worldSetting: '',
+        protagonistProfile: '',
+        premise: '',
+        worldbuilding: '',
+        charactersArch: '',
+        synopsis: '',
+        characterStates: '',
+      },
+      prompts: {
+        infer_single_chapter_blueprint: {
+          key: 'infer_single_chapter_blueprint',
+          name: '单章蓝图',
+          content: '{{novel_config_summary}}\n{{chapter_content}}',
+          systemRole: '结构分析师',
+          isCustom: false,
+        },
+      },
+      chapters: [{ number: 1, title: '匿名信', content: '雨夜来信。', contentFingerprint: '1'.repeat(64), wordCount: 5 }],
+    }
+    const commit = vi.fn<(request: BlueprintRangeCommitRequest) => Promise<BlueprintRangeCommitReceipt>>()
+      .mockResolvedValue({
+        operationId: 'op-compact-1',
+        startChapter: 1,
+        endChapter: 1,
+        snapshot: [{ chapterNumber: 1, title: '匿名信', role: '起', purpose: '引出悬案', keyEvents: '主角收到雨夜匿名信。', characters: ['主角'], suspenseHook: '门外脚步声停住。', userGuidance: '', notes: '', notesUpdatedAt: '' }],
+        characterSyncOperation: { operationId: 'sync-1', status: 'already-satisfied' },
+      } as unknown as BlueprintRangeCommitReceipt)
+
+    await new RuntimeInferBlueprintsPerChapterCommand(deps, commit).execute({
+      step: {},
+      context,
+      callbacks,
+    })
+
+    expect(attempts()).toBe(2)
+    expect(advances()).toBe(1)
+    expect(commit).toHaveBeenCalledOnce()
+    expect(commit.mock.calls[0]?.[0].generationRunHandle?.runId).toBe('import-run-retry-1')
   })
 
   it('still runs syntax repair and compact validation retry when previous attempts finish with stop', async () => {

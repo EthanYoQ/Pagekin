@@ -142,6 +142,7 @@ export interface StructuredBatchFailure {
     actualCharacters?: number
     maxCharacters?: number
   }
+  splitHandoffAt?: number
   terminal?: TerminalProviderFailureError | WorkflowCancelledError
 }
 
@@ -180,12 +181,19 @@ function incompleteReplyNote(reason: StructuredGenerationFailureReason): AuthorN
   return note('模型的回复没有正常结束，请重试。', "The model's reply did not finish normally. Try again.", 'モデルの応答が正常に終わりませんでした。もう一度お試しください。')
 }
 
+export type StructuredBatchLengthRecoveryEvent<TInput> =
+  | { kind: 'split'; items: readonly TInput[]; splitAt: number; validatedCount: number }
+  | { kind: 'compact-single'; item: TInput; validatedCount: number }
+
 export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   contract: StructuredBatchContract<TInput, TOutput>
   session: Pick<GenerationSession, 'complete'>
   writingLanguage: WritingLanguage
   allowPostDispatchContextLengthSplit?: boolean
   allowPostDispatchIncompleteRetry?: boolean
+  onBeforePostDispatchLengthRecovery?: (
+    event: StructuredBatchLengthRecoveryEvent<TInput>,
+  ) => Promise<'continue' | 'handoff'>
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
@@ -373,13 +381,48 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
           receipt.compactSingleFallbackCount = compactFallbackKeys.size
           await executeBatch(items, { ...(diagnostic ? { diagnostic } : {}) })
         }
+        const recoverFromLengthSplit = async (): Promise<void> => {
+          const midpoint = Math.floor(items.length / 2)
+          const action = await dependencies.onBeforePostDispatchLengthRecovery?.({
+            kind: 'split',
+            items: [...items],
+            splitAt: midpoint,
+            validatedCount: validated.length,
+          }) ?? 'continue'
+          if (action === 'handoff') {
+            throw new ExecutionFailure({
+              code: 'limit_exceeded',
+              reason: 'output_limit',
+              failure: { note: OUTPUT_TOO_LONG },
+              splitHandoffAt: midpoint,
+            })
+          }
+          receipt.splitCount += 1
+          await executeBatch(items.slice(0, midpoint))
+          await executeBatch(items.slice(midpoint))
+        }
+        const recoverFromLengthCompact = async (): Promise<void> => {
+          const action = await dependencies.onBeforePostDispatchLengthRecovery?.({
+            kind: 'compact-single',
+            item: items[0]!,
+            validatedCount: validated.length,
+          }) ?? 'continue'
+          if (action === 'handoff') {
+            throw new ExecutionFailure({
+              code: 'limit_exceeded',
+              reason: 'output_limit',
+              failure: { note: OUTPUT_TOO_LONG },
+            })
+          }
+          await runCompactFallback()
+        }
         if (
           outcome.status === 'incomplete'
           && outcome.finishReason === 'length'
           && allowPostDispatchIncompleteRetry
           && canUseCompactFallback
         ) {
-          await runCompactFallback()
+          await recoverFromLengthCompact()
           return
         }
         if (outcome.status === 'incomplete') {
@@ -407,10 +450,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               failure: { note: OUTPUT_TOO_LONG },
             })
           }
-          const midpoint = Math.floor(items.length / 2)
-          receipt.splitCount += 1
-          await executeBatch(items.slice(0, midpoint))
-          await executeBatch(items.slice(midpoint))
+          await recoverFromLengthSplit()
           return
         }
 
@@ -459,14 +499,11 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               if (repaired.finishReason === 'length') {
                 if (allowPostDispatchIncompleteRetry) {
                   if (items.length > 1) {
-                    const midpoint = Math.floor(items.length / 2)
-                    receipt.splitCount += 1
-                    await executeBatch(items.slice(0, midpoint))
-                    await executeBatch(items.slice(midpoint))
+                    await recoverFromLengthSplit()
                     return
                   }
                   if (canUseCompactFallback) {
-                    await runCompactFallback()
+                    await recoverFromLengthCompact()
                     return
                   }
                 }

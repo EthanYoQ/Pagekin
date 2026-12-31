@@ -316,6 +316,7 @@ function productionDependencies(
         undefined,
         async request => (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt,
         run.referenceIsolated === true,
+        true,
       ).execute({ step: {} as never, context, callbacks })
     },
     listBlueprintChapterNumbers: async () => new Set(

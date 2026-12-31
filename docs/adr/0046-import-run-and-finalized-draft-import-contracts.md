@@ -302,3 +302,14 @@
 **ACCEPTED_RISK**：超过搜索边界（`K > 6`）的部分历史跳选组合可能出现重复识别假阴性，导致作者需要手动处理冲突、转存或跳过。接受该便利性损失，以维持既有定稿保护及候选搜索成本的可控性。
 
 **Reopen Criteria**：仅当出现可复现的真实用户受阻案例、既有定稿保护失效，或产品明确要求持久化恢复任意历史导入选择时，重新评估该决策。
+
+## 2026-12-31 蓝图多章输出截断自动拆批与单章精简重试槽位契约（#1622）
+
+- **不放松既有单槽位防重复计费护栏**：主进程 `executeImportGeneration` 继续强制校验 `GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE`，`ImportGeneration.rejected` 与 `assertImportGenerationSources` 继续拒绝任何含非 `stop` 尝试的运行直接提交，绝不在已被截断的同一 `DurableGenerationRun` 上继续追加后续 `ordinal`。
+- **多章批次 `length` 截断的合规槽位拆批（`import-generation:split-blueprint-slot`）**：
+  - 当 `blueprints` 阶段的多章批次（章数 `> 1`）在未落盘收据前以 `finishReason === 'length'` 且无 `failureCode` 结算时，渲染端通过 `import-generation:split-blueprint-slot` 请求主进程在 SQLite `immediate` 事务内核验全部前置条件（当前会话有效、`stage === 'blueprints'`、多章范围、无 `prepared`/`committed` 收据、执行租约有效且未取消、无在途尝试、末次尝试确以 `length` 且无 `failureCode` 结算），然后将该旧运行标记 `$importRetirement = 'blueprint-batch-split'`。
+  - 已标记 `'blueprint-batch-split'` 的运行不可继续派发或提交（`GENERATION_IMPORT_EFFECT_STALE`），不再阻塞更小范围子批次槽位准入；与 `'blueprints-cleared'` 不同，它在 `ImportGeneration.admit` 中保留原 `rootActionId` 谱系、冻结模型与根预算，不另起新根绕过预算上限。若后续用户触发清空全部蓝图，旧标记会被覆盖为 `'blueprints-cleared'` 并正常切断根谱系。
+  - `ImportRunOrchestrator.executeBlueprints` 收到拆批交接信号后将未完成多章二分拆为更小连续批次（直至单章），每个子批拥有独立规范槽位与独立持久收据，任一子批完成后立即落库；若中途崩溃或取消，续跑重放已提交子批，绝不重复计费。
+- **单章 `length` 截断的合规 `retryOf` 精简重试与准确停止**：
+  - 单章批次（或拆批到单章后）触发 `finishReason === 'length'` 时，不允许走 `split-blueprint-slot`（主进程拒绝并报 `GENERATION_IMPORT_SPLIT_NOT_ALLOWED`），而是通过 `advanceMainGenerationRun` 在同一槽位上按 `importSlotNonce(slotKey, existing)` 开启新的 `retryOf` 运行（复用同 `rootActionId` 与冻结模型、`ordinal` 归零），附带精简输出约束执行至多一次单章精简重试；若成功则以新运行句柄提交，若在提交前崩溃重开则直接重放该新运行的已结算结果；若精简重试仍触发 `length`，立即以 `OUTPUT_TOO_LONG` 指引停止，绝不覆盖为 `GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE`。
+- **既有 `stop` 路径不变**：`finishReason === 'stop'` 下的纯语法修复、校验诊断单章重试、空白回复拆批及 `GENERATION_CONTEXT_LENGTH_EXCEEDED` 终态阻断均保持原契约。
