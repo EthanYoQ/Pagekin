@@ -17,6 +17,7 @@ import {
   buildStructuredSyntaxRepairTask,
   isRepairableDirectJsonSyntaxFailure,
   preservesStructuredJsonEvidence,
+  recoverStructuredJsonPunctuation,
 } from './structured-syntax-repair'
 
 export type StructuredItemKey = string | number
@@ -414,7 +415,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
         }
 
         let candidateReceipt = outcome.receipt
-        let candidateContent = outcome.content
+        let candidateContent = recoverStructuredJsonPunctuation(outcome.content)
         let syntaxRepairApplied = false
         if (isRepairableDirectJsonSyntaxFailure(candidateContent)) {
           const originalContract = task.messages

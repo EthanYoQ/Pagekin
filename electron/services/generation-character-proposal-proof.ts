@@ -235,7 +235,12 @@ export function proveCharacterProposal(db: Database.Database, runs: GenerationRu
     const manifest = artifacts.find(item => item.artifactId === source.manifestArtifactId)
     if (!manifest || run.binding.sourceManifest.operation !== 'character-architecture') throw new Error('CHARACTER_PROPOSAL_MANIFEST_INVALID')
     items = parseArchitectureCharacterProposal(
-      { manifest, details: artifacts.filter(item => item !== manifest) },
+      {
+        manifest,
+        details: artifacts
+          .filter(item => item !== manifest)
+          .map(item => ({ artifactId: item.artifactId, text: recoverStructuredJsonPunctuation(item.text) })),
+      },
       architectureDerivationVersion,
       architectureProposalWritingLanguage(run.binding.sourceManifest),
     )
@@ -248,7 +253,10 @@ export function proveCharacterProposal(db: Database.Database, runs: GenerationRu
       if (typeof material.fileName !== 'string' || typeof material.text !== 'string') throw new Error('CHARACTER_PROPOSAL_SOURCE_INVALID')
       return material
     })
-    items = parsePlanningMaterialCharacterProposal({ artifacts, expectedSourceIds: characterProposalMaterialChunks(materials).map(item => item.sourceId) })
+    items = parsePlanningMaterialCharacterProposal({
+      artifacts: artifacts.map(item => ({ artifactId: item.artifactId, text: recoverStructuredJsonPunctuation(item.text) })),
+      expectedSourceIds: characterProposalMaterialChunks(materials).map(item => item.sourceId),
+    })
   }
   const model = run.binding.sourceManifest.modelReceipt as { modelRevision: string }
   const sourceHash = textHash(JSON.stringify([source, items]))

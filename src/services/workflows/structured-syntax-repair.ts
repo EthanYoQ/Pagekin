@@ -114,8 +114,129 @@ const IMPORT_STRING_KEYS = new Set([
   'keyItems', 'recentEvents', 'note', 'rawName', 'reason', 'mergedInto',
 ])
 
+const CHINESE_NUMERAL_DIGITS: Readonly<Record<string, number>> = {
+  零: 0, 〇: 0, 一: 1, 壹: 1, 二: 2, 贰: 2, 三: 3, 叁: 3,
+  四: 4, 肆: 4, 五: 5, 伍: 5, 六: 6, 陆: 6, 七: 7, 柒: 7, 八: 8, 捌: 8, 九: 9, 玖: 9,
+}
+
+const CHINESE_SECTION_UNITS: Readonly<Record<string, number>> = {
+  十: 10, 拾: 10, 百: 100, 佰: 100, 千: 1000, 仟: 1000,
+}
+
+const BARE_SCALAR_RE = /[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}\-·~～]*[\p{L}\p{N}])?/uy
+const BARE_SCALAR_FORBIDDEN = new Set([
+  'true', 'false', 'null', 'none', 'undefined', 'nan', 'infinity', 'tru', 'fals', 'nul',
+])
+
+type EvidenceToken =
+  | { kind: 'exact'; value: string }
+  | { kind: 'bare-scalar'; raw: string; numericValue?: number }
+
+function parseChineseNumeralSection(
+  section: string,
+  allowLeadingZero: boolean,
+  allowStandaloneLiang: boolean,
+): number | undefined {
+  if (!section) return undefined
+  if (allowStandaloneLiang && section === '两') return 2
+  let total = 0
+  let pendingDigit: number | null = null
+  let pendingIsLiang = false
+  let maxNextUnit = 1000
+  let sawZero = false
+  let sawAnyUnit = false
+  for (const char of section) {
+    if (char === '零' || char === '〇') {
+      if ((!allowLeadingZero && total === 0 && pendingDigit === null && !sawAnyUnit) || sawZero || pendingDigit !== null) {
+        return undefined
+      }
+      sawZero = true
+      continue
+    }
+    if (char === '两') {
+      if (pendingDigit !== null) return undefined
+      pendingDigit = 2
+      pendingIsLiang = true
+      continue
+    }
+    if (char in CHINESE_NUMERAL_DIGITS) {
+      if (pendingDigit !== null) return undefined
+      pendingDigit = CHINESE_NUMERAL_DIGITS[char]!
+      pendingIsLiang = false
+      continue
+    }
+    if (char in CHINESE_SECTION_UNITS) {
+      const unit = CHINESE_SECTION_UNITS[char]!
+      if (unit > maxNextUnit) return undefined
+      if (pendingIsLiang && unit < 100) return undefined
+      let digit: number
+      if (pendingDigit !== null) {
+        digit = pendingDigit
+      } else if (unit === 10 && total === 0 && !sawZero && !allowLeadingZero) {
+        digit = 1
+      } else {
+        return undefined
+      }
+      total += digit * unit
+      pendingDigit = null
+      pendingIsLiang = false
+      maxNextUnit = unit / 10
+      sawZero = false
+      sawAnyUnit = true
+      continue
+    }
+    return undefined
+  }
+  if (pendingIsLiang) return undefined
+  if (pendingDigit === null) return sawZero ? undefined : total
+  if (total > 0 && maxNextUnit >= 10 && !sawZero) return undefined
+  return total + pendingDigit
+}
+
+function parseChineseNumeral(text: string): number | undefined {
+  if (text === '零' || text === '〇') return 0
+  if (text === '两') return 2
+  const wanParts = text.split(/[万萬]/u)
+  if (wanParts.length > 2) return undefined
+  if (wanParts.length === 1) return parseChineseNumeralSection(text, false, false)
+  const [highText, lowText] = wanParts as [string, string]
+  if (!highText) return undefined
+  const high = parseChineseNumeralSection(highText, false, true)
+  if (high === undefined || high === 0) return undefined
+  if (!lowText) return high * 10_000
+  const startsWithZero = lowText.startsWith('零') || lowText.startsWith('〇')
+  if (!startsWithZero && !/[千仟]/u.test(lowText)) return undefined
+  const low = parseChineseNumeralSection(lowText, startsWithZero, false)
+  if (low === undefined || low === 0) return undefined
+  return high * 10_000 + low
+}
+
+function matchUnquotedBareScalar(source: string, index: number): { raw: string; end: number } | undefined {
+  BARE_SCALAR_RE.lastIndex = index
+  const raw = BARE_SCALAR_RE.exec(source)?.[0]
+  if (!raw) return undefined
+  const end = BARE_SCALAR_RE.lastIndex
+  if (BARE_SCALAR_FORBIDDEN.has(raw.toLowerCase())) return undefined
+  if (!/[\p{L}〇]/u.test(raw)) return undefined
+  const hasHan = /\p{Script=Han}|〇/u.test(raw)
+  if (/^[0-9]/u.test(raw) && !hasHan) return undefined
+  const tail = source.slice(end)
+  if (/^\s*[,}\]]/u.test(tail)) return { raw, end }
+  if (/^\s*$/u.test(tail) && hasHan) return { raw, end }
+  return undefined
+}
+
+function evidenceTokenMatches(before: EvidenceToken, after: EvidenceToken): boolean {
+  if (after.kind !== 'exact') return false
+  if (before.kind === 'exact') return before.value === after.value
+  if (after.value === JSON.stringify(before.raw)) return true
+  if (before.numericValue === undefined) return false
+  const numericText = String(before.numericValue)
+  return after.value === numericText || after.value === JSON.stringify(numericText)
+}
+
 function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys = false) {
-  const tokens: string[] = []
+  const tokens: EvidenceToken[] = []
   const containers: (Set<string> | null)[] = []
   const scalar = /"(?:[^"\\]|\\.)*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/uy
   let previous = ''
@@ -137,14 +258,34 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
         copied = index + 1
       }
     } else if ('{}[]'.includes(character)) {
-      tokens.push(character)
+      tokens.push({ kind: 'exact', value: character })
       if (character === '{') containers.push(new Set())
       else if (character === '[') containers.push(null)
       else containers.pop()
     } else {
       scalar.lastIndex = index
       const raw = scalar.exec(source)?.[0]
-      if (!raw) return undefined
+      const validStandardScalar = raw !== undefined && (
+        character === '"'
+        || scalar.lastIndex === source.length
+        || /[\s,}\]]/u.test(source[scalar.lastIndex]!)
+      )
+      if (!validStandardScalar) {
+        if (normalize && previous === ':' && containers.at(-1) != null && character !== '"') {
+          const bare = matchUnquotedBareScalar(source, index)
+          if (bare) {
+            corrected += source.slice(copied, index) + JSON.stringify(bare.raw)
+            copied = index = bare.end
+            const numericValue = parseChineseNumeral(bare.raw)
+            tokens.push(numericValue === undefined
+              ? { kind: 'bare-scalar', raw: bare.raw }
+              : { kind: 'bare-scalar', raw: bare.raw, numericValue })
+            previous = 'v'
+            continue
+          }
+        }
+        return undefined
+      }
       let keyToken = false
       if (character === '"') {
         const keys = containers.at(-1)
@@ -156,7 +297,7 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
           copied = index = scalar.lastIndex - 1
           if (checkDuplicateKeys && keys!.has(key)) return undefined
           keys!.add(key)
-          tokens.push(JSON.stringify(key))
+          tokens.push({ kind: 'exact', value: JSON.stringify(key) })
           previous = ':'
           continue
         }
@@ -167,12 +308,12 @@ function lexicalEvidence(source: string, normalize = false, checkDuplicateKeys =
             keys!.add(value)
             keyToken = true
           }
-          tokens.push(JSON.stringify(value))
+          tokens.push({ kind: 'exact', value: JSON.stringify(value) })
         } catch {
           return undefined
         }
       } else {
-        tokens.push(raw)
+        tokens.push({ kind: 'exact', value: raw })
       }
       index = scalar.lastIndex
       previous = keyToken ? 'k' : character
@@ -299,6 +440,7 @@ export function preservesStructuredJsonEvidence(candidate: string, repaired: str
   }
   const before = lexicalEvidence(candidate.trim(), true, false)?.tokens
   const after = lexicalEvidence(repaired.trim(), false, true)?.tokens
-  if (!before || !after || before.some((token, index) => token !== after[index])) return false
-  return after.slice(before.length).every(token => token === '}' || token === ']')
+  if (!before || !after || after.length < before.length) return false
+  if (before.some((token, index) => !evidenceTokenMatches(token, after[index]!))) return false
+  return after.slice(before.length).every(token => token.kind === 'exact' && (token.value === '}' || token.value === ']'))
 }
