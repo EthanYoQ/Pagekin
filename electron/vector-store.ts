@@ -1163,7 +1163,7 @@ export async function addChunks(
     supersedes?: (document: DocumentInfo) => boolean
   },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => addChunksInternal(projectPath, docId, fileName, chunks, embedding, filePath, undefined, metadata))
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => addChunksInternal(projectPath, docId, fileName, chunks, embedding, filePath, metadata))
 }
 
 function writtenTables(names: readonly string[]): KnowledgeTables {
@@ -1185,7 +1185,6 @@ async function addChunksInternal(
   chunks: string[],
   embedding?: EmbeddingVectors,
   filePath?: string,
-  options?: { tidy?: boolean },
   metadata?: {
     chapterNumber?: number
     chapterTitle?: string
@@ -1193,6 +1192,7 @@ async function addChunksInternal(
     materialRole?: KnowledgeMaterialRole
     supersedes?: (document: DocumentInfo) => boolean
   },
+  options?: { tidy?: boolean },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
   if (!validateChunks(chunks)) {
     return { success: false, chunkCount: 0, error: 'KNOWLEDGE_BASE_CHUNKS_INVALID' }
@@ -1348,12 +1348,11 @@ export async function restoreFinalChapterChunks(
     try {
       await changeTablesOrRestore(db, targets.filter(name => before.includes(name)), async () => {
         const result = await addChunksInternal(projectPath, docId, fileName, chunks, undefined, KNOWLEDGE_COPY_MARKER + docId,
-          { tidy: false },
-          { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter' })
+          { ...chapter, corpusKind: 'project-knowledge', materialRole: 'finalized-chapter' },
+          { tidy: false })
         if (!result.success) throw new Error(result.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED')
         commitCopy()
       })
-      queueKnowledgeTidy(projectPath, projectStorageRoot, () => getConnection(projectPath), writtenTables)
     } catch (error) {
       const candidates = targets.filter(name => !before.includes(name))
       if (candidates.length) {
@@ -1364,6 +1363,7 @@ export async function restoreFinalChapterChunks(
       }
       throw error
     }
+    queueKnowledgeTidy(projectPath, projectStorageRoot, () => getConnection(projectPath), writtenTables)
   })
 }
 
