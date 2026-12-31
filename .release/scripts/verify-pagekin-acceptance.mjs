@@ -70,6 +70,9 @@ export function validateAcceptancePolicy(policy, releaseProfile = null) {
     if (req.requireMatchingFrozenSha !== true) errors.push('POLICY_MUST_REQUIRE_FROZEN_SHA')
     if (req.requireNonEmptyArtifactDigests !== true) errors.push('POLICY_MUST_REQUIRE_ARTIFACT_DIGESTS')
     if (req.requireAssetDigestParity !== true) errors.push('POLICY_MUST_REQUIRE_ASSET_DIGEST_PARITY')
+    if (!Array.isArray(req.allowedEvidenceProfiles) || req.allowedEvidenceProfiles.length === 0 || !req.allowedEvidenceProfiles.every(isNonEmptyString)) {
+      errors.push('POLICY_MUST_DECLARE_ALLOWED_EVIDENCE_PROFILES')
+    }
     if (!Array.isArray(req.allowedExternalRequestStates) || req.allowedExternalRequestStates.length !== 1 || req.allowedExternalRequestStates[0] !== 'CLEAR') {
       errors.push('POLICY_MUST_ALLOW_ONLY_CLEAR_EXTERNAL_REQUESTS')
     }
@@ -382,6 +385,9 @@ export function renderReleaseDecisionCard({ result, card = null, policy = null, 
   lines.push('<details>', '<summary>技术附录（供查验，无需据此审批）</summary>', '')
   lines.push(`- 机器裁决：\`${result.verdict}\`（退出码 \`${result.exitCode}\`）`)
   lines.push(`- 冻结提交：\`${result.expectedSha}\``)
+  const evidenceProfile = acceptance?.evidence?.evidenceProfile ?? acceptance?.evidenceProfile ?? acceptance?.profile
+  if (isNonEmptyString(evidenceProfile)) lines.push(`- 证据配置：\`${evidenceProfile.trim()}\``)
+  if (isNonEmptyString(acceptance?.evidence?.catalogDigest)) lines.push(`- 场景目录摘要：\`${acceptance.evidence.catalogDigest}\``)
   if (result.reasons.length > 0) lines.push(`- 阻断/未验原因：${result.reasons.map(r => `\`${r}\``).join('、')}`)
   if (result.verifiedPlatforms.length > 0) lines.push(`- 已核验平台：${result.verifiedPlatforms.map(p => `\`${p}\``).join('、')}`)
   if (result.verifiedAssets.length > 0) {
@@ -406,6 +412,7 @@ export function buildAcceptanceSummary({
   extraFailReasons = [],
   extraUnverifiedReasons = [],
   requireAssetDigests = true,
+  allowedEvidenceProfiles = ['full-mock', 'real-model', 'release-full', 'baseline'],
 }) {
   if (!SHA1_HEX.test(String(expectedSha || ''))) throw new Error(`INVALID_EXPECTED_SHA:${expectedSha}`)
   const normalizedChecks = Object.fromEntries(Object.entries(checks).sort((a, b) => cmp(a[0], b[0])))
@@ -420,6 +427,8 @@ export function buildAcceptanceSummary({
   let residualProcesses = null
   let externalWrites = null
   let unresolvedBlockers = null
+  let evidenceProfile = null
+  let catalogDigest = null
 
   if (!isPlainObject(evidenceReport)) {
     unverifiedReasons.push('MISSING_EVIDENCE_BUNDLE')
@@ -427,6 +436,12 @@ export function buildAcceptanceSummary({
     if (String(evidenceReport.headSha || '').toLowerCase() !== expectedSha) failReasons.push('EVIDENCE_REPORT_SHA_MISMATCH')
     if (evidenceReport.verdict === 'FAIL') failReasons.push('EVIDENCE_REPORT_FAILED')
     else if (evidenceReport.verdict !== 'PASS') unverifiedReasons.push('EVIDENCE_REPORT_UNVERIFIED')
+    evidenceProfile = isNonEmptyString(evidenceReport.profile) ? evidenceReport.profile.trim() : null
+    catalogDigest = typeof evidenceReport.catalogDigest === 'string' && SHA256_HEX.test(evidenceReport.catalogDigest) ? evidenceReport.catalogDigest : null
+    if (!evidenceProfile) unverifiedReasons.push('MISSING_EVIDENCE_PROFILE')
+    else if (Array.isArray(allowedEvidenceProfiles) && !allowedEvidenceProfiles.includes(evidenceProfile)) {
+      failReasons.push(`DISALLOWED_EVIDENCE_PROFILE:${evidenceProfile}`)
+    }
     const metrics = extractSafetyMetrics(evidenceReport)
     failReasons.push(...metrics.conflicts)
     externalRequestsState = metrics.externalRequestsState ?? 'UNKNOWN'
@@ -478,6 +493,8 @@ export function buildAcceptanceSummary({
     ...(isPositiveInt(runAttempt) ? { runAttempt } : {}),
     checks: normalizedChecks,
     evidence: {
+      evidenceProfile,
+      ...(catalogDigest ? { catalogDigest } : {}),
       unresolvedBlockers,
       externalRequestsState,
       forcedClose,
@@ -555,6 +572,11 @@ export function verifyPagekinAcceptance({
     }
 
     const req = policy?.evidenceRequirements ?? {}
+    const accProfile = acceptance.evidence?.evidenceProfile ?? acceptance.evidenceProfile ?? acceptance.profile ?? null
+    if (Array.isArray(req.allowedEvidenceProfiles)) {
+      if (!isNonEmptyString(accProfile)) (accVerdict === 'PASS' ? failReasons : unverifiedReasons).push('MISSING_EVIDENCE_PROFILE')
+      else if (!req.allowedEvidenceProfiles.includes(accProfile.trim())) failReasons.push(`DISALLOWED_EVIDENCE_PROFILE:${accProfile.trim()}`)
+    }
     const metrics = extractSafetyMetrics(acceptance)
     failReasons.push(...metrics.conflicts)
     const addMetricMissing = code => (accVerdict === 'PASS' ? failReasons : unverifiedReasons).push(code)
@@ -777,6 +799,7 @@ function runCli(argv) {
       extraFailReasons: extraFail,
       extraUnverifiedReasons: extraUnverified,
       requireAssetDigests: policy.evidenceRequirements.requireAssetDigestParity === true,
+      allowedEvidenceProfiles: policy.evidenceRequirements.allowedEvidenceProfiles,
     })
     let result = verifyPagekinAcceptance({
       expectedSha: summary.headSha,

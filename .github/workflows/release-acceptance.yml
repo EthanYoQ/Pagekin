@@ -126,7 +126,7 @@ jobs:
         shell: bash
         run: |
           pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts
-          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
+          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts --config.ignore-pnpmfile=true
 
       - name: Run product behavior contracts
         id: contracts
@@ -191,7 +191,7 @@ jobs:
         shell: bash
         run: |
           pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts
-          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
+          pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts --config.ignore-pnpmfile=true
 
       - name: Run unified evidence verifier tests
         id: evidence-tests
@@ -269,7 +269,21 @@ jobs:
               RECEIPTS_DIR="$RUNNER_TEMP/receipts-only"
             fi
             if [ -d "$RUNNER_TEMP/evidence-bundle/build-outputs" ]; then
-              cp -R "$RUNNER_TEMP/evidence-bundle/build-outputs/." target-checkout/
+              for DIR in dist dist-electron; do
+                if [ -d "$RUNNER_TEMP/evidence-bundle/build-outputs/$DIR" ]; then
+                  rm -rf "target-checkout/$DIR" && cp -R "$RUNNER_TEMP/evidence-bundle/build-outputs/$DIR" "target-checkout/$DIR"
+                fi
+              done
+              for HELPER in electron/security/windows-safe-file-system.exe electron/security/darwin-safe-file-system; do
+                if [ -f "$RUNNER_TEMP/evidence-bundle/build-outputs/$HELPER" ]; then
+                  mkdir -p "target-checkout/$(dirname "$HELPER")"
+                  cp "$RUNNER_TEMP/evidence-bundle/build-outputs/$HELPER" "target-checkout/$HELPER"
+                  if [ "$HELPER" = "electron/security/darwin-safe-file-system" ]; then
+                    EXCLUDE_FILE=$(cd target-checkout && git rev-parse --path-format=absolute --git-path info/exclude)
+                    mkdir -p "$(dirname "$EXCLUDE_FILE")" && printf '%s\n' "$HELPER" >> "$EXCLUDE_FILE"
+                  fi
+                fi
+              done
             fi
             VERIFY_ARGS=(--repo "$GITHUB_WORKSPACE/target-checkout" --sha "$TARGET_SHA" --profile "$EVIDENCE_PROFILE" --evidence-dir "$RECEIPTS_DIR" --json)
             if [ -f "$RUNNER_TEMP/evidence-bundle/build-manifest.json" ]; then

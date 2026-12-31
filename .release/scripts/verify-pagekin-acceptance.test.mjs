@@ -80,7 +80,7 @@ function createFixtureDir(overrides = {}) {
     schemaVersion: 1, headSha: sha, verdict: 'PASS', workflow: '.github/workflows/release-acceptance.yml',
     runId: 3001, runAttempt: 1,
     checks: { acceptanceAdapterTests: true, evidenceTests: true, productContracts: true },
-    evidence: { unresolvedBlockers: 0, externalRequestsState: 'CLEAR', forcedClose: 0, residualProcesses: 0, externalWrites: 0 },
+    evidence: { evidenceProfile: 'baseline', unresolvedBlockers: 0, externalRequestsState: 'CLEAR', forcedClose: 0, residualProcesses: 0, externalWrites: 0 },
     reasons: [], assetDigests,
     releaseSummary: { improvements: '修复长篇导入中断和审稿恢复体验。', knownIssues: [] },
   }
@@ -207,6 +207,8 @@ registerTest('safety violations, conflicting duplicate metrics, bad workflow/che
     ['failed check on PASS', acc => { acc.checks.productContracts = false }, 'ACCEPTANCE_CHECK_FAILED:productContracts'],
     ['non-empty reasons on PASS', acc => { acc.reasons = ['CHECK_FAILED:productContracts'] }, 'ACCEPTANCE_REASONS_NON_EMPTY'],
     ['mismatched runId', acc => { acc.runId = 9999 }, 'ACCEPTANCE_RUN_ID_MISMATCH'],
+    ['disallowed partial profile', acc => { acc.evidence.evidenceProfile = 'prepared' }, 'DISALLOWED_EVIDENCE_PROFILE:prepared'],
+    ['missing evidenceProfile', acc => { delete acc.evidence.evidenceProfile }, 'MISSING_EVIDENCE_PROFILE'],
   ]
   for (const [label, mutate, expectedCode] of cases) {
     const fixture = createFixtureDir()
@@ -254,7 +256,7 @@ registerTest('build-summary enforces strict review, digest, bypass-flag, missing
     const cardPath = path.join(dir, 'card.md')
 
     writeFileSync(reportPath, JSON.stringify({
-      schemaVersion: 1, verdict: 'PASS', exitCode: 0, headSha: sha,
+      schemaVersion: 1, verdict: 'PASS', exitCode: 0, headSha: sha, profile: 'baseline', catalogDigest: 'e'.repeat(64),
       coverage: { expected: 10, passed: 10, ratio: 1 }, failed: [], forced: [], unverified: [],
       externalRequests: { clear: 10, detected: 0, unknown: 0 },
     }), 'utf8')
@@ -270,10 +272,27 @@ registerTest('build-summary enforces strict review, digest, bypass-flag, missing
       '--output', outPath, '--check', 'productContracts=pass', '--emit-decision-card', cardPath, '--json',
     ])
     assert.equal(passRun.status, EXIT_CODES.PASS, passRun.stderr || passRun.stdout)
-    assert.equal(JSON.parse(readFileSync(outPath, 'utf8')).verdict, 'PASS')
+    const passSummary = JSON.parse(readFileSync(outPath, 'utf8'))
+    assert.equal(passSummary.verdict, 'PASS')
+    assert.equal(passSummary.evidence.evidenceProfile, 'baseline')
+    assert.equal(passSummary.evidence.catalogDigest, 'e'.repeat(64))
     const summaryCard = readFileSync(cardPath, 'utf8')
     assert.ok(!summaryCard.includes('全部 3 个目标平台已完成规定验证'), 'summary card must not claim platform verification before qualifications are checked')
-    assert.ok(summaryCard.includes('待推广阶段完成全部目标平台资格核验'))
+    assert.ok(summaryCard.includes('待推广阶段完成全部目标平台资格核验') && summaryCard.includes('证据配置：`baseline`'))
+
+    const preparedReportPath = path.join(dir, 'evidence-report-prepared.json')
+    writeFileSync(preparedReportPath, JSON.stringify({
+      schemaVersion: 1, verdict: 'PASS', exitCode: 0, headSha: sha, profile: 'prepared',
+      coverage: { expected: 1, passed: 1, ratio: 1 }, failed: [], forced: [], unverified: [],
+      externalRequests: { clear: 1, detected: 0, unknown: 0 },
+    }), 'utf8')
+    const preparedRun = runAdapterCli([
+      'build-summary', '--policy', POLICY_PATH, '--expected-sha', sha,
+      '--evidence-report', preparedReportPath, '--review', reviewPath, '--expected-digests', digestsPath,
+      '--output', outPath, '--check', 'productContracts=pass', '--json',
+    ])
+    assert.equal(preparedRun.status, EXIT_CODES.FAIL)
+    assert.ok(JSON.parse(readFileSync(outPath, 'utf8')).reasons.includes('DISALLOWED_EVIDENCE_PROFILE:prepared'))
 
     const bypassRun = runAdapterCli([
       'build-summary', '--policy', POLICY_PATH, '--expected-sha', sha,
@@ -418,6 +437,9 @@ registerTest('workflow static contracts enforce privilege separation, default-br
   assert.ok(acceptJob.includes('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts'), 'accept job must install trusted-verifier deps for evidence tests')
   assert.ok(acceptJob.indexOf('pnpm --dir trusted-verifier install --frozen-lockfile --ignore-scripts') < acceptJob.indexOf('node --test test/evidence/*.test.mjs'))
   assert.ok(acceptJob.includes('(windows-cloud-build-test|macos-arm64-cloud-build|macos-x64-cloud-build|linux-x64-cloud-build|release-acceptance)'), 'EVIDENCE_RUN_PATH must use explicit trusted workflow allowlist')
+  assert.ok(contractsJob.includes('--config.ignore-pnpmfile=true') && acceptJob.includes('--config.ignore-pnpmfile=true'))
+  assert.ok(!acceptJob.includes('cp -R "$RUNNER_TEMP/evidence-bundle/build-outputs/."'), 'must copy only allowlisted build-outputs into target-checkout')
+  assert.ok(acceptJob.includes('for DIR in dist dist-electron') && acceptJob.includes('darwin-safe-file-system') && acceptJob.includes('--git-path info/exclude'))
   assert.ok(!acceptanceWorkflow.includes('cp "$RUNNER_TEMP/evidence-bundle/evidence-report.json"'), 'must never skip verify-evidence.mjs via artifact-supplied evidence-report.json')
   assert.ok(acceptanceWorkflow.includes('node trusted-verifier/scripts/evidence/verify-evidence.mjs'))
   assert.ok(acceptanceWorkflow.includes('actions/runs/$ART_RUN_ID'))
