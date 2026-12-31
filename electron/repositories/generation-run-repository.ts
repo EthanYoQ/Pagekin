@@ -932,7 +932,7 @@ export class GenerationRunRepository {
             click => click.operation === 'import-blueprints' || click.operation === 'import-global-facts',
             binding => binding.sourceManifest?.operation === 'import-blueprints' || binding.sourceManifest?.operation === 'import-global-facts',
         );
-        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprints-cleared') WHERE run_id=?`);
+        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_remove(json_set(binding_json,'$."$importRetirement"','blueprints-cleared'),'$."$importSplitAt"') WHERE run_id=?`);
         for (const run of runs) {
             const slot = run.binding.sourceManifest.importSlot as { runId?: unknown; stage?: unknown; batchId?: unknown } | undefined;
             if (typeof slot?.runId !== 'string' || typeof slot.batchId !== 'string' || this.portableFrozenRoot(run.rootActionId)) continue;
@@ -961,11 +961,23 @@ export class GenerationRunRepository {
             if (!hasEffectReceipt(slot.batchId)) retire.run(run.runId);
         }
     }
-    retireSplitImportBlueprintRunWithinTransaction(runId: string): void {
+    retireSplitImportBlueprintRunsWithinTransaction(runIds: readonly string[], primaryRunId: string, splitAt: number): void {
         if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
-        const run = this.get(runId);
-        if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
-        this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split') WHERE run_id=?`).run(runId);
+        if (!runIds.includes(primaryRunId) || !Number.isSafeInteger(splitAt) || splitAt < 1) {
+            fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
+        }
+        const uniqueIds = [...new Set(runIds)];
+        const toRetire = uniqueIds.filter(id => id === primaryRunId || !this.importRetired(id));
+        for (const id of toRetire) {
+            const run = this.get(id);
+            if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
+        }
+        const retirePrimary = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split','$."$importSplitAt"',?) WHERE run_id=?`);
+        const retireSuperseded = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split') WHERE run_id=?`);
+        for (const id of toRetire) {
+            if (id === primaryRunId) retirePrimary.run(splitAt, id);
+            else retireSuperseded.run(id);
+        }
     }
     importRetirementReason(runId: string): 'blueprints-cleared' | 'legacy-batch-resized' | 'blueprint-batch-split' | null {
         const entry = this.bindingAt(runId, '$."$importRetirement"');

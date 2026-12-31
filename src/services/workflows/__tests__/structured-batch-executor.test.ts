@@ -2204,6 +2204,58 @@ describe('StructuredBatchExecutor seam', () => {
       receipt: { calls: 2, compactSingleFallbackCount: 1 },
     })
     expect(compactComplete).toHaveBeenCalledTimes(2)
+
+    const repairMultiHook = vi.fn(async () => 'handoff' as const)
+    const repairMultiComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[broken', 1, 100, 100, 'stop'))
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 2, 100, 200, 'length'))
+    const repairMultiResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: repairMultiComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: repairMultiHook,
+    }).execute({
+      items: [1, 2, 3],
+      batches: [[1, 2, 3]],
+      limits: { maxBatchItems: 3, maxCompactSingleFallbacks: 3 },
+    })
+    expect(repairMultiHook).toHaveBeenCalledWith({
+      kind: 'split',
+      items: [1, 2, 3],
+      splitAt: 1,
+      validatedCount: 0,
+    })
+    expect(repairMultiResult).toMatchObject({
+      ok: false,
+      failure: { code: 'limit_exceeded', reason: 'output_limit', splitHandoffAt: 1 },
+      receipt: { calls: 2, splitCount: 0 },
+    })
+
+    const repairSingleHook = vi.fn(async () => 'continue' as const)
+    const repairSingleComplete = vi.fn<GenerationSession['complete']>()
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[broken', 1, 100, 100, 'stop'))
+      .mockResolvedValueOnce(batchOutcome('{"blueprints":[', 2, 100, 200, 'length'))
+      .mockResolvedValueOnce(batchOutcome(blueprintJson([1]), 3, 100, 300, 'stop'))
+    const repairSingleResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: repairSingleComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: repairSingleHook,
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+    expect(repairSingleHook).toHaveBeenCalledWith({
+      kind: 'compact-single',
+      item: 1,
+      validatedCount: 0,
+    })
+    expect(repairSingleResult).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '第1章' }],
+      receipt: { calls: 3, compactSingleFallbackCount: 1 },
+    })
   })
 })
 it('failure exposes only fully validated items, never the later JSON fragment', async () => {

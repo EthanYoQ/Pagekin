@@ -122,6 +122,7 @@ export interface ImportRunOrchestratorDependencies {
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
   ) => Promise<void>
+  planBlueprintBatches?: (chapters: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
   commitAuthorManuscript?: (
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
@@ -217,6 +218,54 @@ function splitContiguousBatches(
     current.push(chapter)
   }
   if (current.length > 0) batches.push(current)
+  return batches
+}
+
+function planPendingBlueprintBatches(
+  chapters: ImportRunChapterSnapshot[],
+  options: {
+    splitBatches: ReadonlyMap<string, number>
+    activeBatchId?: string
+    planSegment: (segment: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
+  },
+): ImportRunChapterSnapshot[][] {
+  const cuts = new Set<number>()
+  for (const [batchId, splitAt] of options.splitBatches) {
+    const parsed = parseImportRunChapterBatchCheckpointId(batchId)
+    if (!parsed || parsed.contentFingerprintPrefixes.length <= 1) continue
+    if (splitAt <= 0 || splitAt >= parsed.contentFingerprintPrefixes.length) continue
+    if (parsed.startChapter > 1) cuts.add(parsed.startChapter - 1)
+    cuts.add(parsed.startChapter + splitAt - 1)
+    cuts.add(parsed.endChapter)
+  }
+  const activeRange = options.activeBatchId
+    ? parseImportRunChapterBatchCheckpointId(options.activeBatchId)
+    : null
+  if (activeRange) {
+    if (activeRange.startChapter > 1) cuts.add(activeRange.startChapter - 1)
+    cuts.add(activeRange.endChapter)
+  }
+
+  const segments: ImportRunChapterSnapshot[][] = []
+  let current: ImportRunChapterSnapshot[] = []
+  for (const chapter of chapters) {
+    const previous = current.at(-1)
+    if (previous && (chapter.number !== previous.number + 1 || cuts.has(previous.number))) {
+      segments.push(current)
+      current = []
+    }
+    current.push(chapter)
+  }
+  if (current.length > 0) segments.push(current)
+
+  const batches: ImportRunChapterSnapshot[][] = []
+  for (const segment of segments) {
+    if (options.activeBatchId && createImportRunChapterBatchCheckpointId(segment) === options.activeBatchId) {
+      batches.push(segment)
+      continue
+    }
+    batches.push(...options.planSegment(segment))
+  }
   return batches
 }
 
@@ -629,16 +678,33 @@ export class ImportRunOrchestrator {
       : await this.blueprintChapterFilter()
     const uncommitted = (chapter: ImportRunChapterSnapshot) => !checkpointed
       .some(({ range }) => range.startChapter <= chapter.number && chapter.number <= range.endChapter)
+    const splitBatches = new Map(Object.entries(run.splitBlueprintBatches ?? {}))
+    let activeBatchId = run.activeBlueprintBatch
+    const planSegment = (segment: ImportRunChapterSnapshot[]) => (
+      this.dependencies.planBlueprintBatches
+        ? this.dependencies.planBlueprintBatches(segment)
+        : splitContiguousBatches(segment, IMPORT_BLUEPRINT_BATCH_SIZE)
+    )
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
     while (page.length > 0) {
-      const pendingBatches = splitContiguousBatches(
+      const pendingBatches = planPendingBlueprintBatches(
         page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
-        IMPORT_BLUEPRINT_BATCH_SIZE,
+        { splitBatches, activeBatchId, planSegment },
       )
       while (pendingBatches.length > 0) {
         const batch = pendingBatches.shift()!
         const checkpoint = createImportRunChapterBatchCheckpointId(batch)
+        const persistedSplitAt = splitBatches.get(checkpoint)
+        if (
+          batch.length > 1
+          && persistedSplitAt !== undefined
+          && persistedSplitAt > 0
+          && persistedSplitAt < batch.length
+        ) {
+          pendingBatches.unshift(batch.slice(0, persistedSplitAt), batch.slice(persistedSplitAt))
+          continue
+        }
         stopIfCancelled(context, run.locale)
         try {
           const result = await this.executeDurableEffect(
@@ -652,6 +718,7 @@ export class ImportRunOrchestrator {
           )
           run = result.run
           execution.current = result.execution
+          if (checkpoint === activeBatchId) activeBatchId = undefined
           visited += batch.length
           callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
           stopIfCancelled(context, run.locale)
@@ -663,6 +730,8 @@ export class ImportRunOrchestrator {
             && error.splitAt < batch.length
           ) {
             stopIfCancelled(context, run.locale)
+            splitBatches.set(checkpoint, error.splitAt)
+            if (checkpoint === activeBatchId) activeBatchId = undefined
             pendingBatches.unshift(batch.slice(0, error.splitAt), batch.slice(error.splitAt))
             continue
           }

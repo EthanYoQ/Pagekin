@@ -193,7 +193,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   allowPostDispatchIncompleteRetry?: boolean
   onBeforePostDispatchLengthRecovery?: (
     event: StructuredBatchLengthRecoveryEvent<TInput>,
-  ) => Promise<'continue' | 'handoff'>
+  ) => Promise<'continue' | 'handoff' | 'stop'>
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
@@ -397,6 +397,13 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               splitHandoffAt: midpoint,
             })
           }
+          if (action === 'stop') {
+            throw new ExecutionFailure({
+              code: 'limit_exceeded',
+              reason: 'output_limit',
+              failure: { note: OUTPUT_TOO_LONG },
+            })
+          }
           receipt.splitCount += 1
           await executeBatch(items.slice(0, midpoint))
           await executeBatch(items.slice(midpoint))
@@ -407,7 +414,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
             item: items[0]!,
             validatedCount: validated.length,
           }) ?? 'continue'
-          if (action === 'handoff') {
+          if (action === 'handoff' || action === 'stop') {
             throw new ExecutionFailure({
               code: 'limit_exceeded',
               reason: 'output_limit',

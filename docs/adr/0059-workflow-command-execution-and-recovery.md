@@ -194,7 +194,7 @@
 - JSON 无法解码通常意味着输出被模型输出上限截断（截断不总是携带 可提取的结构化诊断）。只要批次含多章就拆半重试：让每一半在更小 的输出预算内完整生成；拆到单章仍未通过时，再回退到紧凑单项重建。
 - 输出合法但缺少目标项。只有本批经历过语法修复（截断证据）时才值得 继续语义重试：语法修复只能闭合已写内容、不能补造尚未生成的章节， 因此在预算内把本批拆半或回退紧凑单项重建。普通漏写（模型 stop 且 无截断证据）保持 fail-closed，避免对偷懒输出无限重试。
 - 取消造成的中止经 terminal 原样交给消费方抛出，各命令的失败包装不能把取消身份丢掉。
-- `onBeforePostDispatchLengthRecovery`（2026-12-31，#1622）：结构化批次执行器在派发后遇到 `finishReason: 'length'` 准备二分拆批或单章紧凑重试前调用该钩子；`InferBlueprintsPerChapterCommand` 借此在多章场景下向主进程合规退役旧槽位并交还编排器拆分为独立子槽位（详见 ADR-0046），在单章场景下推进至同槽位 `retryOf` 新运行执行一次精简重试，避免在已截断运行上触发 `GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE`。
+- `onBeforePostDispatchLengthRecovery`（2026-12-31，#1622）：结构化批次执行器在派发后遇到 `finishReason: 'length'` 准备二分拆批或单章紧凑重试前调用该钩子（支持 `'continue' | 'handoff' | 'stop'`）；`InferBlueprintsPerChapterCommand` 在主进程托管模式下严格限制同槽位 `advanceMainGenerationRun` 仅用于真正单章槽位（`orderedChapters.length === 1 && recovery.kind === 'compact-single' && validatedCount === 0`），多章槽位一律经 `import-generation:split-blueprint-slot` 原子退役整条重试链并交还编排器按持久化拆批边界拆为独立子槽位（无编排交接时直接以 `'stop'` 终止并报 `OUTPUT_TOO_LONG`），详见 ADR-0046。
 
 ### `src/services/workflows/structured-syntax-repair.ts`
 

@@ -951,6 +951,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
 
     const execution = this.requireGenerationExecution()
     const planningSession = injectWritingSkillIntoSession(execution.session, context, 'planning')
+    let handoffSplitAt: number | undefined
     const batch = await createStructuredBatchExecutor({
       contract,
       session: planningSession,
@@ -965,30 +966,29 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
             `  Chapters ${recovery.items[0]!.number}–${recovery.items.at(-1)!.number} exceeded the single-response output limit; splitting into smaller batches to continue...`,
           ))
         }
-        if (
-          recovery.kind === 'split'
-          && this.allowSlotSplitHandoff
-          && execution.mainOwned
-          && currentImportSelection
-          && context.mainGenerationRunHandle
-          && recovery.validatedCount === 0
-          && recovery.items.length === orderedChapters.length
-          && recovery.items.length > 1
-        ) {
-          await ipc.invokeWithProjectSession(projectSession, 'import-generation:split-blueprint-slot', {
-            handle: context.mainGenerationRunHandle,
-            execution: currentImportSelection.importExecution,
-          })
-          return 'handoff'
-        }
         if (execution.mainOwned && currentImportSelection) {
-          await this.advanceMainGenerationRun({
-            operation: 'import-blueprints',
-            promptKeys: ['infer_single_chapter_blueprint'],
-            skillStages: ['planning'],
-            output: 'structured-data',
-            ...currentImportSelection,
-          })
+          if (orderedChapters.length > 1) {
+            if (this.allowSlotSplitHandoff && context.mainGenerationRunHandle) {
+              const splitResult = await ipc.invokeWithProjectSession(projectSession, 'import-generation:split-blueprint-slot', {
+                handle: context.mainGenerationRunHandle,
+                execution: currentImportSelection.importExecution,
+              })
+              handoffSplitAt = splitResult.splitAt
+              return 'handoff'
+            }
+            return 'stop'
+          }
+          if (recovery.kind === 'compact-single' && recovery.validatedCount === 0) {
+            await this.advanceMainGenerationRun({
+              operation: 'import-blueprints',
+              promptKeys: ['infer_single_chapter_blueprint'],
+              skillStages: ['planning'],
+              output: 'structured-data',
+              ...currentImportSelection,
+            })
+            return 'continue'
+          }
+          return 'stop'
         }
         return 'continue'
       },
@@ -1003,6 +1003,9 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       signal: execution.signal,
     })
     if (!batch.ok) {
+      if (handoffSplitAt !== undefined) {
+        throw new ImportBlueprintBatchSplitRequestedError(handoffSplitAt)
+      }
       if (batch.failure.splitHandoffAt !== undefined) {
         throw new ImportBlueprintBatchSplitRequestedError(batch.failure.splitHandoffAt)
       }

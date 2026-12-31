@@ -1296,4 +1296,47 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     ])
     expect(getRun().stage).toBe('refresh')
   })
+
+  it('reconstructs durable split boundaries and active uncommitted batch on resume without merging across split boundaries', async () => {
+    const split123 = createImportRunChapterBatchCheckpointId([chapter(1), chapter(2), chapter(3)])
+    const committed1 = createImportRunChapterBatchCheckpointId([chapter(1)])
+    const { deps, receipts, getRun } = harness(6, {
+      stage: 'blueprints',
+      completedBatches: { blueprints: [committed1] },
+      splitBlueprintBatches: { [split123]: 1 },
+      activeBlueprintBatch: createImportRunChapterBatchCheckpointId([chapter(2), chapter(3)]),
+    })
+    receipts.set(`blueprints:${committed1}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${committed1}`,
+      stage: 'blueprints',
+      batchId: committed1,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'e'.repeat(64),
+      state: 'committed',
+      payload: { chapters: [1] },
+      effectReceipt: { committed: true },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+    const inferredRanges: number[][] = []
+    deps.planBlueprintBatches = chapters => chapters.map(item => [item])
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      inferredRanges.push(batch.map(item => item.number))
+      await commit({ chapters: batch.map(item => item.number) })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'resume-runner',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(inferredRanges).toEqual([[2, 3], [4], [5], [6]])
+    expect(getRun().stage).toBe('refresh')
+  })
 })

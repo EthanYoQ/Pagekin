@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../../src/shared/import-run'
+import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE, type ImportRunChapterSnapshot, type ImportRunExecutionLease } from '../../../src/shared/import-run'
+import { ImportRunOrchestrator, type ImportRunOrchestratorDependencies } from '../../../src/services/workflows/import-run-orchestrator'
+import { shown } from '../../../src/i18n/__tests__/shown-locale'
 import { fenceProjectSession } from '../../database'
 import { ImportRunRepository } from '../../repositories/import-run-repository'
 import { BlueprintRepository } from '../../repositories/blueprint-repository'
@@ -594,7 +596,7 @@ it('#1622 多章蓝图批次遇 length 截断时，合规退役该多章槽位�
   expect(() => openSlot(f, blueprintSlot(RUN, f.chapters.slice(0, 1)), execution))
     .toThrow('GENERATION_IMPORT_PREVIOUS_EFFECT_REQUIRED')
 
-  expect(f.owner.splitImportBlueprintSlot({ handle: handle123, execution })).toEqual({ retired: true })
+  expect(f.owner.splitImportBlueprintSlot({ handle: handle123, execution })).toEqual({ retired: true, splitAt: 1 })
   expect(
     f.db.prepare(`SELECT json_extract(binding_json,'$."$importRetirement"') FROM generation_runs WHERE run_id=?`).pluck().get(handle123.runId),
   ).toBe('blueprint-batch-split')
@@ -617,7 +619,7 @@ it('#1622 多章蓝图批次遇 length 截断时，合规退役该多章槽位�
   const handle23 = openSlot(f, slot23, execution, f.owner, handle123.rootActionId)
   expect(handle23.rootActionId).toBe(handle123.rootActionId)
   expect((await f.owner.executeImportGeneration({ execution, handle: handle23, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('length')
-  expect(f.owner.splitImportBlueprintSlot({ handle: handle23, execution })).toEqual({ retired: true })
+  expect(f.owner.splitImportBlueprintSlot({ handle: handle23, execution })).toEqual({ retired: true, splitAt: 1 })
 
   fenceProjectSession(f.db)
   const resumedOwner = f.openOwner('epoch-split-resume')
@@ -675,7 +677,7 @@ it('#1622 splitImportBlueprintSlot 严格校验前置条件：单章、非蓝图
   const freshHandle = openSlot(f, freshSlot, afterClearExecution)
   expect(freshHandle.rootActionId).not.toBe(rootActionId)
   await f.owner.executeImportGeneration({ execution: afterClearExecution, handle: freshHandle, ordinal: 0, task: blueprintTask })
-  expect(f.owner.splitImportBlueprintSlot({ handle: freshHandle, execution: afterClearExecution })).toEqual({ retired: true })
+  expect(f.owner.splitImportBlueprintSlot({ handle: freshHandle, execution: afterClearExecution })).toEqual({ retired: true, splitAt: 1 })
 
   f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
   BlueprintRepository.clearAll()
@@ -714,4 +716,187 @@ it('#1622 单章遇 length 截断后在同槽位开新 retryOf 运行完成紧�
 
   expect(f.spy).not.toHaveBeenCalled()
   expect(blueprintChapters(f)).toEqual([1])
+}, 60_000)
+
+function createRealBlueprintOrchestrator(
+  f: ImportGenerationFixture,
+  owner: ReturnType<ImportGenerationFixture['openOwner']>,
+  onInferBatch: (
+    chapters: ImportRunChapterSnapshot[],
+    batchId: string,
+    execution: ImportRunExecutionLease,
+    commit: (payload: unknown) => Promise<unknown>,
+  ) => Promise<void>,
+): ImportRunOrchestrator {
+  let latestExecution: ImportRunExecutionLease = { owner: '', epoch: 0, expiresAt: 0 }
+  const deps: ImportRunOrchestratorDependencies = {
+    interfaceLocale: shown('zh-CN'),
+    getRun: async runId => ImportRunRepository.get(runId),
+    startOrResume: async (runId, execOwner) => {
+      const started = ImportRunRepository.startOrResume(runId, execOwner, Date.now(), undefined, owner.assertImportGenerationSources)
+      latestExecution = started.execution
+      return started
+    },
+    renewExecution: async (runId, execution) => {
+      const renewed = ImportRunRepository.renewExecution(runId, execution)
+      latestExecution = renewed
+      return renewed
+    },
+    getEffectReceipt: async (runId, stage, batchId) => ImportRunRepository.getEffectReceipt(runId, stage, batchId),
+    prepareEffectReceipt: async (request, execution) => ImportRunRepository.prepareEffectReceipt(request, execution, Date.now(), owner.assertImportGenerationSources),
+    commitEffectReceipt: async (runId, stage, batchId, execution) => ImportRunRepository.commitEffectReceipt(runId, stage, batchId, execution, Date.now(), owner.assertImportGenerationSources),
+    replayCommittedEffect: async () => undefined,
+    listChapters: async (runId, after, limit) => ImportRunRepository.listChapterBatch(runId, { afterChapterNumber: after, limit }),
+    importReference: async () => undefined,
+    inferGlobal: async () => undefined,
+    analyzeStyle: async () => undefined,
+    inferBlueprints: async (chapters, batchId, _run, commit) => onInferBatch(chapters, batchId, latestExecution, commit),
+    listBlueprintChapterNumbers: async () => new Set<number>(blueprintChapters(f) as number[]),
+    isAuthorDraftReplaced: async () => false,
+    refresh: async () => undefined,
+    completeBatch: async (runId, stage, batchId, execution) => ImportRunRepository.completeBatch(runId, stage, batchId, execution),
+    advanceStage: async (runId, completedStage, nextStage, execution) => ImportRunRepository.advanceStage(runId, completedStage, nextStage, execution),
+    fail: async (runId, stage, failure, execution) => ImportRunRepository.fail(runId, stage, failure, execution),
+    cancelAtBoundary: async (runId, execution) => ImportRunRepository.cancelAtBoundary(runId, execution),
+    complete: async (runId, execution) => ImportRunRepository.complete(runId, execution),
+  }
+  return new ImportRunOrchestrator(deps)
+}
+
+it('#1622 退役多章槽位后在子批开启前及子批开启未落盘前崩溃续跑，经编排器重建拆批边界绝不重派父批也不报 PREVIOUS_EFFECT_REQUIRED', async () => {
+  const f = importGenerationFixture(cleanup, TOTAL)
+  await runGlobal(f)
+  await runStyle(f)
+
+  const initialExecution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters.slice(0, 3))
+  f.current.dispatch = lengthTruncated
+  const handle123 = openSlot(f, slot123, initialExecution)
+  expect((await f.owner.executeImportGeneration({ execution: initialExecution, handle: handle123, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('length')
+  expect(f.owner.splitImportBlueprintSlot({ handle: handle123, execution: initialExecution })).toEqual({ retired: true, splitAt: 1 })
+  expect(() => openSlot(f, slot123, initialExecution)).toThrow('GENERATION_IMPORT_SLOT_SPLIT')
+  expect(f.owner.readImportGeneration(slot123)).toBeNull()
+
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  fenceProjectSession(f.db)
+  const ownerAfterSplitCrash = f.openOwner('epoch-after-split-crash')
+  f.spy.mockClear()
+  f.current.dispatch = stop
+  const batchesRun1: number[][] = []
+  let child1HandleId = ''
+  const orchestrator1 = createRealBlueprintOrchestrator(f, ownerAfterSplitCrash, async (chapters, batchId, execution) => {
+    batchesRun1.push(chapters.map(chapter => chapter.number))
+    const slot = { runId: RUN, stage: 'blueprints' as const, batchId }
+    const handle = openSlot(f, slot, execution, ownerAfterSplitCrash)
+    child1HandleId = handle.runId
+    const res = await ownerAfterSplitCrash.executeImportGeneration({ execution, handle, ordinal: 0, task: blueprintTask })
+    expect(res.outcome.status).toBe('completed')
+    throw new Error('SIMULATED_CRASH_BEFORE_CHILD1_RECEIPT')
+  })
+  await expect(orchestrator1.executeStage(
+    RUN,
+    'blueprints',
+    '拆后首次续跑',
+    { cancelled: false },
+    { log: () => undefined, setProgress: () => undefined, appendText: () => undefined },
+  )).rejects.toThrow('SIMULATED_CRASH_BEFORE_CHILD1_RECEIPT')
+  expect(batchesRun1).toEqual([[1]])
+  expect(f.spy).toHaveBeenCalledTimes(1)
+
+  f.db.prepare('UPDATE import_runs SET lease_expires_at=0 WHERE id=?').run(RUN)
+  fenceProjectSession(f.db)
+  const ownerAfterChildOpenCrash = f.openOwner('epoch-after-child1-open-crash')
+  f.spy.mockClear()
+  const batchesRun2: number[][] = []
+  const orchestrator2 = createRealBlueprintOrchestrator(f, ownerAfterChildOpenCrash, async (chapters, batchId, execution, commit) => {
+    batchesRun2.push(chapters.map(chapter => chapter.number))
+    const slot = { runId: RUN, stage: 'blueprints' as const, batchId }
+    const existing = ownerAfterChildOpenCrash.readImportGeneration(slot)
+    const handle = existing ? existing.view.handle : openSlot(f, slot, execution, ownerAfterChildOpenCrash)
+    if (chapters.length === 1 && chapters[0]!.number === 1) {
+      expect(handle.runId).toBe(child1HandleId)
+    }
+    const res = await ownerAfterChildOpenCrash.executeImportGeneration({ execution, handle, ordinal: 0, task: blueprintTask })
+    expect(res.outcome.status).toBe('completed')
+    await commit(blueprintEffect(RUN, chapters)(handle).payload)
+  })
+  await orchestrator2.executeStage(
+    RUN,
+    'blueprints',
+    '子批未落盘崩溃续跑',
+    { cancelled: false },
+    { log: () => undefined, setProgress: () => undefined, appendText: () => undefined },
+  )
+
+  expect(batchesRun2).toEqual([[1], [2, 3], [4, 5, 6]])
+  expect(f.spy).toHaveBeenCalledTimes(2)
+  expect(blueprintChapters(f)).toEqual([1, 2, 3, 4, 5, 6])
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
+}, 60_000)
+
+it('#1622 多章槽位已有历史失败运行再 retryOf 遇 length 截断时，split 原子退役整条重试链且子槽位正常准入完成', async () => {
+  const f = importGenerationFixture(cleanup, BATCH)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters)
+
+  f.current.dispatch = async () => ({ finishReason: 'error', usage: null })
+  const firstRun = openSlot(f, slot123, execution)
+  const firstAttempt = await f.owner.executeImportGeneration({ execution, handle: firstRun, ordinal: 0, task: blueprintTask })
+  expect(firstAttempt.outcome.finishReason).toBe('error')
+
+  f.current.dispatch = lengthTruncated
+  const retryRun = openSlot(f, slot123, execution, f.owner, firstRun.rootActionId)
+  expect(retryRun.runId).not.toBe(firstRun.runId)
+  const secondAttempt = await f.owner.executeImportGeneration({ execution, handle: retryRun, ordinal: 0, task: blueprintTask })
+  expect(secondAttempt.outcome.finishReason).toBe('length')
+
+  expect(f.owner.splitImportBlueprintSlot({ handle: retryRun, execution })).toEqual({ retired: true, splitAt: 1 })
+  expect(
+    f.db.prepare(`SELECT json_extract(binding_json,'$."$importRetirement"') FROM generation_runs WHERE run_id=?`).pluck().get(firstRun.runId),
+  ).toBe('blueprint-batch-split')
+  expect(
+    f.db.prepare(`SELECT json_extract(binding_json,'$."$importRetirement"') FROM generation_runs WHERE run_id=?`).pluck().get(retryRun.runId),
+  ).toBe('blueprint-batch-split')
+
+  f.current.dispatch = stop
+  for (const sub of [f.chapters.slice(0, 1), f.chapters.slice(1, 3)]) {
+    const subSlot = blueprintSlot(RUN, sub)
+    const subHandle = openSlot(f, subSlot, execution, f.owner, retryRun.rootActionId)
+    expect(subHandle.rootActionId).toBe(retryRun.rootActionId)
+    expect((await f.owner.executeImportGeneration({ execution, handle: subHandle, ordinal: 0, task: blueprintTask })).outcome.status).toBe('completed')
+    commitSlot(f, subSlot, execution, blueprintEffect(RUN, sub)(subHandle))
+  }
+  expect(blueprintChapters(f)).toEqual([1, 2, 3])
+  expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
+}, 60_000)
+
+it('#1622 多章拆批谱系下根预算已耗尽时，禁止另开新根绕过预算上限', async () => {
+  const f = importGenerationFixture(cleanup, BATCH)
+  await runGlobal(f)
+  await runStyle(f)
+  const execution = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters)
+
+  f.current.dispatch = lengthTruncated
+  const handle123 = openSlot(f, slot123, execution)
+  expect((await f.owner.executeImportGeneration({ execution, handle: handle123, ordinal: 0, task: blueprintTask })).outcome.finishReason).toBe('length')
+
+  const exhaustedElapsed = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhaustedElapsed, handle123.rootActionId)
+  expect(() => f.owner.splitImportBlueprintSlot({ handle: handle123, execution })).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=0 WHERE root_action_id=?').run(handle123.rootActionId)
+  expect(f.owner.splitImportBlueprintSlot({ handle: handle123, execution })).toEqual({ retired: true, splitAt: 1 })
+
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhaustedElapsed, handle123.rootActionId)
+  const child1 = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  expect(() => openSlot(f, child1, execution)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=0 WHERE root_action_id=?').run(handle123.rootActionId)
+  const usedRequests = f.db.prepare('SELECT COUNT(*) FROM generation_attempts WHERE root_action_id=?').pluck().get(handle123.rootActionId) as number
+  f.db.prepare("UPDATE generation_roots SET budget_json=json_set(budget_json,'$.maxPhysicalRequests',?) WHERE root_action_id=?").run(usedRequests, handle123.rootActionId)
+  expect(() => openSlot(f, child1, execution)).toThrow('ROOT_BUDGET_EXHAUSTED')
+  expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(1)
 }, 60_000)

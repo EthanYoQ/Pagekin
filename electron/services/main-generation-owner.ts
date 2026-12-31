@@ -692,6 +692,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const run = deps.database.transaction(() => {
       if (selection.importSlot) {
         const existing = imports.find(selection.importSlot)
+        if (existing && imports.splitRetired(existing)) throw new Error('GENERATION_IMPORT_SLOT_SPLIT')
         if (existing && !imports.retryable(existing)) return existing
       }
       if (selection.finalizationGenerationSlot) {
@@ -1942,7 +1943,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     readImportGeneration: (slot: ImportGenerationSlot, runId?: string) => {
       assertCurrent()
       const run = imports.find(slot)
-      return run && (run.runId === runId || !imports.retryable(run)) ? { view: viewOf(run), modelId: modelReceipt(run.binding).modelId, frozenContext: imports.context(run) } : null
+      if (!run) return null
+      if (run.runId === runId) return { view: viewOf(run), modelId: modelReceipt(run.binding).modelId, frozenContext: imports.context(run) }
+      if (imports.splitRetired(run) || imports.retryable(run)) return null
+      return { view: viewOf(run), modelId: modelReceipt(run.binding).modelId, frozenContext: imports.context(run) }
     },
     assertImportGenerationSources: (handle: MainGenerationRunHandle, slot?: ImportGenerationSlot, allowLegacyStyle = false) => {
       const run = requireRun(handle)
@@ -1992,11 +1996,16 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (!range || range.contentFingerprintPrefixes.length <= 1) {
         throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
       }
+      const splitAt = Math.floor(range.contentFingerprintPrefixes.length / 2)
       return deps.database.transaction(() => {
         imports.assertMutable(run)
         imports.assertExecution(run, request.execution)
-        if (repository.budget(run.rootActionId).root.status === 'cancelled') {
+        const budget = repository.budget(run.rootActionId)
+        if (budget.root.status === 'cancelled') {
           throw new Error('GENERATION_ACTION_CANCELLED')
+        }
+        if (budget.blockedCode || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
+          throw new Error(budget.blockedCode ?? 'ROOT_BUDGET_EXHAUSTED')
         }
         const attempts = runAttempts(run.runId)
         if (attempts.length === 0 || attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))) {
@@ -2006,8 +2015,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (latest.failureCode || latest.result?.finishReason !== 'length') {
           throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
         }
-        repository.retireSplitImportBlueprintRunWithinTransaction(run.runId)
-        return { retired: true as const }
+        const chain = imports.findChain(slot)
+        repository.retireSplitImportBlueprintRunsWithinTransaction(
+          chain.map(entry => entry.runId),
+          run.runId,
+          splitAt,
+        )
+        return { retired: true as const, splitAt }
       }).immediate()
     },
     characterProposals: characters,

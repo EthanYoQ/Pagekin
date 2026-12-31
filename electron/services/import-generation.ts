@@ -31,20 +31,28 @@ export class ImportGeneration {
     private readonly sourcesCurrent: (run: DurableGenerationRun) => boolean = () => true,
     private readonly modelRemoved: (run: DurableGenerationRun) => boolean = () => false,
   ) {}
-  find(slot: ImportGenerationSlot): DurableGenerationRun | undefined {
+  findChain(slot: ImportGenerationSlot): DurableGenerationRun[] {
     const key = importGenerationSlotKey(slot)
     if (this.runs.sealedClaims((click, root) => click.projectId === this.projectId && IMPORT_OPERATIONS.has(click.operation)
       && click.uiActionNonce.startsWith('import:') && !anotherImport(root, slot.runId))) throw new Error('GENERATION_LEDGER_UNREADABLE')
     const { hits, unidentified } = runIndexOf(this.db).lookup(click => click.projectId === this.projectId && importSlotClick(slot)(click))
     if (unidentified.some(entry => !this.notThisImport(entry.runId, slot.runId)
       && this.runs.get(entry.runId).binding.sourceManifest?.importSlotKey === key)) throw new Error('GENERATION_IMPORT_SLOT_AMBIGUOUS')
+    const chain: DurableGenerationRun[] = []
     let previous: DurableGenerationRun | undefined
     for (const entry of hits) {
       const run = this.runs.get(entry.runId)
       if (previous && entry.click!.uiActionNonce !== importSlotNonce(key, previous)) throw new Error('GENERATION_IMPORT_SLOT_AMBIGUOUS')
+      chain.push(run)
       previous = run
     }
-    return previous
+    return chain
+  }
+  find(slot: ImportGenerationSlot): DurableGenerationRun | undefined {
+    return this.findChain(slot).at(-1)
+  }
+  splitRetired(run: DurableGenerationRun): boolean {
+    return this.runs.importRetirementReason(run.runId) === 'blueprint-batch-split'
   }
   private notThisImport(runId: string, importRunId: string): boolean {
     const root = clickOfRootKey(this.db.prepare('SELECT g.idempotency_key FROM generation_runs r JOIN generation_roots g ON g.root_action_id=r.root_action_id WHERE r.run_id=?').pluck().get(runId))
@@ -84,6 +92,7 @@ export class ImportGeneration {
     return this.runs.attemptCount(run.runId) > 0
   }
   retryable(run: DurableGenerationRun): boolean {
+    if (this.splitRetired(run)) return false
     if (this.runs.importRetired(run.runId)) return true
     const slot = this.context(run).slot
     if (ImportRunRepository.getEffectReceipt(slot.runId, slot.stage, slot.batchId)) return false
@@ -135,9 +144,12 @@ export class ImportGeneration {
       || selection.output !== (slot.stage === 'style' ? 'visible-text' : 'structured-data')) throw new Error('GENERATION_IMPORT_STAGE_INVALID')
     ImportRunRepository.assertExecutionAuthority(slot.runId, selection.importExecution)
     const modelOf = (run: DurableGenerationRun) => (run.binding.sourceManifest.modelReceipt as { modelId: string }).modelId
-    if (existing && !this.retryable(existing)) {
-      if (selection.modelId !== modelOf(existing)) throw new Error('GENERATION_IMPORT_MODEL_CHANGED')
-      return { existing }
+    if (existing) {
+      if (this.splitRetired(existing)) throw new Error('GENERATION_IMPORT_SLOT_SPLIT')
+      if (!this.retryable(existing)) {
+        if (selection.modelId !== modelOf(existing)) throw new Error('GENERATION_IMPORT_MODEL_CHANGED')
+        return { existing }
+      }
     }
     this.assertSlotRunning(slot)
     const { totalChapters } = captureImportGenerationContext(this.db, slot)
@@ -153,9 +165,18 @@ export class ImportGeneration {
       if (receipt?.state !== 'committed') throw new Error('GENERATION_IMPORT_PREVIOUS_EFFECT_REQUIRED')
     }
     const latest = records.at(-1)
-    const lineage = latest && (!this.runs.importRetired(latest.runId)
-      || this.runs.importRetirementReason(latest.runId) === 'blueprint-batch-split') ? latest : undefined
+    const splitLineage = latest !== undefined && this.splitRetired(latest)
+    const lineage = latest && (!this.runs.importRetired(latest.runId) || splitLineage) ? latest : undefined
     if (selection.parentRootActionId && selection.parentRootActionId !== lineage?.rootActionId) throw new Error('GENERATION_IMPORT_ROOT_CHANGED')
+    if (splitLineage && lineage) {
+      const budget = this.runs.budget(lineage.rootActionId)
+      if (budget.blockedCode || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
+        throw new Error(budget.blockedCode ?? 'ROOT_BUDGET_EXHAUSTED')
+      }
+      if (!budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))) {
+        throw new Error('GENERATION_LEDGER_UNREADABLE')
+      }
+    }
     if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }
     const parentRootActionId = selection.parentRootActionId
       ?? (lineage && this.rootCanDispatch(lineage.rootActionId) ? lineage.rootActionId : undefined)
