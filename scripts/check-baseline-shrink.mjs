@@ -181,9 +181,11 @@ export function parseTailwindColorScaleBaseline(source) {
     if (source[i] !== '}') throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 对象缺少逗号或右花括号，位置 ${i}`)
   }
   if (source[i] !== '}') throw new Error('TAILWIND_COLOR_SCALE_BASELINE 对象括号未闭合')
-  i = skipWsAndComments(source, i + 1)
   if (frozen) {
+    i = skipWsAndComments(source, i + 1)
     if (source[i] !== ')') throw new Error('TAILWIND_COLOR_SCALE_BASELINE Object.freeze 对象缺少右括号')
+    i += 1
+  } else {
     i += 1
   }
   assertStatementEnded(source, i)

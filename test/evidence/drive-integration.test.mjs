@@ -133,6 +133,7 @@ test('drive.mjs pre-launch build verification passes on clean manifest and fails
 
   assert.throws(() => parseArgs(['--scenario', 'settings', '--target-kind', 'packaged-app']), /仅支持 source-dev-build/)
   assert.throws(() => parseArgs(['--scenario', 'settings', '--expected-sha', '']), /--expected-sha 必须是 40 位十六进制 SHA/)
+  assert.throws(() => parseArgs(['--scenario', 'startup-timing', '--require-dialog-visible']), /预置计时\/空闲场景/)
   const reqDialog = parseArgs(['--scenario', 'settings', '--require-dialog-visible'])
   assert.equal(reqDialog.checkDialogVisibility, true)
   assert.equal(reqDialog.requireDialogVisible, true)
@@ -401,6 +402,15 @@ test('check-baseline-shrink.mjs enforces shrink-only TAILWIND_COLOR_SCALE_BASELI
   const commentedShadow = spawnSync(process.execPath, [copiedScript, 'HEAD'], { cwd: repo, encoding: 'utf8' })
   assert.equal(commentedShadow.status, 1)
   assert.match(commentedShadow.stderr, /bg-blue-500\/10/)
+
+  const unfrozenParsed = parseTailwindColorScaleBaseline(
+    "export const TAILWIND_COLOR_SCALE_BASELINE = {\n  'src/a.tsx': ['bg-red-500/10'],\n}\nexport function other() { return 1 }\n",
+  )
+  assert.deepEqual(unfrozenParsed, { 'src/a.tsx': ['bg-red-500/10'] })
+  assert.throws(
+    () => parseTailwindColorScaleBaseline("export const TAILWIND_COLOR_SCALE_BASELINE = { 'src/a.tsx': ['bg-red-500/10'] } && { 'src/a.tsx': ['bg-red-500/10', 'bg-blue-500/10'] }\n"),
+    /尾随表达式/,
+  )
 })
 
 test('generateBuildManifest tolerates preserved mtime on verbatim public/ copies while rejecting diverged or symlinked public/ copies', () => {

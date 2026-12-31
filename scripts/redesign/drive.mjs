@@ -112,6 +112,9 @@ export function parseArgs(argv) {
   if (!DRIVE_TARGET_KINDS.includes(options.targetKind)) {
     throw new Error(`drive.mjs 仅支持 ${DRIVE_TARGET_KINDS.join('|')}，不支持 --target-kind ${options.targetKind}`)
   }
+  if (PREPARED_SESSIONS.has(options.scenario) && (options.checkDialogVisibility || options.requireDialogVisible)) {
+    throw new Error(`预置计时/空闲场景 ${options.scenario} 不支持 --check-dialog-visibility / --require-dialog-visible`)
+  }
   if (Boolean(SCENARIOS[options.scenario]?.real) !== options.realModel) {
     throw new Error(options.realModel ? `--real-model 只用于真实模型场景，${options.scenario} 不是` : `${options.scenario} 是真实模型场景，要带 --real-model`)
   }
