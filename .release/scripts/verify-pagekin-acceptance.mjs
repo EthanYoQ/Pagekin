@@ -8,9 +8,13 @@ export const DEFAULT_POLICY_PATH = path.resolve(import.meta.dirname, '..', 'acce
 
 const SHA1_HEX = /^[0-9a-f]{40}$/u
 const SHA256_HEX = /^[0-9a-f]{64}$/u
+const VALID_DISPOSITIONS = new Set(['FIXED', 'MITIGATED', 'DEFERRED', 'SCOPE_CHANGED', 'UNVERIFIED', 'FAILED'])
+const RESOLVED_DISPOSITIONS = new Set(['FIXED', 'SCOPE_CHANGED'])
+const CONTROL_CHARS = /\p{Cc}/u
 const TECHNICAL_DOMAIN_PATTERN = /(?:架构|重构|数据库迁移|数据迁移|技术方案|并发|锁机制|代码拆分|框架|依赖选型|实现方案)/u
 const APPROVAL_FRAMING_PATTERN = /(?:批准|同意|审批|采用|通过|是否)/u
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const isNonEmptyString = value => typeof value === 'string' && value.trim().length > 0
 const isPositiveInt = value => Number.isSafeInteger(value) && value > 0
 const isNonNegativeInt = value => Number.isSafeInteger(value) && value >= 0
@@ -19,39 +23,39 @@ function sha256FileSync(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex')
 }
 
-function normalizeSafeFlatName(candidate) {
-  if (typeof candidate !== 'string' || candidate.length === 0 || candidate.includes('/') || candidate.includes('\\') || candidate.includes('\0')) {
+export function normalizeSafeFlatName(candidate) {
+  if (typeof candidate !== 'string' || candidate.length === 0) return null
+  if (candidate.includes('/') || candidate.includes('\\') || candidate.includes(':') || candidate.includes('..') || CONTROL_CHARS.test(candidate)) {
     return null
   }
-  if (candidate === '.' || candidate === '..' || candidate.endsWith(' ') || candidate.endsWith('.')) return null
+  if (candidate === '.' || candidate.endsWith(' ') || candidate.endsWith('.')) return null
   return candidate
 }
 
 function readJsonStrict(filePath) {
   const raw = readFileSync(filePath, 'utf8')
   if (raw.charCodeAt(0) === 0xfeff) throw new Error(`BOM not allowed in ${path.basename(filePath)}`)
+  if (raw.trim().length === 0) throw new Error(`Empty JSON file: ${path.basename(filePath)}`)
   return JSON.parse(raw)
 }
 
 export function validateAcceptancePolicy(policy, releaseProfile = null) {
   const errors = []
-  if (!policy || typeof policy !== 'object' || Array.isArray(policy)) {
-    return { valid: false, errors: ['INVALID_ACCEPTANCE_POLICY'] }
-  }
+  if (!isPlainObject(policy)) return { valid: false, errors: ['INVALID_ACCEPTANCE_POLICY'] }
   if (policy.schemaVersion !== 1) errors.push('INVALID_POLICY_SCHEMA_VERSION')
   if (policy.protectedEnvironment !== 'production') errors.push('INVALID_PROTECTED_ENVIRONMENT')
   if (policy.requiredAcceptanceVerdict !== 'PASS') errors.push('INVALID_REQUIRED_ACCEPTANCE_VERDICT')
-  if (!policy.requiredPlatforms || typeof policy.requiredPlatforms !== 'object' || Array.isArray(policy.requiredPlatforms)) {
+  if (!isNonEmptyString(policy.acceptanceWorkflow) || !policy.acceptanceWorkflow.startsWith('.github/workflows/')) {
+    errors.push('INVALID_ACCEPTANCE_WORKFLOW')
+  }
+  if (!isPlainObject(policy.requiredPlatforms)) {
     errors.push('MISSING_REQUIRED_PLATFORMS')
   } else {
     const names = Object.keys(policy.requiredPlatforms)
     if (names.length === 0) errors.push('EMPTY_REQUIRED_PLATFORMS')
     for (const name of names) {
       const entry = policy.requiredPlatforms[name]
-      if (!entry || typeof entry !== 'object') {
-        errors.push(`INVALID_PLATFORM_POLICY:${name}`)
-        continue
-      }
+      if (!isPlainObject(entry)) { errors.push(`INVALID_PLATFORM_POLICY:${name}`); continue }
       if (!isNonEmptyString(entry.qualificationWorkflow) || !entry.qualificationWorkflow.startsWith('.github/workflows/')) {
         errors.push(`INVALID_PLATFORM_WORKFLOW:${name}`)
       }
@@ -60,11 +64,12 @@ export function validateAcceptancePolicy(policy, releaseProfile = null) {
     }
   }
   const req = policy.evidenceRequirements
-  if (!req || typeof req !== 'object') {
+  if (!isPlainObject(req)) {
     errors.push('MISSING_EVIDENCE_REQUIREMENTS')
   } else {
     if (req.requireMatchingFrozenSha !== true) errors.push('POLICY_MUST_REQUIRE_FROZEN_SHA')
     if (req.requireNonEmptyArtifactDigests !== true) errors.push('POLICY_MUST_REQUIRE_ARTIFACT_DIGESTS')
+    if (req.requireAssetDigestParity !== true) errors.push('POLICY_MUST_REQUIRE_ASSET_DIGEST_PARITY')
     if (!Array.isArray(req.allowedExternalRequestStates) || req.allowedExternalRequestStates.length !== 1 || req.allowedExternalRequestStates[0] !== 'CLEAR') {
       errors.push('POLICY_MUST_ALLOW_ONLY_CLEAR_EXTERNAL_REQUESTS')
     }
@@ -77,7 +82,7 @@ export function validateAcceptancePolicy(policy, releaseProfile = null) {
   }
   const fields = policy.decisionCardTemplate?.fields
   if (!Array.isArray(fields) || fields.length !== 6) errors.push('INVALID_DECISION_CARD_TEMPLATE')
-  if (releaseProfile && typeof releaseProfile === 'object' && releaseProfile.platforms) {
+  if (isPlainObject(releaseProfile) && isPlainObject(releaseProfile.platforms)) {
     const profilePlatforms = Object.keys(releaseProfile.platforms).sort(cmp)
     const policyPlatforms = Object.keys(policy.requiredPlatforms ?? {}).sort(cmp)
     if (JSON.stringify(profilePlatforms) !== JSON.stringify(policyPlatforms)) {
@@ -105,29 +110,30 @@ export function loadAcceptancePolicy(policyPath = DEFAULT_POLICY_PATH) {
 export function normalizeAssetDigestMap(input) {
   if (!input) return { ok: false, reason: 'MISSING_ARTIFACT_DIGESTS', map: new Map() }
   const map = new Map()
+  const addEntry = (rawName, rawSha, rawSize = null) => {
+    const name = normalizeSafeFlatName(rawName)
+    const sha256 = typeof rawSha === 'string' ? rawSha.trim().toLowerCase() : ''
+    if (!name || !SHA256_HEX.test(sha256)) return 'INVALID_ARTIFACT_DIGEST'
+    const key = name.toLowerCase()
+    if (map.has(key)) return 'DUPLICATE_ARTIFACT_NAME'
+    map.set(key, { name, sha256, size: isNonNegativeInt(rawSize) ? rawSize : null })
+    return null
+  }
   if (Array.isArray(input)) {
     if (input.length === 0) return { ok: false, reason: 'MISSING_ARTIFACT_DIGESTS', map }
     for (const item of input) {
-      if (!item || typeof item !== 'object') return { ok: false, reason: 'INVALID_ARTIFACT_DIGEST', map }
-      const name = normalizeSafeFlatName(item.name)
-      const sha256 = typeof item.sha256 === 'string' ? item.sha256.trim().toLowerCase() : ''
-      if (!name || !SHA256_HEX.test(sha256)) return { ok: false, reason: 'INVALID_ARTIFACT_DIGEST', map }
-      const key = name.toLowerCase()
-      if (map.has(key)) return { ok: false, reason: 'DUPLICATE_ARTIFACT_NAME', map }
-      map.set(key, { name, sha256, size: isNonNegativeInt(item.size) ? item.size : null })
+      if (!isPlainObject(item)) return { ok: false, reason: 'INVALID_ARTIFACT_DIGEST', map }
+      const err = addEntry(item.name, item.sha256, item.size)
+      if (err) return { ok: false, reason: err, map }
     }
     return { ok: true, reason: null, map }
   }
-  if (typeof input === 'object') {
+  if (isPlainObject(input)) {
     const entries = Object.entries(input)
     if (entries.length === 0) return { ok: false, reason: 'MISSING_ARTIFACT_DIGESTS', map }
     for (const [rawName, rawSha] of entries) {
-      const name = normalizeSafeFlatName(rawName)
-      const sha256 = typeof rawSha === 'string' ? rawSha.trim().toLowerCase() : ''
-      if (!name || !SHA256_HEX.test(sha256)) return { ok: false, reason: 'INVALID_ARTIFACT_DIGEST', map }
-      const key = name.toLowerCase()
-      if (map.has(key)) return { ok: false, reason: 'DUPLICATE_ARTIFACT_NAME', map }
-      map.set(key, { name, sha256, size: null })
+      const err = addEntry(rawName, rawSha)
+      if (err) return { ok: false, reason: err, map }
     }
     return { ok: true, reason: null, map }
   }
@@ -149,76 +155,127 @@ function extractCount(value) {
   return null
 }
 
-function extractBlockerCount(acceptance) {
-  const direct = extractCount(acceptance.unresolvedBlockers ?? acceptance.evidence?.unresolvedBlockers ?? acceptance.p0Issues ?? acceptance.evidence?.p0Issues)
-  if (direct !== null) return direct
-  const blockers = acceptance.blockers ?? acceptance.evidence?.blockers
-  if (Array.isArray(blockers)) {
-    return blockers.filter(item => {
-      if (!item || typeof item !== 'object') return true
-      if (typeof item.resolved === 'boolean') return !item.resolved
-      if (typeof item.status === 'string') return item.status !== 'FIXED' && item.status !== 'RESOLVED'
-      return true
-    }).length
+function parseExternalStateValue(value) {
+  if (typeof value === 'string') {
+    return value === 'CLEAR' || value === 'DETECTED' || value === 'UNKNOWN' ? value : 'INVALID'
   }
-  const dispositions = acceptance.dispositions ?? acceptance.review?.dispositions
-  if (Array.isArray(dispositions)) {
-    return dispositions.filter(item => {
-      if (!item || typeof item !== 'object') return true
-      if (item.status === 'FAILED' || item.status === 'UNVERIFIED') return true
-      return (item.blocker === true || item.severity === 'P0') && item.status !== 'FIXED'
-    }).length
-  }
-  return null
-}
-
-function extractExternalRequestsState(acceptance) {
-  const explicit = acceptance.externalRequestsState ?? acceptance.evidence?.externalRequestsState
-  if (typeof explicit === 'string') {
-    if (explicit === 'CLEAR' || explicit === 'DETECTED' || explicit === 'UNKNOWN') return explicit
-    return 'INVALID'
-  }
-  const ext = acceptance.externalRequests ?? acceptance.evidence?.externalRequests
-  if (typeof ext === 'string') {
-    if (ext === 'CLEAR' || ext === 'DETECTED' || ext === 'UNKNOWN') return ext
-    return 'INVALID'
-  }
-  if (ext && typeof ext === 'object' && !Array.isArray(ext)) {
-    const clear = extractCount(ext.clear)
-    const detected = extractCount(ext.detected)
-    const unknown = extractCount(ext.unknown)
+  if (isPlainObject(value)) {
+    const clear = extractCount(value.clear)
+    const detected = extractCount(value.detected)
+    const unknown = extractCount(value.unknown)
     if (clear === null || detected === null || unknown === null) return 'INVALID'
     if (detected > 0) return 'DETECTED'
-    if (unknown > 0) return 'UNKNOWN'
-    if (clear === 0) return 'UNKNOWN'
+    if (unknown > 0 || clear === 0) return 'UNKNOWN'
     return 'CLEAR'
   }
   return null
 }
 
+function resolveUniqueValue(candidates, conflicts, field) {
+  const present = candidates.filter(v => v !== null && v !== undefined)
+  if (present.length === 0) return null
+  const first = present[0]
+  if (present.some(v => v !== first)) {
+    conflicts.push(`CONFLICTING_ACCEPTANCE_METRICS:${field}`)
+    return first
+  }
+  return first
+}
+
+function countDispositionsUnresolved(dispositions) {
+  if (!Array.isArray(dispositions)) return { ok: false, count: null, error: 'INVALID_REVIEW_DISPOSITIONS' }
+  let unresolved = 0
+  for (const item of dispositions) {
+    if (!isPlainObject(item) || !(Number.isInteger(item.issueId) || isNonEmptyString(item.issueId))
+      || !isNonEmptyString(item.title) || !isNonEmptyString(item.summary) || !VALID_DISPOSITIONS.has(item.status)) {
+      return { ok: false, count: null, error: 'INVALID_REVIEW_DISPOSITION' }
+    }
+    if (!RESOLVED_DISPOSITIONS.has(item.status)) unresolved += 1
+  }
+  return { ok: true, count: unresolved, error: null }
+}
+
+export function validateReviewRecord(review, expectedSha) {
+  const failReasons = []
+  const unverifiedReasons = []
+  if (!isPlainObject(review)) return { failReasons: ['INVALID_REVIEW_RECORD'], unverifiedReasons, unresolvedBlockers: null }
+  if (review.schemaVersion !== 1) failReasons.push('INVALID_REVIEW_SCHEMA_VERSION')
+  const sha = typeof review.headSha === 'string' ? review.headSha.trim().toLowerCase() : ''
+  if (!SHA1_HEX.test(sha)) failReasons.push('MISSING_REVIEW_SHA')
+  else if (sha !== expectedSha) failReasons.push('REVIEW_SHA_MISMATCH')
+  if (review.verdict === 'FAIL') failReasons.push('REVIEW_VERDICT_FAIL')
+  else if (review.verdict === 'UNVERIFIED') unverifiedReasons.push('REVIEW_VERDICT_UNVERIFIED')
+  else if (review.verdict !== 'PASS') failReasons.push('INVALID_REVIEW_VERDICT')
+  const disp = countDispositionsUnresolved(review.dispositions)
+  if (!disp.ok) failReasons.push(disp.error)
+  else if (disp.count > 0) failReasons.push('UNRESOLVED_RELEASE_BLOCKERS')
+  return { failReasons, unverifiedReasons, unresolvedBlockers: disp.count }
+}
+
 function extractFailedCountByReason(acceptance, reasonCode) {
-  const failed = acceptance.failed
-  if (!Array.isArray(failed)) return null
+  if (!Array.isArray(acceptance.failed)) return null
   const unverified = Array.isArray(acceptance.unverified) ? acceptance.unverified : []
   const missingTag = reasonCode === 'RESIDUAL_PROCESSES' ? 'MISSING_RESIDUAL_PROCESSES_CHECK' : 'MISSING_EXTERNAL_WRITES_CHECK'
   if (unverified.some(item => Array.isArray(item?.reasons) && item.reasons.includes(missingTag))) return null
-  return failed.filter(item => Array.isArray(item?.reasons) && item.reasons.includes(reasonCode)).length
+  return acceptance.failed.filter(item => Array.isArray(item?.reasons) && item.reasons.includes(reasonCode)).length
+}
+
+function extractBlockerFromSource(source, conflicts) {
+  const vals = []
+  for (const raw of [source.unresolvedBlockers, source.p0Issues]) {
+    if (raw !== undefined && raw !== null) vals.push(extractCount(raw))
+  }
+  if (Array.isArray(source.blockers)) {
+    vals.push(source.blockers.filter(item => {
+      if (!isPlainObject(item)) return true
+      if (typeof item.resolved === 'boolean') return !item.resolved
+      if (typeof item.status === 'string') return item.status !== 'FIXED' && item.status !== 'RESOLVED'
+      return true
+    }).length)
+  }
+  if (Array.isArray(source.dispositions)) {
+    const disp = countDispositionsUnresolved(source.dispositions)
+    if (!disp.ok) conflicts.push(disp.error)
+    else vals.push(disp.count)
+  }
+  if (vals.some(v => v === null)) {
+    conflicts.push('INVALID_BLOCKER_METRIC')
+    return null
+  }
+  return resolveUniqueValue(vals, conflicts, 'unresolvedBlockers')
 }
 
 function extractSafetyMetrics(acceptance) {
-  const ev = acceptance.evidence && typeof acceptance.evidence === 'object' ? acceptance.evidence : {}
-  const forcedClose = extractCount(acceptance.forcedClose ?? ev.forcedClose ?? acceptance.forced)
-  const residualProcesses = extractCount(acceptance.residualProcesses ?? ev.residualProcesses)
+  const ev = isPlainObject(acceptance.evidence) ? acceptance.evidence : {}
+  const conflicts = []
+  const topBlocker = extractBlockerFromSource(acceptance, conflicts)
+  const evBlocker = extractBlockerFromSource(ev, conflicts)
+  const unresolvedBlockers = resolveUniqueValue([topBlocker, evBlocker], conflicts, 'unresolvedBlockers')
+
+  const forcedVals = [acceptance.forcedClose, ev.forcedClose, acceptance.forced].filter(v => v !== undefined && v !== null).map(extractCount)
+  if (forcedVals.some(v => v === null)) conflicts.push('INVALID_FORCED_CLOSE_METRIC')
+  const forcedClose = resolveUniqueValue(forcedVals, conflicts, 'forcedClose')
+
+  const resVals = [acceptance.residualProcesses, ev.residualProcesses].filter(v => v !== undefined && v !== null).map(extractCount)
+  if (resVals.some(v => v === null)) conflicts.push('INVALID_RESIDUAL_PROCESSES_METRIC')
+  const residualProcesses = resolveUniqueValue(resVals, conflicts, 'residualProcesses')
     ?? extractFailedCountByReason(acceptance, 'RESIDUAL_PROCESSES')
-  const externalWrites = extractCount(acceptance.externalWrites ?? ev.externalWrites)
+
+  const writeVals = [acceptance.externalWrites, ev.externalWrites].filter(v => v !== undefined && v !== null).map(extractCount)
+  if (writeVals.some(v => v === null)) conflicts.push('INVALID_EXTERNAL_WRITES_METRIC')
+  const externalWrites = resolveUniqueValue(writeVals, conflicts, 'externalWrites')
     ?? extractFailedCountByReason(acceptance, 'EXTERNAL_WRITES')
-  const unresolvedBlockers = extractBlockerCount(acceptance)
-  const externalRequestsState = extractExternalRequestsState(acceptance)
-  return { unresolvedBlockers, forcedClose, residualProcesses, externalWrites, externalRequestsState }
+
+  const extVals = [acceptance.externalRequestsState, ev.externalRequestsState, acceptance.externalRequests, ev.externalRequests]
+    .filter(v => v !== undefined && v !== null)
+    .map(parseExternalStateValue)
+  const externalRequestsState = resolveUniqueValue(extVals, conflicts, 'externalRequests')
+
+  return { unresolvedBlockers, forcedClose, residualProcesses, externalWrites, externalRequestsState, conflicts }
 }
 
 export function validateDecisionCard(card, policy = null) {
-  if (!card || typeof card !== 'object' || Array.isArray(card)) throw new Error('DECISION_CARD_INVALID')
+  if (!isPlainObject(card)) throw new Error('DECISION_CARD_INVALID')
   const fields = policy?.decisionCardTemplate?.fields ?? [
     { key: 'whatToDecide', heading: '要决定什么' },
     { key: 'beforeExperience', heading: '用户之前能做什么' },
@@ -248,12 +305,11 @@ export function validateDecisionCard(card, policy = null) {
 
 export function buildDefaultDecisionCard({ result, releaseTag = '', releaseVersion = '', acceptance = null, policy = null }) {
   const label = isNonEmptyString(releaseTag) ? releaseTag.trim() : isNonEmptyString(releaseVersion) ? `v${releaseVersion.trim()}` : '本次候选版本'
-  const summary = acceptance?.releaseSummary && typeof acceptance.releaseSummary === 'object' ? acceptance.releaseSummary : {}
+  const summary = isPlainObject(acceptance?.releaseSummary) ? acceptance.releaseSummary : {}
   if (result.verdict === 'PASS') {
-    const customCard = acceptance?.decisionCard
-    if (customCard && typeof customCard === 'object') {
-      validateDecisionCard(customCard, policy)
-      return customCard
+    if (isPlainObject(acceptance?.decisionCard)) {
+      validateDecisionCard(acceptance.decisionCard, policy)
+      return acceptance.decisionCard
     }
     const improvements = isNonEmptyString(summary.improvements)
       ? summary.improvements.trim()
@@ -336,12 +392,17 @@ export function buildAcceptanceSummary({
   workflow = '.github/workflows/release-acceptance.yml',
   runId = null,
   runAttempt = null,
+  disallowedFlags = [],
+  extraFailReasons = [],
+  extraUnverifiedReasons = [],
+  requireAssetDigests = true,
 }) {
   if (!SHA1_HEX.test(String(expectedSha || ''))) throw new Error(`INVALID_EXPECTED_SHA:${expectedSha}`)
   const normalizedChecks = Object.fromEntries(Object.entries(checks).sort((a, b) => cmp(a[0], b[0])))
   const failedChecks = Object.entries(normalizedChecks).filter(([, ok]) => ok !== true).map(([name]) => name)
-  const failReasons = []
-  const unverifiedReasons = []
+  const failReasons = [...extraFailReasons]
+  const unverifiedReasons = [...extraUnverifiedReasons]
+  for (const flag of disallowedFlags) failReasons.push(`DISALLOWED_BYPASS_FLAG:${flag}`)
   if (failedChecks.length > 0) failReasons.push(...failedChecks.map(name => `CHECK_FAILED:${name}`))
 
   let externalRequestsState = 'UNKNOWN'
@@ -350,14 +411,14 @@ export function buildAcceptanceSummary({
   let externalWrites = null
   let unresolvedBlockers = null
 
-  if (!evidenceReport || typeof evidenceReport !== 'object') {
+  if (!isPlainObject(evidenceReport)) {
     unverifiedReasons.push('MISSING_EVIDENCE_BUNDLE')
   } else {
     if (String(evidenceReport.headSha || '').toLowerCase() !== expectedSha) failReasons.push('EVIDENCE_REPORT_SHA_MISMATCH')
     if (evidenceReport.verdict === 'FAIL') failReasons.push('EVIDENCE_REPORT_FAILED')
     else if (evidenceReport.verdict !== 'PASS') unverifiedReasons.push('EVIDENCE_REPORT_UNVERIFIED')
-
     const metrics = extractSafetyMetrics(evidenceReport)
+    failReasons.push(...metrics.conflicts)
     externalRequestsState = metrics.externalRequestsState ?? 'UNKNOWN'
     forcedClose = metrics.forcedClose
     residualProcesses = metrics.residualProcesses
@@ -372,19 +433,33 @@ export function buildAcceptanceSummary({
     else if (externalWrites > 0) failReasons.push('EXTERNAL_WRITES_DETECTED')
   }
 
-  if (review && typeof review === 'object') {
-    if (review.headSha && String(review.headSha).toLowerCase() !== expectedSha) failReasons.push('REVIEW_SHA_MISMATCH')
-    unresolvedBlockers = extractBlockerCount(review)
+  if (review !== null && review !== undefined) {
+    const revCheck = validateReviewRecord(review, expectedSha)
+    failReasons.push(...revCheck.failReasons)
+    unverifiedReasons.push(...revCheck.unverifiedReasons)
+    unresolvedBlockers = revCheck.unresolvedBlockers
+  } else if (isPlainObject(evidenceReport)) {
+    const reportConflicts = []
+    const direct = extractBlockerFromSource(evidenceReport, reportConflicts)
+    failReasons.push(...reportConflicts)
+    unresolvedBlockers = direct
     if (unresolvedBlockers === null) unverifiedReasons.push('MISSING_BLOCKER_CHECK')
     else if (unresolvedBlockers > 0) failReasons.push('UNRESOLVED_RELEASE_BLOCKERS')
-  } else if (evidenceReport && typeof evidenceReport === 'object') {
-    const direct = extractBlockerCount(evidenceReport)
-    unresolvedBlockers = direct !== null ? direct : 0
-    if (unresolvedBlockers > 0) failReasons.push('UNRESOLVED_RELEASE_BLOCKERS')
+  } else {
+    unverifiedReasons.push('MISSING_BLOCKER_CHECK')
+  }
+
+  let normalizedDigests = null
+  if (assetDigests !== null && assetDigests !== undefined) {
+    const parsedDigests = normalizeAssetDigestMap(assetDigests)
+    if (!parsedDigests.ok) failReasons.push(parsedDigests.reason)
+    else normalizedDigests = Object.fromEntries([...parsedDigests.map.values()].sort((a, b) => cmp(a.name, b.name)).map(item => [item.name, item.sha256]))
+  } else if (requireAssetDigests) {
+    unverifiedReasons.push('MISSING_ACCEPTANCE_ASSET_DIGESTS')
   }
 
   const verdict = failReasons.length > 0 ? 'FAIL' : unverifiedReasons.length > 0 ? 'UNVERIFIED' : 'PASS'
-  const summary = {
+  return {
     schemaVersion: 1,
     headSha: expectedSha,
     verdict,
@@ -401,19 +476,21 @@ export function buildAcceptanceSummary({
       ...(evidenceReport?.coverage ? { coverage: evidenceReport.coverage } : {}),
     },
     reasons: [...new Set([...failReasons, ...unverifiedReasons])].sort(cmp),
-    ...(assetDigests ? { assetDigests } : {}),
+    ...(normalizedDigests ? { assetDigests: normalizedDigests } : {}),
     ...(releaseSummary ? { releaseSummary } : {}),
   }
-  return summary
 }
 
 export function verifyPagekinAcceptance({
   expectedSha,
   policy,
   releaseProfile = null,
+  releaseVersion = '',
   acceptance = null,
   acceptanceMissing = false,
   acceptanceInvalidReason = null,
+  expectedAcceptanceRunId = null,
+  expectedAcceptanceRunAttempt = null,
   promotionPlan = null,
   qualifications = null,
   expectedDigests = null,
@@ -429,14 +506,11 @@ export function verifyPagekinAcceptance({
 
   const policyCheck = validateAcceptancePolicy(policy, releaseProfile)
   if (!policyCheck.valid) failReasons.push(...policyCheck.errors)
-
-  if (Array.isArray(disallowedFlags) && disallowedFlags.length > 0) {
-    for (const flag of disallowedFlags) failReasons.push(`DISALLOWED_BYPASS_FLAG:${flag}`)
-  }
+  for (const flag of disallowedFlags ?? []) failReasons.push(`DISALLOWED_BYPASS_FLAG:${flag}`)
 
   if (acceptanceMissing || acceptance === null || acceptance === undefined) {
     unverifiedReasons.push(acceptanceInvalidReason || 'MISSING_ACCEPTANCE_EVIDENCE')
-  } else if (typeof acceptance !== 'object' || Array.isArray(acceptance)) {
+  } else if (!isPlainObject(acceptance)) {
     unverifiedReasons.push('INVALID_ACCEPTANCE_EVIDENCE')
   } else {
     const accSha = typeof acceptance.headSha === 'string' ? acceptance.headSha.trim().toLowerCase() : ''
@@ -448,47 +522,52 @@ export function verifyPagekinAcceptance({
     else if (accVerdict === 'UNVERIFIED') unverifiedReasons.push('ACCEPTANCE_VERDICT_UNVERIFIED')
     else if (accVerdict !== (policy?.requiredAcceptanceVerdict ?? 'PASS')) unverifiedReasons.push('INVALID_ACCEPTANCE_VERDICT')
 
+    if (policy?.acceptanceWorkflow && acceptance.workflow !== policy.acceptanceWorkflow) {
+      failReasons.push('ACCEPTANCE_WORKFLOW_MISMATCH')
+    }
+    if (expectedAcceptanceRunId !== null && acceptance.runId !== expectedAcceptanceRunId) {
+      failReasons.push('ACCEPTANCE_RUN_ID_MISMATCH')
+    }
+    if (expectedAcceptanceRunAttempt !== null && acceptance.runAttempt !== expectedAcceptanceRunAttempt) {
+      failReasons.push('ACCEPTANCE_RUN_ATTEMPT_MISMATCH')
+    }
+    if (acceptance.checks !== undefined) {
+      if (!isPlainObject(acceptance.checks)) failReasons.push('INVALID_ACCEPTANCE_CHECKS')
+      else {
+        for (const [key, val] of Object.entries(acceptance.checks)) {
+          if (val !== true && val !== 'pass') failReasons.push(`ACCEPTANCE_CHECK_FAILED:${key}`)
+        }
+      }
+    }
+    if (acceptance.reasons !== undefined) {
+      if (!Array.isArray(acceptance.reasons)) failReasons.push('INVALID_ACCEPTANCE_REASONS')
+      else if (accVerdict === 'PASS' && acceptance.reasons.length > 0) failReasons.push('ACCEPTANCE_REASONS_NON_EMPTY')
+    }
+
     const req = policy?.evidenceRequirements ?? {}
     const metrics = extractSafetyMetrics(acceptance)
-    if (metrics.unresolvedBlockers === null) {
-      if (accVerdict === 'PASS') failReasons.push('MISSING_BLOCKER_CHECK')
-      else unverifiedReasons.push('MISSING_BLOCKER_CHECK')
-    } else if (metrics.unresolvedBlockers > (req.maxUnresolvedBlockers ?? 0)) {
-      failReasons.push('UNRESOLVED_RELEASE_BLOCKERS')
-    }
-    if (metrics.forcedClose === null) {
-      if (accVerdict === 'PASS') failReasons.push('MISSING_FORCED_CLOSE_METRIC')
-      else unverifiedReasons.push('MISSING_FORCED_CLOSE_METRIC')
-    } else if (metrics.forcedClose > (req.maxForcedClose ?? 0)) {
-      failReasons.push('FORCED_CLOSE_DETECTED')
-    }
-    if (metrics.residualProcesses === null) {
-      if (accVerdict === 'PASS') failReasons.push('MISSING_RESIDUAL_PROCESSES_METRIC')
-      else unverifiedReasons.push('MISSING_RESIDUAL_PROCESSES_METRIC')
-    } else if (metrics.residualProcesses > (req.maxResidualProcesses ?? 0)) {
-      failReasons.push('RESIDUAL_PROCESSES_DETECTED')
-    }
-    if (metrics.externalWrites === null) {
-      if (accVerdict === 'PASS') failReasons.push('MISSING_EXTERNAL_WRITES_METRIC')
-      else unverifiedReasons.push('MISSING_EXTERNAL_WRITES_METRIC')
-    } else if (metrics.externalWrites > (req.maxExternalWrites ?? 0)) {
-      failReasons.push('EXTERNAL_WRITES_DETECTED')
-    }
+    failReasons.push(...metrics.conflicts)
+    const addMetricMissing = code => (accVerdict === 'PASS' ? failReasons : unverifiedReasons).push(code)
+    if (metrics.unresolvedBlockers === null) addMetricMissing('MISSING_BLOCKER_CHECK')
+    else if (metrics.unresolvedBlockers > (req.maxUnresolvedBlockers ?? 0)) failReasons.push('UNRESOLVED_RELEASE_BLOCKERS')
+    if (metrics.forcedClose === null) addMetricMissing('MISSING_FORCED_CLOSE_METRIC')
+    else if (metrics.forcedClose > (req.maxForcedClose ?? 0)) failReasons.push('FORCED_CLOSE_DETECTED')
+    if (metrics.residualProcesses === null) addMetricMissing('MISSING_RESIDUAL_PROCESSES_METRIC')
+    else if (metrics.residualProcesses > (req.maxResidualProcesses ?? 0)) failReasons.push('RESIDUAL_PROCESSES_DETECTED')
+    if (metrics.externalWrites === null) addMetricMissing('MISSING_EXTERNAL_WRITES_METRIC')
+    else if (metrics.externalWrites > (req.maxExternalWrites ?? 0)) failReasons.push('EXTERNAL_WRITES_DETECTED')
     if (metrics.externalRequestsState === 'DETECTED') {
       failReasons.push('EXTERNAL_REQUESTS_DETECTED')
     } else if (metrics.externalRequestsState === 'UNKNOWN' || metrics.externalRequestsState === 'INVALID') {
-      if (accVerdict === 'UNVERIFIED') unverifiedReasons.push('EXTERNAL_REQUESTS_UNKNOWN')
-      else failReasons.push('EXTERNAL_REQUESTS_UNKNOWN')
+      (accVerdict === 'UNVERIFIED' ? unverifiedReasons : failReasons).push('EXTERNAL_REQUESTS_UNKNOWN')
     } else if (metrics.externalRequestsState === null) {
-      if (accVerdict === 'PASS') failReasons.push('EXTERNAL_REQUESTS_UNKNOWN')
-      else unverifiedReasons.push('MISSING_EXTERNAL_REQUESTS_METRIC')
+      (accVerdict === 'PASS' ? failReasons : unverifiedReasons).push(accVerdict === 'PASS' ? 'EXTERNAL_REQUESTS_UNKNOWN' : 'MISSING_EXTERNAL_REQUESTS_METRIC')
     }
   }
 
   if (promotionPlan !== null) {
-    if (!promotionPlan || typeof promotionPlan !== 'object' || Array.isArray(promotionPlan)) {
-      failReasons.push('INVALID_PROMOTION_PLAN')
-    } else {
+    if (!isPlainObject(promotionPlan)) failReasons.push('INVALID_PROMOTION_PLAN')
+    else {
       const planSha = typeof promotionPlan.expectedSha === 'string' ? promotionPlan.expectedSha.trim().toLowerCase() : ''
       if (normalizedSha && planSha !== normalizedSha) failReasons.push('SHA_MISMATCH')
     }
@@ -503,8 +582,12 @@ export function verifyPagekinAcceptance({
     } else {
       const byPlatform = new Map()
       for (const entry of qualSource) {
-        if (!entry || typeof entry !== 'object' || !isNonEmptyString(entry.platform)) {
+        if (!isPlainObject(entry) || !isNonEmptyString(entry.platform)) {
           failReasons.push('INVALID_QUALIFICATION_ENTRY')
+          continue
+        }
+        if (!Object.hasOwn(requiredPlatforms, entry.platform)) {
+          failReasons.push(`UNEXPECTED_PLATFORM_QUALIFICATION:${entry.platform}`)
           continue
         }
         if (byPlatform.has(entry.platform)) {
@@ -515,10 +598,7 @@ export function verifyPagekinAcceptance({
       }
       for (const [platform, pPolicy] of Object.entries(requiredPlatforms)) {
         const entry = byPlatform.get(platform)
-        if (!entry) {
-          failReasons.push(`MISSING_PLATFORM_QUALIFICATION:${platform}`)
-          continue
-        }
+        if (!entry) { failReasons.push(`MISSING_PLATFORM_QUALIFICATION:${platform}`); continue }
         const entrySha = typeof entry.headSha === 'string' ? entry.headSha.trim().toLowerCase() : ''
         if (!SHA1_HEX.test(entrySha) || (normalizedSha && entrySha !== normalizedSha)) failReasons.push('SHA_MISMATCH')
         if (!isPositiveInt(entry.runId) || !isPositiveInt(entry.attempt) || !isPositiveInt(entry.artifactId)) {
@@ -550,28 +630,30 @@ export function verifyPagekinAcceptance({
         const secondary = normalizeAssetDigestMap(expectedDigests)
         if (!secondary.ok || !compareDigestMaps(primary.map, secondary.map)) failReasons.push('ARTIFACT_DIGEST_MISMATCH')
       }
-      if (acceptance?.assetDigests) {
-        const accDigests = normalizeAssetDigestMap(acceptance.assetDigests)
-        if (!accDigests.ok || !compareDigestMaps(primary.map, accDigests.map)) failReasons.push('ARTIFACT_DIGEST_MISMATCH')
+      if (policy?.evidenceRequirements?.requireAssetDigestParity === true) {
+        if (!acceptance?.assetDigests) {
+          if (isPlainObject(acceptance)) failReasons.push('MISSING_ACCEPTANCE_ASSET_DIGESTS')
+        } else {
+          const accDigests = normalizeAssetDigestMap(acceptance.assetDigests)
+          if (!accDigests.ok || !compareDigestMaps(primary.map, accDigests.map)) failReasons.push('ARTIFACT_DIGEST_MISMATCH')
+        }
+      }
+      const effectiveVersion = isNonEmptyString(releaseVersion) ? releaseVersion.trim() : isNonEmptyString(promotionPlan?.version) ? promotionPlan.version.trim() : ''
+      if (isPlainObject(releaseProfile) && Array.isArray(releaseProfile.releaseAssets) && effectiveVersion) {
+        const expectedNames = releaseProfile.releaseAssets.map(a => a.name.replaceAll('{version}', effectiveVersion)).sort(cmp)
+        const actualNames = verifiedAssets.map(a => a.name).sort(cmp)
+        if (JSON.stringify(expectedNames) !== JSON.stringify(actualNames)) failReasons.push('INCOMPLETE_RELEASE_ASSETS')
       }
       if (assetsDir) {
         const resolvedDir = path.resolve(assetsDir)
         for (const asset of verifiedAssets) {
           const assetPath = path.join(resolvedDir, asset.name)
-          if (!existsSync(assetPath)) {
-            failReasons.push('ARTIFACT_DIGEST_MISMATCH')
-            continue
-          }
+          if (!existsSync(assetPath)) { failReasons.push('ARTIFACT_DIGEST_MISMATCH'); continue }
           const linkStat = lstatSync(assetPath)
-          if (linkStat.isSymbolicLink() || !linkStat.isFile()) {
-            failReasons.push('ARTIFACT_DIGEST_MISMATCH')
-            continue
-          }
+          if (linkStat.isSymbolicLink() || !linkStat.isFile()) { failReasons.push('ARTIFACT_DIGEST_MISMATCH'); continue }
           const actualSha = sha256FileSync(assetPath)
           const actualSize = statSync(assetPath).size
-          if (actualSha !== asset.sha256 || (asset.size !== null && actualSize !== asset.size)) {
-            failReasons.push('ARTIFACT_DIGEST_MISMATCH')
-          }
+          if (actualSha !== asset.sha256 || (asset.size !== null && actualSize !== asset.size)) failReasons.push('ARTIFACT_DIGEST_MISMATCH')
         }
       }
     }
@@ -603,75 +685,40 @@ export function parseCliArgs(argv, disallowedBypassFlags = []) {
   const subcommand = argv[0] === 'build-summary' ? 'build-summary' : 'verify'
   const rest = subcommand === 'build-summary' ? argv.slice(1) : argv
   const options = {
-    subcommand,
-    policyPath: DEFAULT_POLICY_PATH,
-    releaseProfilePath: null,
-    expectedSha: null,
-    acceptancePath: null,
-    promotionPlanPath: null,
-    qualificationsPath: null,
-    expectedDigestsPath: null,
-    assetsDir: null,
-    evidenceReportPath: null,
-    reviewPath: null,
-    outputPath: null,
-    workflow: '.github/workflows/release-acceptance.yml',
-    runId: null,
-    runAttempt: null,
-    checks: {},
-    releaseTag: '',
-    releaseVersion: '',
-    emitDecisionCardPath: null,
-    json: false,
-    disallowedFlags: [],
+    subcommand, policyPath: DEFAULT_POLICY_PATH, releaseProfilePath: null, expectedSha: null,
+    acceptancePath: null, promotionPlanPath: null, qualificationsPath: null, expectedDigestsPath: null,
+    assetsDir: null, evidenceReportPath: null, reviewPath: null, outputPath: null,
+    workflow: '.github/workflows/release-acceptance.yml', runId: null, runAttempt: null,
+    expectedAcceptanceRunId: null, expectedAcceptanceRunAttempt: null,
+    checks: {}, releaseTag: '', releaseVersion: '', emitDecisionCardPath: null, json: false, disallowedFlags: [],
   }
   const disallowedSet = new Set(disallowedBypassFlags)
   const valueFlags = new Map([
-    ['--policy', 'policyPath'],
-    ['--release-profile', 'releaseProfilePath'],
-    ['--expected-sha', 'expectedSha'],
-    ['--acceptance', 'acceptancePath'],
-    ['--promotion-plan', 'promotionPlanPath'],
-    ['--qualifications', 'qualificationsPath'],
-    ['--expected-digests', 'expectedDigestsPath'],
-    ['--assets-dir', 'assetsDir'],
-    ['--evidence-report', 'evidenceReportPath'],
-    ['--review', 'reviewPath'],
-    ['--output', 'outputPath'],
-    ['--workflow', 'workflow'],
-    ['--release-tag', 'releaseTag'],
-    ['--release-version', 'releaseVersion'],
-    ['--emit-decision-card', 'emitDecisionCardPath'],
+    ['--policy', 'policyPath'], ['--release-profile', 'releaseProfilePath'], ['--expected-sha', 'expectedSha'],
+    ['--acceptance', 'acceptancePath'], ['--promotion-plan', 'promotionPlanPath'], ['--qualifications', 'qualificationsPath'],
+    ['--expected-digests', 'expectedDigestsPath'], ['--assets-dir', 'assetsDir'], ['--evidence-report', 'evidenceReportPath'],
+    ['--review', 'reviewPath'], ['--output', 'outputPath'], ['--workflow', 'workflow'],
+    ['--release-tag', 'releaseTag'], ['--release-version', 'releaseVersion'], ['--emit-decision-card', 'emitDecisionCardPath'],
+  ])
+  const intFlags = new Map([
+    ['--run-id', 'runId'], ['--run-attempt', 'runAttempt'],
+    ['--expected-acceptance-run-id', 'expectedAcceptanceRunId'], ['--expected-acceptance-run-attempt', 'expectedAcceptanceRunAttempt'],
   ])
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i]
-    if (disallowedSet.has(arg)) {
-      options.disallowedFlags.push(arg)
-      continue
-    }
-    if (valueFlags.has(arg)) {
-      options[valueFlags.get(arg)] = takeValue(rest, i, arg)
-      i += 1
-    } else if (arg === '--run-id') {
-      options.runId = Number(takeValue(rest, i, arg))
-      i += 1
-    } else if (arg === '--run-attempt') {
-      options.runAttempt = Number(takeValue(rest, i, arg))
-      i += 1
-    } else if (arg === '--check') {
+    if (disallowedSet.has(arg)) { options.disallowedFlags.push(arg); continue }
+    if (valueFlags.has(arg)) { options[valueFlags.get(arg)] = takeValue(rest, i, arg); i += 1 }
+    else if (intFlags.has(arg)) { options[intFlags.get(arg)] = Number(takeValue(rest, i, arg)); i += 1 }
+    else if (arg === '--check') {
       const pair = takeValue(rest, i, arg)
       const sep = pair.indexOf('=')
       if (sep <= 0) throw new Error(`Invalid --check format: ${pair}`)
-      const key = pair.slice(0, sep)
       const rawVal = pair.slice(sep + 1)
       if (rawVal !== 'pass' && rawVal !== 'fail') throw new Error(`Invalid --check status: ${pair}`)
-      options.checks[key] = rawVal === 'pass'
+      options.checks[pair.slice(0, sep)] = rawVal === 'pass'
       i += 1
-    } else if (arg === '--json') {
-      options.json = true
-    } else {
-      throw new Error(`Unknown argument: ${arg}`)
-    }
+    } else if (arg === '--json') options.json = true
+    else throw new Error(`Unknown argument: ${arg}`)
   }
   return options
 }
@@ -680,6 +727,14 @@ function writeTextFile(filePath, content) {
   const resolved = path.resolve(filePath)
   mkdirSync(path.dirname(resolved), { recursive: true })
   writeFileSync(resolved, content, 'utf8')
+}
+
+function readOptionalExplicitJson(filePath, missingCode, invalidCode, extraFailReasons, extraUnverifiedReasons) {
+  if (!filePath) return null
+  const resolved = path.resolve(filePath)
+  if (!existsSync(resolved)) { extraUnverifiedReasons.push(missingCode); return null }
+  try { return readJsonStrict(resolved) }
+  catch { extraFailReasons.push(invalidCode); return null }
 }
 
 function runCli(argv) {
@@ -693,16 +748,13 @@ function runCli(argv) {
   if (options.subcommand === 'build-summary') {
     if (!options.expectedSha) throw new Error('Missing required --expected-sha <40-hex>')
     if (!options.outputPath) throw new Error('Missing required --output <path>')
-    const evidenceReport = options.evidenceReportPath && existsSync(options.evidenceReportPath)
-      ? readJsonStrict(path.resolve(options.evidenceReportPath))
-      : null
-    const review = options.reviewPath && existsSync(options.reviewPath)
-      ? readJsonStrict(path.resolve(options.reviewPath))
-      : null
-    const assetDigests = options.expectedDigestsPath && existsSync(options.expectedDigestsPath)
-      ? readJsonStrict(path.resolve(options.expectedDigestsPath))
-      : null
-    const summary = buildAcceptanceSummary({
+    const extraFail = []
+    const extraUnverified = []
+    const evidenceReport = readOptionalExplicitJson(options.evidenceReportPath, 'MISSING_EVIDENCE_REPORT_FILE', 'INVALID_EVIDENCE_REPORT_FILE', extraFail, extraUnverified)
+    const review = readOptionalExplicitJson(options.reviewPath, 'MISSING_REVIEW_FILE', 'INVALID_REVIEW_FILE', extraFail, extraUnverified)
+    const assetDigests = readOptionalExplicitJson(options.expectedDigestsPath, 'MISSING_EXPECTED_DIGESTS_FILE', 'INVALID_EXPECTED_DIGESTS_FILE', extraFail, extraUnverified)
+
+    let summary = buildAcceptanceSummary({
       expectedSha: options.expectedSha.trim().toLowerCase(),
       evidenceReport,
       checks: options.checks,
@@ -711,9 +763,12 @@ function runCli(argv) {
       workflow: options.workflow,
       runId: options.runId,
       runAttempt: options.runAttempt,
+      disallowedFlags: options.disallowedFlags,
+      extraFailReasons: extraFail,
+      extraUnverifiedReasons: extraUnverified,
+      requireAssetDigests: policy.evidenceRequirements.requireAssetDigestParity === true,
     })
-    writeTextFile(options.outputPath, `${JSON.stringify(summary, null, 2)}\n`)
-    const result = verifyPagekinAcceptance({
+    let result = verifyPagekinAcceptance({
       expectedSha: summary.headSha,
       policy,
       acceptance: summary,
@@ -721,19 +776,25 @@ function runCli(argv) {
       requireAssetDigests: false,
       disallowedFlags: options.disallowedFlags,
     })
+    if (result.verdict !== summary.verdict) {
+      summary = { ...summary, verdict: result.verdict, reasons: [...new Set([...summary.reasons, ...result.reasons])].sort(cmp) }
+    }
+    let cardMd = null
     if (options.emitDecisionCardPath) {
-      const cardMd = renderReleaseDecisionCard({
-        result,
-        policy,
-        releaseTag: options.releaseTag,
-        releaseVersion: options.releaseVersion,
-        acceptance: summary,
-      })
+      try {
+        cardMd = renderReleaseDecisionCard({ result, policy, releaseTag: options.releaseTag, releaseVersion: options.releaseVersion, acceptance: summary })
+      } catch {
+        const failReasons = [...new Set([...summary.reasons, 'DECISION_CARD_RENDER_FAILED'])].sort(cmp)
+        summary = { ...summary, verdict: 'FAIL', reasons: failReasons }
+        result = { ...result, verdict: 'FAIL', exitCode: EXIT_CODES.FAIL, reasons: failReasons, failReasons: [...new Set([...result.failReasons, 'DECISION_CARD_RENDER_FAILED'])].sort(cmp) }
+        cardMd = renderReleaseDecisionCard({ result, policy, releaseTag: '', releaseVersion: '', acceptance: null })
+      }
       writeTextFile(options.emitDecisionCardPath, cardMd)
     }
+    writeTextFile(options.outputPath, `${JSON.stringify(summary, null, 2)}\n`)
     if (options.json) process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
     else process.stdout.write(`Acceptance Summary: ${summary.verdict} (sha=${summary.headSha})\n`)
-    return EXIT_CODES[summary.verdict] ?? EXIT_CODES.UNVERIFIED
+    return result.exitCode
   }
 
   if (!options.expectedSha) throw new Error('Missing required --expected-sha <40-hex>')
@@ -749,15 +810,10 @@ function runCli(argv) {
     acceptanceMissing = true
   } else {
     const resolvedAcceptance = path.resolve(options.acceptancePath)
-    if (!existsSync(resolvedAcceptance)) {
-      acceptanceMissing = true
-    } else {
-      try {
-        acceptance = readJsonStrict(resolvedAcceptance)
-      } catch {
-        acceptanceMissing = true
-        acceptanceInvalidReason = 'INVALID_ACCEPTANCE_EVIDENCE'
-      }
+    if (!existsSync(resolvedAcceptance)) acceptanceMissing = true
+    else {
+      try { acceptance = readJsonStrict(resolvedAcceptance) }
+      catch { acceptanceMissing = true; acceptanceInvalidReason = 'INVALID_ACCEPTANCE_EVIDENCE' }
     }
   }
 
@@ -765,9 +821,12 @@ function runCli(argv) {
     expectedSha: options.expectedSha,
     policy,
     releaseProfile,
+    releaseVersion: options.releaseVersion || promotionPlan?.version || '',
     acceptance,
     acceptanceMissing,
     acceptanceInvalidReason,
+    expectedAcceptanceRunId: options.expectedAcceptanceRunId,
+    expectedAcceptanceRunAttempt: options.expectedAcceptanceRunAttempt,
     promotionPlan,
     qualifications,
     expectedDigests,

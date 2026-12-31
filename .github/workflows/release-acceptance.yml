@@ -85,29 +85,35 @@ jobs:
       acceptance_artifact_id: ${{ steps.upload-acceptance.outputs.artifact-id }}
       acceptance_artifact_digest: ${{ steps.upload-acceptance.outputs.artifact-digest }}
     steps:
-      - name: Validate frozen target SHA format
+      - name: Require default branch dispatch and validate frozen target SHA
+        id: validate-sha
         shell: bash
         env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TARGET_SHA: ${{ inputs.target_sha }}
         run: |
           set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
           [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]
 
-      - name: Check out frozen target commit
+      - name: Check out trusted default-branch verifier
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ inputs.target_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+          path: trusted-verifier
 
-      - name: Verify target commit exists on repository
+      - name: Verify target commit ancestry and materialize detached checkout
         shell: bash
         env:
           TARGET_SHA: ${{ inputs.target_sha }}
         run: |
           set -euo pipefail
-          git cat-file -e "$TARGET_SHA^{commit}"
-          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          git -C trusted-verifier cat-file -e "$TARGET_SHA^{commit}"
+          git -C trusted-verifier merge-base --is-ancestor "$TARGET_SHA" HEAD
+          git -C trusted-verifier worktree add --detach "$GITHUB_WORKSPACE/target-checkout" "$TARGET_SHA"
+          test "$(git -C target-checkout rev-parse HEAD)" = "$TARGET_SHA"
 
       - name: Set up pnpm
         uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
@@ -121,31 +127,36 @@ jobs:
 
       - name: Install locked dependencies
         shell: bash
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: pnpm --dir target-checkout install --frozen-lockfile --ignore-scripts
 
       - name: Run product behavior contracts
         id: contracts
         continue-on-error: true
         shell: bash
-        run: node scripts/quality/run-product-contracts.mjs
+        run: node trusted-verifier/scripts/quality/run-product-contracts.mjs --cwd "$GITHUB_WORKSPACE/target-checkout"
 
       - name: Run unified evidence verifier tests
         id: evidence-tests
         continue-on-error: true
         shell: bash
-        run: node --test test/evidence/*.test.mjs
+        run: |
+          cd trusted-verifier
+          node --test test/evidence/*.test.mjs
 
       - name: Run Pagekin acceptance adapter tests
         id: adapter-tests
         continue-on-error: true
         shell: bash
-        run: node --test .release/scripts/verify-pagekin-acceptance.test.mjs
+        run: |
+          cd trusted-verifier
+          node --test .release/scripts/verify-pagekin-acceptance.test.mjs
 
       - name: Validate evidence bundle and assemble SHA-bound acceptance record
         id: evaluate
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           TARGET_SHA: ${{ inputs.target_sha }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_VERSION: ${{ inputs.release_version }}
@@ -163,18 +174,49 @@ jobs:
           EXTRA_ARGS=()
           if [ -n "$EVIDENCE_ARTIFACT_ID" ]; then
             [[ "$EVIDENCE_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
-            EXPIRED=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EVIDENCE_ARTIFACT_ID" --jq '.expired')
-            test "$EXPIRED" = "false"
+            ART_META=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EVIDENCE_ARTIFACT_ID")
+            ART_EXPIRED=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(String(d.expired))")
+            ART_BRANCH=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.workflow_run?.head_branch || '')")
+            ART_HEAD_SHA=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.workflow_run?.head_sha || '')")
+            ART_DIGEST=$(printf '%s' "$ART_META" | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d.digest || '')")
+            test "$ART_EXPIRED" = "false"
+            test "$ART_BRANCH" = "$DEFAULT_BRANCH"
+            [[ "$ART_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+            git -C trusted-verifier merge-base --is-ancestor "$ART_HEAD_SHA" HEAD
+            [[ "$ART_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$EVIDENCE_ARTIFACT_ID/zip" > "$RUNNER_TEMP/evidence-bundle.zip"
-            mkdir -p "$RUNNER_TEMP/evidence-bundle"
+            ACTUAL_ZIP_SHA="sha256:$(sha256sum "$RUNNER_TEMP/evidence-bundle.zip" | awk '{print $1}')"
+            test "$ACTUAL_ZIP_SHA" = "$ART_DIGEST"
+            unzip -Z1 "$RUNNER_TEMP/evidence-bundle.zip" | node -e "const lines = require('node:fs').readFileSync(0, 'utf8').split(/\r?\n/u).filter(Boolean); for (const l of lines) { if (l.startsWith('/') || l.includes('\\\\') || l.includes(':') || l.split('/').some(p => p === '..')) process.exit(1); }"
+            unzip -Z "$RUNNER_TEMP/evidence-bundle.zip" | node -e "const lines = require('node:fs').readFileSync(0, 'utf8').split(/\r?\n/u); if (lines.some(l => /^l/u.test(l.trim()))) process.exit(1);"
+            mkdir -p "$RUNNER_TEMP/evidence-bundle" "$RUNNER_TEMP/receipts-only"
             unzip -q "$RUNNER_TEMP/evidence-bundle.zip" -d "$RUNNER_TEMP/evidence-bundle"
-            VERIFY_ARGS=(--sha "$TARGET_SHA" --profile "$EVIDENCE_PROFILE" --evidence-dir "$RUNNER_TEMP/evidence-bundle" --json)
-            if [ -f "$RUNNER_TEMP/evidence-bundle/build-manifest.json" ]; then
-              VERIFY_ARGS+=(--build-manifest "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+            if [ -d "$RUNNER_TEMP/evidence-bundle/receipts" ]; then
+              RECEIPTS_DIR="$RUNNER_TEMP/evidence-bundle/receipts"
+            else
+              node -e "const fs = require('node:fs'); const path = require('node:path'); const src = process.argv[1]; const dst = process.argv[2]; const skip = new Set(['build-manifest.json', 'review.json', 'asset-digests.json', 'evidence-report.json', 'catalog.json']); const walk = (cur, rel) => { for (const e of fs.readdirSync(cur, { withFileTypes: true })) { const p = path.join(cur, e.name); const r = rel ? path.posix.join(rel, e.name) : e.name; if (e.isDirectory()) { if (e.name !== 'build-outputs') walk(p, r); } else if (e.isFile() && e.name.endsWith('.json') && !(rel === '' && skip.has(e.name))) { const out = path.join(dst, ...r.split('/')); fs.mkdirSync(path.dirname(out), { recursive: true }); fs.copyFileSync(p, out); } } }; walk(src, '');" "$RUNNER_TEMP/evidence-bundle" "$RUNNER_TEMP/receipts-only"
+              RECEIPTS_DIR="$RUNNER_TEMP/receipts-only"
             fi
-            set +e
-            node scripts/evidence/verify-evidence.mjs "${VERIFY_ARGS[@]}" > "$RUNNER_TEMP/evidence-report.json"
-            set -e
+            if [ -d "$RUNNER_TEMP/evidence-bundle/build-outputs" ]; then
+              cp -R "$RUNNER_TEMP/evidence-bundle/build-outputs/." target-checkout/
+            fi
+            if [ -f "$RUNNER_TEMP/evidence-bundle/evidence-report.json" ]; then
+              cp "$RUNNER_TEMP/evidence-bundle/evidence-report.json" "$RUNNER_TEMP/evidence-report.json"
+            else
+              VERIFY_ARGS=(--repo "$GITHUB_WORKSPACE/target-checkout" --sha "$TARGET_SHA" --profile "$EVIDENCE_PROFILE" --evidence-dir "$RECEIPTS_DIR" --json)
+              if [ -f "$RUNNER_TEMP/evidence-bundle/build-manifest.json" ]; then
+                MANIFEST_PLATFORM=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.platform || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+                MANIFEST_ARCH=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.arch || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+                MANIFEST_KIND=$(node -e "const d = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8')); console.log(d.targetKind || '')" "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+                VERIFY_ARGS+=(--build-manifest "$RUNNER_TEMP/evidence-bundle/build-manifest.json")
+                if [ -n "$MANIFEST_PLATFORM" ]; then VERIFY_ARGS+=(--platform "$MANIFEST_PLATFORM"); fi
+                if [ -n "$MANIFEST_ARCH" ]; then VERIFY_ARGS+=(--arch "$MANIFEST_ARCH"); fi
+                if [ -n "$MANIFEST_KIND" ]; then VERIFY_ARGS+=(--target-kind "$MANIFEST_KIND"); fi
+              fi
+              set +e
+              node trusted-verifier/scripts/evidence/verify-evidence.mjs "${VERIFY_ARGS[@]}" > "$RUNNER_TEMP/evidence-report.json"
+              set -e
+            fi
             EXTRA_ARGS+=(--evidence-report "$RUNNER_TEMP/evidence-report.json")
             if [ -f "$RUNNER_TEMP/evidence-bundle/review.json" ]; then
               EXTRA_ARGS+=(--review "$RUNNER_TEMP/evidence-bundle/review.json")
@@ -184,8 +226,8 @@ jobs:
             fi
           fi
           set +e
-          node .release/scripts/verify-pagekin-acceptance.mjs build-summary \
-            --policy .release/acceptance-policy.json \
+          node trusted-verifier/.release/scripts/verify-pagekin-acceptance.mjs build-summary \
+            --policy trusted-verifier/.release/acceptance-policy.json \
             --expected-sha "$TARGET_SHA" \
             --output acceptance-output/acceptance-summary.json \
             --workflow .github/workflows/release-acceptance.yml \
@@ -200,7 +242,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
           SUMMARY_EXIT=$?
           set -e
-          VERDICT=$(node -e "const fs = require('node:fs'); console.log(JSON.parse(fs.readFileSync('acceptance-output/acceptance-summary.json', 'utf8')).verdict)")
+          VERDICT=$(node -e "const fs = require('node:fs'); console.log(fs.existsSync('acceptance-output/acceptance-summary.json') ? JSON.parse(fs.readFileSync('acceptance-output/acceptance-summary.json', 'utf8')).verdict : 'FAIL')")
           echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
           echo "summary_exit=$SUMMARY_EXIT" >> "$GITHUB_OUTPUT"
 
@@ -214,7 +256,7 @@ jobs:
 
       - name: Upload immutable SHA-bound acceptance artifact
         id: upload-acceptance
-        if: always()
+        if: always() && steps.validate-sha.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-acceptance-${{ inputs.target_sha }}
@@ -229,6 +271,6 @@ jobs:
           SUMMARY_EXIT: ${{ steps.evaluate.outputs.summary_exit }}
         run: |
           set -euo pipefail
-          if [ "$VERDICT" != "PASS" ]; then
-            exit "${SUMMARY_EXIT:-1}"
-          fi
+          test "$VERDICT" = "PASS"
+          test "$SUMMARY_EXIT" = "0"
+          test -s acceptance-output/release-decision-card.md
