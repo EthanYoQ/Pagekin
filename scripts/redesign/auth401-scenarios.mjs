@@ -58,6 +58,9 @@ async function seedWithInvalidKey(context) {
 const chatStatuses = async app => (await app.evaluate(() => globalThis.__driveModelRequests))
   .filter(entry => entry.path.endsWith('/chat/completions')).map(entry => entry.status)
 
+const chatAttemptCount = async app => (await app.evaluate(() => Array.isArray(globalThis.__driveModelAttempts) ? globalThis.__driveModelAttempts : []))
+  .filter(entry => entry.path.endsWith('/chat/completions')).length
+
 async function saveKey(page, invoke, apiKey) {
   const model = (await invoke(page, 'llm:list-models')).find(item => item.id === FAKE_MODEL.id)
   assert.ok(model, '夹具模型在')
@@ -83,16 +86,20 @@ export const AUTH401_SCENARIOS = {
   'real-auth401-invalid-key': { real: true, setup: seedWithInvalidKey, run: async context => {
     const { app, page, shoot } = context
     const before = (await chatStatuses(app)).length
+    const attemptsBefore = await chatAttemptCount(app)
     assert.equal(before, 0, '跳过测通保存后写稿前不应提前发探测请求')
+    assert.equal(attemptsBefore, 0, '跳过测通保存后写稿前不应发起探测请求')
     const shown = await writeAndReadFailure(page)
     await shoot('real-auth401-invalid-key')
     assertKeyCopy(shown)
     const statuses = (await chatStatuses(app)).slice(before)
     assert.deepEqual(statuses, [401], `硅基流动只回一次 401，不自动重发：${statuses.join('、')}`)
-    expectedSessionChats.set(context, { before, expected: [401] })
+    assert.equal((await chatAttemptCount(app)) - attemptsBefore, 1, '硅基流动只发起一次写稿请求')
+    expectedSessionChats.set(context, { before, attemptsBefore, expected: [401] })
     context.onCleanup?.(async () => {
       const observed = (await chatStatuses(context.app)).slice(before)
       assertNoSpuriousAuthRetries({ observed, expected: [401], label: 'real-auth401-invalid-key(teardown)' })
+      assert.equal((await chatAttemptCount(context.app)) - attemptsBefore, 1, 'real-auth401-invalid-key(teardown) 检测到在途额外重试请求')
     })
     return { shown, statuses }
   }, after: async context => {
@@ -101,6 +108,7 @@ export const AUTH401_SCENARIOS = {
     await context.page.waitForTimeout(SESSION_SETTLE_MS)
     const observed = (await chatStatuses(context.app)).slice(guard.before)
     assertNoSpuriousAuthRetries({ observed, expected: guard.expected, label: 'real-auth401-invalid-key' })
+    assert.equal((await chatAttemptCount(context.app)) - guard.attemptsBefore, guard.expected.length, 'real-auth401-invalid-key 检测到在途额外重试请求')
   } },
   'auth401-draft': { model: true, setup, run: async context => {
     const { page, fake, shoot } = context

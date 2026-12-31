@@ -100,10 +100,68 @@ function parseTokenArray(source, start) {
   return { tokens, next: i }
 }
 
+function findBaselineExportAssignments(source) {
+  const assignments = []
+  let i = 0
+  while (i < source.length) {
+    const next = skipWsAndComments(source, i)
+    if (next !== i) { i = next; continue }
+    const ch = source[i]
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      let j = i + 1
+      while (j < source.length && source[j] !== ch) {
+        if (source[j] === '\\') j += 2
+        else j += 1
+      }
+      i = Math.min(j + 1, source.length)
+      continue
+    }
+    if (ch === 'e' && source.startsWith('export', i) && (i === 0 || !/[\w$]/u.test(source[i - 1]))) {
+      const match = /^export\s+const\s+TAILWIND_COLOR_SCALE_BASELINE\s*=/u.exec(source.slice(i))
+      if (match) {
+        assignments.push(i + match[0].length)
+        i += match[0].length
+        continue
+      }
+    }
+    i += 1
+  }
+  return assignments
+}
+
+function assertStatementEnded(source, index) {
+  let i = index
+  let sawNewline = false
+  while (i < source.length) {
+    const ch = source[i]
+    if (ch === ' ' || ch === '\t') { i += 1; continue }
+    if (ch === '\r' || ch === '\n') { sawNewline = true; i += 1; continue }
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2
+      while (i < source.length && source[i] !== '\n') i += 1
+      continue
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2)
+      if (end < 0) throw new Error('TAILWIND_COLOR_SCALE_BASELINE 注释未闭合')
+      if (source.slice(i + 2, end).includes('\n')) sawNewline = true
+      i = end + 2
+      continue
+    }
+    break
+  }
+  if (i >= source.length || source[i] === ';') return
+  const rest = source.slice(i)
+  if (!sawNewline || /^(?:&&|\|\||\?\?|[.,?+\-*/%&|^=<>!:[(\\]|in\b|instanceof\b)/u.test(rest)) {
+    throw new Error(`TAILWIND_COLOR_SCALE_BASELINE 后存在不允许的尾随表达式，位置 ${i}`)
+  }
+}
+
 export function parseTailwindColorScaleBaseline(source) {
-  const header = /export\s+const\s+TAILWIND_COLOR_SCALE_BASELINE\s*=/u.exec(source)
-  if (!header) throw new Error('未找到 TAILWIND_COLOR_SCALE_BASELINE 导出')
-  const { frozen, next } = tryConsumeFreezeOpen(source, header.index + header[0].length)
+  const assignments = findBaselineExportAssignments(source)
+  if (assignments.length === 0) throw new Error('未找到 TAILWIND_COLOR_SCALE_BASELINE 导出')
+  if (assignments.length > 1) throw new Error('TAILWIND_COLOR_SCALE_BASELINE 只能存在唯一一处导出')
+  const { frozen, next } = tryConsumeFreezeOpen(source, assignments[0])
   let i = next
   if (source[i] !== '{') throw new Error('TAILWIND_COLOR_SCALE_BASELINE 必须是静态对象字面量')
   i = skipWsAndComments(source, i + 1)
@@ -124,7 +182,11 @@ export function parseTailwindColorScaleBaseline(source) {
   }
   if (source[i] !== '}') throw new Error('TAILWIND_COLOR_SCALE_BASELINE 对象括号未闭合')
   i = skipWsAndComments(source, i + 1)
-  if (frozen && source[i] !== ')') throw new Error('TAILWIND_COLOR_SCALE_BASELINE Object.freeze 对象缺少右括号')
+  if (frozen) {
+    if (source[i] !== ')') throw new Error('TAILWIND_COLOR_SCALE_BASELINE Object.freeze 对象缺少右括号')
+    i += 1
+  }
+  assertStatementEnded(source, i)
   return result
 }
 

@@ -445,9 +445,10 @@ async function launch({ roots, appRoot, fetchPolicy = { fakePort: null, realOrig
   let page
   try {
     const monitorActive = await app.evaluate((_, { route, guard, policy }) => {
-      const sink = { externalRequests: [], modelRequests: [] }
+      const sink = { externalRequests: [], modelRequests: [], modelAttempts: [] }
       globalThis.__driveExternalRequests = sink.externalRequests
       globalThis.__driveModelRequests = sink.modelRequests
+      globalThis.__driveModelAttempts = sink.modelAttempts
       globalThis.fetch = (0, eval)(`(${guard})`)(globalThis.fetch, (0, eval)(`(${route})`), policy, sink)
       globalThis.__driveExternalMonitorActive = true
       return globalThis.__driveExternalMonitorActive === true
@@ -877,7 +878,9 @@ async function runSession(sessionName, names, options, realKey = null, roots = c
         if (snap.active !== true || !Array.isArray(snap.requests)) {
           monitorActive = false
           coverageIncomplete = true
-          collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+          if (!Array.isArray(collectedExternalRequests) || collectedExternalRequests.length === 0) {
+            collectedExternalRequests = restartRequests.length > 0 ? [...restartRequests] : null
+          }
         } else {
           collectedExternalRequests = [...restartRequests, ...snap.requests]
           if (harvestedExternal && collectedExternalRequests.length > 0) {

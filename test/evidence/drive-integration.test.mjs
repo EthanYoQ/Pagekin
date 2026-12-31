@@ -386,11 +386,21 @@ test('check-baseline-shrink.mjs enforces shrink-only TAILWIND_COLOR_SCALE_BASELI
     "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': EXTRA })\n",
     "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': ['bg-red-500/10', ...EXTRA] })\n",
     "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': [`bg-red-${level}`] })\n",
+    "export const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': ['bg-red-500/10'] }) && Object.freeze({ 'src/a.tsx': ['bg-red-500/10', 'bg-blue-500/10'] })\n",
   ]) {
     fs.writeFileSync(colorFile, dynamicSource, 'utf8')
     const dynamicRes = spawnSync(process.execPath, [copiedScript, 'HEAD'], { cwd: repo, encoding: 'utf8' })
     assert.equal(dynamicRes.status, 1, `dynamic syntax must fail closed: ${dynamicSource}`)
   }
+
+  fs.writeFileSync(
+    colorFile,
+    "// export const TAILWIND_COLOR_SCALE_BASELINE = { 'src/a.tsx': ['bg-red-500/10'] }\nexport const TAILWIND_COLOR_SCALE_BASELINE = Object.freeze({ 'src/a.tsx': Object.freeze(['bg-red-500/10', 'bg-red-500/10', 'bg-blue-500/10']) })\n",
+    'utf8',
+  )
+  const commentedShadow = spawnSync(process.execPath, [copiedScript, 'HEAD'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(commentedShadow.status, 1)
+  assert.match(commentedShadow.stderr, /bg-blue-500\/10/)
 })
 
 test('generateBuildManifest tolerates preserved mtime on verbatim public/ copies while rejecting diverged or symlinked public/ copies', () => {
