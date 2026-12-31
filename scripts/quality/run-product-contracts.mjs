@@ -66,8 +66,9 @@ export function findBareExpectCalls(strippedSource) {
       else if (strippedSource[pos] === ')') depth -= 1
       pos += 1
     }
-    while (pos < strippedSource.length && /\s/u.test(strippedSource[pos])) pos += 1
-    if (strippedSource[pos] !== '.') {
+    const tail = strippedSource.slice(pos)
+    const chain = /^(?:\s*\.\s*[A-Za-z_$][\w$]*)+\s*\(/u.exec(tail)
+    if (!chain) {
       const line = strippedSource.slice(0, match.index).split('\n').length
       hits.push(line)
     }
@@ -315,6 +316,15 @@ export function runProductContracts({
     return { status: 'FAIL', contractCount: contractFiles.length, registeredTestIds: [], errors: nestedViolations }
   }
   if (contractFiles.length === 0) {
+    const strayTests = collectTestFiles(absTestsDir).map(f => path.relative(cwd, f).replace(/\\/gu, '/'))
+    if (strayTests.length > 0) {
+      return {
+        status: 'FAIL',
+        contractCount: 0,
+        registeredTestIds: [],
+        errors: [`0 contracts registered, but found unbound contract test file(s) under ${testsDir}: ${strayTests.join(', ')}.`],
+      }
+    }
     return { status: 'PASS', contractCount: 0, registeredTestIds: [], message: '0 contracts registered', errors: [] }
   }
 

@@ -87,15 +87,16 @@ jobs:
         run: |
           git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
           git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$HEAD_SHA"
-          if git cat-file -e "$BASE_SHA:scripts/quality/check-change-scope.mjs" 2>/dev/null && git cat-file -e "$BASE_SHA:scripts/quality/check-contract-changes.mjs" 2>/dev/null && git cat-file -e "$BASE_SHA:scripts/quality/change-policy.json" 2>/dev/null; then
+          if [ -n "$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)" ]; then
+            if ! git cat-file -e "$BASE_SHA:scripts/quality/check-change-scope.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/check-contract-changes.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/change-policy.json" 2>/dev/null; then
+              echo "Incomplete baseline scripts/quality/ on $BASE_SHA; refusing to fall back to PR scripts." >&2
+              exit 1
+            fi
             TRUSTED_DIR="$RUNNER_TEMP/trusted-quality"
             mkdir -p "$TRUSTED_DIR"
             git archive "$BASE_SHA" scripts/quality | tar -x -C "$TRUSTED_DIR"
             node "$TRUSTED_DIR/scripts/quality/check-change-scope.mjs" --base "$BASE_SHA" --head "$HEAD_SHA" --policy "$TRUSTED_DIR/scripts/quality/change-policy.json" --cwd "$GITHUB_WORKSPACE"
             node "$TRUSTED_DIR/scripts/quality/check-contract-changes.mjs" --base "$BASE_SHA" --head "$HEAD_SHA" --policy "$TRUSTED_DIR/scripts/quality/change-policy.json" --cwd "$GITHUB_WORKSPACE"
-          elif git cat-file -e "$BASE_SHA:scripts/quality/check-change-scope.mjs" 2>/dev/null || git cat-file -e "$BASE_SHA:scripts/quality/check-contract-changes.mjs" 2>/dev/null || git cat-file -e "$BASE_SHA:scripts/quality/change-policy.json" 2>/dev/null; then
-            echo "Incomplete baseline scripts/quality/ on $BASE_SHA; refusing to fall back to PR scripts." >&2
-            exit 1
           else
             node scripts/quality/check-change-scope.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
             node scripts/quality/check-contract-changes.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
@@ -131,14 +132,15 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA:scripts/quality/run-product-contracts.mjs" 2>/dev/null; then
+          if [ -n "$BASE_SHA" ] && [ -n "$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)" ]; then
+            if ! git cat-file -e "$BASE_SHA:scripts/quality/run-product-contracts.mjs" 2>/dev/null; then
+              echo "Missing baseline scripts/quality/run-product-contracts.mjs on $BASE_SHA; refusing to fall back to PR runner." >&2
+              exit 1
+            fi
             TRUSTED_DIR="$RUNNER_TEMP/trusted-quality"
             mkdir -p "$TRUSTED_DIR"
             git archive "$BASE_SHA" scripts/quality | tar -x -C "$TRUSTED_DIR"
             node "$TRUSTED_DIR/scripts/quality/run-product-contracts.mjs" --cwd "$GITHUB_WORKSPACE"
-          elif [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA:scripts/quality/change-policy.json" 2>/dev/null; then
-            echo "Missing baseline scripts/quality/run-product-contracts.mjs on $BASE_SHA; refusing to fall back to PR runner." >&2
-            exit 1
           else
             node scripts/quality/run-product-contracts.mjs
           fi

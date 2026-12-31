@@ -409,6 +409,11 @@ describe('run-product-contracts.mjs', () => {
       assert.equal(res.status, 0)
       assert.equal(JSON.parse(res.stdout).message, '0 contracts registered')
 
+      writeFile(temp, 'test/product-contracts/stray.test.ts', "it('[stray.case]', () => { expect(1).toBe(1) })\n")
+      const stray = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(stray.status, 1)
+      assert.ok(JSON.parse(stray.stdout).errors.some(e => e.includes('unbound contract test file')))
+
       writeFile(temp, 'contracts/product/sub/nested.json', sampleContract({ id: 'nested' }))
       const nested = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
       assert.equal(nested.status, 1)
@@ -608,6 +613,22 @@ describe('run-product-contracts.mjs', () => {
       const bareExpectRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
       assert.equal(bareExpectRes.status, 1)
       assert.ok(JSON.parse(bareExpectRes.stdout).errors.some(e => e.includes('bare expect(...)')))
+
+      writeFile(
+        temp,
+        'test/product-contracts/import-recovery.test.mjs',
+        [
+          `import { describe, expect, it } from ${JSON.stringify(path.join(REPO_ROOT, 'node_modules/vitest/dist/index.js'))}`,
+          "describe('import-recovery', () => {",
+          "  it('[import.multi-chapter-split] valid case', () => { expect(1).toBe(1) })",
+          "  it('[import.no-duplicate-dispatch] uncalled matcher', () => { expect(1).toBe })",
+          '})',
+          '',
+        ].join('\n'),
+      )
+      const uncalledMatcherRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
+      assert.equal(uncalledMatcherRes.status, 1)
+      assert.ok(JSON.parse(uncalledMatcherRes.stdout).errors.some(e => e.includes('bare expect(...)')))
 
       writeFile(temp, 'contracts/product/empty-clauses.json', sampleContract({ id: 'empty-clauses', must: [], mustNot: [] }))
       const emptyContractRes = runNode(RUN_CONTRACTS_SCRIPT, ['--cwd', temp, '--json'])
