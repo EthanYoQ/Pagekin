@@ -151,6 +151,19 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     expect(listTemporaryDirectory(root).some(entry => entry.name.startsWith('.pagekin-'))).toBe(false)
   })
 
+  it.each([
+    ['create', 'SECURE_FS_CREATE_BLOCKED'],
+    ['replace', 'SECURE_FS_WRITE_FAILED'],
+  ] as const)('创建临时文件遇到 EACCES 时仅 %s 模式报权限不足', async (mode, expected) => {
+    if (mode === 'replace') fs.writeFileSync(path.join(root, '灯塔.txt'), '旧稿', 'utf8')
+    vi.mocked(fsp.open).mockRejectedValueOnce(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, mode))
+      .rejects.toThrow(expected)
+    expect(listTemporaryDirectory(root).some(entry => entry.name.startsWith('.pagekin-'))).toBe(false)
+    if (mode === 'replace') expect(fs.readFileSync(path.join(root, '灯塔.txt'), 'utf8')).toBe('旧稿')
+    else expect(fs.existsSync(path.join(root, '灯塔.txt'))).toBe(false)
+  })
+
   it('导出链接已提交后清理失败，保留新文件并报结果未知', async () => {
     const target = path.join(root, '灯塔.txt')
     disk.beforeChange = () => {

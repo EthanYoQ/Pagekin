@@ -585,6 +585,7 @@ async function writeLinuxFileAtomically(
     const candidate = path.join(parent, `.pagekin-${randomUUID()}.tmp`)
     const staged = await fsp.open(candidate, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'EEXIST') throw secureError('SECURE_FS_WRITE_FAILED')
+      if (mode === 'create' && error.code === 'EACCES') throw secureError('SECURE_FS_CREATE_BLOCKED')
       throw error
     })
     temporary = candidate
