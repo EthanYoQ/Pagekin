@@ -457,17 +457,17 @@ describe('持久角色状态待修清单三处联动界面 (#1642)', () => {
     await vi.waitFor(() => expect(findButton('重新加载')).toBeUndefined())
 
     failStepSync = true
+    const markHandledCallsBefore = invokeSpy.mock.calls.filter(([ch]) => ch === 'finalization:character-repairs-mark-handled').length
     const firstMark = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '标记已处理')!
     await act(async () => firstMark.click())
     await act(async () => findButton('确认已处理')!.click())
     await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('步骤状态同步失败')))
     expect(successSpy).not.toHaveBeenCalledWith(expect.stringContaining('标记为已处理'))
+    expect(invokeSpy.mock.calls.filter(([ch]) => ch === 'finalization:character-repairs-mark-handled').length).toBe(markHandledCallsBefore)
+    expect(openRepairs).toHaveLength(2)
+    expect(host!.querySelectorAll('.run-repair-item')).toHaveLength(2)
 
     failStepSync = false
-    openRepairs = [makeRepair({ chapterNumber: 2 }), makeRepair({ chapterNumber: 5, kind: 'circuit-broken' })]
-    await act(async () => {
-      globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath: SESSION.projectPath, projectSession: SESSION })
-    })
     await vi.waitFor(() => expect(findButton('全部标记已处理')).toBeTruthy())
     await act(async () => findButton('全部标记已处理')!.click())
     const confirmAll = findButton('确认全部已处理')!
@@ -620,8 +620,91 @@ describe('持久角色状态待修清单三处联动界面 (#1642)', () => {
         onRetryPublication={vi.fn()}
       />,
     ))
-    expect(host!.textContent).toContain('补修失败，请检查模型设置或重试')
+    expect(host!.textContent).toContain('未生成角色状态，请检查模型设置或重试')
     expect(host!.textContent).not.toContain('原结果已保留')
     expect(host!.querySelectorAll('details.stage-ch-post-reason')).toHaveLength(2)
+
+    openRepairs = []
+    const handledCircuitRecovery = {
+      attemptCount: 1,
+      view: {
+        handle: { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'r-root', runId: 'r-run' },
+        status: 'failed' as const,
+        operation: 'finalized-character-state',
+        nonReplayable: true,
+        artifacts: [],
+      },
+      modelId: 'model-b',
+      sourceStatus: 'current' as const,
+      context: {
+        slot: {
+          source: { draftId: 105, finalizationId: 'fin-5', chapterNumber: 5, contentHash: 'a'.repeat(64) },
+          stepKey: 'character_cards' as const,
+        },
+        identity: {
+          projectId: SESSION.projectId,
+          epoch: SESSION.leaseId,
+          source: { draftId: 105, finalizationId: 'fin-5', chapterNumber: 5, contentHash: 'a'.repeat(64) },
+          content: '正文',
+          projectionGeneration: 1,
+          identityRevision: 1,
+          identityStatus: 'bound' as const,
+          sourceOrder: { continuityEpoch: 'p:0', chapterNumber: 5, authoritativeFinalizationRevision: 1 },
+          characters: [{
+            characterId: 'char-lan',
+            displayNameSnapshot: '林岚',
+            aliases: [],
+            fields: [{
+              projectId: SESSION.projectId,
+              epoch: SESSION.leaseId,
+              characterId: 'char-lan',
+              field: 'location' as const,
+              value: '旧港',
+              valueHash: 'h',
+              revision: 1,
+              provenance: { kind: 'legacy' as const, revision: 1 },
+            }],
+          }],
+        },
+        chapterTitle: '第5章',
+        chapterEntities: [],
+        writingLanguage: 'zh-CN' as const,
+        template: {} as never,
+        notesBaseline: { blueprint: { exists: true, notes: '' }, continuityHash: 'h' },
+        refreshMode: true as const,
+      },
+    }
+    await act(async () => root!.render(
+      <PostProcessSteps
+        chapterNumber={5}
+        draftId={105}
+        publication="published"
+        busy={false}
+        cardsRecovery={handledCircuitRecovery}
+        overlays={{ character_cards: { state: 'failed', failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' } }}
+        onRetryStep={vi.fn()}
+        onRetryFailed={vi.fn()}
+        onRetryPublication={vi.fn()}
+      />,
+    ))
+    await vi.waitFor(() => expect(host!.textContent).toContain('未生成角色状态，请检查模型设置或重试'))
+    expect(host!.textContent).not.toContain('原结果已保留')
+    expect(host!.textContent).toContain('3 / 4 完成')
+
+    await act(async () => root!.render(
+      <PostProcessSteps
+        chapterNumber={5}
+        draftId={105}
+        publication="published"
+        busy={false}
+        cardsRecovery={handledCircuitRecovery}
+        overlays={{ character_cards: { state: 'cancelled', retryRunId: 'r-run' } }}
+        onRetryStep={vi.fn()}
+        onRetryFailed={vi.fn()}
+        onRetryPublication={vi.fn()}
+      />,
+    ))
+    await vi.waitFor(() => expect(host!.textContent).toContain('已取消生成角色状态'))
+    expect(host!.textContent).not.toContain('原结果已保留')
   })
 })

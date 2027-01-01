@@ -290,13 +290,14 @@ async function markHandled(record: FinalizedCharacterRepairRecord): Promise<void
   const op = beginOp({ handlingFinalizationId: record.finalizationId })
   if (!op) return
   try {
+    const stepSynced = await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)
+    if (!isProjectSessionCurrent(op.session)) return
+    if (!stepSynced) { toast.error(stepSyncFailCopy(record.chapterNumber, op.text)); return }
     await ipc.invokeWithProjectSession(op.session, 'finalization:character-repairs-mark-handled', record.finalizationId)
     if (!isProjectSessionCurrent(op.session)) return
-    const stepSynced = await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)
     emitRepairUpdated(op.session, record.chapterNumber)
     await fetchRepairs(op.session)
-    if (stepSynced) toast.success(op.text(`已将第 ${record.chapterNumber} 章标记为已处理`, `Marked Chapter ${record.chapterNumber} as handled`, `第${record.chapterNumber}章を処理済みにしました`))
-    else toast.error(stepSyncFailCopy(record.chapterNumber, op.text))
+    toast.success(op.text(`已将第 ${record.chapterNumber} 章标记为已处理`, `Marked Chapter ${record.chapterNumber} as handled`, `第${record.chapterNumber}章を処理済みにしました`))
   } catch {
     if (isProjectSessionCurrent(op.session)) toast.error(op.text('未能标记为已处理，请重试', 'Could not mark as handled. Try again.', '処理済みにできませんでした。再試行してください'))
   } finally { releaseOp(op.key, op.opToken) }
@@ -307,21 +308,23 @@ async function markAllHandled(): Promise<void> {
   if (queue.length === 0) return
   const op = beginOp({ batchHandling: true })
   if (!op) return
-  let marked = 0, failedMark = 0, failedSync = 0
+  let marked = 0, failed = 0
   try {
     for (const record of queue) {
       if (!ownsOp(op.key, op.opToken) || !isProjectSessionCurrent(op.session)) return
       try {
+        const stepSynced = await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)
+        if (!isProjectSessionCurrent(op.session)) return
+        if (!stepSynced) { failed += 1; continue }
         await ipc.invokeWithProjectSession(op.session, 'finalization:character-repairs-mark-handled', record.finalizationId)
         if (!isProjectSessionCurrent(op.session)) return
         marked += 1
-        if (!await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)) failedSync += 1
         emitRepairUpdated(op.session, record.chapterNumber)
-      } catch { failedMark += 1 }
+      } catch { failed += 1 }
     }
     if (!isProjectSessionCurrent(op.session) || !ownsOp(op.key, op.opToken)) return
     const refreshed = await fetchRepairs(op.session)
-    if (failedMark > 0 || failedSync > 0 || refreshed === null) toast.error(op.text('部分章节未能完成处理，请重试', 'Some chapters could not be marked handled. Try again.', '一部の章を処理済みにできませんでした。再試行してください'))
+    if (failed > 0 || refreshed === null) toast.error(op.text('部分章节未能完成处理，请重试', 'Some chapters could not be marked handled. Try again.', '一部の章を処理済みにできませんでした。再試行してください'))
     else toast.success(op.text(`已将 ${marked} 章全部标记为已处理`, `Marked all ${marked} ${pluralEn(marked, 'chapter')} as handled`, `${marked}章すべてを処理済みにしました`))
   } finally { releaseOp(op.key, op.opToken) }
 }

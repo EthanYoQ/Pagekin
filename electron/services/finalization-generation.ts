@@ -410,7 +410,7 @@ export class FinalizationGeneration {
       ) {
         const priorInFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
         const priorFailed = this.retryable(prior) || helpers.finalizationRetriesWithNewRun(prior)
-        if (priorInFlight || (!hasRecordedRepair && !priorFailed)) {
+        if (priorInFlight || !hasRecordedRepair || (!hasOpenRepair && !priorFailed)) {
           throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
         }
         if (hasOpenRepair && !explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {

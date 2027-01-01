@@ -7,6 +7,7 @@ import { sameProjectSessionContext } from '../../../shared/project-session-conte
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { ChevronRight, RefreshCw } from 'lucide-react'
 import type { FinalizedCharacterRepairRecord } from '../../../shared/finalization-character-repair'
+import type { FinalizationGenerationRecovery } from '../../../shared/finalization-generation'
 import { pluralEn } from '../../../shared/plural-en'
 import { catalogNote, failureText, reasonOf } from '../../../i18n/app-errors'
 import { finalizationStepErrorMessage, getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
@@ -102,6 +103,16 @@ function useMissingFinalCopy(chapterNumber: number, draftId: number | undefined,
   return check?.key === key ? check.status : 'checking'
 }
 
+function isConfirmedNoCardsBaseline(repair: FinalizedCharacterRepairRecord | undefined, cardsRecovery: FinalizationGenerationRecovery | null | undefined, hasCardsBaseline: boolean): boolean {
+  if (hasCardsBaseline) return false
+  if (repair) return true
+  if (!cardsRecovery || cardsRecovery.effect || String(cardsRecovery.view.status) === 'sealed') return false
+  if (cardsRecovery.context.refreshMode !== true) return true
+  const { identity, slot } = cardsRecovery.context
+  if (identity?.identityStatus !== 'bound' || !Array.isArray(identity.characters)) return false
+  return !identity.characters.some(c => c.fields.some(f => f.provenance.kind === 'derived' && f.provenance.source?.finalizationId === slot.source.finalizationId))
+}
+
 export default function PostProcessSteps({
   chapterNumber,
   draftId,
@@ -109,6 +120,7 @@ export default function PostProcessSteps({
   busy,
   postProcessStatus,
   overlays: preloadedOverlays,
+  cardsRecovery: preloadedCardsRecovery,
   hasCardsBaseline: preloadedCardsBaseline,
   onRetryStep,
   onRetryFailed,
@@ -122,6 +134,7 @@ export default function PostProcessSteps({
   busy: boolean
   postProcessStatus?: PostProcessStatusSnapshot
   overlays?: Partial<Record<RegenerableFinalizationStepKey, StepRefreshOverlay>>
+  cardsRecovery?: FinalizationGenerationRecovery | null
   hasCardsBaseline?: boolean
   onRetryStep: (stepKey: string) => void
   onRetryFailed: () => void
@@ -144,14 +157,16 @@ export default function PostProcessSteps({
   const missingCopy = useMissingFinalCopy(chapterNumber, draftId, !finalizing && Boolean(status?.steps.kb_import?.ok))
   const fallbackRegen = usePostProcessRegenerationState({
     chapterNumber,
-    draftId: preloadedOverlays === undefined ? draftId : undefined,
+    draftId: preloadedOverlays === undefined && preloadedCardsRecovery === undefined ? draftId : undefined,
   })
   const overlays = preloadedOverlays ?? fallbackRegen.overlays
-  const hasCardsBaseline = preloadedCardsBaseline ?? Boolean(fallbackRegen.recoveries.character_cards?.effect)
+  const resolvedCardsRecovery = preloadedCardsRecovery !== undefined ? preloadedCardsRecovery : fallbackRegen.recoveries.character_cards
+  const hasCardsBaseline = preloadedCardsBaseline ?? Boolean(resolvedCardsRecovery?.effect)
   const repairs = useCharacterRepairs()
   const chapterRepair = repairs.records.find(
     item => item.chapterNumber === chapterNumber && (draftId === undefined || item.draftId === draftId),
   )
+  const confirmedNoCardsBaseline = isConfirmedNoCardsBaseline(chapterRepair, resolvedCardsRecovery, hasCardsBaseline)
   const repairingThisChapter = chapterRepair !== undefined && repairs.activeFinalizationId === chapterRepair.finalizationId
   const repairBusy = repairs.batchRunning || repairs.batchHandling || repairs.activeFinalizationId !== null || repairs.handlingFinalizationId !== null
   const section = useRef<HTMLElement>(null)
@@ -232,7 +247,7 @@ export default function PostProcessSteps({
     }] : []),
   ]
   if (!hasRows) return null
-  const done = rows.filter(row => row.presentation === 'success').length
+  const done = rows.filter(row => row.presentation === 'success' && !(row.key === 'character_cards' && confirmedNoCardsBaseline && row.refresh?.state === 'failed')).length
   const total = rows.filter(row => row.presentation !== 'retired').length
   const cardRetry = steps.some(row => row.presentation === 'failed' && !(row.key === 'character_cards' && chapterRepair) && plan.card.includes(row.key))
   const checkingStatus = loading || refreshing || missingCopy === 'checking'
@@ -264,6 +279,7 @@ export default function PostProcessSteps({
         {rows.map(row => {
           const repair = row.repair
           const rawRefresh = row.refresh
+          const noBaselineRow = row.key === 'character_cards' && confirmedNoCardsBaseline
           const redundantValidationRefresh = Boolean(repair && !hasCardsBaseline && rawRefresh?.state === 'failed' && whitelistedCharacterValidationCode(rawRefresh.failureCode))
           const refresh = redundantValidationRefresh ? undefined : rawRefresh
           const rowDetail = refresh?.state === 'running'
@@ -271,11 +287,13 @@ export default function PostProcessSteps({
               ? text('正在取消…', 'Cancelling…', 'キャンセル中…')
               : text('重新生成中…', 'Regenerating…', '再生成中…'))
             : refresh?.state === 'failed'
-              ? (repair && !hasCardsBaseline
-                ? text('补修失败，请检查模型设置或重试', 'Repair failed; check model settings or retry', '補修に失敗しました。モデル設定を確認するか再試行してください')
+              ? (noBaselineRow
+                ? text('未生成角色状态，请检查模型设置或重试', 'Character states were not generated; check model settings or retry', '人物状態を生成できませんでした。モデル設定を確認するか再試行してください')
                 : text('重新生成失败，原结果已保留', 'Regeneration failed; existing result kept', '再生成に失敗しました。元の結果は保持されています'))
               : refresh?.state === 'cancelled'
-                ? text('已取消重新生成，原结果已保留', 'Regeneration cancelled; existing result kept', '再生成をキャンセルしました。元の結果は保持されています')
+                ? (noBaselineRow
+                  ? text('已取消生成角色状态', 'Character state generation cancelled', '人物状態の生成をキャンセルしました')
+                  : text('已取消重新生成，原结果已保留', 'Regeneration cancelled; existing result kept', '再生成をキャンセルしました。元の結果は保持されています'))
                 : row.detail
           return (
             <li key={row.key} className="stage-ch-post-step" data-state={row.presentation} data-refresh={refresh?.state}>

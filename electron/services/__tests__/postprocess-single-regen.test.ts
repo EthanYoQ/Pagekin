@@ -1840,6 +1840,7 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     expect(ch1Read).not.toBeNull()
     expect(canRegenerateFinalizationStep(ch1Read, false)).toBe(false)
     expect(canRegenerateFinalizationStep(ch1Read, true)).toBe(true)
+    expect(canRegenerateFinalizationStep({ ...ch1Read!, view: { ...ch1Read!.view, status: 'sealed' as never } }, true)).toBe(false)
 
     const ch1Refreshed = await f.runSlot(cards1, JSON.stringify({
       updates: [{
@@ -1880,5 +1881,62 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     markFinalizedCharacterRepairHandled(f.db, s2.finalizationId)
     expect(() => f.owner.beginFinalizationGeneration({ slot: cards2, modelId: 'model-b', refreshMode: true }))
       .toThrow('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
+  })
+
+  it('#1642 已封存 partial 提交随水位失效时拒刷，无 fcr: 记录的普通未封存失败章也严格拒收 refreshMode:true', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const s2 = f.finalizeChapter(2)
+    const notes1: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cards1: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+    const notes2: FinalizationGenerationSlot = { source: s2, stepKey: 'chapter_notes' }
+    const cards2: FinalizationGenerationSlot = { source: s2, stepKey: 'character_cards' }
+
+    await f.runSlot(notes1, '林岚走进北塔，握住青铜钥匙。')
+    f.setReply(() => JSON.stringify({
+      updates: [
+        {
+          characterId: 'char-lan',
+          currentState: { location: '北塔一层', recentEvents: '走进北塔' },
+          evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+        },
+        {
+          characterId: 'char-shen',
+          currentState: { location: '不存在的地方' },
+          evidence: { text: '正文里没有这句引文' },
+        },
+        {
+          name: '秦川',
+          currentState: { location: '门外', recentEvents: '驻足门外' },
+          evidence: evidenceOf(CHAPTER_PROSE[1], '新来客秦川在门外驻足。'),
+        },
+      ],
+    }))
+    const partialBegin = f.owner.beginFinalizationGeneration({ slot: cards1, modelId: 'model-a' })
+    const partialExec = await f.owner.executeFinalizationGeneration({ handle: partialBegin.view.handle })
+    const partialCommit = f.owner.commitFinalizationGeneration({
+      handle: partialBegin.view.handle,
+      artifact: f.artifactOf(partialExec),
+      allowPartialCommit: true,
+    })
+    expect(partialCommit).toMatchObject({ stepKey: 'character_cards', partialRepair: { failedCount: 1 } })
+
+    invalidateContinuityProjectionFrom(f.db, 1)
+    const stalePartialRead = f.owner.readFinalizationGeneration({ slot: cards1 })
+    expect(stalePartialRead).not.toBeNull()
+    expect(stalePartialRead?.effect).toBeUndefined()
+    expect(canRegenerateFinalizationStep(stalePartialRead, true)).toBe(false)
+
+    await f.runSlot(notes1, '水位推进后重建第 1 章要点。', { modelId: 'model-a' })
+    expect(() => f.owner.beginFinalizationGeneration({ slot: cards1, modelId: 'model-b', refreshMode: true }))
+      .toThrow('GENERATION_FINALIZATION_SLOT_CONFLICT')
+
+    await f.runSlot(notes2, '林岚登上中庭，收起青铜钥匙。')
+    f.setReply(() => '不是合法JSON{{{')
+    const plainFailed = f.owner.beginFinalizationGeneration({ slot: cards2, modelId: 'model-a' })
+    await f.owner.executeFinalizationGeneration({ handle: plainFailed.view.handle })
+    expect(hasRecordedFinalizedCharacterRepair(f.db, s2.finalizationId)).toBe(false)
+    expect(() => f.owner.beginFinalizationGeneration({ slot: cards2, modelId: 'model-b', refreshMode: true }))
+      .toThrow('GENERATION_FINALIZATION_SLOT_CONFLICT')
   })
 })

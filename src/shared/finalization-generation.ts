@@ -1,5 +1,5 @@
 import type { MainGenerationRunHandle, MainGenerationRunView, MainGenerationExecuteReceipt, MainGenerationSnapshot } from '../services/generation/generation-runtime'
-import { parseFinalizedCharacterStateResponse, type FinalizedCharacterContext, type FinalizedSourceIdentity } from './finalized-continuity'
+import { parseFinalizedCharacterStateResponse, parseFinalizedCharacterStateResponsePartial, type FinalizedCharacterContext, type FinalizedSourceIdentity } from './finalized-continuity'
 import type { FinalizedCharacterArtifact, FinalizedCharacterGenerationReceipt } from './finalized-character-generation'
 import type { FinalizedCharacterPartialRepairSummary } from './finalization-character-repair'
 import type { RegenerableFinalizationStepKey } from './finalization-step-error'
@@ -116,9 +116,9 @@ export function canRegenerateFinalizationStep(
   if (recovery === null || (recovery.context.refreshMode === true && !recovery.effect && recovery.latestRefresh !== undefined)) {
     return Boolean(stepOk)
   }
-  if (!recovery.effect && recovery.context.slot.stepKey === 'character_cards' && recovery.context.refreshMode !== true && recovery.latestAttempt?.inFlight !== true) {
+  if (!recovery.effect && String(recovery.view.status) !== 'sealed' && recovery.context.slot.stepKey === 'character_cards' && recovery.context.refreshMode !== true && recovery.latestAttempt?.inFlight !== true) {
     const candidate = latestFinalizationCandidate(recovery.view)
-    if (!hasReusableFinalizationCandidate(recovery) || !candidate || Boolean(characterContractFailure(candidate.text, recovery.context.identity))) {
+    if (!hasReusableFinalizationCandidate(recovery) || !candidate || !parseFinalizedCharacterStateResponsePartial(candidate.text, recovery.context.identity).ok) {
       return Boolean(stepOk)
     }
   }

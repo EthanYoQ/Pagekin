@@ -407,32 +407,41 @@ function productionDependencies(
   const restoreAuthorCircuitState = async (run: ImportRunSnapshot): Promise<void> => {
     if (circuitStateInitialized) return
     const completedChapters = (run.completedBatches['author-postprocess'] ?? [])
-      .map(id => /^chapter:(\d+)$/u.exec(id)?.[1])
-      .filter((v): v is string => v !== undefined)
-      .map(Number)
+      .map(id => Number(/^chapter:(\d+)$/u.exec(id)?.[1]))
       .filter(n => Number.isSafeInteger(n) && n > 0)
       .sort((a, b) => a - b)
     if (completedChapters.length === 0) { circuitStateInitialized = true; return }
     const list = await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-list')
-    if (!Array.isArray(list)) throw new Error('FINALIZED_CHARACTER_REPAIRS_READ_FAILED')
-    circuitStateInitialized = true
-    if (list.length === 0) return
-    const byChapter = new Map(list.map(item => [item.chapterNumber, item]))
-    const broken = completedChapters.map(n => byChapter.get(n)).find(item => item?.kind === 'circuit-broken')
+    if (!Array.isArray(list)) throw authorError(context.interfaceLocale, { note: note('读取角色待修清单失败，未能恢复导入进度，请重试。', 'Failed to read character repairs; could not resume import. Please try again.', '人物状態の未補修リストを読み込めなかったため、取り込みを再開できませんでした。再試行してください。') })
+    if (list.length === 0) { circuitStateInitialized = true; return }
+    const receipt = await ipc.invokeWithProjectSession(session, 'db:import-run-effect-receipt-get', run.id, 'author-commit', 'done', projectPath)
+    const drafts = receipt?.state === 'committed' && receipt.kind === 'author-finalized-batch' ? (receipt.effectReceipt as FinalizedDraftImportReceipt).drafts : []
+    const draftByChapter = new Map(drafts.map(draft => [draft.chapterNumber, draft]))
+    const byFinalization = new Map(list.map(item => [item.finalizationId, item]))
+    const completedDrafts = completedChapters.map(n => draftByChapter.get(n)).filter((d): d is NonNullable<typeof d> => d !== undefined)
+    const broken = completedDrafts.map(d => byFinalization.get(d.finalizationId)).find(item => item?.kind === 'circuit-broken')
     if (broken) {
       characterCircuitBroken = true
       lastCharacterFailureCode = whitelistedCharacterValidationCode(broken.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+      circuitStateInitialized = true
       return
     }
     let trailingFailed = 0
-    for (let i = completedChapters.length - 1; i >= 0; i -= 1) {
-      const repair = byChapter.get(completedChapters[i]!)
-      if (repair?.kind !== 'chapter-failed') break
-      trailingFailed += 1
-      lastCharacterFailureCode ??= whitelistedCharacterValidationCode(repair.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+    for (let i = completedDrafts.length - 1; i >= 0; i -= 1) {
+      const draft = completedDrafts[i]!
+      const repair = byFinalization.get(draft.finalizationId)
+      if (repair?.kind === 'chapter-failed') {
+        trailingFailed += 1
+        lastCharacterFailureCode ??= whitelistedCharacterValidationCode(repair.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+        continue
+      }
+      const meta = await ipc.invokeWithProjectSession(session, 'db:draft-get-meta', draft.draftId, projectPath)
+      if (!meta || meta.status !== 'finalized') continue
+      break
     }
     consecutiveCharacterFailures = trailingFailed
     if (trailingFailed >= AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD) characterCircuitBroken = true
+    circuitStateInitialized = true
   }
   return {
     interfaceLocale: context.interfaceLocale,

@@ -818,10 +818,10 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           chapterNumber={chapterNumber}
           draftId={meta.id}
           publication={draft.finalizationPublication}
-          busy={chapterBusy}
+          busy={busy}
           postProcessStatus={finalPostStatus}
           overlays={regenState.overlays}
-          hasCardsBaseline={Boolean(regenState.recoveries.character_cards?.effect)}
+          cardsRecovery={regenState.recoveries.character_cards}
           onRetryStep={stepKey => void draft.repairFinalize(stepKey)}
           onRetryFailed={() => void draft.repairFinalize()}
           onRetryPublication={() => void draft.retryManuscriptPublication()}

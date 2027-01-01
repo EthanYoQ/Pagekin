@@ -72,7 +72,7 @@ function makeContext(overrides: Partial<WorkflowContext> = {}): WorkflowContext 
   }
 }
 
-function setupAuthorPostprocessIpc(totalChapters: number, options?: { completedChapters?: number[]; initialRepairs?: Array<Record<string, unknown>>; failRepairList?: boolean }) {
+function setupAuthorPostprocessIpc(totalChapters: number, options?: { completedChapters?: number[]; initialRepairs?: Array<Record<string, unknown>>; failRepairList?: boolean | 'non-array'; supersededDraftIds?: number[] }) {
   let snapshot = authorRun(totalChapters)
   if (options?.completedChapters?.length) {
     snapshot = {
@@ -81,6 +81,7 @@ function setupAuthorPostprocessIpc(totalChapters: number, options?: { completedC
     }
   }
   const initialRepairs = options?.initialRepairs ?? []
+  const supersededDraftIds = new Set(options?.supersededDraftIds ?? [])
   const execution = { owner: OWNER, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
   const chapters = Array.from({ length: totalChapters }, (_, index) => ({
     number: index + 1,
@@ -119,7 +120,10 @@ function setupAuthorPostprocessIpc(totalChapters: number, options?: { completedC
           createdAt: '2027-01-01',
           updatedAt: '2027-01-01',
         }
-      case 'db:draft-get-meta': return { id: args[0], status: 'finalized' }
+      case 'db:draft-get-meta': {
+        const draftId = Number(args[0])
+        return { id: draftId, status: supersededDraftIds.has(draftId) ? 'superseded' : 'finalized' }
+      }
       case 'db:import-run-complete-batch': {
         const checkpoint = args[2] as string
         const done = [...(snapshot.completedBatches['author-postprocess'] ?? []), checkpoint]
@@ -141,7 +145,8 @@ function setupAuthorPostprocessIpc(totalChapters: number, options?: { completedC
           context: { identity: null },
         }
       case 'finalization:character-repairs-list':
-        if (options?.failRepairList) throw new Error('DB_BUSY')
+        if (options?.failRepairList === true) throw new Error('DB_BUSY')
+        if (options?.failRepairList === 'non-array') return null
         return [...initialRepairs]
       case 'finalization:character-repairs-record': {
         const input = args[0] as Record<string, unknown>
@@ -421,7 +426,7 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
     expect(repairRecords).toHaveLength(0)
   })
 
-  it('导入中断续跑读取待修清单 IPC 失败时 fail-closed 中止，不误把熔断状态清零', async () => {
+  it('导入中断续跑读取待修清单 IPC 失败或返回异常结构时 fail-closed 中止，不误把熔断状态清零', async () => {
     const { snapshot } = setupAuthorPostprocessIpc(4, { completedChapters: [1, 2, 3], failRepairList: true })
     const workflow = createImportWorkflow({
       projectPath: SESSION.projectPath,
@@ -433,6 +438,57 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
     const postprocessStep = workflow.steps.find(step => step.name.key === 'import.author-postprocess')!
     await expect(postprocessStep.executor({} as never, makeContext(), { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })).rejects.toThrow('DB_BUSY')
     expect(mocks.recordedParams).toHaveLength(0)
+
+    const { snapshot: nonArraySnapshot } = setupAuthorPostprocessIpc(4, { completedChapters: [1, 2, 3], failRepairList: 'non-array' })
+    const nonArrayWorkflow = createImportWorkflow({
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      run: nonArraySnapshot,
+      executionOwner: OWNER,
+      authorChapterNumbers: [1, 2, 3, 4],
+    })
+    const nonArrayStep = nonArrayWorkflow.steps.find(step => step.name.key === 'import.author-postprocess')!
+    await expect(nonArrayStep.executor({} as never, makeContext(), { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })).rejects.toThrow('读取角色待修清单失败')
+    expect(mocks.recordedParams).toHaveLength(0)
+  })
+
+  it('导入中断续跑跳过期间被重开替换（superseded）的章节，不把连续失败计数误清零', async () => {
+    const { snapshot, repairRecords } = setupAuthorPostprocessIpc(5, {
+      completedChapters: [1, 2, 3],
+      supersededDraftIds: [103],
+      initialRepairs: [1, 2].map(n => ({
+        chapterNumber: n,
+        finalizationId: `fin-${n}`,
+        kind: 'chapter-failed',
+        failureCode: 'FINALIZED_CHARACTER_FIELD_INVALID',
+      })),
+    })
+    mocks.executePostProcess.mockImplementation(async (params: { chapterNumber: number; skipStepReasons?: Record<string, string>; onStepStart?: (l: string, k?: string) => void }) => {
+      if (params.skipStepReasons?.character_cards) {
+        return { allCriticalPassed: true, steps: { kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: { ok: false } } }
+      }
+      params.onStepStart?.('角色状态更新', 'character_cards')
+      throw new AuthorError({ note: note('失败', 'Failed', '失敗') }, '校验失败', { cause: 'FINALIZED_CHARACTER_FIELD_INVALID' })
+    })
+
+    const workflow = createImportWorkflow({
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      run: snapshot,
+      executionOwner: OWNER,
+      authorChapterNumbers: [1, 2, 3, 4, 5],
+    })
+    const postprocessStep = workflow.steps.find(step => step.name.key === 'import.author-postprocess')!
+    await postprocessStep.executor({} as never, makeContext(), { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })
+
+    expect(mocks.recordedParams.map(p => [p.chapterNumber, p.skipStepReasons])).toEqual([
+      [4, undefined],
+      [5, { character_cards: 'FINALIZED_CHARACTER_FIELD_INVALID' }],
+    ])
+    expect(repairRecords.map(r => [r.chapterNumber, r.kind])).toEqual([
+      [4, 'chapter-failed'],
+      [5, 'circuit-broken'],
+    ])
   })
 
   it('同项目角色状态补修在途时双向互斥阻止启动导入执行', async () => {
