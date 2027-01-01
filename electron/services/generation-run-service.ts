@@ -184,7 +184,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         providerRequest: request.providerRequest,
                         startedAt: dispatchStartedAt,
                         endedAt: Date.now(),
-                        usage: outcome.failureCode ? null : dispatchUsage,
+                        usage: dispatchUsage,
                         finishReason: outcome.finishReason,
                         ...(outcome.failureCode ? { failureCode: outcome.failureCode } : {}),
                         ...(diagnostics ? { diagnostics } : {}),
@@ -323,12 +323,12 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     } });
                 void provider.catch(() => undefined);
                 const result = await Promise.race([provider, cancelled]);
+                dispatchUsage = result.usage;
                 removeAbortListener();
                 expireIfOverdue();
                 recordPreAnswerTime();
                 if (controller.signal.aborted)
                     throw new Error('GENERATION_CANCELLED');
-                dispatchUsage = result.usage;
                 const usage = streamFailed ? null : settleProviderUsage(result.usage, policy);
                 flush();
                 receipt = deps.repository.settle(attemptId, usage, storageFailed ? 'error' : result.finishReason, storageFailed ? 'GENERATION_STORAGE_FAILED' : undefined, diagnostics);

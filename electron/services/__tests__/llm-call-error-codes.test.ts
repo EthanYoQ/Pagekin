@@ -327,28 +327,42 @@ describe('llm_calls.error_message 权威细分失败码落库 (#1561)', () => {
   })
 
   it('服务商刚返回结果时发生取消竞态，仍保留已返回 token 用量', async () => {
-    let cancelNow!: () => void
+    let release: ((value: {
+      finishReason: string | null
+      usage: {
+        promptTokens: number | null
+        completionTokens: number | null
+        totalTokens: number | null
+        reasoningTokens: number | null
+        accounting: 'included-in-completion' | 'separately-billed' | 'unknown'
+        totalIncludesReasoning: boolean
+        trusted: boolean
+      } | null
+    }) => void) | undefined
     const f = makeFixture({
-      dispatch: async (_request, options) => {
+      dispatch: (_request, options) => {
         options.onVisible({ kind: 'delta', text: '正文' })
-        cancelNow()
-        return {
-          finishReason: 'stop',
-          usage: {
-            promptTokens: 80,
-            completionTokens: 30,
-            totalTokens: 110,
-            reasoningTokens: null,
-            accounting: 'included-in-completion',
-            totalIncludesReasoning: true,
-            trusted: true,
-          },
-        }
+        return new Promise(resolve => { release = resolve })
       },
     })
     const run = f.owner.begin(f.begin)
-    cancelNow = () => f.owner.cancel(run.handle)
-    await f.owner.execute({ handle: run.handle, invocationNonce: 'cancel-race-usage', task })
+    const pending = f.owner.execute({ handle: run.handle, invocationNonce: 'cancel-race-usage', task })
+    await vi.waitFor(() => expect(release).toBeDefined())
+    release!({
+      finishReason: 'stop',
+      usage: {
+        promptTokens: 80,
+        completionTokens: 30,
+        totalTokens: 110,
+        reasoningTokens: null,
+        accounting: 'included-in-completion',
+        totalIncludesReasoning: true,
+        trusted: true,
+      },
+    })
+    await Promise.resolve()
+    f.owner.cancel(run.handle)
+    await pending
 
     const row = f.db.prepare(
       'SELECT success, error_message AS errorMessage, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens FROM llm_calls',

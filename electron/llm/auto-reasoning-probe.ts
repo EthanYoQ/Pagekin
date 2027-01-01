@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { sameModelIdentity } from '../../src/shared/model-profile-draft'
 import { hasRequiredApiKey, isLocalModelEndpoint, isMatchingProbedMapping, resolveModelProfileReasoningMapping, resolveModelProfileReasoningSource } from '../../src/shared/provider-presets'
@@ -96,17 +96,30 @@ interface ActiveRun {
 
 const delays = [60_000, 300_000, 1_800_000, 21_600_000]
 const PERSISTED_TIMEOUT_TTL_MS = 7 * 86_400_000
-const SHA256_HASH = /^sha256:[0-9a-f]{64}$/u
+const SCRYPT_SALT_BYTES = 16
+const SCRYPT_KEY_BYTES = 32
+const SCRYPT_HASH = /^scrypt:([0-9a-f]{32}):([0-9a-f]{64})$/u
 
 function hashApiKey(apiKey: string): string {
-  return `sha256:${createHash('sha256').update(apiKey).digest('hex')}`
+  const salt = randomBytes(SCRYPT_SALT_BYTES)
+  const derived = scryptSync(apiKey, salt, SCRYPT_KEY_BYTES)
+  return `scrypt:${salt.toString('hex')}:${derived.toString('hex')}`
+}
+
+function verifyApiKeyHash(apiKey: string, encoded: string): boolean {
+  const match = SCRYPT_HASH.exec(encoded)
+  if (!match) return false
+  const salt = Buffer.from(match[1], 'hex')
+  const expected = Buffer.from(match[2], 'hex')
+  const actual = scryptSync(apiKey, salt, SCRYPT_KEY_BYTES)
+  return actual.length === expected.length && timingSafeEqual(actual, expected)
 }
 
 function isPersistedProbeTimeoutMarker(value: unknown): value is PersistedProbeTimeoutMarker {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
   return isReasoningMappingFingerprint(record.fingerprint)
-    && typeof record.apiKeyHash === 'string' && SHA256_HASH.test(record.apiKeyHash)
+    && typeof record.apiKeyHash === 'string' && SCRYPT_HASH.test(record.apiKeyHash)
     && isIsoDateTime(record.timedOutAt)
 }
 
@@ -223,7 +236,7 @@ export function createAutoReasoningProbeCoordinator(
   } = options
   const active = new Map<string, ActiveRun>()
   const epochs = new Map<string, number>()
-  const backoff = new Map<string, { count: number; until: number; background: boolean }>()
+  const backoff = new Map<string, { count: number; until: number; backgroundSince?: number }>()
   let persistedTimeouts: Map<string, PersistedProbeTimeoutMarker> | null = null
   const quarantined = new Set<string>()
   const needsRediscovery = new Set<string>()
@@ -292,7 +305,21 @@ export function createAutoReasoningProbeCoordinator(
     flushTimeoutMarkers()
   }
 
+  const isFreshTimeoutTimestamp = (timestampMs: number): boolean => {
+    const age = clock() - timestampMs
+    return age >= -60_000 && age < PERSISTED_TIMEOUT_TTL_MS
+  }
+
+  const hasFreshBackoffBackground = (id: string): boolean => {
+    const entry = backoff.get(id)
+    if (entry?.backgroundSince === undefined) return false
+    if (isFreshTimeoutTimestamp(entry.backgroundSince)) return true
+    entry.backgroundSince = undefined
+    return false
+  }
+
   const recordTimeoutMarker = (model: ModelProfile, fingerprint: ReasoningMappingFingerprint) => {
+    if (!saveTimeoutMarkers) return
     const markers = ensureTimeoutMarkers()
     markers.set(model.id, {
       fingerprint,
@@ -306,10 +333,9 @@ export function createAutoReasoningProbeCoordinator(
     const markers = ensureTimeoutMarkers()
     const marker = markers.get(model.id)
     if (!marker) return false
-    const age = clock() - Date.parse(marker.timedOutAt)
-    if (age < -60_000 || age >= PERSISTED_TIMEOUT_TTL_MS
+    if (!isFreshTimeoutTimestamp(Date.parse(marker.timedOutAt))
       || !sameReasoningFingerprint(marker.fingerprint, fingerprint)
-      || marker.apiKeyHash !== hashApiKey(model.apiKey)) {
+      || !verifyApiKeyHash(model.apiKey, marker.apiKeyHash)) {
       markers.delete(model.id)
       flushTimeoutMarkers()
       return false
@@ -335,9 +361,17 @@ export function createAutoReasoningProbeCoordinator(
     const id = run.model.id
     const previous = backoff.get(id)
     const count = previous?.count ?? 0
-    const background = previous?.background || timedOut || run.waitUntil !== undefined && performance.now() >= run.waitUntil
-    if (background) recordTimeoutMarker(run.model, run.fingerprint)
-    backoff.set(id, { count: count + 1, until: clock() + delays[Math.min(count, delays.length - 1)], background })
+    const newTimeoutEvidence = timedOut || run.waitExhausted || run.waitUntil !== undefined && performance.now() >= run.waitUntil
+    const previousBackgroundSince = previous?.backgroundSince !== undefined && isFreshTimeoutTimestamp(previous.backgroundSince)
+      ? previous.backgroundSince
+      : undefined
+    const backgroundSince = newTimeoutEvidence ? clock() : previousBackgroundSince
+    if (newTimeoutEvidence) recordTimeoutMarker(run.model, run.fingerprint)
+    backoff.set(id, {
+      count: count + 1,
+      until: clock() + delays[Math.min(count, delays.length - 1)],
+      ...(backgroundSince !== undefined ? { backgroundSince } : {}),
+    })
     finish(run, 'settled', { kind: 'uncontrolled', reason: 'retryable' })
   }
 
@@ -386,7 +420,6 @@ export function createAutoReasoningProbeCoordinator(
         backoff.set(id, {
           count: count + 1,
           until: clock() + delays[Math.min(count, delays.length - 1)],
-          background: false,
         })
         return finish(run, 'settled', { kind: 'failed', failureCode: terminalFailureCode })
       }
@@ -482,7 +515,7 @@ export function createAutoReasoningProbeCoordinator(
       configEpoch: epoch(modelId),
       controller: new AbortController(),
       local: isLocalModelEndpoint(model),
-      background: Boolean(backoff.get(modelId)?.background) || hasFreshTimeoutMarker(model, fingerprint),
+      background: hasFreshBackoffBackground(modelId) || hasFreshTimeoutMarker(model, fingerprint),
       suppressedProvisional: [],
       waitExhausted: false,
       numericFallbackActive: false,
@@ -576,10 +609,11 @@ export function createAutoReasoningProbeCoordinator(
       const suppressed = (directive: ProviderReasoningDirective) =>
         run.suppressedProvisional.some(value => sameProviderDirective(value, directive))
       const onTimeout = () => {
-        const waitReached = performance.now() >= waitUntil
+        const waitReached = callerDeadline >= waitUntil || performance.now() >= waitUntil
         if (waitReached && current(run)) recordTimeoutMarker(run.model, run.fingerprint)
         const { directive, mapping: low } = standardLowCandidate(model)
         if (!denied(model.id, directive) && !suppressed(directive)) {
+          if (waitReached) run.waitExhausted = true
           done({ kind: 'provisional', directive, mapping: low })
           return
         }
@@ -588,7 +622,7 @@ export function createAutoReasoningProbeCoordinator(
           const extension = graceUntil - performance.now()
           if (extension > 0) {
             onFallbackEnded = () => {
-              if (performance.now() >= waitUntil) run.waitExhausted = true
+              if (waitReached || performance.now() >= waitUntil) run.waitExhausted = true
               done({ kind: 'uncontrolled', reason: 'wait-timeout' })
             }
             run.onNumericFallbackEnded.add(onFallbackEnded)
@@ -677,9 +711,12 @@ export function createAutoReasoningProbeCoordinator(
     quarantineDirective: (id, fingerprint, directive, apiKey) => invalidate(id, fingerprint, apiKey, directive),
     cancelAll: () => { for (const id of [...active.keys()].reverse()) cancel(id) },
     connectionSucceeded: model => {
-      if (!backoff.has(model.id)) return
+      if (!backoff.has(model.id) && !ensureTimeoutMarkers().has(model.id)) return
       const stored = loadModelsForUpdate().find(item => item.id === model.id)
-      if (stored && sameConfig(stored, model)) backoff.delete(model.id)
+      if (stored && sameConfig(stored, model)) {
+        backoff.delete(model.id)
+        clearTimeoutMarker(model.id)
+      }
     },
   }
 }

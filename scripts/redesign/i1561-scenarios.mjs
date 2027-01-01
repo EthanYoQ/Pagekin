@@ -335,7 +335,11 @@ export const I1561_SCENARIOS = {
       const backoffRaw = fs.readFileSync(backoffFile, 'utf8')
       assert.ok(!backoffRaw.includes(customModel.apiKey), '退避文件不得落明文 API Key')
       const backoffMarkers = JSON.parse(backoffRaw)
-      assert.ok(backoffMarkers[customModel.id]?.apiKeyHash?.startsWith('sha256:'), `退避标记格式异常：${backoffRaw}`)
+      assert.match(
+        backoffMarkers[customModel.id]?.apiKeyHash ?? '',
+        /^scrypt:[0-9a-f]{32}:[0-9a-f]{64}$/u,
+        `退避标记格式异常：${backoffRaw}`,
+      )
 
       probeMode = 'hang'
       await context.restart()
@@ -379,7 +383,7 @@ export const I1561_SCENARIOS = {
     },
     run: async context => {
       const { shoot } = context
-      const { provider, generationModel: modelName } = resolveRealProviderConfig()
+      const { provider, protocol, generationModel: modelName } = resolveRealProviderConfig()
       const confirmations = []
 
       const autoWrite = await writeChapter(context, 3, confirmations, MODEL_WAIT)
@@ -436,9 +440,10 @@ export const I1561_SCENARIOS = {
       const highRequests = (await readChatRequests(context.app)).slice(requestsBeforeHigh)
       assert.deepEqual(highPhases, [], `手动高档不应启动自动探测：${JSON.stringify(highPhases)}`)
       assert.ok(highRequests.length > 0, '手动高档应发出真实写作请求')
+      const expectedHighDirective = protocol === 'gemini' ? 'thinkingLevel=high' : 'reasoning_effort=high'
       assert.ok(
-        highRequests.some(req => req.wireDirective.includes('reasoning_effort=high')),
-        `手动高档请求应携带高档思考指令：${JSON.stringify(highRequests)}`,
+        highRequests.some(req => req.wireDirective.includes(expectedHighDirective)),
+        `手动高档请求应携带高档思考指令（${expectedHighDirective}）：${JSON.stringify(highRequests)}`,
       )
       await chapterView.open(context.page, 3)
       await shoot('real-i1561-high-ch3')

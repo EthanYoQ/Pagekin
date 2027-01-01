@@ -341,7 +341,8 @@ async function runProbeCall(
         }
       }
       const classified = classifyAuthOrBalanceHttpStatus(httpStatus, text, response.headers.get('content-type') ?? undefined)
-      const isTimeoutStatus = httpStatus === 408 || httpStatus === 504 || httpStatus === 524
+      const isHardTimeoutStatus = httpStatus === 408 || httpStatus === 524
+      const isTimeoutStatus = isHardTimeoutStatus || httpStatus === 504
       const error = callerSignal?.aborted ? 'PROBE_CANCELLED'
         : classified === 'LLM_NO_BALANCE' ? 'PROBE_NO_BALANCE'
         : classified === 'LLM_AUTH_FAILED' ? 'PROBE_AUTH_FAILED'
@@ -357,7 +358,7 @@ async function runProbeCall(
         finishReason: null,
         sawDone: false,
         abortedEarly: false,
-        timedOut,
+        timedOut: timedOut || (error === 'PROBE_TIMEOUT' && isHardTimeoutStatus),
         error,
       }
     }
