@@ -1,18 +1,27 @@
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   runFinalizationGeneration: vi.fn(),
+  commitFinalizationSnapshot: vi.fn(),
 }))
 
 vi.mock('../../../finalization-generation', () => ({
   runFinalizationGeneration: mocks.runFinalizationGeneration,
 }))
 
+vi.mock('../../../finalization-client', () => ({
+  commitFinalizationSnapshot: mocks.commitFinalizationSnapshot,
+}))
+
 import { ipc } from '../../../ipc-client'
 import { useLLMStore } from '../../../../stores/llm-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore, type WorkflowContext } from '../../../../stores/workflow-store'
-import { RunFinalizePostProcessCommand } from '../finalize-chapter.command'
+import { FinalizeChapterCommand, RunFinalizePostProcessCommand } from '../finalize-chapter.command'
+import { withRetry } from '../../workflow-utils'
+import { globalEventBus } from '../../../../shared/event-bus'
+import { AuthorError } from '../../../../shared/failure'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
 import type { FinalizationGenerationRecovery } from '../../../../shared/finalization-generation'
 
@@ -117,6 +126,7 @@ function stubIpc(recoveryByStep: Partial<Record<'chapter_notes' | 'character_car
 beforeEach(() => {
   vi.restoreAllMocks()
   mocks.runFinalizationGeneration.mockReset()
+  mocks.commitFinalizationSnapshot.mockReset()
   useProjectStore.setState({
     currentProject: { id: SESSION.projectId, sessionLease: SESSION.leaseId, path: SESSION.projectPath, novelConfig: {} } as never,
   })
@@ -355,5 +365,253 @@ describe('RunFinalizePostProcessCommand retryInvalidResult 刷新候选复用 (#
     expect(mocks.runFinalizationGeneration).toHaveBeenCalledTimes(2)
     expect((mocks.runFinalizationGeneration.mock.calls[0]?.[0] as Record<string, unknown>).retryRunId).toBeUndefined()
     expect((mocks.runFinalizationGeneration.mock.calls[1]?.[0] as Record<string, unknown>).retryRunId).toBeUndefined()
+  })
+})
+
+describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)', () => {
+  const PREFLIGHT_BODY = '批量预检正文'
+  const EXPECTED_HASH = createHash('sha256').update(PREFLIGHT_BODY, 'utf8').digest('hex')
+  const OTHER_HASH = createHash('sha256').update('另一版正文', 'utf8').digest('hex')
+  const chapterInfo = {
+    projectPath: SESSION.projectPath,
+    chapterNumber: 3,
+    title: '雨夜归客',
+    role: '发展',
+    purpose: '',
+    characters: ['林岚'],
+    keyEvents: '',
+    suspenseHook: '',
+    userGuidance: '',
+  }
+
+  it('批量定稿无打开标签时通过 createBatchSnapshot 透传 expectedDraftContentHash，手动定稿不传该字段', async () => {
+    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation(async (_session, channel, ...args) => {
+      if (channel === 'db:draft-get-meta' && args[0] === 33) return { id: 33, version: 1, status: 'draft', source: 'write' } as never
+      throw new Error(`Unexpected channel: ${String(channel)}`)
+    })
+    mocks.commitFinalizationSnapshot.mockResolvedValue({
+      success: false,
+      committed: false,
+      failure: { code: 'IPC_HANDLER_FAILED' },
+    })
+
+    const batchCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: '批量预检正文',
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      expectedDraftContentHash: EXPECTED_HASH,
+    })
+    await expect(batchCommand.execute({ step: {}, context: contextOf(), callbacks: callbacks() })).rejects.toThrow()
+    expect(mocks.commitFinalizationSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({
+      draftId: 33,
+      expectedDraftContentHash: EXPECTED_HASH,
+    }))
+
+    const manualSnapshot = Object.freeze({
+      tabId: 'tab-33',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      draftId: 33,
+      chapterNumber: 3,
+      chapterTitle: '雨夜归客',
+      content: '手动直提未保存正文',
+      contentRevision: 4,
+    })
+    const manualCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: '旧正文',
+      chapterNumber: 3,
+      chapterInfo,
+      snapshot: manualSnapshot,
+    })
+    await expect(manualCommand.execute({ step: {}, context: contextOf(), callbacks: callbacks() })).rejects.toThrow()
+    const passedManual = mocks.commitFinalizationSnapshot.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    expect(passedManual).toEqual(manualSnapshot)
+    expect('expectedDraftContentHash' in passedManual).toBe(false)
+  })
+
+  it.each([
+    ['zh-CN', '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。'],
+    ['en-US', 'Chapter 3 draft was just saved. Auto-finalization paused; check the latest draft before finalizing.'],
+    ['ja-JP', '第3章の草稿が新たに保存されたため、自動定稿を停止しました。最新の草稿を確認してから定稿してください。'],
+  ] as const)('主进程返回 SOURCE_DRAFT_CHANGED 时抛出含章号的三语 AuthorError、不发完成事件也不进入后处理（%s）', async (locale, expectedMessage) => {
+    const emitSpy = vi.spyOn(globalEventBus, 'emit')
+    const postProcessSpy = vi.spyOn(RunFinalizePostProcessCommand.prototype, 'execute')
+    mocks.commitFinalizationSnapshot.mockResolvedValue({
+      success: false,
+      committed: false,
+      failure: { code: 'SOURCE_DRAFT_CHANGED' },
+    })
+
+    const command = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: '批量预检正文',
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      snapshot: Object.freeze({
+        tabId: 'tab-33',
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        draftId: 33,
+        chapterNumber: 3,
+        chapterTitle: '雨夜归客',
+        content: '批量预检正文',
+        contentRevision: 1,
+        expectedDraftContentHash: EXPECTED_HASH,
+      }),
+    })
+
+    let caught: unknown
+    try {
+      await command.execute({
+        step: {},
+        context: contextOf({ interfaceLocale: shown(locale), uiLocale: locale === 'en-US' ? 'en-US' : 'zh-CN' }),
+        callbacks: callbacks(),
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeInstanceOf(AuthorError)
+    expect((caught as AuthorError).code).toBe('SOURCE_DRAFT_CHANGED')
+    expect((caught as AuthorError).message).toBe(expectedMessage)
+    expect(mocks.commitFinalizationSnapshot).toHaveBeenCalledTimes(1)
+    expect(emitSpy).not.toHaveBeenCalledWith('FINALIZE_COMPLETE', expect.anything())
+    expect(postProcessSpy).not.toHaveBeenCalled()
+  })
+
+  it('待提交快照正文与 expectedDraftContentHash 不一致或两处期望哈希冲突时在 IPC 前即拒绝', async () => {
+    const emitSpy = vi.spyOn(globalEventBus, 'emit')
+    const postProcessSpy = vi.spyOn(RunFinalizePostProcessCommand.prototype, 'execute')
+    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation(async (_session, channel, ...args) => {
+      if (channel === 'db:draft-get-meta' && args[0] === 33) return { id: 33, version: 1, status: 'draft', source: 'write' } as never
+      throw new Error(`Unexpected channel: ${String(channel)}`)
+    })
+
+    const mismatchedSnapshotCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: PREFLIGHT_BODY,
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      snapshot: Object.freeze({
+        tabId: 'tab-33',
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        draftId: 33,
+        chapterNumber: 3,
+        chapterTitle: '雨夜归客',
+        content: '被改过的待提交正文',
+        contentRevision: 1,
+        expectedDraftContentHash: EXPECTED_HASH,
+      }),
+    })
+
+    await expect(mismatchedSnapshotCommand.execute({
+      step: {},
+      context: contextOf(),
+      callbacks: callbacks(),
+    })).rejects.toMatchObject({
+      code: 'SOURCE_DRAFT_CHANGED',
+      message: '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+    })
+
+    const mismatchedBatchCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: '与期望哈希不同的正文',
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      expectedDraftContentHash: EXPECTED_HASH,
+    })
+
+    await expect(mismatchedBatchCommand.execute({
+      step: {},
+      context: contextOf(),
+      callbacks: callbacks(),
+    })).rejects.toMatchObject({
+      code: 'SOURCE_DRAFT_CHANGED',
+      message: '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+    })
+
+    const conflictingHashesCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: PREFLIGHT_BODY,
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      expectedDraftContentHash: OTHER_HASH,
+      snapshot: Object.freeze({
+        tabId: 'tab-33',
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        draftId: 33,
+        chapterNumber: 3,
+        chapterTitle: '雨夜归客',
+        content: PREFLIGHT_BODY,
+        contentRevision: 1,
+        expectedDraftContentHash: EXPECTED_HASH,
+      }),
+    })
+
+    await expect(conflictingHashesCommand.execute({
+      step: {},
+      context: contextOf(),
+      callbacks: callbacks(),
+    })).rejects.toMatchObject({
+      code: 'SOURCE_DRAFT_CHANGED',
+      message: '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+    })
+
+    expect(mocks.commitFinalizationSnapshot).not.toHaveBeenCalled()
+    expect(emitSpy).not.toHaveBeenCalledWith('FINALIZE_COMPLETE', expect.anything())
+    expect(postProcessSpy).not.toHaveBeenCalled()
+  })
+
+  it('外层 withRetry 捕获 SOURCE_DRAFT_CHANGED（含 AuthorError 与裸 Error）时立即终止，绝不自动重试空转', async () => {
+    mocks.commitFinalizationSnapshot.mockResolvedValue({
+      success: false,
+      committed: false,
+      failure: { code: 'SOURCE_DRAFT_CHANGED' },
+    })
+
+    const authoredRun = vi.fn(async () => {
+      await new FinalizeChapterCommand({
+        draftPath: 'ai-novel://draft/33',
+        draftContent: '批量预检正文',
+        chapterNumber: 3,
+        chapterInfo,
+        eventSource: 'batch',
+        snapshot: Object.freeze({
+          tabId: 'tab-33',
+          projectPath: SESSION.projectPath,
+          projectSession: SESSION,
+          draftId: 33,
+          chapterNumber: 3,
+          chapterTitle: '雨夜归客',
+          content: '批量预检正文',
+          contentRevision: 1,
+          expectedDraftContentHash: EXPECTED_HASH,
+        }),
+      }).execute({
+        step: {},
+        context: contextOf(),
+        callbacks: callbacks(),
+      })
+    })
+
+    const authoredOutcome = await withRetry(authoredRun, 2, '自动定稿', callbacks(), () => false, shown('zh-CN'))
+    expect(authoredOutcome).toMatchObject({ ok: false, error: 'SOURCE_DRAFT_CHANGED', attempts: 1 })
+    expect(authoredRun).toHaveBeenCalledTimes(1)
+
+    const rawRun = vi.fn(async () => {
+      throw new Error('SOURCE_DRAFT_CHANGED')
+    })
+    const rawOutcome = await withRetry(rawRun, 2, '自动定稿', callbacks(), () => false, shown('zh-CN'))
+    expect(rawOutcome).toMatchObject({ ok: false, error: 'SOURCE_DRAFT_CHANGED', attempts: 1 })
+    expect(rawRun).toHaveBeenCalledTimes(1)
   })
 })

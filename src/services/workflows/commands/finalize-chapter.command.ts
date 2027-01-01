@@ -20,7 +20,9 @@ import { PostProcessPromptBuilder } from '../../prompts/prompt-builder'
 import { ipc } from '../../ipc-client'
 import { type ActionName, requireIpcSuccess } from '../../ipc-result'
 import { commitFinalizationSnapshot } from '../../finalization-client'
-import { finalizationContentRevision, type FinalizationSnapshot } from '../../finalization-snapshot'
+import { finalizationContentRevision } from '../../finalization-snapshot'
+import type { FinalizationCommitSnapshot } from '../../../shared/finalization-snapshot'
+import { hashAuthorText } from '../../../shared/source-ref'
 import {
   projectSessionContextFromProject,
   sameProjectSessionContext,
@@ -76,7 +78,23 @@ export interface FinalizeChapterParams {
   stopOnPostProcessFailure?: boolean
   skipBlueprintStateCheck?: boolean
   eventSource?: 'manual' | 'batch'
-  snapshot?: FinalizationSnapshot
+  expectedDraftContentHash?: string
+  snapshot?: FinalizationCommitSnapshot
+}
+
+function draftChangedDuringAutoFinalizeError(
+  locale: Parameters<typeof authorError>[0],
+  chapterNumber: number,
+) {
+  return authorError(locale, {
+    code: 'SOURCE_DRAFT_CHANGED',
+    note: note(
+      '第 {chapterNumber} 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+      'Chapter {chapterNumber} draft was just saved. Auto-finalization paused; check the latest draft before finalizing.',
+      '第{chapterNumber}章の草稿が新たに保存されたため、自動定稿を停止しました。最新の草稿を確認してから定稿してください。',
+      { chapterNumber },
+    ),
+  })
 }
 
 export interface FinalizePostProcessGeneration {
@@ -508,7 +526,22 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
       '\n===== Starting finalization and post-processing analysis =====',
     ))
 
-    const snapshot = this.params.snapshot ?? await this.createBatchSnapshot(context, project.path)
+    const baseSnapshot = this.params.snapshot ?? await this.createBatchSnapshot(context, project.path)
+    const paramsExpectedHash = this.params.expectedDraftContentHash
+    const snapshotExpectedHash = baseSnapshot.expectedDraftContentHash
+    if (
+      paramsExpectedHash !== undefined
+      && snapshotExpectedHash !== undefined
+      && snapshotExpectedHash !== paramsExpectedHash
+    ) {
+      throw draftChangedDuringAutoFinalizeError(context.interfaceLocale, baseSnapshot.chapterNumber)
+    }
+    const expectedDraftContentHash = snapshotExpectedHash ?? paramsExpectedHash
+    const snapshot: FinalizationCommitSnapshot = (
+      expectedDraftContentHash !== undefined && snapshotExpectedHash === undefined
+    )
+      ? Object.freeze({ ...baseSnapshot, expectedDraftContentHash })
+      : baseSnapshot
     if (snapshot.projectPath !== project.path) {
       throw authorError(context.interfaceLocale, { note: note('定稿快照属于已切换的项目会话', 'The finalization snapshot belongs to a project session that is no longer active.', '定稿用のスナップショットは切り替え前のプロジェクトのものです。') })
     }
@@ -516,8 +549,18 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
     if (!refinedDraftText.trim()) throw authorError(context.interfaceLocale, { note: note('没有定稿内容', 'There is no content to finalize.', '定稿する本文がありません。') })
 
     this.assertNotCancelled(context)
+    if (
+      expectedDraftContentHash !== undefined
+      && await hashAuthorText(refinedDraftText) !== expectedDraftContentHash
+    ) {
+      throw draftChangedDuringAutoFinalizeError(context.interfaceLocale, snapshot.chapterNumber)
+    }
+    this.assertNotCancelled(context)
     const commit = await commitFinalizationSnapshot(snapshot)
     if (!commit.committed || !commit.finalizationId || !commit.contentHash || commit.draftId === undefined) {
+      if (commit.failure?.code === 'SOURCE_DRAFT_CHANGED') {
+        throw draftChangedDuringAutoFinalizeError(context.interfaceLocale, snapshot.chapterNumber)
+      }
       throw authorError(context.interfaceLocale, titledFallback(note('没有定稿', 'The chapter was not finalized.', '定稿されていません。'), commit.failure))
     }
 
@@ -606,7 +649,7 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
   private async createBatchSnapshot(
     context: WorkflowContext,
     projectPath: string,
-  ): Promise<FinalizationSnapshot> {
+  ): Promise<FinalizationCommitSnapshot> {
     const projectSession = requireWorkflowProjectSession(context)
     const dbDraft = await readWorkflowDraftMeta(this.params.draftPath, projectPath, projectSession)
     this.assertNotCancelled(context)
@@ -620,6 +663,9 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
       chapterTitle: this.params.chapterInfo.title,
       content: this.params.draftContent,
       contentRevision: finalizationContentRevision(undefined),
+      ...(this.params.expectedDraftContentHash !== undefined
+        ? { expectedDraftContentHash: this.params.expectedDraftContentHash }
+        : {}),
     })
   }
 }

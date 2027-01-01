@@ -222,4 +222,68 @@ describe('FinalizationService publication failure seam', () => {
     expect(result.error).toBe('FINALIZATION_SNAPSHOT_HASH_MISMATCH')
     expect(publish).not.toHaveBeenCalled()
   })
+
+  it('rejects commit without publishing when expectedDraftContentHash mismatches the latest saved draft body', async () => {
+    const publish = vi.fn(async () => undefined)
+    const service = new FinalizationService({
+      createFinalizationId: () => 'finalization-race',
+      publisher: { publish },
+    })
+    const staleHash = 'a'.repeat(64)
+
+    const result = await service.finalize({
+      projectRoot,
+      draftId: 17,
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      content: '旧预检正文',
+      contentRevision: 1,
+      expectedDraftContentHash: staleHash,
+    })
+
+    expect(result).toMatchObject({
+      success: false,
+      committed: false,
+    })
+    expect(result.error).toContain('SOURCE_DRAFT_CHANGED')
+    expect(publish).not.toHaveBeenCalled()
+    expect(db.prepare('SELECT body FROM contents WHERE id = 11').get()).toEqual({ body: '数据库中的旧正文' })
+    expect(db.prepare('SELECT status FROM drafts WHERE id = 17').get()).toEqual({ status: 'draft' })
+    expect(db.prepare('SELECT * FROM finalization_outbox').all()).toEqual([])
+  })
+
+  it('rejects replay with FINALIZATION_COMMIT_CONFLICT when expectedDraftContentHash disagrees with an already-committed outbox', async () => {
+    const publish = vi.fn(async () => undefined)
+    const service = new FinalizationService({
+      createFinalizationId: () => 'finalization-1',
+      publisher: { publish },
+    })
+
+    const first = await service.finalize({
+      projectRoot,
+      draftId: 17,
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      content: '数据库中的旧正文',
+      contentRevision: 1,
+    })
+    expect(first).toMatchObject({ success: true, committed: true })
+
+    const mismatchReplay = await service.finalize({
+      projectRoot,
+      draftId: 17,
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      content: '数据库中的旧正文',
+      contentRevision: 1,
+      expectedDraftContentHash: 'f'.repeat(64),
+    })
+
+    expect(mismatchReplay).toMatchObject({
+      success: false,
+      committed: false,
+      error: 'FINALIZATION_COMMIT_CONFLICT',
+    })
+    expect(publish).toHaveBeenCalledOnce()
+  })
 })

@@ -40,6 +40,15 @@
 
 主进程通过 `finalization-generation:read` 返回当前槽位的已生效运行及最近一次未生效刷新尝试。`PostProcessSteps` 据此在叠加层展示刷新中、刷新失败或已取消状态、「已保留原有结果」提示与重试入口。完整生成账本、角色快照与时间线替换规则见 [ADR-0017](0017-source-bound-character-state-and-continuity.md)「已定稿章节单步重新生成要点与角色状态」。
 
+## 修订：批量自动定稿可选草稿正文乐观哈希核对（2027-01-01，#1611）
+
+批量创作自动定稿（含新生成章节、常规已落盘草稿恢复与 `#1608` 偏短草稿确认恢复）在渲染端预检落盘正文之后、主进程开启定稿事务之前存在毫秒级并发保存窗口。为消除该窗口内作者刚保存新正文被旧快照或未审正文静默定稿的风险，跨进程定稿提交契约支持可选字段 `expectedDraftContentHash?: string`：
+
+- **同口径哈希**：渲染端与主进程统一按 UTF-8 编码计算 64 位小写十六进制 SHA-256（渲染端复用 `src/shared/source-ref.ts` 的 `hashAuthorText` / `isContentHash`，主进程复用 `FinalizationRepository` 既有的 `sha256`；不新增 SQLite Schema 迁移，不增加额外 IPC 往返）。
+- **IPC 边界与手动定稿隔离**：`finalization:commit` 仅在携带 `expectedDraftContentHash` 时校验其符合 64 位小写十六进制格式并透传至 `FinalizationService.finalize` 与 `FinalizationRepository.commit`；非法格式在控制器边界直接拒绝（`FINALIZATION_SNAPSHOT_INVALID`）。手动定稿直提未保存编辑或显式定稿指定版本不传该字段，既有行为 100% 保持不变。
+- **事务内原子乐观核对**：`FinalizationRepository.commit` 以 `BEGIN IMMEDIATE` 事务执行。当入参携带 `expectedDraftContentHash` 时，在执行任何替换降级、正文更新或 outbox 写入前，事务内同时核对三项事实：（1）待提交的 `content` 及其 `contentHash` 必须与 `expectedDraftContentHash` 精确一致；（2）当前 `draftId` 对应的 `contents.body` 的 SHA-256 必须与 `expectedDraftContentHash` 精确一致；（3）该 `draftId` 仍是本章按 `(version DESC, id DESC)` 排序的最新草稿。任一条件不满足立即抛出 `SOURCE_DRAFT_CHANGED` 中止事务，保持数据库与实体稿零脏写。已提交 outbox 的幂等重放亦校验 `expectedDraftContentHash` 与既有 `content_hash` 一致，否则拒绝为 `FINALIZATION_COMMIT_CONFLICT`。渲染端 `FinalizeChapterCommand` 在发送 `finalization:commit` 前亦先比对待提交快照正文与 `expectedDraftContentHash`，不一致时直接抛出 `SOURCE_DRAFT_CHANGED` 避免无效 IPC 往返；跨进程提交快照类型统一由 `src/shared/finalization-snapshot.ts` 的 `FinalizationCommitSnapshot` 声明。
+- **失败反馈与禁止重试空转**：`FinalizeChapterCommand` 收到 `SOURCE_DRAFT_CHANGED` 时不发送 `FINALIZE_COMPLETE` 也不启动后处理，直接抛出携带章号与三语说明的 `AuthorError`（`code: 'SOURCE_DRAFT_CHANGED'`）；`src/shared/finalization-step-error.ts` 将 `SOURCE_DRAFT_CHANGED` 登记为 `retry: 'never'`，确保 `planFinalizationRetry`、`canAutomaticallyRetryFinalizationStep` 与外层 `withRetry` 均立即中止，绝不无人重试空转。
+
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
 ### `src/shared/__tests__/finalization-step-error.test.ts`

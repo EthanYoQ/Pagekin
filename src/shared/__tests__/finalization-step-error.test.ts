@@ -339,6 +339,22 @@ describe('#571 作品所在的磁盘不支持知识库的提交方式', () => {
     expect(planFinalizationRetry({ kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: failedStep('FINALIZATION_GENERATION_REQUEST_REJECTED') }))
       .toMatchObject({ rows: new Map([['character_cards', ['character_cards']]]), card: ['character_cards'] })
   })
+
+  it('#1611 SOURCE_DRAFT_CHANGED 标记为不可自动重试并提供三语说明', () => {
+    const ja = (_zh: string, _en: string, jaText: string) => jaText
+    expect(finalizationStepErrorCode("Error invoking remote method 'finalization:commit': Error: SOURCE_DRAFT_CHANGED")).toBe('SOURCE_DRAFT_CHANGED')
+    expect(canAutomaticallyRetryFinalizationStep('SOURCE_DRAFT_CHANGED', 'chapter_notes')).toBe(false)
+    expect(canAutomaticallyRetryFinalizationStep('SOURCE_DRAFT_CHANGED')).toBe(false)
+    expect(planFinalizationRetry({ kb_import: { ok: true }, chapter_notes: failedStep('SOURCE_DRAFT_CHANGED') }))
+      .toMatchObject({ rows: new Map(), card: [] })
+    const zhText = describeFinalizationStepError('SOURCE_DRAFT_CHANGED', zh)
+    const enText = describeFinalizationStepError('SOURCE_DRAFT_CHANGED', en)
+    const jaText = describeFinalizationStepError('SOURCE_DRAFT_CHANGED', ja)
+    expect(zhText).toContain('草稿刚有新保存')
+    expect(enText).toMatch(/draft was just saved/iu)
+    expect(jaText).toContain('草稿が新たに保存された')
+    for (const copy of [zhText, enText, jaText]) expect(copy).not.toMatch(/SOURCE_DRAFT_CHANGED/u)
+  })
 })
 
 function failedStep(error: string) { return { ok: false, error } }

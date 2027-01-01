@@ -6,13 +6,14 @@ import { IPC_HANDLER_FAILED, registeredErrorCode } from '../../src/i18n/app-erro
 import type { FailureCode } from '../../src/shared/failure'
 import type { ProjectSessionContext } from '../../src/shared/ipc-channels'
 import { isProjectSessionContext } from '../../src/shared/project-session-context'
-import type { FinalizationSnapshot } from '../../src/services/finalization-snapshot'
+import { isContentHash } from '../../src/shared/source-ref'
+import type { FinalizationCommitSnapshot } from '../../src/shared/finalization-snapshot'
 
 const finalizationService = new FinalizationService()
 
-function isFinalizationSnapshot(value: unknown): value is FinalizationSnapshot {
+function isFinalizationSnapshot(value: unknown): value is FinalizationCommitSnapshot {
   if (!value || typeof value !== 'object') return false
-  const snapshot = value as Partial<FinalizationSnapshot>
+  const snapshot = value as Partial<FinalizationCommitSnapshot>
   return (
     typeof snapshot.tabId === 'string'
     && typeof snapshot.projectPath === 'string'
@@ -22,11 +23,15 @@ function isFinalizationSnapshot(value: unknown): value is FinalizationSnapshot {
     && typeof snapshot.chapterTitle === 'string'
     && typeof snapshot.content === 'string'
     && Number.isInteger(snapshot.contentRevision)
+    && (
+      snapshot.expectedDraftContentHash === undefined
+      || (typeof snapshot.expectedDraftContentHash === 'string' && isContentHash(snapshot.expectedDraftContentHash))
+    )
   )
 }
 
 function snapshotMatchesContext(
-  snapshot: FinalizationSnapshot,
+  snapshot: FinalizationCommitSnapshot,
   context: ProjectSessionContext,
 ): boolean {
   return snapshot.projectPath === context.projectPath
@@ -63,6 +68,9 @@ export function registerFinalizationController(): void {
         chapterTitle: candidate.chapterTitle,
         content: candidate.content,
         contentRevision: candidate.contentRevision,
+        ...(candidate.expectedDraftContentHash !== undefined
+          ? { expectedDraftContentHash: candidate.expectedDraftContentHash }
+          : {}),
       }))
     } catch (error) {
       return publicResult('finalization:commit', { success: false, committed: false, error: String(error) })

@@ -21,6 +21,7 @@ export interface FinalizationCommitInput {
   contentHash: string
   contentRevision: number
   targetFileName: string
+  expectedDraftContentHash?: string
 }
 
 export interface FinalizationRecord {
@@ -127,6 +128,7 @@ function hasSameFinalizationInput(
     && existing.content_hash === input.contentHash
     && existing.content_revision === input.contentRevision
     && existing.content_snapshot === input.content
+    && (input.expectedDraftContentHash === undefined || existing.content_hash === input.expectedDraftContentHash)
 }
 
 function selectAuthoritativeExportRows(
@@ -255,12 +257,16 @@ export class FinalizationRepository {
       }
 
       const draft = db.prepare(`
-        SELECT id, chapter_number, status, content_id FROM drafts WHERE id = ?
+        SELECT drafts.id, drafts.chapter_number, drafts.status, drafts.content_id, contents.body
+        FROM drafts
+        LEFT JOIN contents ON contents.id = drafts.content_id
+        WHERE drafts.id = ?
       `).get(input.draftId) as {
         id: number
         chapter_number: number
         status: string
         content_id: number
+        body: string | null
       } | undefined
       if (!draft) throw new Error('DRAFT_NOT_FOUND')
       if (draft.chapter_number !== input.chapterNumber) {
@@ -271,6 +277,25 @@ export class FinalizationRepository {
       }
       if (draft.status === 'superseded') {
         throw new Error('FINALIZATION_COMMIT_SUPERSEDED')
+      }
+      if (input.expectedDraftContentHash !== undefined) {
+        if (
+          input.contentHash !== input.expectedDraftContentHash
+          || sha256(input.content) !== input.expectedDraftContentHash
+          || typeof draft.body !== 'string'
+          || sha256(draft.body) !== input.expectedDraftContentHash
+        ) {
+          throw new Error('SOURCE_DRAFT_CHANGED')
+        }
+        const latestDraft = db.prepare(`
+          SELECT id FROM drafts
+          WHERE chapter_number = ?
+          ORDER BY version DESC, id DESC
+          LIMIT 1
+        `).get(input.chapterNumber) as { id: number } | undefined
+        if (latestDraft?.id !== draft.id) {
+          throw new Error('SOURCE_DRAFT_CHANGED')
+        }
       }
 
       const replacedDraftIds = (db.prepare(`
@@ -324,7 +349,7 @@ export class FinalizationRepository {
         publishedAt: null,
       }
     })
-    return transaction()
+    return transaction.immediate()
   }
 
   static reopen(request: ReopenChapterRequest): ReopenChapterResult {

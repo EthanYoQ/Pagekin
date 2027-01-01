@@ -1064,4 +1064,123 @@ describe('恢复中断的批量运行', () => {
       expect(doubles.finalizeChapterParams).toEqual([expect.objectContaining({ chapterNumber: 2, skipBlueprintStateCheck: true })])
     })
   })
+
+  describe('批量自动定稿透传草稿正文乐观哈希与并发修改冲突中止 (#1611)', () => {
+    const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
+
+    it('新生成章节与打开/未打开草稿标签两种情形均向 FinalizeChapterCommand 透传草稿正文 SHA-256 哈希', async () => {
+      const ch1Text = '甲'.repeat(3000)
+      const ch2Text = '乙'.repeat(3000)
+      doubles.generateDraftExecute
+        .mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+          context.data.draftPath = 'ai-novel://draft/101'
+          context.data.draftId = 101
+          context.data.draftVersion = 1
+          useEditorStore.setState({
+            tabs: [{
+              id: 'opened-tab-101',
+              filePath: 'ai-novel://draft/101',
+              type: 'chapter',
+              projectKey: projectPath,
+              contentRevision: 2,
+            } as never],
+          })
+          return ch1Text
+        })
+        .mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+          context.data.draftPath = 'ai-novel://draft/102'
+          context.data.draftId = 102
+          context.data.draftVersion = 1
+          return ch2Text
+        })
+
+      await useWorkflowStore.getState().startWorkflow(createBatchChapterWorkflow({
+        projectPath,
+        projectSession: projectSession(),
+        startChapterNumber: 1,
+        chapterCount: 2,
+        generationModelId: 'batch-model',
+        completionMode: 'auto_finalize',
+      }))
+
+      expect(useWorkflowStore.getState().history[0]?.status).toBe('completed')
+      expect(doubles.finalizeChapterParams[0]).toMatchObject({
+        chapterNumber: 1,
+        expectedDraftContentHash: sha256(ch1Text),
+        snapshot: expect.objectContaining({
+          draftId: 101,
+          expectedDraftContentHash: sha256(ch1Text),
+        }),
+      })
+      expect(doubles.finalizeChapterParams[1]).toMatchObject({
+        chapterNumber: 2,
+        expectedDraftContentHash: sha256(ch2Text),
+      })
+      expect((doubles.finalizeChapterParams[1] as { snapshot?: unknown }).snapshot).toBeUndefined()
+    })
+
+    it('常规已落盘草稿恢复与 #1608 偏短草稿确认恢复均透传已核验的草稿正文哈希', async () => {
+      const shortText = '她推门进了雪夜。'
+      const shortHash = sha256(shortText)
+      const root = { projectId: 'test-project', epoch: 'lease-test-project', rootActionId: '原预算根', runId: '短稿批次' }
+      doubles.draftContents.set(201, shortText)
+      doubles.batch = {
+        batchId: '短稿批次',
+        modelId: 'batch-model',
+        models: { drafting: 'batch-model', finalization: 'batch-model' },
+        rootHandle: root,
+        mode: 'auto_finalize',
+        range: { startChapter: 1, endChapter: 1 },
+        targetUnits: 3000,
+        authorInputs: [],
+        nextChapterNumber: 1,
+        shortDraftChapter: 1,
+        completedChapters: [{
+          chapterNumber: 1,
+          draftId: 201,
+          version: 1,
+          contentHash: shortHash,
+          sourceRunHandle: root,
+        }],
+      }
+
+      await useWorkflowStore.getState().startWorkflow(await createBatchRecoveryWorkflow(projectSession(), '短稿批次'))
+
+      expect(useWorkflowStore.getState().history[0]?.status).toBe('completed')
+      expect(doubles.finalizeChapterParams).toEqual([expect.objectContaining({
+        chapterNumber: 1,
+        draftContent: shortText,
+        expectedDraftContentHash: shortHash,
+      })])
+    })
+
+    it('主进程乐观哈希冲突中止本章定稿时，保留清晰提示且不确认收据也不启动后续章节', async () => {
+      const conflictError = authorError(currentInterfaceLocale(), {
+        code: 'SOURCE_DRAFT_CHANGED',
+        note: note(
+          '第 1 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+          'Chapter 1 draft was just saved. Auto-finalization paused; check the latest draft before finalizing.',
+          '第1章の草稿が新たに保存されたため、自動定稿を停止しました。最新の草稿を確認してから定稿してください。',
+        ),
+      })
+      doubles.finalizeChapterExecute.mockRejectedValueOnce(conflictError)
+
+      await useWorkflowStore.getState().startWorkflow(createBatchChapterWorkflow({
+        projectPath,
+        projectSession: projectSession(),
+        startChapterNumber: 1,
+        chapterCount: 2,
+        generationModelId: 'batch-model',
+        completionMode: 'auto_finalize',
+      }))
+
+      const run = useWorkflowStore.getState().history[0]!
+      expect(run.status).toBe('failed')
+      expect(run.steps[0]?.status).toBe('failed')
+      expect(run.steps[1]?.status).toBe('pending')
+      expect(shownFailure(run, 'zh-CN')).toBe('第 1 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。')
+      expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(1)
+      expect(doubles.finalizeChapterExecute).toHaveBeenCalledTimes(1)
+    })
+  })
 })
