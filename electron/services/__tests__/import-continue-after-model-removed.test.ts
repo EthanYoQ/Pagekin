@@ -198,17 +198,17 @@ it.each([
   expect(verifyM04ImportEffectLedger(f.db)).toBe(true)
 }, 60_000)
 
-it.each(['没发过请求', '被拒'] as const)('旧模型没删、只换了默认模型：停在「%s」时继续导入仍用原来的模型和预算', async progress => {
+it.each(['没发过请求', '被拒'] as const)('旧模型没删、新执行代际换了已注册生成模型：停在「%s」时继续导入切换到新模型并另开新根', async progress => {
   const f = importGenerationFixture(cleanup, 6)
   const batch = f.chapters.slice(3)
   await bringTo(f, 'blueprints', progress, blueprintSlot(RUN, batch), blueprintEffect(RUN, batch))
-  const roots = f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()
+  const roots = f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get() as number
   const owner = reopenWith(f, only(model, OTHER))
 
   await finishSlot(f, owner, blueprintSlot(RUN, batch), resume(owner), OTHER.id, blueprintEffect(RUN, batch))
 
-  expect(dispatchedModels(f)).toEqual([model.id])
-  expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(roots)
+  expect(dispatchedModels(f)).toEqual([OTHER.id])
+  expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(roots + 1)
 }, 60_000)
 
 it('模型被删、还没选新模型就点继续：报缺模型，不留下新运行；选好模型后能做完', async () => {
