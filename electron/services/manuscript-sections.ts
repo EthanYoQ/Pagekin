@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { AuthorImportChoice, AuthorImportDecision } from '../../src/shared/author-manuscript-import'
-import { CHAPTER_MARKER, parseChapterOrdinal } from '../../src/shared/chapter-ordinal'
-import { countDraftUnits } from '../../src/shared/draft-units'
+import { CHAPTER_MARKER, findChapterMarker, parseChapterOrdinal } from '../../src/shared/chapter-ordinal'
+import { countDraftUnits, hasDraftUnits } from '../../src/shared/draft-units'
 import { MAX_IMPORT_CHAPTERS, MAX_IMPORT_SOURCE_FILES } from '../../src/shared/import-limits'
 import type { EpubChapter } from './epub-extraction-service'
 import type { InspectedImportChapter } from './import-inspection-store'
@@ -41,6 +41,15 @@ interface Section {
 const lineBreak = /\r\n|\r|\n/gu
 const sentenceEnd = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u
 const prologue = /^(?:序章|序言|楔子|引子|前言|prologue)(?:$|[\s:：·、.－–—_｜《【「“"（(-])/iu
+const TRAILING_CHAPTER_SEPARATOR = /(?:^|\r?\n)(?:\r?\n)?---[ \t]*(?:\r?\n)*$/u
+const RE_REF_CN_LEADING_PROSE_PUNCT = /^(?:[，；]|。(?!。*$))/u
+const RE_REF_CN_PROSE_BODY_START = /^[\p{L}\p{N}\p{Pe}\p{Pf}]/u
+const RE_REF_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
+const PAGEKIN_TXT_BANNER = /^\ufeff?(?:[ \t]*\r?\n)*([^\r\n]+)\r?\n={2,}[ \t]*\r?\n(?:[ \t]*\r?\n)*/u
+const PAGEKIN_MD_HEADER = /^\ufeff?(?:[ \t]*\r?\n)*(#[ \t]+\S[^\r\n]*)\r?\n(?:[ \t]*\r?\n)+>[ \t]*[^\r\n]*·[^\r\n]*\r?\n(?:[ \t]*\r?\n)+---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/u
+const OUTLINE_HEADING_PREFIX = /^#[ \t]+(?:情节大纲|故事大纲|剧情大纲|大纲|plot[ \t]+outline|story[ \t]+outline|outline|プロットアウトライン)(?:$|\s|[:：])/iu
+const OUTLINE_HEADING_ANY_LINE = /(?:^|\r?\n)#[ \t]+(?:情节大纲|故事大纲|剧情大纲|大纲|plot[ \t]+outline|story[ \t]+outline|outline|プロットアウトライン)(?:$|\s|[:：])/iu
+const ENDS_WITH_RULE_SEPARATOR = /(?:^|\r?\n)---[ \t]*\r?\n(?:[ \t]*\r?\n)*$/u
 
 function closedFences(content: string) {
   const tokens = Array.from(content.matchAll(/^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu), match => ({
@@ -246,7 +255,7 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
         entry.start = { ...choice, id: ++id, kind: 'start', actions: ['start'], selected: undefined, problem: undefined }
       }
       if (!zero) {
-        const separator = /(?:^|\r?\n)(?:\r?\n)?---[ \t]*(?:\r?\n)*$/u.exec(source.slice(body))
+        const separator = TRAILING_CHAPTER_SEPARATOR.exec(source.slice(body))
         if (separator) {
           const line = h.line + lines(source.slice(0, source.indexOf('---', body + separator.index)))
           entry.separator = {
@@ -389,4 +398,192 @@ export function composeManuscript(
     chapter.wordCount = countDraftUnits(chapter.content)
   }
   return { chapters, choices, materials }
+}
+
+export interface ReferenceParsedChapter {
+  number: number
+  title: string
+  content: string
+  wordCount: number
+}
+
+interface ReferenceHeadingMatch {
+  offset: number
+  bodyOffset: number
+  level: number
+  number?: number
+  title: string
+}
+
+export function isPrologueHeadingLine(trimmed: string): boolean {
+  if (!trimmed) return false
+  const label = trimmed.replace(/^#{1,6}\s+/u, '')
+  return prologue.test(label)
+}
+
+export function parseReferenceHeadingLine(trimmed: string): { level: number; number?: number; title: string } | undefined {
+  if (!trimmed) return undefined
+  const level = /^(#{1,6})\s+/u.exec(trimmed)?.[1].length ?? 0
+  const label = level ? trimmed.slice(level).trimStart() : trimmed
+  const marker = CHAPTER_MARKER.exec(label)
+  if (!marker || marker.index !== 0 || label[marker[0].length] === '的') return undefined
+  const ordinal = parseChapterOrdinal(marker[1] ?? marker[2]!)
+  if (ordinal === null) return undefined
+  if (!level) {
+    const rest = label.slice(marker[0].length)
+    if (!label.startsWith('第')) {
+      if (/^\s*[,;]/u.test(rest)) return undefined
+    } else {
+      if (RE_REF_CN_LEADING_PROSE_PUNCT.test(rest)) return undefined
+      if (RE_REF_CN_PROSE_BODY_START.test(rest) && RE_REF_CN_PROSE_PERIOD_END.test(rest)) return undefined
+    }
+  }
+  const title = label.slice(marker[0].length).replace(/^[\s：:·—-]+/u, '') || label
+  const number = ordinal > 0 && Number.isSafeInteger(ordinal) ? ordinal : undefined
+  return { level, number, title }
+}
+
+function referenceChapterNumberFromTitle(label: string): number | undefined {
+  const marker = findChapterMarker(label)
+  if (!marker || label[marker.end] === '的') return undefined
+  return marker.number && Number.isSafeInteger(marker.number) ? marker.number : undefined
+}
+
+function extractReferenceTitleFromLabel(label: string): string {
+  const trimmed = label.trim()
+  const plain = trimmed.replace(/^#{1,6}\s+/u, '')
+  const marker = findChapterMarker(plain)
+  if (!marker || marker.index !== 0 || plain[marker.end] === '的') return trimmed
+  return plain.slice(marker.end).replace(/^[\s：:·—-]+/u, '') || plain
+}
+
+function scanReferenceHeadings(content: string): ReferenceHeadingMatch[] {
+  const fences = closedFences(content)
+  let consumed = 0
+  const headings: ReferenceHeadingMatch[] = []
+  for (const match of content.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
+    if (!match[0] && match.index === content.length) break
+    consumed = fences.get(match.index) ?? consumed
+    if (match.index < consumed) continue
+    const parsed = parseReferenceHeadingLine(match[0].trim())
+    if (!parsed) continue
+    headings.push({
+      offset: match.index,
+      bodyOffset: match.index + match[0].length,
+      level: parsed.level,
+      number: parsed.number,
+      title: parsed.title,
+    })
+  }
+  return headings
+}
+
+function stripPagekinExportFrontMatter(raw: string): string {
+  const txtBanner = PAGEKIN_TXT_BANNER.exec(raw)
+  if (txtBanner) {
+    const bookTitle = txtBanner[1]!.trim()
+    const afterBanner = raw.slice(txtBanner[0].length)
+    const firstLine = afterBanner.split(/\r?\n/u, 1)[0]?.trim() ?? ''
+    if (bookTitle && !/^=+$/u.test(bookTitle) && (Boolean(parseReferenceHeadingLine(firstLine)) || prologue.test(firstLine))) {
+      return afterBanner
+    }
+  }
+  const mdHeader = PAGEKIN_MD_HEADER.exec(raw)
+  if (!mdHeader) return raw
+  const headerHeading = parseReferenceHeadingLine(mdHeader[1]!.trim())
+  const afterHeader = raw.slice(mdHeader[0].length)
+  const h1Chapters = scanReferenceHeadings(afterHeader).filter(
+    (heading): heading is ReferenceHeadingMatch & { number: number } => heading.level === 1 && heading.number !== undefined,
+  )
+  if (h1Chapters.length === 0) return raw
+  const firstChapter = h1Chapters[0]!
+  if (firstChapter.offset === 0) {
+    if (headerHeading?.number !== undefined && firstChapter.number > headerHeading.number) return raw
+    return afterHeader
+  }
+  const startsWithOutline = OUTLINE_HEADING_PREFIX.test(afterHeader)
+  if (startsWithOutline) {
+    for (let index = 1; index < h1Chapters.length; index++) {
+      const previous = h1Chapters[index - 1]!
+      const current = h1Chapters[index]!
+      if (current.number <= previous.number && ENDS_WITH_RULE_SEPARATOR.test(afterHeader.slice(0, current.offset))) {
+        return afterHeader.slice(current.offset)
+      }
+    }
+    return afterHeader.slice(firstChapter.offset)
+  }
+  if (headerHeading?.number !== undefined && firstChapter.number > headerHeading.number) return raw
+  if (ENDS_WITH_RULE_SEPARATOR.test(afterHeader.slice(0, firstChapter.offset))) {
+    return afterHeader.slice(firstChapter.offset)
+  }
+  return headerHeading ? raw : afterHeader
+}
+
+export function splitReferenceText(
+  content: string,
+  maxChapters: number,
+  stripExportEnvelope = true,
+): { hasHeadings: boolean; chapters: ReferenceParsedChapter[] } {
+  const normalized = stripExportEnvelope ? stripPagekinExportFrontMatter(content) : content
+  const rawHeadings = scanReferenceHeadings(normalized)
+  if (rawHeadings.length === 0) return { hasHeadings: false, chapters: [] }
+  const primaryLevel = rawHeadings.reduce(
+    (lowest, heading) => (heading.level > 0 && (lowest === 0 || heading.level < lowest) ? heading.level : lowest),
+    0,
+  )
+  const headings = primaryLevel > 0
+    ? rawHeadings.filter(heading => heading.level === 0 || heading.level <= primaryLevel)
+    : rawHeadings
+  const firstHeadingOffset = headings[0]!.offset
+  const hadSubordinateBeforeFirst = primaryLevel > 0
+    && rawHeadings.some(heading => heading.offset < firstHeadingOffset && heading.level > primaryLevel)
+  const chapters: ReferenceParsedChapter[] = []
+  let autoNumber = 0
+  for (let index = 0; index < headings.length; index++) {
+    const current = headings[index]!
+    const end = headings[index + 1]?.offset ?? normalized.length
+    autoNumber++
+    const cleanedBody = normalized.slice(current.bodyOffset, end).replace(TRAILING_CHAPTER_SEPARATOR, '')
+    if (!cleanedBody.trim()) continue
+    if (chapters.length >= maxChapters) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+    let preamble = ''
+    if (chapters.length === 0 && firstHeadingOffset > 0) {
+      const before = normalized.slice(0, firstHeadingOffset)
+      const isOutlinePreamble = hadSubordinateBeforeFirst && OUTLINE_HEADING_ANY_LINE.test(before)
+      if (!isOutlinePreamble && hasDraftUnits(before)) {
+        preamble = before.endsWith('\n') || before.endsWith('\r') ? before : `${before}\n`
+      }
+    }
+    const text = (preamble + cleanedBody).trim()
+    chapters.push({
+      number: current.number ?? autoNumber,
+      title: current.title,
+      content: text,
+      wordCount: countDraftUnits(text),
+    })
+  }
+  return { hasHeadings: true, chapters }
+}
+
+export function parseReferenceChapters(
+  content: string,
+  title: string,
+  maxChapters: number,
+  options: {
+    sourceKind: 'text' | 'epub'
+    pageNumber?: number
+    titleFromPath?: boolean
+  },
+): ReferenceParsedChapter[] {
+  const { hasHeadings, chapters } = splitReferenceText(content, maxChapters, options.sourceKind === 'text')
+  if (hasHeadings) return chapters
+  if (maxChapters <= 0) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+  if (options.sourceKind === 'epub') {
+    const titleNumber = options.titleFromPath ? undefined : referenceChapterNumberFromTitle(title)
+    const number = titleNumber ?? options.pageNumber ?? 1
+    const displayTitle = options.titleFromPath ? title : extractReferenceTitleFromLabel(title)
+    return [{ number, title: displayTitle, content, wordCount: countDraftUnits(content) }]
+  }
+  const number = referenceChapterNumberFromTitle(title) ?? options.pageNumber ?? 1
+  return [{ number, title, content, wordCount: countDraftUnits(content) }]
 }

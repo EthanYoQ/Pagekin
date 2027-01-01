@@ -337,6 +337,11 @@ describe('EPUB chapter extraction', () => {
       html: '<html><head><title>第5章的秘密</title></head><body><h1>暗潮</h1><p>正文五。</p></body></html>',
       expected: { title: '暗潮', content: '暗潮\n\n正文五。' },
     },
+    {
+      name: 'multi-chapter spine keeps first chapter number from head title ahead of second heading',
+      html: '<html><head><title>第5章 暗潮</title></head><body><h1>暗潮</h1><p>正文五。</p><h1>第6章 黎明</h1><p>正文六。</p></body></html>',
+      expected: { title: '第5章 暗潮', content: '第5章 暗潮\n\n正文五。\n\n第6章 黎明\n\n正文六。' },
+    },
   ])('preserves chapter number from head title without duplicating bare h1 ($name)', async ({ html, expected }) => {
     const archive = simpleBook({ 'chapter.xhtml': html })
     await expect(extractEpubChapters(archive)).resolves.toEqual([expected])

@@ -1,6 +1,8 @@
 import path from 'node:path'
 import type { Readable } from 'node:stream'
 import * as yauzl from 'yauzl'
+import { findChapterMarker } from '../../src/shared/chapter-ordinal'
+import { isPrologueHeadingLine, parseReferenceHeadingLine } from './manuscript-sections'
 
 export const EPUB_MAX_ARCHIVE_ENTRIES = 10_000
 export const EPUB_MAX_ENTRY_BYTES = 32 * 1024 * 1024
@@ -174,6 +176,13 @@ const BLOCK_TAGS = new Set([
 ])
 const CLOSE_SCRIPT = /<\/script(?=[\s>])/giu
 const CLOSE_STYLE = /<\/style(?=[\s>])/giu
+const FRONT_MATTER_GUIDE_TYPES = new Set([
+  'cover', 'title-page', 'titlepage', 'copyright-page', 'copyright', 'colophon', 'toc',
+])
+const FRONT_MATTER_EPUB_TYPES = new Set([
+  'cover', 'titlepage', 'halftitlepage', 'copyright-page', 'colophon', 'imprint', 'toc',
+])
+const FRONT_MATTER_STEM = /^(?:0+[-_.\s]*)?(?:title[-_]?page|half[-_]?title(?:[-_]?page)?|cover(?:[-_]?page)?|copyright(?:[-_]?page)?|colophon|imprint(?:[-_]?page)?)$/iu
 
 function findTagEndQuoteAware(html: string, start: number): number {
   let quote = ''
@@ -287,6 +296,95 @@ function extractDocumentTitle(document: string) {
     match => ({ title: htmlToText(match[2], true).trim(), level: Number(match[1]) })).filter(heading => heading.title)
   const title = /<(?:[\w-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?title>/iu.exec(document)?.[1]
   return { documentTitle: htmlToText(title ?? ''), headings }
+}
+
+function extractGuideFrontMatterPaths(opf: string, packageDirectory: string): Set<string> {
+  const paths = new Set<string>()
+  const guide = /<(?:[\w-]+:)?guide\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?guide\s*>/iu.exec(opf)?.[1]
+  if (!guide) return paths
+  for (const reference of allTagAttributes(guide, 'reference')) {
+    const type = reference.type?.trim().toLowerCase()
+    if (!type || !reference.href || !FRONT_MATTER_GUIDE_TYPES.has(type)) continue
+    try {
+      paths.add(resolveManifestArchivePath(packageDirectory, reference.href))
+    } catch {
+      continue
+    }
+  }
+  return paths
+}
+
+function hasFrontMatterEpubType(document: string, manifestProperties: string): boolean {
+  const tokens: string[] = []
+  if (manifestProperties) tokens.push(...manifestProperties.toLowerCase().split(/\s+/u))
+  const bodyAttrs = firstTagAttributes(document, 'body')
+  if (bodyAttrs?.['epub:type']) tokens.push(...bodyAttrs['epub:type'].toLowerCase().split(/\s+/u))
+  const bodyInner = extractBody(document).trim()
+  const leadingBlock = /^<(?:[\w-]+:)?(?:section|div|article)\b([^>]*)>/iu.exec(bodyInner)
+  if (leadingBlock) {
+    const blockType = attributes(leadingBlock[1])['epub:type']
+    if (blockType) tokens.push(...blockType.toLowerCase().split(/\s+/u))
+  }
+  return tokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
+}
+
+function extractNumberedTitleSegment(label: string): { segment: string; hasSubtitle: boolean } | undefined {
+  const marker = findChapterMarker(label)
+  if (!marker || label[marker.end] === '的') return undefined
+  if (!Number.isSafeInteger(marker.number) || marker.number < 1) return undefined
+  if (marker.index > 0 && !/[\s\-—–·:：/|【[《（(]$/u.test(label.slice(0, marker.index))) return undefined
+  const segment = label.slice(marker.index).trim()
+  const subtitle = label.slice(marker.end).replace(/^[\s：:·—-]+/u, '').trim()
+  return { segment, hasSubtitle: subtitle.length > 0 }
+}
+
+function isChapterOrPrologueLine(rawLine: string, includePrologue: boolean): boolean {
+  const trimmed = rawLine.trim()
+  if (!trimmed) return false
+  if (includePrologue && isPrologueHeadingLine(trimmed)) return true
+  return Boolean(parseReferenceHeadingLine(trimmed))
+}
+
+function documentHasChapterOrPrologue(
+  body: string,
+  titles: ReturnType<typeof extractDocumentTitle>,
+): boolean {
+  if (titles.documentTitle && isChapterOrPrologueLine(titles.documentTitle, true)) return true
+  if (titles.headings.some(heading => isChapterOrPrologueLine(heading.title, true))) return true
+  return body.split('\n').some(line => isChapterOrPrologueLine(line, true))
+}
+
+function resolveChapterTitleAndContent(
+  body: string,
+  titles: ReturnType<typeof extractDocumentTitle>,
+  author: boolean,
+): { title: string; content: string } {
+  const firstHeading = titles.headings[0]?.title ?? ''
+  const docTitle = titles.documentTitle
+  if (author || !firstHeading || !docTitle || extractNumberedTitleSegment(firstHeading)) {
+    return { title: firstHeading || docTitle, content: body }
+  }
+  const docNumbered = extractNumberedTitleSegment(docTitle)
+  if (!docNumbered) return { title: firstHeading, content: body }
+  const normalizedHeading = firstHeading
+    .split('\n')
+    .map(line => line.replace(/[\t ]+/gu, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+  const resolvedTitle = docNumbered.hasSubtitle
+    ? docNumbered.segment
+    : `${docNumbered.segment} ${normalizedHeading}`
+  const headingPrefix = `${normalizedHeading}\n\n`
+  if (!body.startsWith(headingPrefix)) {
+    return { title: resolvedTitle, content: body }
+  }
+  const remaining = body.slice(headingPrefix.length)
+  const hasMoreChapterHeadings = titles.headings.slice(1).some(heading => Boolean(extractNumberedTitleSegment(heading.title)))
+    || remaining.split('\n').some(line => isChapterOrPrologueLine(line, false))
+  return {
+    title: resolvedTitle,
+    content: hasMoreChapterHeadings ? `${resolvedTitle}\n\n${remaining}` : remaining,
+  }
 }
 
 function openArchive(buffer: Buffer): Promise<yauzl.ZipFile> {
@@ -423,7 +521,8 @@ export async function extractEpubChapters(
       assertSupportedEncryption(encryptionXml, manifestByArchivePath, entries)
     }
 
-    const chapters: EpubChapter[] = []
+    const guideFrontMatterPaths = extractGuideFrontMatterPaths(opf, packageDirectory)
+    const extractedEntries: Array<{ chapter: EpubChapter; isFrontMatter: boolean }> = []
     for (const itemref of allTagAttributes(opf, 'itemref')) {
       if (itemref.linear?.toLowerCase() === 'no') continue
       const item = itemref.idref ? manifest.get(itemref.idref) : undefined
@@ -437,11 +536,21 @@ export async function extractEpubChapters(
       const body = htmlToText(extractBody(document), author)
       if (!body.trim()) continue
       const titles = extractDocumentTitle(document)
-      const title = titles.headings[0]?.title || titles.documentTitle
-      chapters.push(title
-        ? { title, content: body, ...(author && titles) }
-        : { title: path.posix.parse(documentPath).name, titleFromPath: true, content: body })
+      const stem = path.posix.parse(documentPath).name
+      const hasFrontMatterSignal = guideFrontMatterPaths.has(documentPath)
+        || hasFrontMatterEpubType(document, item.properties)
+        || FRONT_MATTER_STEM.test(stem)
+        || FRONT_MATTER_STEM.test(itemref.idref ?? '')
+      const isFrontMatter = hasFrontMatterSignal && !documentHasChapterOrPrologue(body, titles)
+      const resolved = resolveChapterTitleAndContent(body, titles, author)
+      const chapter: EpubChapter = resolved.title
+        ? { title: resolved.title, content: resolved.content, ...(author && titles) }
+        : { title: stem, titleFromPath: true, content: resolved.content }
+      extractedEntries.push({ chapter, isFrontMatter })
     }
+    const firstRealIndex = extractedEntries.findIndex(entry => !entry.isFrontMatter)
+    const chapters = (firstRealIndex > 0 ? extractedEntries.slice(firstRealIndex) : extractedEntries)
+      .map(entry => entry.chapter)
     if (chapters.length === 0) invalidArchive()
     return chapters
   } catch (error) {
