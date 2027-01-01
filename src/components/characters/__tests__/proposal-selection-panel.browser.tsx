@@ -40,8 +40,11 @@ function MaterialHost({ batch }: { batch: CharacterProposalBatch }) {
   return <CharacterProposalSelectionPanel batch={batch} choices={choices} onChange={next => { latest = next; setChoices(next) }} />
 }
 
-async function renderMaterial(batch: CharacterProposalBatch) {
-  latest = createCharacterProposalChoices(batch, identities)
+async function renderMaterial(
+  batch: CharacterProposalBatch,
+  customIdentities: CharacterProposalChoices['identities'] = identities,
+) {
+  latest = createCharacterProposalChoices(batch, customIdentities)
   await act(async () => root.render(<MaterialHost batch={batch} />))
 }
 
@@ -1090,4 +1093,105 @@ it('其余全部保留同样保护已手选合并的分组草稿与关系，并�
   expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：许青"]')?.value).toBe('separate')
   expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陆远"]')?.value).toBe('separate')
   expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选备注：1:1:character:4"]')?.value).toBe('手工补充备注')
+})
+
+it('无已有匹配但存在定位差异时，合并说明在中英日三语准确提示定位沿用第一条', async () => {
+  const batch: CharacterProposalBatch = {
+    proposalBatchId: 'cpb:role-diff-clue',
+    revision: 1,
+    status: 'pending-approval',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run-role-diff' },
+      artifacts: [{ artifactId: 'a', revision: 1, textHash: 'h' }],
+    },
+    items: [
+      { selectionKey: '1:1:c1', sourceId: '1:1', fields: { name: '陈九', role: 'protagonist', background: '当铺掌柜' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+      { selectionKey: '1:2:c1', sourceId: '1:2', fields: { name: '陈九', role: 'antagonist', background: '码头暗桩' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+      { selectionKey: '1:1:c2', sourceId: '1:1', fields: { name: '周岚', role: 'supporting', background: '测绘师' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+      { selectionKey: '1:2:c2', sourceId: '1:2', fields: { name: '周岚', role: 'supporting', background: '守夜人' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+    ],
+  }
+  await renderMaterial(batch, [])
+
+  const zhClue = host.querySelector('.proposal-group-toolbar-clue')?.textContent ?? ''
+  expect(zhClue).toContain('定位沿用第一条')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={batch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  const enClue = host.querySelector('.proposal-group-toolbar-clue')?.textContent ?? ''
+  expect(enClue).toContain('first role')
+  expect(enClue).not.toContain('every distinct detail')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={batch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  const jaClue = host.querySelector('.proposal-group-toolbar-clue')?.textContent ?? ''
+  expect(jaClue).toContain('役割は最初のもの')
+})
+
+it('内容一致同名组手动切为分别保留后，中英日三语均隐藏预选合并提示，切回合并后恢复', async () => {
+  const batch = multiMixedMaterialBatch()
+  await renderMaterial(batch)
+
+  expect(host.querySelector('.proposal-group-clue[data-kind="identical"]')?.textContent).toBe('内容一致，已建议合并')
+
+  const guAnSelect = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：顾安"]')!
+  await act(async () => {
+    guAnSelect.value = 'separate'
+    guAnSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(host.querySelector('.proposal-group-clue[data-kind="identical"]')).toBeNull()
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={batch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(host.querySelector('.proposal-group-clue[data-kind="identical"]')).toBeNull()
+  expect(host.textContent).not.toContain('merge preselected')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={batch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(host.querySelector('.proposal-group-clue[data-kind="identical"]')).toBeNull()
+  expect(host.textContent).not.toContain('統合を推奨')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+    root.render(<MaterialHost batch={batch} />)
+  })
+  const guAnSelectAgain = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：顾安"]')!
+  await act(async () => {
+    guAnSelectAgain.value = 'merge'
+    guAnSelectAgain.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(host.querySelector('.proposal-group-clue[data-kind="identical"]')?.textContent).toBe('内容一致，已建议合并')
+})
+
+it('同名已有角色按 characterId 区分展示，不因显示名相同隐藏另一个候选匹配', async () => {
+  const batch: CharacterProposalBatch = {
+    proposalBatchId: 'cpb:same-name-identities',
+    revision: 1,
+    status: 'pending-approval',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run-same-id' },
+      artifacts: [{ artifactId: 'a', revision: 1, textHash: 'h' }],
+    },
+    items: [
+      { selectionKey: '1:1:c1', sourceId: '1:1', fields: { name: '林岚', role: 'protagonist', background: '旧港调查员' }, relationships: [], resolution: { status: 'resolved', characterId: 'id-1' } },
+      { selectionKey: '1:2:c1', sourceId: '1:2', fields: { name: '林岚', role: 'supporting', background: '北堤记录员' }, relationships: [], resolution: { status: 'ambiguous', candidateIds: ['id-1', 'id-2'] } },
+    ],
+  }
+  await renderMaterial(batch, [
+    { characterId: 'id-1', name: '林岚', role: 'protagonist' },
+    { characterId: 'id-2', name: '林岚', role: 'supporting' },
+  ])
+  expect(host.querySelector('.proposal-group-clue[data-kind="match"]')?.textContent).toBe('匹配已有角色：林岚（主角）；可能匹配：林岚（配角）')
 })
