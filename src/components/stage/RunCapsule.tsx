@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, TriangleAlert } from 'lucide-react'
 import { finalizationGap, finalizationGapLabel } from '../../shared/finalization-gap'
+import { pluralEn } from '../../shared/plural-en'
 import { sameProjectPathKey } from '../../shared/project-session-context'
 import { runStepName } from '../../shared/run-step-names'
 import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
@@ -14,6 +15,7 @@ import { runProgress, stepWait } from '../../stores/navigation/stage-progress'
 import { useNow } from '../run/use-now'
 import { ProgressRing } from './ProgressRing'
 import { durationText, rebuildDone, rebuildOutlook } from './run/run-format'
+import { useCharacterRepairs } from './run/use-character-repairs'
 import { useShortDraftConfirmationState } from './run/use-short-draft-confirmation'
 
 const DONE_VISIBLE_MS = 1800
@@ -29,6 +31,7 @@ export default function RunCapsule() {
   const sheetOpen = useStageStore(s => s.sheet?.kind === 'run')
   const runs = projectPath ? allRuns.filter(run => sameProjectPathKey(run.projectPath, projectPath)) : []
   const confirmationState = useShortDraftConfirmationState(runs.length === 0 ? lastEnded : undefined)
+  const repairs = useCharacterRepairs()
   const doneUntil = lastEnded?.status === 'completed' && lastEnded.completedAt ? Date.parse(lastEnded.completedAt) + DONE_VISIBLE_MS : 0
 
   const toggle = (runId?: string) => {
@@ -84,6 +87,20 @@ export default function RunCapsule() {
         : text('草稿偏短 · 待确认', 'Confirm short draft', '草稿が短め・確認待ち')
       return (
         <button type="button" className="stage-capsule" data-kind="confirmation" data-tone="warn" title={title} aria-expanded={sheetOpen} onClick={() => toggle()}>
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span className="stage-capsule-label">{label}</span>
+        </button>
+      )
+    }
+    if (repairs.records.length > 0) {
+      const count = repairs.records.length
+      const label = text(
+        `${count} 章角色待补修`,
+        `${count} ${pluralEn(count, 'chapter')} ${pluralEn(count, 'needs', 'need')} character repair`,
+        `${count}章の人物状態が未補修`,
+      )
+      return (
+        <button type="button" className="stage-capsule" data-kind="character-repairs" data-tone="warn" title={label} aria-expanded={sheetOpen} onClick={() => toggle()}>
           <TriangleAlert size={14} aria-hidden="true" />
           <span className="stage-capsule-label">{label}</span>
         </button>

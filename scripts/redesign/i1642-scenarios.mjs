@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict'
+import { FAKE_MODEL } from './fake-model.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
+import * as architecture from './pages/architecture.mjs'
+import * as runSheet from './pages/run-sheet.mjs'
+import * as stage from './pages/stage.mjs'
+import { seedStageSample } from './scenarios.mjs'
+import { STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
+
+const makeBackupModel = port => Object.freeze({
+  ...FAKE_MODEL,
+  id: 'i1642-backup-model',
+  name: '备用补修模型',
+  modelName: 'gpt-5.5-mini',
+  baseUrl: `http://127.0.0.1:${port}/v1`,
+})
+
+const CH1_QUOTE = '林岚沿着旧港的石阶往下走，潮水刚退，青石上还留着一层薄薄的盐霜。'
+
+async function assertFrameless(locator, label) {
+  const style = await locator.evaluate(node => {
+    const s = getComputedStyle(node)
+    return { top: s.borderTopWidth, bottom: s.borderBottomWidth, left: s.borderLeftWidth, right: s.borderRightWidth, bg: s.backgroundColor }
+  })
+  assert.deepEqual(style, { top: '0px', bottom: '0px', left: '0px', right: '0px', bg: 'rgba(0, 0, 0, 0)' }, `${label} 不得带框线或底色：${JSON.stringify(style)}`)
+  return style
+}
+
+async function measureOverflow(page) {
+  return page.evaluate(() => {
+    const sheet = document.querySelector('aside.pi-sheet')
+    return Math.max(
+      0,
+      document.documentElement.scrollWidth - window.innerWidth,
+      sheet ? sheet.scrollWidth - sheet.clientWidth : 0,
+    )
+  })
+}
+
+export const I1642_SCENARIOS = {
+  'i1642-character-repairs': {
+    model: true,
+    setup: context => seedStageSample(context, {
+      landOnChapter3: false,
+      beforeReload: async ({ page, invoke, path: projectPath, session }) => {
+        await trackOpenedSession(context.app)
+        const backupModel = makeBackupModel(context.fake.port)
+        assert.equal((await invoke(page, 'llm:save-model', backupModel, { deferAutoProbe: true })).success, true)
+        const roster = await invoke(page, 'db:character-roster-read', projectPath, session)
+        const linLanId = roster.entries.find(entry => entry.name === '林岚')?.characterId
+        assert.ok(linLanId, '预置角色林岚应存在')
+        context.i1642LinLanId = linLanId
+        context.i1642BackupModel = backupModel
+
+        for (const chapterNumber of [1, 2]) {
+          const draft = await invoke(page, 'db:draft-get-finalized', chapterNumber, projectPath, session)
+          assert.ok(draft?.id, `第 ${chapterNumber} 章定稿应存在`)
+          const read = await invoke(page, 'db:continuity-read-source', draft.id, projectPath, session)
+          assert.equal(read.status, 'valid')
+          const notesBegin = await invoke(page, 'finalization-generation:begin', {
+            slot: { source: read.snapshot.source, stepKey: 'chapter_notes' },
+            modelId: FAKE_MODEL.id,
+          }, session)
+          const notesExec = await invoke(page, 'finalization-generation:execute', {
+            handle: notesBegin.view.handle,
+          }, session)
+          const notesArt = notesExec.outcome.receipt.visibleArtifact
+          const notesCommit = await invoke(page, 'finalization-generation:commit', {
+            handle: notesBegin.view.handle,
+            artifact: { artifactId: notesArt.artifactId, revision: notesArt.revision, textHash: notesArt.textHash },
+          }, session)
+          assert.equal(notesCommit.stepKey, 'chapter_notes')
+          const steps = chapterNumber === 1
+            ? [
+                { key: 'kb_import', label: '导入知识库', critical: true },
+                { key: 'chapter_notes', label: '章节剧情要点', critical: true },
+                { key: 'character_cards', label: '角色状态更新', critical: false },
+              ]
+            : [
+                { key: 'kb_import', label: '导入知识库', critical: true },
+                { key: 'chapter_notes', label: '章节剧情要点', critical: true },
+              ]
+          const run = await invoke(page, 'db:post-process-create-run', {
+            triggerSourceType: 'chapter_finalize',
+            triggerSourceId: String(chapterNumber),
+            sourceLabel: `第${chapterNumber}章作者原稿定稿`,
+            steps,
+            finalizedSource: read.snapshot.source,
+          }, projectPath, session)
+          assert.equal(run.success, true)
+          for (const step of steps) {
+            assert.equal((await invoke(page, 'db:post-process-mark-step-ok', run.id, step.key, projectPath, session)).success, true)
+          }
+          const repairInput = chapterNumber === 1
+            ? {
+                finalizationId: read.snapshot.source.finalizationId,
+                draftId: draft.id,
+                chapterNumber: 1,
+                chapterTitle: stageChapterTitle(1),
+                kind: 'partial',
+                failureCode: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
+                summary: '已更新 1 位角色，另有 1 项待补修',
+                failedItems: [{
+                  characterName: '守塔人',
+                  code: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
+                  field: 'evidence.text',
+                  reason: '引用的正文依据在原文中找不到',
+                }],
+                appliedCharacterNames: ['林岚'],
+                rawExcerpt: '{"updates":[{"name":"守塔人","currentState":{"location":"灯塔下"}}]}',
+              }
+            : {
+                finalizationId: read.snapshot.source.finalizationId,
+                draftId: draft.id,
+                chapterNumber: 2,
+                chapterTitle: stageChapterTitle(2),
+                kind: 'circuit-broken',
+                failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+                summary: '已连续 3 章角色状态提取失败，本章已自动跳过角色提取以节省调用，结束后可在待修清单切换模型补修',
+                failedItems: [],
+              }
+          const recorded = await invoke(page, 'finalization:character-repairs-record', repairInput, session)
+          assert.equal(recorded.status, 'open')
+        }
+      },
+    }),
+    run: async context => {
+      const { app, page, fake, invoke, shoot } = context
+      const session = await uiSession(app)
+      assert.ok(STAGE_SAMPLE.finalized[1].includes(CH1_QUOTE))
+      fake.replyCharacterState(() => JSON.stringify({
+        updates: [{
+          characterId: context.i1642LinLanId,
+          currentState: { location: '旧港石阶', recentEvents: '林岚沿旧港石阶核对灯塔位置' },
+          evidence: { text: CH1_QUOTE },
+        }],
+        relations: [],
+      }))
+
+      const capsule = stage.root(page).getByRole('banner').locator('.stage-capsule[data-kind="character-repairs"][data-tone="warn"]')
+      await capsule.waitFor({ state: 'visible', timeout: 15_000 })
+      const capsuleText = (await capsule.innerText()).replace(/\s+/g, ' ').trim()
+      assert.equal(capsuleText, '2 章角色待补修')
+
+      await stage.chapterButton(page, 1).click()
+      const warnStep = page.locator('.stage-ch-post-step[data-state="warn"]')
+      await warnStep.waitFor({ state: 'visible', timeout: 15_000 })
+      const postProcessTitle = await page.locator('.stage-ch-post-title').innerText()
+      assert.doesNotMatch(postProcessTitle, /3 \/ 3 完成|4 \/ 4 完成/u)
+      assert.match(await warnStep.innerText(), /部分完成 · 有待修项（1 项）/u)
+
+      await architecture.open(page)
+      await architecture.openCast(page)
+      const castNotice = page.locator('.cast-repairs-notice .pi-notice[data-tone="warn"]')
+      await castNotice.waitFor({ state: 'visible', timeout: 15_000 })
+      const castNoticeStyle = await assertFrameless(castNotice, '角色页待修 Notice')
+      assert.match(await castNotice.innerText(), /有 2 章定稿的角色状态尚待补修/u)
+      await page.waitForTimeout(200)
+      await shoot('i1642-cast-notice-1440')
+
+      await castNotice.getByRole('button', { name: '前往待修清单', exact: true }).click()
+      await runSheet.waitUntilOpen(page)
+      const card = runSheet.sheet(page).locator('article.run-card[data-state="character-repairs"]')
+      await card.waitFor({ state: 'visible', timeout: 15_000 })
+      assert.match(await card.locator('.run-card-title').innerText(), /角色状态待补修 · 2 章/u)
+      assert.equal(await card.locator('details[open]').count(), 0)
+      const overflow1440 = await measureOverflow(page)
+      assert.equal(overflow1440, 0)
+      await page.waitForTimeout(200)
+      await shoot('i1642-run-sheet-1440')
+
+      const firstDetails = card.locator('details.run-repair-details').first()
+      await firstDetails.locator('summary').click()
+      await firstDetails.locator('.run-repair-diag-code').waitFor({ state: 'visible' })
+      assert.match(await firstDetails.innerText(), /FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE/u)
+      await page.waitForTimeout(150)
+      await shoot('i1642-diagnostics-1440')
+
+      await page.setViewportSize({ width: 1280, height: 900 })
+      await page.waitForFunction(() => window.innerWidth === 1280)
+      await page.waitForTimeout(200)
+      const overflow1280 = await measureOverflow(page)
+      assert.equal(overflow1280, 0, `1280 宽下不应横向溢出：${overflow1280}`)
+      await shoot('i1642-run-sheet-1280')
+
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.waitForFunction(() => window.innerWidth === 1440)
+
+      await card.locator('select').selectOption(context.i1642BackupModel.id)
+      await card.locator('.run-repair-item').first().getByRole('button', { name: '补修此章', exact: true }).click()
+      await card.locator('.run-repair-item').nth(1).waitFor({ state: 'detached', timeout: 30_000 })
+      assert.equal(await card.locator('.run-repair-item').count(), 1)
+      assert.ok(fake.chats.some(chat => chat.kind === 'character-state' && chat.model === context.i1642BackupModel.modelName), '应使用临时切换的备用模型完成单章补修')
+
+      await card.locator('.run-repair-item').first().getByRole('button', { name: '标记已处理', exact: true }).click()
+      const inlineConfirm = card.locator('.pi-inline-confirm')
+      await inlineConfirm.waitFor({ state: 'visible', timeout: 5_000 })
+      const inlineConfirmStyle = await assertFrameless(inlineConfirm, '标记已处理 InlineConfirm')
+      await inlineConfirm.getByRole('button', { name: '确认已处理', exact: true }).click()
+
+      await card.waitFor({ state: 'detached', timeout: 10_000 })
+      await capsule.waitFor({ state: 'detached', timeout: 10_000 })
+      await castNotice.waitFor({ state: 'detached', timeout: 10_000 })
+      const remainingRepairs = await invoke(page, 'finalization:character-repairs-list', session)
+      assert.deepEqual(remainingRepairs, [])
+      await page.waitForTimeout(200)
+      await shoot('i1642-cleared-1440')
+
+      return {
+        capsuleText,
+        postProcessTitle,
+        castNoticeStyle,
+        inlineConfirmStyle,
+        overflow1440,
+        overflow1280,
+        remainingRepairsCount: remainingRepairs.length,
+        repairedWithBackupModel: true,
+      }
+    },
+  },
+}

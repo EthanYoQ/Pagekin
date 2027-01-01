@@ -596,7 +596,7 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
         selection: { operation, promptKeys: [], skillStages: [], output: 'structured-data' } }, transport)
       await runtime.close()
     }
-    expect(selections.map(selection => (selection as { modelId: string }).modelId)).toEqual(['post-model', 'post-model', 'post-model', 'post-model'])
+    expect(selections.map(selection => (selection as { modelId: string }).modelId)).toEqual(['post-model', 'post-model', 'test-model', 'test-model'])
     expect(begin.mock.calls.map(([, request]) => request.modelId)).toEqual(['plan-model', 'plan-model', 'plan-model'])
     expect(recordedModel()).toBe('plan-model')
     useWorkflowStore.setState({ activeRuns: [] })

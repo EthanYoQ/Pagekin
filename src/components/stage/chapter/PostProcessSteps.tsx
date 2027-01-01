@@ -6,6 +6,8 @@ import { globalEventBus } from '../../../shared/event-bus'
 import { sameProjectSessionContext } from '../../../shared/project-session-context'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { ChevronRight, RefreshCw } from 'lucide-react'
+import type { FinalizedCharacterRepairRecord } from '../../../shared/finalization-character-repair'
+import { pluralEn } from '../../../shared/plural-en'
 import { catalogNote, failureText, reasonOf } from '../../../i18n/app-errors'
 import { finalizationStepErrorMessage, getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
 import {
@@ -23,8 +25,23 @@ import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import { Button } from '../../ui/Button'
 import { usePostProcessStatus, type PostProcessStatusSnapshot } from '../../ui/use-post-process-status'
+import { RepairDiagnosticsDetails } from '../run/CharacterRepairCard'
+import { repairKindLabel, useCharacterRepairs } from '../run/use-character-repairs'
 import { isChapterFinalizing } from './chapter-lifecycle'
 import { usePostProcessRegenerationState, type StepRefreshOverlay } from './use-post-process-regeneration'
+
+function repairStepDetail(repair: FinalizedCharacterRepairRecord, repairing: boolean, text: LocalizedText): string {
+  if (repairing) return text('补修中…', 'Repairing…', '補修中…')
+  if (repair.kind === 'partial') {
+    const count = repair.failedItems.length
+    return text(
+      `部分完成 · 有待修项（${count} 项）`,
+      `Partially complete · ${count} ${pluralEn(count, 'item')} ${pluralEn(count, 'needs', 'need')} repair`,
+      `一部完了・要補修（${count}件）`,
+    )
+  }
+  return repairKindLabel(repair.kind, text)
+}
 
 function stepDetail(presentation: 'success' | 'pending' | 'failed' | 'retired', error: string | undefined, text: LocalizedText, locale: ErrorDisplayLocale): string {
   if (presentation === 'success') return text('完成', 'Done', '完了')
@@ -126,9 +143,15 @@ export default function PostProcessSteps({
     draftId: preloadedOverlays === undefined ? draftId : undefined,
   })
   const overlays = preloadedOverlays ?? fallbackRegen.overlays
+  const repairs = useCharacterRepairs()
+  const chapterRepair = repairs.records.find(
+    item => item.chapterNumber === chapterNumber && (draftId === undefined || item.draftId === draftId),
+  )
+  const repairingThisChapter = chapterRepair !== undefined && repairs.activeFinalizationId === chapterRepair.finalizationId
+  const repairBusy = repairs.batchRunning || repairs.activeFinalizationId !== null || repairs.handlingFinalizationId !== null
   const section = useRef<HTMLElement>(null)
   const requested = useStageStore(s => s.postProcessRequest?.chapterNumber === chapterNumber)
-  const hasRows = publication !== undefined || steps.length > 0
+  const hasRows = publication !== undefined || steps.length > 0 || chapterRepair !== undefined
 
   useEffect(() => {
     if (!requested || loading || !hasRows) return
@@ -142,12 +165,13 @@ export default function PostProcessSteps({
   const rows: Array<{
     key: string
     label: string
-    presentation: 'success' | 'pending' | 'failed' | 'retired'
+    presentation: 'success' | 'pending' | 'failed' | 'retired' | 'warn'
     detail: string
     retry: () => void
     retryable: boolean
     retryLabel: string
     refresh?: StepRefreshOverlay & { stepKey: RegenerableFinalizationStepKey }
+    repair?: FinalizedCharacterRepairRecord
   }> = [
     ...(publication ? [{
       key: 'publication',
@@ -162,7 +186,16 @@ export default function PostProcessSteps({
     }] : []),
     ...steps.map(({ key, step, presentation: shown }) => {
       const missing = key === 'kb_import' && !plan.retired.has(key) && missingCopy
-      const presentation = missing === 'checking' ? 'pending' as const : missing ? 'failed' as const : plan.retired.has(key) ? 'retired' as const : shown
+      const repair = key === 'character_cards' ? chapterRepair : undefined
+      const presentation: 'success' | 'pending' | 'failed' | 'retired' | 'warn' = missing === 'checking'
+        ? 'pending'
+        : missing
+          ? 'failed'
+          : plan.retired.has(key)
+            ? 'retired'
+            : repair
+              ? 'warn'
+              : shown
       const overlay = isRegenerableFinalizationStep(key) ? overlays[key] : undefined
       return {
         key,
@@ -170,20 +203,33 @@ export default function PostProcessSteps({
         presentation,
         detail: missing
           ? copyIssueDetail(missing, text)
-          : key === 'kb_import' && presentation === 'success'
-            ? text('定稿时已导入', 'Imported at finalization', '定稿時に取り込み済み')
-            : stepDetail(presentation, step.error, text, locale),
+          : repair
+            ? repairStepDetail(repair, repairingThisChapter, text)
+            : key === 'kb_import' && presentation === 'success'
+              ? text('定稿时已导入', 'Imported at finalization', '定稿時に取り込み済み')
+              : stepDetail(presentation === 'warn' ? 'failed' : presentation, step.error, text, locale),
         retry: () => onRetryStep(key),
-        retryable: !missing && plan.rows.has(key),
+        retryable: !missing && !repair && plan.rows.has(key),
         retryLabel: text('重试', 'Retry', '再試行'),
         ...(overlay && isRegenerableFinalizationStep(key) ? { refresh: { ...overlay, stepKey: key } } : {}),
+        ...(repair ? { repair } : {}),
       }
     }),
+    ...(chapterRepair && !steps.some(entry => entry.key === 'character_cards') ? [{
+      key: 'character_cards',
+      label: postProcessStepName(locale, 'character_cards', { storedLabel: '' }),
+      presentation: 'warn' as const,
+      detail: repairStepDetail(chapterRepair, repairingThisChapter, text),
+      retry: () => void repairs.repairOne(chapterRepair),
+      retryable: false,
+      retryLabel: text('补修此章', 'Repair chapter', 'この章を補修'),
+      repair: chapterRepair,
+    }] : []),
   ]
   if (!hasRows) return null
   const done = rows.filter(row => row.presentation === 'success').length
   const total = rows.filter(row => row.presentation !== 'retired').length
-  const cardRetry = steps.some(row => row.presentation === 'failed' && plan.card.includes(row.key))
+  const cardRetry = steps.some(row => row.presentation === 'failed' && !(row.key === 'character_cards' && chapterRepair) && plan.card.includes(row.key))
   const checkingStatus = loading || refreshing || missingCopy === 'checking'
   const summary = finalizing && steps.length === 0
     ? text('处理中', 'In progress', '処理中')
@@ -212,6 +258,7 @@ export default function PostProcessSteps({
       <ol className="stage-ch-post-steps">
         {rows.map(row => {
           const refresh = row.refresh
+          const repair = row.repair
           const rowDetail = refresh?.state === 'running'
             ? (refresh.cancelling
               ? text('正在取消…', 'Cancelling…', 'キャンセル中…')
@@ -223,7 +270,7 @@ export default function PostProcessSteps({
                 : row.detail
           return (
             <li key={row.key} className="stage-ch-post-step" data-state={row.presentation} data-refresh={refresh?.state}>
-              {refresh?.state === 'running'
+              {refresh?.state === 'running' || (repair && repairingThisChapter)
                 ? <RefreshCw size={13} strokeWidth={1.75} className="stage-ch-post-spin" aria-hidden />
                 : <span className="stage-ch-post-dot" aria-hidden />}
               <b>{row.label}</b>
@@ -239,6 +286,16 @@ export default function PostProcessSteps({
                     {text('取消', 'Cancel', 'キャンセル')}
                   </Button>
                 ) : null
+              ) : repair ? (
+                <Button
+                  variant="text"
+                  size="sm"
+                  disabled={locked || repairBusy}
+                  aria-busy={repairingThisChapter || undefined}
+                  onClick={() => void repairs.repairOne(repair)}
+                >
+                  {repairingThisChapter ? text('补修中…', 'Repairing…', '補修中…') : text('补修此章', 'Repair chapter', 'この章を補修')}
+                </Button>
               ) : refresh ? (
                 onRetryRefresh ? (
                   <Button
@@ -253,7 +310,20 @@ export default function PostProcessSteps({
               ) : row.presentation === 'failed' && row.retryable ? (
                 <Button variant="text" size="sm" disabled={locked} onClick={row.retry}>{row.retryLabel}</Button>
               ) : null}
-              {refresh?.state === 'failed' && (
+              {repair && (
+                <RepairDiagnosticsDetails
+                  record={repair}
+                  className="stage-ch-post-reason"
+                  bodyClassName="stage-ch-post-reason-body"
+                  showSummary
+                  extraAction={(
+                    <Button variant="text" size="sm" onClick={() => navigate({ kind: 'run', facet: 'output' })}>
+                      {text('前往待修清单', 'Open repair list', '補修一覧を開く')}
+                    </Button>
+                  )}
+                />
+              )}
+              {!repair && refresh?.state === 'failed' && (
                 <details className="stage-ch-post-reason">
                   <summary className="pi-focusable">
                     <ChevronRight size={13} aria-hidden />

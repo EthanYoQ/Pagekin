@@ -15,10 +15,12 @@ import { EmptyState } from '../../ui/EmptyState'
 import { Sheet } from '../../ui/Sheet'
 import { KnowledgeRebuildCard } from './KnowledgeRebuildCard'
 import { KnowledgeTidyCard } from './KnowledgeTidyCard'
+import { CharacterRepairCard } from './CharacterRepairCard'
 import { RunCard, RunDetails } from './RunCard'
 import { RunDiagnostics } from './RunDiagnostics'
 import { RunRecoveryList } from './RunRecoveryList'
 import { clockTime } from './run-format'
+import { useCharacterRepairs } from './use-character-repairs'
 import { refreshShortDraftConfirmation, useShortDraftConfirmationState } from './use-short-draft-confirmation'
 
 const TABS: { id: RunSheetTab; label: [string, string, string] }[] = [
@@ -71,6 +73,7 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
 }) {
   const tidy = useKnowledgeTidy()
   const rebuild = useKnowledgeRebuild()
+  const repairs = useCharacterRepairs()
   const ordered = [...runs].sort((a, b) => (ATTENTION[a.status] ?? 9) - (ATTENTION[b.status] ?? 9))
   const showLast = ordered.length === 0 && last !== undefined
   const confirmationState = useShortDraftConfirmationState(showLast ? last : undefined)
@@ -80,7 +83,11 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
     }
   }, [showLast, last?.status, recovery.generationError])
   const primaryId = ordered[0]?.status === 'waiting' ? ordered[0].id : undefined
-  const nothing = !tidy && !rebuild && ordered.length === 0 && !showLast && !recovery.entries.length && !recovery.generationError && !recovery.candidateError
+  const lastHoldsPrimary = showLast && (
+    last.status === 'failed'
+    || (last.type === 'novel_import' && last.status === 'cancelled')
+  )
+  const nothing = !tidy && !rebuild && ordered.length === 0 && !showLast && !recovery.entries.length && !recovery.generationError && !recovery.candidateError && repairs.records.length === 0
   if (nothing) {
     return (
       <EmptyState
@@ -97,6 +104,7 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
       {tidy && <KnowledgeTidyCard progress={tidy} />}
       {ordered.map(run => <RunCard key={run.id} run={run} focused={run.id === focusRunId} primary={run.id === primaryId} />)}
       {rebuild && <KnowledgeRebuildCard progress={rebuild} />}
+      {repairs.records.length > 0 && <CharacterRepairCard repairs={repairs} primary={!primaryId && !lastHoldsPrimary} />}
       {showLast && <RunCard run={last} caption={text('上一次运行', 'Last run', '前回の実行')} primary confirmationActive={confirmationState !== 'inactive'} />}
       <RunRecoveryList recovery={recovery} liveRuns={runs} />
     </div>

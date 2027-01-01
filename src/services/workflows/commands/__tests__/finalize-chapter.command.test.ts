@@ -615,3 +615,123 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
     expect(rawRun).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('RunFinalizePostProcessCommand 模型解粘与 allowPartialCommit (#1642)', () => {
+  it('非批量共享 WorkflowContext 跨章不粘滞 finalizationModelId，且显式 overrideModelId 优先', async () => {
+    useLLMStore.setState({
+      models: [
+        { id: 'model-a', name: '模型 A', purposes: ['generation'] },
+        { id: 'model-b', name: '模型 B', purposes: ['generation'] },
+        { id: 'model-c', name: '模型 C', purposes: ['generation'] },
+      ] as never,
+      defaultModelId: 'model-a',
+      stageModelIds: { finalization: 'model-a' },
+      loaded: true,
+    })
+    stubIpc({})
+    const observedModels: string[] = []
+    mocks.runFinalizationGeneration.mockImplementation(async (options: {
+      slot: { stepKey: 'chapter_notes' | 'character_cards' }
+      modelId: () => string
+      onHandle?: (handle: { projectId: string; epoch: string; rootActionId: string; runId: string }, modelId: string) => void
+    }) => {
+      const id = options.modelId()
+      observedModels.push(id)
+      options.onHandle?.({ projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'r1', runId: 'run1' }, id)
+      return options.slot.stepKey === 'chapter_notes'
+        ? { success: true, stepKey: 'chapter_notes', chapterNotes: '要点', factCount: 1, blueprintUpdated: true }
+        : { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] }
+    })
+
+    const sharedContext = contextOf()
+    await new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      draftId: 10,
+      sourceLabel: '第1章定稿',
+      finalizedSource: SOURCE,
+      skipBlueprintStateCheck: true,
+      stepKeys: ['character_cards'],
+    }).execute({ step: {}, context: sharedContext, callbacks: callbacks() })
+    expect(sharedContext.data.finalizationModelId).toBeUndefined()
+
+    useLLMStore.setState({ stageModelIds: { finalization: 'model-b' } })
+    await new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 2,
+      chapterTitle: '第二章',
+      draftId: 10,
+      sourceLabel: '第2章定稿',
+      finalizedSource: SOURCE,
+      skipBlueprintStateCheck: true,
+      stepKeys: ['character_cards'],
+    }).execute({ step: {}, context: sharedContext, callbacks: callbacks() })
+
+    await new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 3,
+      chapterTitle: '第三章',
+      draftId: 10,
+      sourceLabel: '第3章定稿',
+      finalizedSource: SOURCE,
+      skipBlueprintStateCheck: true,
+      overrideModelId: 'model-c',
+      stepKeys: ['character_cards'],
+    }).execute({ step: {}, context: sharedContext, callbacks: callbacks() })
+
+    expect(observedModels).toEqual(['model-a', 'model-b', 'model-c'])
+  })
+
+  it('allowPartialCommit 仅透传给 character_cards，记录人话部分完成日志并触发回调；默认调用不开启', async () => {
+    stubIpc({})
+    const partialCallback = vi.fn()
+    mocks.runFinalizationGeneration.mockImplementation(async (options: { slot: { stepKey: string }; allowPartialCommit?: boolean }) => (
+      options.slot.stepKey === 'chapter_notes'
+        ? { success: true, stepKey: 'chapter_notes', chapterNotes: '要点', factCount: 1, blueprintUpdated: true }
+        : {
+          success: true,
+          stepKey: 'character_cards',
+          applied: 1,
+          unchanged: 0,
+          candidates: [],
+          unresolved: [],
+          ...(options.allowPartialCommit
+            ? { partialRepair: { recordId: 'fcr:fin-1', failedCount: 2, failedItems: [] } }
+            : {}),
+        }
+    ))
+
+    const cb = callbacks()
+    await new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      draftId: 10,
+      sourceLabel: '第1章定稿',
+      finalizedSource: SOURCE,
+      skipBlueprintStateCheck: true,
+      allowPartialCommit: true,
+      onCharacterPartialRepair: partialCallback,
+      stepKeys: ['chapter_notes', 'character_cards'],
+    }).execute({ step: {}, context: contextOf(), callbacks: cb })
+
+    expect(mocks.runFinalizationGeneration.mock.calls[0]?.[0]).not.toHaveProperty('allowPartialCommit')
+    expect(mocks.runFinalizationGeneration.mock.calls[1]?.[0]).toMatchObject({ allowPartialCommit: true })
+    expect(partialCallback).toHaveBeenCalledWith({ recordId: 'fcr:fin-1', failedCount: 2, failedItems: [] })
+    expect(cb.log.mock.calls.map(([line]) => String(line)).join('\n')).toContain('第 1 章角色状态部分完成：已保留有效更新，另有 2 项记入待修清单')
+
+    mocks.runFinalizationGeneration.mockClear()
+    await new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      draftId: 10,
+      sourceLabel: '第1章定稿',
+      finalizedSource: SOURCE,
+      skipBlueprintStateCheck: true,
+      stepKeys: ['character_cards'],
+    }).execute({ step: {}, context: contextOf(), callbacks: callbacks() })
+    expect(mocks.runFinalizationGeneration.mock.calls[0]?.[0]).not.toHaveProperty('allowPartialCommit')
+  })
+})
