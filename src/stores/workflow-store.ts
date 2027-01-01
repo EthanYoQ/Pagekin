@@ -132,6 +132,7 @@ export interface WorkflowRun {
   failureCode?: WorkflowFailureCode
   promptBudgetReport?: PromptBudgetReport
   pauseRequested?: boolean
+  pausedAtSafeBoundary?: boolean
   finalizeOutcome?: FinalizeOutcome
   revisionAllSkipped?: boolean
   followUpCycleId?: string
@@ -139,6 +140,12 @@ export interface WorkflowRun {
     readonly chapterNumber: number
     readonly stepKey: RegenerableFinalizationStepKey
   }
+}
+
+export function isPausedAtSafeBoundary(
+  run: Pick<WorkflowRun, 'type' | 'status' | 'pausedAtSafeBoundary'>,
+): boolean {
+  return run.type === 'novel_import' && run.status === 'cancelled' && run.pausedAtSafeBoundary === true
 }
 
 export type WorkflowType =
@@ -278,6 +285,7 @@ export function workflowResourceConflictMessage(locale: Locale, activeTitle: str
 }
 
 const cancelledRun = (): Failure => ({ note: note('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。') })
+const pausedAtSafeBoundaryRun = (): Failure => ({ note: note('导入已停在安全断点', 'Import paused at a safe checkpoint.', '安全な中断箇所で一時停止しました。') })
 const sessionChanged = (): Failure => ({ note: note('项目会话已切换或失效', 'The project session changed or expired.', 'プロジェクトのセッションが切り替わったか、無効になりました。') })
 
 function findResourceConflict(
@@ -350,6 +358,13 @@ function isCancellationPending(context: WorkflowContext): boolean {
 
 function stoppedByCancellation(context: WorkflowContext, error: unknown): boolean {
   return isCancellationPending(context) && isWorkflowCancellation(error)
+}
+
+function stoppedBySafePause(context: WorkflowContext, type: WorkflowType, error: unknown): boolean {
+  return type === 'novel_import'
+    && !isCancellationPending(context)
+    && context.data.pausedAtSafeBoundary === true
+    && isWorkflowCancellation(error)
 }
 
 function prependRunHistory(history: WorkflowRun[], run: WorkflowRun): WorkflowRun[] {
@@ -642,6 +657,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     navigate({ kind: 'run', facet: 'output' })
 
     const waitForResumeAtSafeBoundary = async () => {
+      if (definition.type === 'novel_import') return
       if (!context.pauseRequested || isCancellationPending(context)) return
 
       updateRunById(set, run.id, { status: 'paused', pauseRequested: false })
@@ -788,6 +804,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
           status: 'completed',
           completedAt: new Date().toISOString(),
           progress: 100,
+          activityText: undefined,
           result: result || get().activeRuns.find(r => r.id === run.id)?.steps[i].result,
         })
         get().addLog('info', uiText(
@@ -795,16 +812,39 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
           `[完成] [${definition.title}] 步骤: ${stepName}`,
           `[Completed] [${definition.title}] Step: ${stepName}`,
         ), context.uiLocale)
+        if (definition.type === 'novel_import' && context.data.importBoundaryCancelled === true) {
+          if (!isCancellationPending(context) && context.data.pausedAtSafeBoundary === true) {
+            get().addLog('info', uiText(
+              context.uiLocale,
+              `[暂停] 工作流「${definition.title}」已在安全断点暂停`,
+              `[Paused] Workflow "${definition.title}" paused at a safe checkpoint`,
+            ), context.uiLocale)
+          }
+          break
+        }
 
       } catch (error) {
         if (stoppedByCancellation(context, error)) {
           const notice = error instanceof WorkflowCancelledError && error.notice ? { failure: { note: error.notice } } : {}
-          updateStepById(set, run.id, i, { status: 'cancelled', completedAt: new Date().toISOString(), ...notice })
+          updateStepById(set, run.id, i, { status: 'cancelled', completedAt: new Date().toISOString(), activityText: undefined, ...notice })
           const cancelReason = displayedErrorMessage(context.interfaceLocale, error)
           get().addLog('warn', uiText(
             context.uiLocale,
             `[取消] [${definition.title}] 步骤: ${stepName} — ${cancelReason}`,
             `[Cancelled] [${definition.title}] Step: ${stepName} — ${cancelReason}`,
+          ), context.uiLocale)
+          break
+        }
+        if (stoppedBySafePause(context, definition.type, error)) {
+          const failure = error instanceof WorkflowCancelledError && error.notice
+            ? { note: error.notice }
+            : pausedAtSafeBoundaryRun()
+          updateStepById(set, run.id, i, { status: 'cancelled', completedAt: new Date().toISOString(), activityText: undefined, failure })
+          const pauseReason = failureText(context.interfaceLocale, failure)
+          get().addLog('info', uiText(
+            context.uiLocale,
+            `[暂停] [${definition.title}] 步骤: ${stepName} — ${pauseReason}`,
+            `[Paused] [${definition.title}] Step: ${stepName} — ${pauseReason}`,
           ), context.uiLocale)
           break
         }
@@ -842,6 +882,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
         })
         updateRunById(set, run.id, {
           status: 'failed',
+          pauseRequested: false,
           ...(failure ? { failure } : {}),
           ...(failureCode ? { failureCode } : {}),
           ...(promptBudgetFailure ? { promptBudgetReport: promptBudgetFailure.report } : {}),
@@ -863,22 +904,35 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     if (finalizeOutcome) updateRunById(set, run.id, { finalizeOutcome })
     if (context.data.revisionAllSkipped === true) updateRunById(set, run.id, { revisionAllSkipped: true })
     let finalRun = get().activeRuns.find(r => r.id === run.id)
-    if (finalRun?.status !== 'failed' && finalRun?.status !== 'awaiting_confirmation' && (finalRun?.status === 'cancelling' || context.cancelled)) {
-      const finalizeCancellation = cancelBoundaryHooks.get(run.id)
-      if (finalizeCancellation) {
-        try {
-          await finalizeCancellation(context)
-        } catch (error) {
-          get().addLog('error', uiText(
-            context.uiLocale,
-            `[取消失败] 工作流「${definition.title}」未能持久化安全边界：${displayedErrorMessage(context.interfaceLocale, error)}`,
-            `[Cancellation failed] Workflow "${definition.title}" could not persist its safe boundary: ${displayedErrorMessage(context.interfaceLocale, error)}`,
-          ), context.uiLocale)
+    const pausedAtSafeBoundary = definition.type === 'novel_import'
+      && !isCancellationPending(context)
+      && context.data.pausedAtSafeBoundary === true
+    const stoppedAtImportBoundary = definition.type === 'novel_import'
+      && context.data.importBoundaryCancelled === true
+    if (
+      finalRun?.status !== 'failed'
+      && finalRun?.status !== 'awaiting_confirmation'
+      && (finalRun?.status === 'cancelling' || context.cancelled || pausedAtSafeBoundary || stoppedAtImportBoundary)
+    ) {
+      if (!pausedAtSafeBoundary) {
+        const finalizeCancellation = cancelBoundaryHooks.get(run.id)
+        if (finalizeCancellation) {
+          try {
+            await finalizeCancellation(context)
+          } catch (error) {
+            get().addLog('error', uiText(
+              context.uiLocale,
+              `[取消失败] 工作流「${definition.title}」未能持久化安全边界：${displayedErrorMessage(context.interfaceLocale, error)}`,
+              `[Cancellation failed] Workflow "${definition.title}" could not persist its safe boundary: ${displayedErrorMessage(context.interfaceLocale, error)}`,
+            ), context.uiLocale)
+          }
         }
       }
       updateRunById(set, run.id, {
         status: 'cancelled',
-        failure: cancelledRun(),
+        pauseRequested: false,
+        ...(pausedAtSafeBoundary ? { pausedAtSafeBoundary: true } : {}),
+        failure: pausedAtSafeBoundary ? pausedAtSafeBoundaryRun() : cancelledRun(),
         completedAt: new Date().toISOString(),
       })
       finalRun = get().activeRuns.find(r => r.id === run.id)
@@ -889,6 +943,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     )) {
       updateRunById(set, run.id, {
         status: 'failed',
+        pauseRequested: false,
         failure: { note: note(
           '项目会话已切换或失效，未提交工作流完成结果',
           'The project session changed or expired, so the workflow completion result was not committed.',
@@ -900,7 +955,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     }
     if (finalRun && finalRun.status === 'running') {
       const projectSession = context.projectSession
-      updateRunById(set, run.id, { status: 'completed', completedAt: new Date().toISOString() })
+      updateRunById(set, run.id, { status: 'completed', pauseRequested: false, completedAt: new Date().toISOString() })
       get().addLog('info', uiText(
         context.uiLocale,
         `[完成] 工作流「${definition.title}」已完成`,
@@ -991,6 +1046,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
         if (targetRun.type === 'novel_import') ctx.cancelRequested = true
         else ctx.cancelled = true
         ctx.pauseRequested = false
+        delete ctx.data.pausedAtSafeBoundary
         if (targetRun.type !== 'novel_import') {
           void ctx.requestMainGenerationCancellation?.().catch(error => get().addLog('error', displayedErrorMessage(ctx.interfaceLocale, error), targetRun.uiLocale))
         }
@@ -1006,6 +1062,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
           ? {
               ...r,
               status: 'cancelling' as const,
+              pauseRequested: false,
             }
           : r)
         return {
@@ -1037,6 +1094,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
         if (run.type === 'novel_import') ctx.cancelRequested = true
         else ctx.cancelled = true
         ctx.pauseRequested = false
+        delete ctx.data.pausedAtSafeBoundary
         if (run.type !== 'novel_import') {
           void ctx.requestMainGenerationCancellation?.().catch(error => get().addLog('error', displayedErrorMessage(ctx.interfaceLocale, error), run.uiLocale))
         }
@@ -1052,6 +1110,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
             ? {}
             : {
                 status: 'cancelling' as const,
+                pauseRequested: false,
               }),
         }))
         return {
@@ -1090,15 +1149,29 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
   pauseWorkflow: (runId) => {
     const context = activeContexts.get(runId)
     const run = get().activeRuns.find(item => item.id === runId)
-    if (!context || !run || context.cancelled || run.status === 'paused') return
+    if (
+      !context
+      || !run
+      || isCancellationPending(context)
+      || run.status === 'cancelling'
+      || run.status === 'paused'
+      || run.pauseRequested === true
+      || isTerminalRunStatus(run.status)
+    ) return
 
     context.pauseRequested = true
     updateRunById(set, runId, { pauseRequested: true })
-    get().addLog('info', uiText(
-      run.uiLocale,
-      `[暂停] 已请求暂停「${run.title}」，将在当前章节完成后生效`,
-      `[Pause requested] "${run.title}" will pause after the current chapter`,
-    ), run.uiLocale)
+    get().addLog('info', run.type === 'novel_import'
+      ? uiText(
+          run.uiLocale,
+          `[暂停] 已请求暂停「${run.title}」，将在当前批次保存后停在安全断点`,
+          `[Pause requested] "${run.title}" will pause at a safe checkpoint after the current batch is saved`,
+        )
+      : uiText(
+          run.uiLocale,
+          `[暂停] 已请求暂停「${run.title}」，将在当前章节完成后生效`,
+          `[Pause requested] "${run.title}" will pause after the current chapter`,
+        ), run.uiLocale)
   },
 
   resumeWorkflow: (runId) => {

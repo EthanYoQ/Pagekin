@@ -13,7 +13,7 @@ import { useLLMStore } from '../../../stores/llm-store'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowReasoningStore } from '../../../stores/workflow-reasoning-store'
-import { useWorkflowStore, type WorkflowRun, type WorkflowStep } from '../../../stores/workflow-store'
+import { isPausedAtSafeBoundary, useWorkflowStore, type WorkflowRun, type WorkflowStep } from '../../../stores/workflow-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { runProgress, stepWait, type StepWait } from '../../../stores/navigation/stage-progress'
 import { CharacterProposalSelectionPanel } from '../../characters/CharacterProposalSelectionPanel'
@@ -49,10 +49,15 @@ function runMeta(run: WorkflowRun, model: string | undefined, text: LocalizedTex
   const started = text(`${clockTime(run.createdAt, locale)} 开始`, `Started ${clockTime(run.createdAt, locale)}`, `${clockTime(run.createdAt, locale)}開始`)
   const percent = `${Math.round(runProgress(run) * 100)}%`
   const gap = finalizationGap(run)
+  const pausePending = run.type === 'novel_import'
+    ? text('当前这批存好后暂停', 'Pausing after this batch', 'このバッチの保存後に一時停止')
+    : text('本章写完后暂停', 'Pausing after this chapter', 'この章の執筆後に一時停止')
   const status = gap ? finalizationGapLabel(gap, text)
-    : run.status === 'running' && run.pauseRequested ? text('本章写完后暂停', 'Pausing after this chapter', 'この章の執筆後に一時停止')
+    : run.status === 'running' && run.pauseRequested ? pausePending
     : run.status === 'running' || run.status === 'waiting' ? percent
-      : text(...STATUS_TEXT[run.status])
+      : isPausedAtSafeBoundary(run)
+        ? text(...STATUS_TEXT.paused)
+        : text(...STATUS_TEXT[run.status])
   return [started, model, status].filter(Boolean).join(' · ')
 }
 
@@ -70,6 +75,7 @@ export function RunCard({ run, caption, focused, primary = false, confirmationAc
   const live = ACTIVE_RUN_STATUSES.has(run.status)
   const confirmation = useWorkflowConfirmation(run)
   const batch = run.type === 'batch_generate'
+  const novelImport = run.type === 'novel_import'
   const model = useLLMStore(s => s.models.find(candidate => candidate.id === run.generationModelId)?.name)
 
   useEffect(() => {
@@ -96,6 +102,12 @@ export function RunCard({ run, caption, focused, primary = false, confirmationAc
             {batch && run.status === 'running' && !run.pauseRequested && (
               <Button variant="icon" size="sm" aria-label={text('暂停批量创作', 'Pause batch writing', '一括執筆を一時停止')}
                 title={text('写完当前这一章后暂停', 'Pause after the current chapter', 'この章を書き終えたら一時停止')} onClick={() => store().pauseWorkflow(run.id)}>
+                <Pause size={14} aria-hidden />
+              </Button>
+            )}
+            {novelImport && run.status === 'running' && !run.pauseRequested && (
+              <Button variant="icon" size="sm" aria-label={text('暂停导入任务', 'Pause import', '取り込みを一時停止')}
+                title={text('当前这批保存后暂停', 'Pause after saving the current batch', '現在のバッチ保存後に一時停止')} onClick={() => store().pauseWorkflow(run.id)}>
                 <Pause size={14} aria-hidden />
               </Button>
             )}
@@ -188,6 +200,7 @@ function RunSteps({ run, live, confirmationActive, text }: { run: WorkflowRun; l
             gap={gap}
             confirmationActive={confirmationActive}
             runStatus={run.status}
+            runPausedAtSafeBoundary={isPausedAtSafeBoundary(run)}
             runLocale={run.uiLocale}
             live={live && step.status === 'running'}
             reasoning={current ? reasoning : ''}
@@ -213,12 +226,16 @@ function StepIcon({ step, gap }: { step: WorkflowStep; gap: boolean }) {
   }
 }
 
-function stepMeta(step: WorkflowStep, text: LocalizedText): string {
+function stepMeta(step: WorkflowStep, text: LocalizedText, pausedAtSafeBoundary = false): string {
   if (step.status === 'completed') return stepDuration(step.startedAt, step.completedAt, text)
   if (step.status === 'awaiting_confirmation') return text('待确认', 'Needs confirmation', '確認待ち')
   if (step.status === 'skipped') return text('已跳过', 'Skipped', 'スキップ済み')
   if (step.status === 'failed') return text('失败', 'Failed', '失敗')
-  if (step.status === 'cancelled') return text('已取消', 'Cancelled', 'キャンセル済み')
+  if (step.status === 'cancelled') {
+    return pausedAtSafeBoundary
+      ? text('已暂停', 'Paused', '一時停止中')
+      : text('已取消', 'Cancelled', 'キャンセル済み')
+  }
   if (step.status === 'running' && step.progress !== undefined
     && step.generationActivity?.operation !== 'review-chapter'
     && step.generationActivity?.operation !== 'refine-from-review') return `${step.progress}%`
@@ -333,11 +350,12 @@ function isBlueprintStepFailure(step: WorkflowStep | undefined): boolean {
     || step.failure?.code === 'AUTHOR_BLUEPRINT_NOT_INFERRED'
 }
 
-function RunStep({ step, gap, confirmationActive, runStatus, runLocale, live, reasoning, open, onToggle, text }: {
+function RunStep({ step, gap, confirmationActive, runStatus, runPausedAtSafeBoundary = false, runLocale, live, reasoning, open, onToggle, text }: {
   step: WorkflowStep
   gap: boolean
   confirmationActive: boolean
   runStatus: WorkflowRun['status']
+  runPausedAtSafeBoundary?: boolean
   runLocale: WorkflowRun['uiLocale']
   live: boolean
   reasoning: string
@@ -372,7 +390,7 @@ function RunStep({ step, gap, confirmationActive, runStatus, runLocale, live, re
     <>
       <StepIcon step={step} gap={gap} />
       <span className="run-step-name">{runStepName(interfaceLocale, step.name)}</span>
-      <span className="run-step-meta">{stepMeta(step, text)}</span>
+      <span className="run-step-meta">{stepMeta(step, text, runPausedAtSafeBoundary)}</span>
       {hasDetail && <ChevronRight className="run-step-chevron" size={14} aria-hidden />}
     </>
   )
@@ -548,9 +566,24 @@ function RunCancelledImportNotice({ run, primary }: { run: WorkflowRun; primary:
   const text = (zh: string, en: string, ja: string) => localize(noticeLocale, zh, en, ja)
   const importResume = useResumeImportRun(run)
   if (!importResume.canResume) return null
+  const pausedAtCheckpoint = isPausedAtSafeBoundary(run)
+  const title = pausedAtCheckpoint
+    ? text('导入已停在安全断点', 'Import paused at a safe checkpoint', '安全な中断箇所で一時停止しました')
+    : text('导入已停在安全断点', 'Import paused at a safe checkpoint', '安全な中断箇所で停止しました')
+  const description = pausedAtCheckpoint
+    ? text(
+        '已完成的部分已保存，换模型或调整输出上限后可随时从断点继续。',
+        'Completed parts are saved. Switch models or adjust the output limit, then resume from the checkpoint anytime.',
+        '完了済みの部分は保存済みです。モデル変更や出力上限の調整後に、いつでも中断箇所から再開できます。',
+      )
+    : text(
+        '已完成的部分已保存，可以直接接着跑完。',
+        'Completed steps are saved. You can resume right from the checkpoint.',
+        '完了済みの進捗は保存済みです。中断箇所からそのまま再開できます。',
+      )
   return (
-    <Notice tone="info" title={text('导入已停在安全断点', 'Import paused at a safe checkpoint', '安全な中断箇所で停止しました')}>
-      <p>{text('已完成的部分已保存，可以直接接着跑完。', 'Completed steps are saved. You can resume right from the checkpoint.', '完了済みの進捗は保存済みです。中断箇所からそのまま再開できます。')}</p>
+    <Notice tone="info" title={title}>
+      <p>{description}</p>
       <div className="run-notice-actions">
         <Button
           variant={primary ? 'primary' : 'secondary'}

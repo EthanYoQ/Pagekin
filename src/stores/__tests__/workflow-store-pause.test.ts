@@ -307,13 +307,10 @@ describe('workflow pause at a safe step boundary', () => {
       ],
     })
     await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.status).toBe('running'))
-    useWorkflowStore.getState().pauseWorkflow('durable-cancel-run')
-    finishStep()
-    await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.status).toBe('paused'))
-
     useWorkflowStore.getState().cancelWorkflow('durable-cancel-run')
     expect(requested).toHaveBeenCalledOnce()
     expect(useWorkflowStore.getState().activeRuns[0]?.status).toBe('cancelling')
+    finishStep()
     await vi.waitFor(() => expect(boundary).toHaveBeenCalledOnce())
     expect(terminal).not.toHaveBeenCalled()
     expect(useWorkflowStore.getState().activeRuns[0]?.status).toBe('cancelling')
@@ -327,6 +324,227 @@ describe('workflow pause at a safe step boundary', () => {
     expect(finished).toMatchObject({ id: 'durable-cancel-run', status: 'cancelled' })
     expect(finished.steps.map(step => step.status)).toEqual(['completed', 'cancelled'])
     expect(useWorkflowStore.getState().globalLogs.filter(log => log.level === 'error')).toEqual([])
+  })
+
+  it('never suspends novel_import in memory on pauseWorkflow and finishes cleanly at safe boundary', async () => {
+    let releaseBatch!: () => void
+    const batchGate = new Promise<void>(resolve => { releaseBatch = resolve })
+    const secondStep = vi.fn(async () => undefined)
+    const boundaryCancel = vi.fn(async () => undefined)
+
+    const completion = useWorkflowStore.getState().startWorkflow({
+      runId: 'import-safe-pause',
+      type: 'novel_import',
+      title: '拆解参考书（6 章）',
+      projectPath,
+      projectSession: frozenSession(),
+      onCancelledAtBoundary: boundaryCancel,
+      steps: [
+        {
+          name: { key: 'import.blueprints' },
+          executor: async (_step, context, callbacks) => {
+            callbacks.setActivityText?.('正在反推第 1–2 章蓝图 · 当前每批 2 章 · 剩余约 3 次调用')
+            await batchGate
+            expect(context.pauseRequested).toBe(true)
+            context.data.pausedAtSafeBoundary = true
+            context.data.importBoundaryCancelled = true
+            throw new WorkflowCancelledError('导入已停在安全断点，已完成的部分已保存。')
+          },
+        },
+        { name: { key: 'import.refresh' }, executor: secondStep },
+      ],
+    })
+
+    await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.status).toBe('running'))
+    useWorkflowStore.getState().pauseWorkflow('import-safe-pause')
+    expect(useWorkflowStore.getState().activeRuns[0]).toMatchObject({
+      status: 'running',
+      pauseRequested: true,
+    })
+
+    releaseBatch()
+    await completion
+
+    expect(secondStep).not.toHaveBeenCalled()
+    expect(boundaryCancel).not.toHaveBeenCalled()
+    expect(useWorkflowStore.getState().activeRuns).toEqual([])
+    const pausedRun = useWorkflowStore.getState().history[0]
+    expect(pausedRun).toMatchObject({
+      id: 'import-safe-pause',
+      status: 'cancelled',
+      pausedAtSafeBoundary: true,
+      pauseRequested: false,
+    })
+    expect(pausedRun.steps[0]).toMatchObject({ status: 'cancelled', activityText: undefined })
+    expect(pausedRun.steps[1]).toMatchObject({ status: 'pending' })
+    expect(useWorkflowStore.getState().globalLogs.filter(log => log.level === 'error')).toEqual([])
+    expect(useWorkflowStore.getState().globalLogs.map(log => log.message).join('\n')).toContain('当前批次保存后停在安全断点')
+  })
+
+  it('keeps completed stage status when novel_import pauses at a stage transition boundary', async () => {
+    let releaseStyle!: () => void
+    const styleGate = new Promise<void>(resolve => { releaseStyle = resolve })
+    const blueprintStep = vi.fn(async () => undefined)
+
+    const completion = useWorkflowStore.getState().startWorkflow({
+      runId: 'import-stage-pause',
+      type: 'novel_import',
+      title: '拆解参考书（6 章）',
+      projectPath,
+      projectSession: frozenSession(),
+      steps: [
+        {
+          name: { key: 'import.style' },
+          executor: async (_step, context) => {
+            await styleGate
+            if (context.pauseRequested) {
+              context.data.pausedAtSafeBoundary = true
+              context.data.importBoundaryCancelled = true
+            }
+          },
+        },
+        { name: { key: 'import.blueprints' }, executor: blueprintStep },
+      ],
+    })
+
+    await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.status).toBe('running'))
+    useWorkflowStore.getState().pauseWorkflow('import-stage-pause')
+    releaseStyle()
+    await completion
+
+    expect(blueprintStep).not.toHaveBeenCalled()
+    expect(useWorkflowStore.getState().activeRuns).toEqual([])
+    const pausedRun = useWorkflowStore.getState().history[0]
+    expect(pausedRun).toMatchObject({
+      id: 'import-stage-pause',
+      status: 'cancelled',
+      pausedAtSafeBoundary: true,
+      pauseRequested: false,
+    })
+    expect(pausedRun.steps.map(step => step.status)).toEqual(['completed', 'pending'])
+  })
+
+  it('lets novel_import complete normally when paused during the final step without hanging in memory', async () => {
+    let releaseLast!: () => void
+    const lastGate = new Promise<void>(resolve => { releaseLast = resolve })
+    const refreshStep = vi.fn(async () => undefined)
+
+    const completion = useWorkflowStore.getState().startWorkflow({
+      runId: 'import-final-batch-pause',
+      type: 'novel_import',
+      title: '拆解参考书（2 章）',
+      projectPath,
+      projectSession: frozenSession(),
+      steps: [
+        { name: { key: 'import.blueprints' }, executor: async () => { await lastGate } },
+        { name: { key: 'import.refresh' }, executor: refreshStep },
+      ],
+    })
+
+    await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.status).toBe('running'))
+    useWorkflowStore.getState().pauseWorkflow('import-final-batch-pause')
+    expect(useWorkflowStore.getState().activeRuns[0]?.pauseRequested).toBe(true)
+
+    releaseLast()
+    await completion
+
+    expect(refreshStep).toHaveBeenCalledOnce()
+    expect(useWorkflowStore.getState().activeRuns).toEqual([])
+    expect(useWorkflowStore.getState().history[0]).toMatchObject({
+      id: 'import-final-batch-pause',
+      status: 'completed',
+      pauseRequested: false,
+    })
+    expect(useWorkflowStore.getState().history[0]?.pausedAtSafeBoundary).toBeUndefined()
+  })
+
+  it('clears pauseRequested when cancelWorkflow follows pauseWorkflow and ignores pauseWorkflow while cancelling', async () => {
+    let releaseBatch!: () => void
+    const batchGate = new Promise<void>(resolve => { releaseBatch = resolve })
+    const cancelHook = vi.fn(async () => undefined)
+
+    const completion = useWorkflowStore.getState().startWorkflow({
+      runId: 'import-pause-then-cancel',
+      type: 'novel_import',
+      title: '拆解参考书（6 章）',
+      projectPath,
+      projectSession: frozenSession(),
+      onCancelRequested: cancelHook,
+      steps: [
+        {
+          name: { key: 'import.blueprints' },
+          executor: async (_step, context) => {
+            await batchGate
+            expect(context.pauseRequested).toBe(false)
+            expect(context.cancelRequested).toBe(true)
+            throw new WorkflowCancelledError('导入已取消，停在了已保存的进度处。')
+          },
+        },
+      ],
+    })
+
+    await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.status).toBe('running'))
+    useWorkflowStore.getState().pauseWorkflow('import-pause-then-cancel')
+    expect(useWorkflowStore.getState().activeRuns[0]?.pauseRequested).toBe(true)
+
+    useWorkflowStore.getState().cancelWorkflow('import-pause-then-cancel')
+    expect(useWorkflowStore.getState().activeRuns[0]).toMatchObject({
+      status: 'cancelling',
+      pauseRequested: false,
+    })
+
+    useWorkflowStore.getState().pauseWorkflow('import-pause-then-cancel')
+    expect(useWorkflowStore.getState().activeRuns[0]?.pauseRequested).toBe(false)
+
+    releaseBatch()
+    await completion
+
+    expect(cancelHook).toHaveBeenCalledOnce()
+    const finished = useWorkflowStore.getState().history[0]
+    expect(finished).toMatchObject({
+      id: 'import-pause-then-cancel',
+      status: 'cancelled',
+      pauseRequested: false,
+    })
+    expect(finished.pausedAtSafeBoundary).toBeUndefined()
+  })
+
+  it('marks novel_import as failed without pausedAtSafeBoundary when boundary pause lease release fails', async () => {
+    let releaseBatch!: () => void
+    const batchGate = new Promise<void>(resolve => { releaseBatch = resolve })
+
+    const completion = useWorkflowStore.getState().startWorkflow({
+      runId: 'import-pause-lease-error',
+      type: 'novel_import',
+      title: '拆解参考书（6 章）',
+      projectPath,
+      projectSession: frozenSession(),
+      steps: [
+        {
+          name: { key: 'import.blueprints' },
+          executor: async (_step, context) => {
+            await batchGate
+            expect(context.pauseRequested).toBe(true)
+            throw Object.assign(new Error('IMPORT_RUN_EXECUTION_STALE'), { code: 'IMPORT_RUN_EXECUTION_STALE' })
+          },
+        },
+      ],
+    })
+
+    await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.status).toBe('running'))
+    useWorkflowStore.getState().pauseWorkflow('import-pause-lease-error')
+    releaseBatch()
+    await completion
+
+    const failed = useWorkflowStore.getState().history[0]
+    expect(failed).toMatchObject({
+      id: 'import-pause-lease-error',
+      status: 'failed',
+      pauseRequested: false,
+      failure: { code: 'IMPORT_RUN_EXECUTION_STALE' },
+    })
+    expect(failed.pausedAtSafeBoundary).toBeUndefined()
+    expect(useWorkflowStore.getState().globalLogs.some(log => log.level === 'error')).toBe(true)
   })
 
   it.each([

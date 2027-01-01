@@ -2782,4 +2782,153 @@ describe('按导入实际模块及剩余阶段推导 skillStages（#1511 P1-09�
     expect(explicitCapEstimate.blueprintCalls).toBe(9)
     expect(explicitCapEstimate.estimatedCalls).toBe(9)
   })
+
+  it('pauses createImportWorkflow cleanly at a blueprint batch boundary via workflow store and releases SQLite lease', async () => {
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
+    let runState = run({
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      totalChapters: 4,
+      manifestChapterCount: 4,
+    })
+    const chapters = [1, 2, 3, 4].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: `第${number}章正文`,
+      contentFingerprint: `${number}`.repeat(64).slice(0, 64),
+      contentSize: 24,
+    }))
+    const receipts = new Map<string, ImportRunEffectReceipt>()
+    const cancelBoundaryCalls: unknown[] = []
+    useLLMStore.setState({
+      models: [{
+        id: 'cap-2-model',
+        name: 'Cap 2 Model',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'gpt-4.1',
+        apiKey: 'sk-test',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.7,
+        maxTokens: 4096,
+        purposes: ['generation'],
+      }],
+      defaultModelId: 'cap-2-model',
+      stageModelIds: { planning: 'cap-2-model' },
+    })
+
+    let releaseFirstBatch!: () => void
+    const firstBatchGate = new Promise<void>(resolve => { releaseFirstBatch = resolve })
+    let batchCount = 0
+    commandMocks.blueprintExecuteHandler = async ({ context: ctx }, commit) => {
+      batchCount += 1
+      const batchChapters = ctx.data.chapters as Array<{ number: number; title: string }>
+      if (batchCount === 1) await firstBatchGate
+      await commit!({
+        startChapter: batchChapters[0]!.number,
+        endChapter: batchChapters.at(-1)!.number,
+        blueprints: batchChapters.map(item => ({
+          chapterNumber: item.number,
+          title: item.title,
+          keyEvents: '核心事件',
+          characters: ['林岚'],
+        })),
+      })
+    }
+
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return runState
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: runState, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-list-chapters') {
+        const after = args[1] as number
+        return chapters.filter(item => item.number > after)
+      }
+      if (channel === 'db:import-run-effect-receipt-get') {
+        return receipts.get(`${args[1] as string}:${args[2] as string}`) ?? null
+      }
+      if (channel === 'db:import-run-effect-receipt-prepare') {
+        const req = args[0] as { runId: string; stage: ImportRunSnapshot['stage']; batchId: string; effectKey: string; kind: ImportRunEffectReceipt['kind']; payload: unknown }
+        const prepared: ImportRunEffectReceipt = {
+          schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+          runId: req.runId,
+          effectNamespace: runState.effectNamespace,
+          effectKey: req.effectKey,
+          stage: req.stage,
+          batchId: req.batchId,
+          kind: req.kind,
+          payloadHash: 'b'.repeat(64),
+          state: 'prepared',
+          payload: req.payload,
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        }
+        receipts.set(`${req.stage}:${req.batchId}`, prepared)
+        return { success: true, receipt: prepared }
+      }
+      if (channel === 'db:import-run-effect-receipt-commit') {
+        const [, stage, batchId] = args as [string, ImportRunSnapshot['stage'], string]
+        const prepared = receipts.get(`${stage}:${batchId}`)!
+        const payload = prepared.payload as { startChapter: number; endChapter: number; blueprints: Array<{ chapterNumber: number; title: string; keyEvents: string; characters: string[] }> }
+        const committed: ImportRunEffectReceipt = {
+          ...prepared,
+          state: 'committed',
+          effectReceipt: {
+            mode: 'reference-isolated',
+            startChapter: payload.startChapter,
+            endChapter: payload.endChapter,
+            blueprints: payload.blueprints,
+          },
+        }
+        receipts.set(`${stage}:${batchId}`, committed)
+        runState = {
+          ...runState,
+          completedBatches: {
+            ...runState.completedBatches,
+            [stage]: [...(runState.completedBatches[stage] ?? []), batchId],
+          },
+        }
+        return { success: true, result: { receipt: committed, run: runState, cancelApplied: false } }
+      }
+      if (channel === 'db:import-run-cancel-at-boundary') {
+        cancelBoundaryCalls.push(args)
+        runState = { ...runState, status: 'cancelled', resumable: true }
+        return { success: true, run: runState }
+      }
+      if (channel === 'db:project-core-get') return { writingLanguage: 'zh-CN', genre: '悬疑' }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: runState,
+      executionOwner,
+    })
+    useWorkflowStore.setState({ activeRuns: [], history: [], waitingRuns: {}, globalLogs: [] })
+    const completion = useWorkflowStore.getState().startWorkflow(workflow, false)
+
+    await vi.waitFor(() => expect(batchCount).toBe(1))
+    expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.activityText).toContain('剩余约')
+    useWorkflowStore.getState().pauseWorkflow(runState.id)
+    expect(useWorkflowStore.getState().activeRuns[0]?.pauseRequested).toBe(true)
+
+    releaseFirstBatch()
+    await completion
+
+    expect(batchCount).toBe(1)
+    expect(cancelBoundaryCalls).toHaveLength(1)
+    expect(useWorkflowStore.getState().activeRuns).toEqual([])
+    expect(useWorkflowStore.getState().history[0]).toMatchObject({
+      id: runState.id,
+      status: 'cancelled',
+      pausedAtSafeBoundary: true,
+      pauseRequested: false,
+    })
+  })
 })
