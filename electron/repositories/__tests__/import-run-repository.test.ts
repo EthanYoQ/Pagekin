@@ -29,9 +29,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closeProjectDatabase, getProjectDb } from '../../database'
 import { openCanonicalProjectFixture as initProjectDatabase } from '../../../test/helpers/canonical-project-fixture'
 import { ImportRunRepository } from '../import-run-repository'
+import { GenerationRunRepository, textHash } from '../generation-run-repository'
 import { FinalizedDraftImportRepository } from '../finalized-draft-import-repository'
 import {
   createImportRunChapterBatchCheckpointId,
+  importBlueprintModelCapKey,
   type ImportRunExecutionAuthority,
   type ImportRunPrepareRequest,
 } from '../../../src/shared/import-run'
@@ -1307,5 +1309,89 @@ describe('ImportRunRepository', () => {
     expect(getProjectDb()!.prepare(`
       SELECT COUNT(*) AS count FROM import_runs WHERE id IN ('too-many', 'too-large')
     `).get()).toEqual({ count: 0 })
+  })
+
+  it('derives downscaledBlueprintBatchCaps on blueprints startOrResume without schema migration and omits when empty', () => {
+    const db = getProjectDb()!
+    expect(db.pragma('user_version', { simple: true })).toBe(15)
+
+    const chapters = [chapter(1), chapter(2), chapter(3), chapter(4), chapter(5), chapter(6)]
+    ImportRunRepository.prepare(request(chapters, {
+      runId: 'caps-run',
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+    }))
+
+    const initialStarted = ImportRunRepository.startOrResume('caps-run', 'worker-1')
+    expect(initialStarted.run.stage).toBe('blueprints')
+    expect('downscaledBlueprintBatchCaps' in initialStarted.run).toBe(false)
+
+    const genRuns = new GenerationRunRepository(getProjectDb)
+    const frozenHash = textHash('caps-frozen')
+    const openSplitRun = (batchChapters: ReturnType<typeof chapter>[], suffix: string, modelReceipt?: Record<string, unknown>) => {
+      const batchId = createImportRunChapterBatchCheckpointId(batchChapters)
+      const opened = genRuns.open({
+        projectId: 'project-1',
+        epoch: 'epoch-1',
+        operation: 'import-blueprints',
+        uiActionNonce: `import:caps-run:blueprints:${batchId}:${suffix}`,
+        frozenInputHash: frozenHash,
+        fingerprint: {
+          chapterBriefHash: frozenHash,
+          authorGuidanceHash: frozenHash,
+          dependencyHash: frozenHash,
+          contextSnapshotHash: frozenHash,
+          templateHash: frozenHash,
+          skillSnapshotHash: frozenHash,
+          modelLeaseRevision: frozenHash,
+          policyHash: frozenHash,
+          outputContractHash: frozenHash,
+        },
+        contextSnapshotId: 'ctx-1',
+        sourceManifest: {
+          operation: 'import-blueprints',
+          importSlot: { runId: 'caps-run', stage: 'blueprints', batchId },
+          ...(modelReceipt ? { modelReceipt } : {}),
+        },
+        sourceRefs: [],
+        budget: { maxPhysicalRequests: 8, maxTokenLiability: 100_000, maxOutputPerRequest: 16_384, maxActiveElapsedMs: 600_000 },
+      })
+      db.transaction(() => {
+        genRuns.retireSplitImportBlueprintRunsWithinTransaction([opened.runId], opened.runId, 1)
+      }).immediate()
+      return opened
+    }
+
+    openSplitRun(chapters.slice(3, 6), 'missing-receipt')
+    db.prepare('UPDATE import_runs SET lease_expires_at = 0 WHERE id = ?').run('caps-run')
+    const afterMissingReceipt = ImportRunRepository.startOrResume('caps-run', 'worker-2')
+    expect('downscaledBlueprintBatchCaps' in afterMissingReceipt.run).toBe(false)
+
+    const revOld = textHash('model-a-rev-1')
+    const revUpgraded = textHash('model-a-rev-2')
+    const revOther = textHash('model-b-rev-1')
+    openSplitRun(chapters.slice(0, 3), 'split-3-a', { modelId: 'model-a', modelRevision: revOld })
+    db.prepare('UPDATE import_runs SET lease_expires_at = 0 WHERE id = ?').run('caps-run')
+    const after3Split = ImportRunRepository.startOrResume('caps-run', 'worker-3')
+    expect(after3Split.run.downscaledBlueprintBatchCaps).toEqual({
+      [`model-a:${revOld}`]: 2,
+    })
+
+    openSplitRun(chapters.slice(1, 3), 'split-2-a', { modelId: 'model-a', modelRevision: revOld })
+    openSplitRun(chapters.slice(3, 6), 'split-3-b', { modelId: 'model-b', modelRevision: revOther })
+    db.prepare('UPDATE import_runs SET lease_expires_at = 0 WHERE id = ?').run('caps-run')
+    const after2Split = ImportRunRepository.startOrResume('caps-run', 'worker-4')
+    expect(after2Split.run.downscaledBlueprintBatchCaps).toEqual({
+      [importBlueprintModelCapKey('model-a', revOld)]: 1,
+      [importBlueprintModelCapKey('model-b', revOther)]: 2,
+    })
+    expect(after2Split.run.downscaledBlueprintBatchCaps?.[importBlueprintModelCapKey('model-a', revUpgraded)]).toBeUndefined()
+    expect(after2Split.run.downscaledBlueprintBatchCaps?.[importBlueprintModelCapKey('model-c', revOther)]).toBeUndefined()
+
+    const directGet = ImportRunRepository.get('caps-run')
+    expect(directGet).not.toBeNull()
+    expect('downscaledBlueprintBatchCaps' in directGet!).toBe(false)
+    expect(db.pragma('user_version', { simple: true })).toBe(15)
   })
 })
