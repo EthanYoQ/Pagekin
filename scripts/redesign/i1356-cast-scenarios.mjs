@@ -176,7 +176,7 @@ export const I1356_CAST_SCENARIOS = {
     assert.deepEqual(await batches(context), [{ next: null, saved: [[3, true], [4, true]] }])
     await stage.openChapter(context.page, 3)
     const post = chapterView.postProcess(context.page)
-    await post.waitFor({ state: 'visible' })
+    await post.and(context.page.locator(':not([aria-busy="true"])')).waitFor({ state: 'visible' })
     const left = (await post.innerText()).replace(/\s+/gu, ' ')
     assert.match(left, /3 \/ 4 完成.*角色状态更新 .*有角色被删了/u, '放行之后，第 3 章仍标着角色没更新和原因')
     await context.shoot('i1356-cast-removed-chapter3')

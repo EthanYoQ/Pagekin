@@ -92,9 +92,10 @@ export default function ChapterView({ tab }: { tab: EditorTab }) {
   const sessionKey = session && tab.projectKey && isProjectSessionPath(session, tab.projectKey)
     ? `${session.projectId}:${session.leaseId}`
     : `inactive:${tab.projectKey}`
+  const viewKey = `${sessionKey}:${tab.id}:${tab.filePath ?? ''}`
   if (!tab.projectKey || tab.chapterNumber === undefined && !tab.filePath) return null
-  if (!tab.filePath) return <ChapterPlan key={sessionKey} tab={tab} chapterNumber={tab.chapterNumber!} projectKey={tab.projectKey} />
-  return <DraftChapter key={sessionKey} tab={tab} filePath={tab.filePath} projectKey={tab.projectKey} />
+  if (!tab.filePath) return <ChapterPlan key={viewKey} tab={tab} chapterNumber={tab.chapterNumber!} projectKey={tab.projectKey} />
+  return <DraftChapter key={viewKey} tab={tab} filePath={tab.filePath} projectKey={tab.projectKey} />
 }
 
 function DraftChapter({ tab, filePath, projectKey }: { tab: EditorTab; filePath: string; projectKey: string }) {
