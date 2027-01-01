@@ -404,6 +404,39 @@ export function resolveUniqueLegacyFrontmatterMatch<T>(
   return { status: 'missing' }
 }
 
+function stripTrailingYamlComment(value: string): string {
+  let quote: '"' | "'" | null = null
+  for (let index = 0; index < value.length; index++) {
+    const ch = value[index]
+    if (quote === '"') {
+      if (ch === '\\') {
+        index++
+      } else if (ch === '"') {
+        quote = null
+      }
+      continue
+    }
+    if (quote === "'") {
+      if (ch === "'") {
+        if (value[index + 1] === "'") {
+          index++
+        } else {
+          quote = null
+        }
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '#' && (index === 0 || /\s/u.test(value[index - 1] ?? ''))) {
+      return value.slice(0, index).trim()
+    }
+  }
+  return value.trim()
+}
+
 function unquote(value: string): string {
   const trimmed = value.trim()
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
@@ -480,15 +513,14 @@ function parseFrontmatter(raw: string): { fields: Record<string, string>; conten
           const nextIndent = nextLine.length - nextLine.trimStart().length
           if (nextIndent < keyIndent || !/^-\s+/u.test(trimmedNext)) break
           const rawItem = trimmedNext.slice(1).trim()
-          const commentAt = rawItem.search(/\s#/u)
-          const item = unquote(commentAt >= 0 ? rawItem.slice(0, commentAt).trim() : rawItem)
+          const item = unquote(stripTrailingYamlComment(rawItem))
           if (item) items.push(item)
           index++
         }
         fields[key] = items.join(', ')
         continue
       }
-      fields[key] = unquote(rawValue)
+      fields[key] = unquote(key === 'stage' ? stripTrailingYamlComment(rawValue) : rawValue)
       continue
     }
     const block: string[] = []

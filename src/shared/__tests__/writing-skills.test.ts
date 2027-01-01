@@ -642,6 +642,56 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     expect(emptyStages.metadata.stage).toBeUndefined()
   })
 
+  it('strips unquoted trailing YAML comments on inline stage declarations without stripping # inside quotes', () => {
+    const flowWithComment = inspectWritingSkillMarkdown('---\nname: flow-comment\nstages: [planning, drafting] # phases\n---\nKeep continuity steady.')
+    expect(flowWithComment).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const singleWithComment = inspectWritingSkillMarkdown('---\nname: single-comment\nstage: planning # main\n---\nKeep outline causal.')
+    expect(singleWithComment).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+      },
+    })
+    expect('stages' in singleWithComment.metadata).toBe(false)
+
+    const quotedWithComment = inspectLocalWritingSkill('---\n名称：引号注释\n适用阶段："设定, 正文" # phases\n---\n保持连续性。')
+    expect(quotedWithComment.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+
+    const chineseFlowWithComment = inspectLocalWritingSkill('---\n名称：中文流式注释\n阶段：[设定, 正文] # 双阶段\n---\n保持连续性。')
+    expect(chineseFlowWithComment.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+
+    const hashInsideDoubleQuotes = inspectWritingSkillMarkdown('---\nname: quoted-hash\nstage: "planning # literal" # comment\n---\nKeep prose concrete.')
+    expect(hashInsideDoubleQuotes.metadata.stage).toBeUndefined()
+    expect('stages' in hashInsideDoubleQuotes.metadata).toBe(false)
+
+    const hashInsideSingleQuotes = inspectWritingSkillMarkdown("---\nname: single-quoted-hash\nstage: 'planning # literal' # comment\n---\nKeep prose concrete.")
+    expect(hashInsideSingleQuotes.metadata.stage).toBeUndefined()
+    expect('stages' in hashInsideSingleQuotes.metadata).toBe(false)
+
+    const hashInsideBlockQuote = inspectWritingSkillMarkdown('---\nname: block-quoted-hash\nstages:\n  - "planning # literal" # comment\n  - drafting\n---\nKeep prose concrete.')
+    expect(hashInsideBlockQuote.metadata.stage).toBeUndefined()
+    expect('stages' in hashInsideBlockQuote.metadata).toBe(false)
+
+    const unspacedHash = inspectWritingSkillMarkdown('---\nname: unspaced-hash\nstage: planning#main\n---\nKeep prose concrete.')
+    expect(unspacedHash.metadata.stage).toBeUndefined()
+    expect('stages' in unspacedHash.metadata).toBe(false)
+  })
+
   it('parses stage lists containing 60,000 consecutive spaces in linear time', () => {
     const spaces = ' '.repeat(60_000)
     const folded = inspectLocalWritingSkill(`---\nname: folded-spaces\nstage: >\n  planning${spaces}, drafting\n---\nKeep prose concrete.`)
