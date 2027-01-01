@@ -230,6 +230,60 @@ describe('拆解参考书无损导入书童自身导出 TXT', () => {
       { src: 2, title: '暗潮', content: '======\n\n第二章正文。' },
     ])
   })
+
+  it('保留不带空格且以问号或感叹号结尾的中文 TXT 章标题，同时拦截正文内散落问句与句号正文句', async () => {
+    const unspacedSpacedOutTxt = [
+      '第1章 开头', '', '雨夜里有人敲门。', '',
+      '第2章谁在那里？', '', '门外没有任何回应，只有风声。', '',
+      '第3章快跑！', '', '他转身冲进了小巷。',
+    ].join('\n')
+    choose('无空格问叹号空行.txt', unspacedSpacedOutTxt)
+    expect((await selectReference('txt-unspaced-q-exclam-blank'))?.success).toBe(true)
+    expect(persistedReferenceChapters('txt-unspaced-q-exclam-blank').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '开头', content: '雨夜里有人敲门。' },
+      { src: 2, title: '谁在那里？', content: '门外没有任何回应，只有风声。' },
+      { src: 3, title: '快跑！', content: '他转身冲进了小巷。' },
+    ])
+
+    const unspacedTightTxt = '第1章 开头\n雨夜里有人敲门。\n第2章谁在那里？\n门外没有任何回应。'
+    choose('无空格问号紧凑.txt', unspacedTightTxt)
+    expect((await selectReference('txt-unspaced-q-tight'))?.success).toBe(true)
+    expect(persistedReferenceChapters('txt-unspaced-q-tight').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '开头', content: '雨夜里有人敲门。' },
+      { src: 2, title: '谁在那里？', content: '门外没有任何回应。' },
+    ])
+
+    const inlineQuestionBeforeRealCh2 = [
+      '第1章 开头', '', '他合上笔记本，皱眉喃喃自语。', '第2章 到底在哪里？', '她低头翻看目录，什么也没找到。', '',
+      '第2章 真相', '', '真相就藏在旧书楼里。',
+    ].join('\n')
+    choose('正文散落问句有后章.txt', inlineQuestionBeforeRealCh2)
+    expect((await selectReference('txt-inline-question-with-ch2'))?.success).toBe(true)
+    expect(persistedReferenceChapters('txt-inline-question-with-ch2').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '开头', content: '他合上笔记本，皱眉喃喃自语。\n第2章 到底在哪里？\n她低头翻看目录，什么也没找到。' },
+      { src: 2, title: '真相', content: '真相就藏在旧书楼里。' },
+    ])
+
+    const inlineQuestionSingleChapter = [
+      '第1章 开头', '', '他合上笔记本，皱眉喃喃自语。', '第2章 到底在哪里？', '她低头翻看目录，什么也没找到。',
+    ].join('\n')
+    choose('正文散落问句单章.txt', inlineQuestionSingleChapter)
+    expect((await selectReference('txt-inline-question-single'))?.success).toBe(true)
+    expect(persistedReferenceChapters('txt-inline-question-single').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '开头', content: '他合上笔记本，皱眉喃喃自语。\n第2章 到底在哪里？\n她低头翻看目录，什么也没找到。' },
+    ])
+
+    const periodProseNotSplit = [
+      '第1章 开头', '', '正文一。', '第2章还没写完。', '',
+      '第2章 真相', '', '正文二。',
+    ].join('\n')
+    choose('无空格句号正文.txt', periodProseNotSplit)
+    expect((await selectReference('txt-unspaced-period-prose'))?.success).toBe(true)
+    expect(persistedReferenceChapters('txt-unspaced-period-prose').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '开头', content: '正文一。\n第2章还没写完。' },
+      { src: 2, title: '真相', content: '正文二。' },
+    ])
+  })
 })
 
 describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
@@ -578,6 +632,86 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     ])
   })
 
+  it('含大纲合并 Markdown 在大纲标题后紧跟横线时跳过一级大纲条目，同时保住一级大纲后的倒叙首章', async () => {
+    const ruleAfterOutlineHeaderUnruledEntries = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '---', '',
+      '# 第1章 梗概一', '大纲一。', '',
+      '# 第2章 梗概二', '大纲二。', '', '---', '',
+      '# 第1章 正文一', '', '正文一。', '', '---', '',
+      '# 第2章 正文二', '', '正文二。', '', '---', '',
+    ].join('\n')
+    choose('大纲标题后横线无分隔条目.md', ruleAfterOutlineHeaderUnruledEntries)
+    expect((await selectReference('md-outline-rule-then-h1-unruled'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-outline-rule-then-h1-unruled').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '正文一', content: '正文一。' },
+      { src: 2, title: '正文二', content: '正文二。' },
+    ])
+
+    const ruleAfterOutlineHeaderRuledEntries = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '---', '',
+      '# 第1章 梗概一', '大纲一。', '', '---', '',
+      '# 第2章 梗概二', '大纲二。', '', '---', '',
+      '# 第1章 正文一', '', '正文一。', '', '---', '',
+      '# 第2章 正文二', '', '正文二。', '', '---', '',
+    ].join('\n')
+    choose('大纲标题后横线分隔条目.md', ruleAfterOutlineHeaderRuledEntries)
+    expect((await selectReference('md-outline-rule-then-h1-ruled'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-outline-rule-then-h1-ruled').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '正文一', content: '正文一。' },
+      { src: 2, title: '正文二', content: '正文二。' },
+    ])
+  })
+
+  it('含一级标题大纲的合并 Markdown 在正文以倒叙开篇时完整保住倒叙首章与后续章节', async () => {
+    const h1OutlineFlashbackTwoChapters = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章 梗概', '大纲。', '', '---', '',
+      '# 第2章 倒叙', '', '倒叙正文。', '', '---', '',
+      '# 第1章 起点', '', '起点正文。', '', '---', '',
+    ].join('\n')
+    choose('一级大纲倒叙两章.md', h1OutlineFlashbackTwoChapters)
+    expect((await selectReference('md-h1-outline-flashback-2'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-h1-outline-flashback-2').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: '倒叙', content: '倒叙正文。' },
+      { title: '起点', content: '起点正文。' },
+    ])
+
+    const h1OutlineFlashbackThreeChapters = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章 梗概', '大纲。', '', '---', '',
+      '# 第2章 倒叙', '', '倒叙正文。', '', '---', '',
+      '# 第1章 起点', '', '起点正文。', '', '---', '',
+      '# 第3章 尾声', '', '尾声正文。', '', '---', '',
+    ].join('\n')
+    choose('一级大纲倒叙三章.md', h1OutlineFlashbackThreeChapters)
+    expect((await selectReference('md-h1-outline-flashback-3'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-h1-outline-flashback-3').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: '倒叙', content: '倒叙正文。' },
+      { title: '起点', content: '起点正文。' },
+      { title: '尾声', content: '尾声正文。' },
+    ])
+
+    const h1OutlineFlashbackGapThreeChapters = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章 梗概', '大纲。', '', '---', '',
+      '# 第3章 倒叙', '', '倒叙正文。', '', '---', '',
+      '# 第1章 起点', '', '起点正文。', '', '---', '',
+      '# 第2章 推进', '', '推进正文。', '', '---', '',
+    ].join('\n')
+    choose('一级大纲跳号倒叙三章.md', h1OutlineFlashbackGapThreeChapters)
+    expect((await selectReference('md-h1-outline-flashback-gap-3'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-h1-outline-flashback-gap-3').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: '倒叙', content: '倒叙正文。' },
+      { title: '起点', content: '起点正文。' },
+      { title: '推进', content: '推进正文。' },
+    ])
+  })
+
   it.each([
     [
       '英文大纲后接 Prologue',
@@ -839,6 +973,90 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
       { src: 1, title: '碑裂', content: '正文一。' },
       { src: 2, title: '潮生', content: '正文二。' },
       { src: 5, title: '暗潮', content: '正文五。' },
+    ])
+  })
+
+  it('拆解参考书 EPUB 保留自闭合锚点章节与含出版词叙事正文', async () => {
+    const calibreSelfClosingEpub = buildStandardEpub(
+      {
+        'index_split_000.xhtml': '<html><head><title>目录</title></head><body><ul><li><a href="#ch1">第1章 碑裂</a></li><li><a href="ch2.xhtml">第2章 潮生</a></li></ul><a id="ch1"/><h1>第1章 碑裂</h1><p>十年前的那个雨夜，旧书楼烧成了灰烬。</p><p><a href="#top">返回顶部</a></p></body></html>',
+        'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+      },
+      ['index_split_000.xhtml', 'ch2.xhtml'],
+      '<guide><reference type="toc" href="index_split_000.xhtml"/></guide>',
+    )
+    choose('自闭合锚点.epub', calibreSelfClosingEpub)
+    expect((await selectReference('epub-self-closing-anchor'))?.success).toBe(true)
+    const calibreChapters = persistedReferenceChapters('epub-self-closing-anchor')
+    expect(calibreChapters).toHaveLength(2)
+    expect(calibreChapters[0]?.content).toContain('十年前的那个雨夜')
+
+    const publishingTermNarrativeEpub = buildStandardEpub(
+      {
+        'cover.xhtml': '<html><head><title>Arrival</title></head><body><h1>Arrival</h1><p>The first printing press in the city stood silent while rain beat against its broken windows.</p></body></html>',
+        'ch2.xhtml': '<html><head><title>Chapter 2 Tide</title></head><body><h1>Chapter 2 Tide</h1><p>Second chapter prose.</p></body></html>',
+      },
+      ['cover.xhtml', 'ch2.xhtml'],
+    )
+    choose('出版词叙事正文.epub', publishingTermNarrativeEpub)
+    expect((await selectReference('epub-publishing-narrative'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-publishing-narrative').map(ch => ch.title)).toEqual([
+      'Arrival', 'Tide',
+    ])
+  })
+
+  it('拆解参考书 EPUB 保留单文档显式 HTML 问号章标题并继续拒拆普通段落问句', async () => {
+    const singleDocZhQuestionEpub = buildStandardEpub(
+      {
+        'book.xhtml': '<html><head><title>断碑录</title></head><body><h1>第1章 开头</h1><p>正文一。</p><h1>第2章 谁在那里？</h1><p>正文二。</p></body></html>',
+      },
+      ['book.xhtml'],
+    )
+    choose('单文档中文问号标题.epub', singleDocZhQuestionEpub)
+    expect((await selectReference('epub-single-doc-zh-q'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-single-doc-zh-q').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '开头', content: '正文一。' },
+      { src: 2, title: '谁在那里？', content: '正文二。' },
+    ])
+
+    const singleDocEnQuestionEpub = buildStandardEpub(
+      {
+        'book.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>One</h1><p>First body.</p><h2>Chapter 2 Where?</h2><p>Second body.</p></body></html>',
+      },
+      ['book.xhtml'],
+    )
+    choose('单文档英文问号标题.epub', singleDocEnQuestionEpub)
+    expect((await selectReference('epub-single-doc-en-q'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-single-doc-en-q').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'One', content: 'First body.' },
+      { src: 2, title: 'Where?', content: 'Second body.' },
+    ])
+
+    const proseThenExplicitHeadingEpub = buildStandardEpub(
+      {
+        'book.xhtml': '<html><head><title>第1章 开头</title></head><body><h1>开头</h1><p>第2章 谁在那里？</p><p>她轻声问了一句。</p><h2>第2章 谁在那里？</h2><p>第二章正文。</p></body></html>',
+      },
+      ['book.xhtml'],
+    )
+    choose('段落问句后再遇显式标题.epub', proseThenExplicitHeadingEpub)
+    expect((await selectReference('epub-prose-then-h2-q'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-prose-then-h2-q').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '开头', content: '第2章 谁在那里？\n\n她轻声问了一句。' },
+      { src: 2, title: '谁在那里？', content: '第二章正文。' },
+    ])
+
+    const paragraphQuestionNotSplitEpub = buildStandardEpub(
+      {
+        'ch1.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>One</h1><p>First body.</p><p>Chapter 2 Where?</p><p>She wondered aloud.</p></body></html>',
+        'ch2.xhtml': '<html><head><title>第1章 开头</title></head><body><h1>第1章 开头</h1><p>正文一。</p><p>第2章 到底在哪里？</p><p>她低头翻看。</p></body></html>',
+      },
+      ['ch1.xhtml', 'ch2.xhtml'],
+    )
+    choose('普通段落问句不拆.epub', paragraphQuestionNotSplitEpub)
+    expect((await selectReference('epub-paragraph-q-no-split'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-paragraph-q-no-split').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: 'One', content: 'First body.\n\nChapter 2 Where?\n\nShe wondered aloud.' },
+      { title: '开头', content: '正文一。\n\n第2章 到底在哪里？\n\n她低头翻看。' },
     ])
   })
 

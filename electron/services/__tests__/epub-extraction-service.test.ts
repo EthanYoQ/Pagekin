@@ -549,4 +549,150 @@ describe('EPUB chapter extraction', () => {
     }
     expect(sliceCalls).toBeLessThan(20)
   })
+
+  it('handles self-closing XHTML anchors, empty bookmarks, and unclosed anchors without swallowing real chapters', async () => {
+    const calibreMergedTocAndCh1 = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>',
+      'OPS/content.opf': `<package version="2.0"><manifest>
+        <item id="split0" href="index_split_000.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="split0"/><itemref idref="ch2"/></spine>
+      <guide><reference type="toc" href="index_split_000.xhtml"/></guide></package>`,
+      'OPS/index_split_000.xhtml': '<html><head><title>目录</title></head><body><ul><li><a href="#ch1">第1章 碑裂</a></li><li><a href="ch2.xhtml">第2章 潮生</a></li></ul><a id="ch1"/><h1>第1章 碑裂</h1><p>十年前的那个雨夜，旧书楼烧成了灰烬。</p><p><a href="#top">返回顶部</a></p></body></html>',
+      'OPS/ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const contentsWithSelfClosingAndFootnote = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="contents" href="contents.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="contents"/><itemref idref="ch2"/></spine></package>`,
+      'contents.xhtml': '<html><head><title>第1章 归来</title></head><body><a id="p1"/><h1>第1章 归来</h1><p>十年前的那个雨夜，旧书楼烧成了灰烬。<a href="#fn1">1</a></p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const tocWithSpacedSelfClosingPrologue = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch2"/></spine></package>`,
+      'toc.xhtml': '<html><head><title>序章</title></head><body><a id="filepos0" /><h1>序章</h1><p>十年前的那个雨夜，旧书楼烧成了灰烬。</p><p><a href="ch2.xhtml">下一章</a></p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const emptyBookmarksAndUnclosedAnchor = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch2"/></spine></package>`,
+      'toc.xhtml': '<html><head><title>短序</title></head><body><a id="p1"></a><a id="p2"></a><p>短序正文。</p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const unclosedHrefAnchor = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch2"/></spine></package>`,
+      'toc.xhtml': '<html><head><title>第1章 未闭</title></head><body><a href="#broken"><h1>第1章 未闭</h1><p>未闭合链接后的真实正文。</p><p><a href="#top">顶部</a></p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const pureTocWithSelfClosingTop = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>',
+      'OPS/content.opf': `<package version="2.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+      <guide><reference type="toc" href="toc.xhtml"/></guide></package>`,
+      'OPS/toc.xhtml': '<html><head><title>目录</title></head><body><a id="top"/><h1>目录</h1><ul><li><a href="ch1.xhtml">第1章 碑裂</a></li><li><a href="ch2.xhtml">第2章 潮生</a></li></ul></body></html>',
+      'OPS/ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+      'OPS/ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>潮生</h1><p>正文二。</p></body></html>',
+    })
+
+    const calibreResult = await extractEpubChapters(calibreMergedTocAndCh1)
+    expect(calibreResult).toHaveLength(2)
+    expect(calibreResult[0]?.content).toContain('十年前的那个雨夜')
+
+    const contentsResult = await extractEpubChapters(contentsWithSelfClosingAndFootnote)
+    expect(contentsResult).toHaveLength(2)
+    expect(contentsResult[0]?.title).toBe('第1章 归来')
+
+    const prologueResult = await extractEpubChapters(tocWithSpacedSelfClosingPrologue)
+    expect(prologueResult).toHaveLength(2)
+    expect(prologueResult[0]?.title).toBe('序章')
+
+    const bookmarkResult = await extractEpubChapters(emptyBookmarksAndUnclosedAnchor)
+    expect(bookmarkResult).toHaveLength(2)
+    expect(bookmarkResult[0]?.content).toBe('短序正文。')
+
+    const unclosedResult = await extractEpubChapters(unclosedHrefAnchor)
+    expect(unclosedResult).toHaveLength(2)
+    expect(unclosedResult[0]?.content).toContain('未闭合链接后的真实正文。')
+
+    await expect(extractEpubChapters(pureTocWithSelfClosingTop)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '正文一。' },
+      { title: '第2章 潮生', content: '正文二。' },
+    ])
+  })
+
+  it('preserves explicit HTML heading evidence for question-titled subsequent chapters while ignoring ordinary paragraph questions', async () => {
+    const multiChapterQuestionHeading = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>One</h1><p>First body.</p><h2>Chapter 2 Where?</h2><p>Second body.</p></body></html>',
+    })
+    const paragraphQuestion = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>One</h1><p>First body.</p><p>Chapter 2 Where?</p><p>She wondered aloud.</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(multiChapterQuestionHeading)).resolves.toEqual([
+      { title: 'Chapter 1 One', content: 'Chapter 1 One\n\nFirst body.\n\nChapter 2 Where?\n\nSecond body.' },
+    ])
+    await expect(extractEpubChapters(paragraphQuestion)).resolves.toEqual([
+      { title: 'Chapter 1 One', content: 'First body.\n\nChapter 2 Where?\n\nShe wondered aloud.' },
+    ])
+  })
+
+  it('keeps narrative prose containing publishing terms inside leading front-matter filenames', async () => {
+    const enPrintingNarrative = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="cover"/><itemref idref="ch2"/></spine></package>`,
+      'cover.xhtml': '<html><head><title>Arrival</title></head><body><h1>Arrival</h1><p>The first printing press in the city stood silent while rain beat against its broken windows.</p></body></html>',
+      'ch2.xhtml': '<html><head><title>Chapter 2 Tide</title></head><body><h1>Chapter 2 Tide</h1><p>Second chapter prose.</p></body></html>',
+    })
+    const zhPublisherNarrative = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="tp" href="titlepage.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="tp"/><itemref idref="ch2"/></spine></package>`,
+      'titlepage.xhtml': '<html><head><title>旧街</title></head><body><h1>旧街</h1><p>十年前那家旧出版社在雨夜里关了门，橱窗上积满灰尘，没人知道地下室还藏着一箱未寄出的手稿。</p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const zhWordCountNarrative = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="tp" href="titlepage.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="tp"/><itemref idref="ch2"/></spine></package>`,
+      'titlepage.xhtml': '<html><head><title>长夜</title></head><body><h1>长夜</h1><p>他反复核对稿件上的字数，窗外的雨声越来越急，整条街只有书房的灯还亮着。</p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const enCopyrightNarrative = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="tp" href="titlepage.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="tp"/><itemref idref="ch2"/></spine></package>`,
+      'titlepage.xhtml': '<html><head><title>Midnight</title></head><body><h1>Midnight</h1><p>The old lawyer argued about copyright law until midnight while the rain hammered the roof.</p></body></html>',
+      'ch2.xhtml': '<html><head><title>Chapter 2 Tide</title></head><body><h1>Chapter 2 Tide</h1><p>Second chapter prose.</p></body></html>',
+    })
+
+    expect(await extractEpubChapters(enPrintingNarrative)).toHaveLength(2)
+    expect(await extractEpubChapters(zhPublisherNarrative)).toHaveLength(2)
+    expect(await extractEpubChapters(zhWordCountNarrative)).toHaveLength(2)
+    expect(await extractEpubChapters(enCopyrightNarrative)).toHaveLength(2)
+  })
 })
