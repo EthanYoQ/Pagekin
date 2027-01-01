@@ -230,12 +230,14 @@ export const I1593_SCENARIOS = {
       const exportDialog = page.getByRole('dialog', { name: '导出项目' })
       await exportDialog.waitFor({ state: 'visible' })
       await withStubbedOpenDialog(app, [exportDir], async () => {
+        const outlineCheckbox = exportDialog.getByRole('checkbox', { name: '包含故事大纲' })
         await exportDialog.getByRole('radio', { name: '纯文本 TXT' }).click()
+        assert.equal(await outlineCheckbox.isChecked(), true, '纯文本 TXT 默认勾选包含故事大纲')
         await exportDialog.getByRole('button', { name: '选择目录并导出' }).click()
         await exportDialog.getByRole('status').filter({ hasText: '已导出到：' }).filter({ hasText: '.txt' }).waitFor({ state: 'visible', timeout: 20_000 })
 
         await exportDialog.getByRole('radio', { name: '合并 Markdown' }).click()
-        assert.equal(await exportDialog.getByRole('checkbox').isChecked(), true, '合并 Markdown 默认勾选包含故事大纲')
+        assert.equal(await outlineCheckbox.isChecked(), true, '合并 Markdown 默认勾选包含故事大纲')
         await exportDialog.getByRole('button', { name: '选择目录并导出' }).click()
         await exportDialog.getByRole('status').filter({ hasText: '已导出到：' }).filter({ hasText: '.md' }).waitFor({ state: 'visible', timeout: 20_000 })
       })
@@ -246,11 +248,17 @@ export const I1593_SCENARIOS = {
       const mdPath = path.join(exportDir, `${SOURCE_BOOK.name}.md`)
       const epubPath = path.join(exportDir, `${SOURCE_BOOK.name}.epub`)
       const exportedTxt = fs.readFileSync(txtPath, 'utf8')
+      const bannerRule = '='.repeat(SOURCE_BOOK.name.length * 2)
+      const bannerPrefix = `${SOURCE_BOOK.name}\n${bannerRule}\n\n`
+      const outlineIndex = exportedTxt.indexOf('情节大纲', bannerPrefix.length)
+      const closingRuleIndex = exportedTxt.indexOf(`\n\n${bannerRule}\n\n`, outlineIndex)
+      const firstChapterIndex = exportedTxt.indexOf('第1章 雨夜叩门声')
       assert.ok(
-        exportedTxt.startsWith(`${SOURCE_BOOK.name}\n${'='.repeat(SOURCE_BOOK.name.length * 2)}\n\n`)
-          && exportedTxt.includes('情节大纲')
-          && exportedTxt.includes('第1章 雨夜叩门声'),
-        'TXT 必须含书名、====== 分隔线、前置大纲与正文',
+        exportedTxt.startsWith(bannerPrefix)
+          && outlineIndex >= bannerPrefix.length
+          && closingRuleIndex > outlineIndex
+          && firstChapterIndex > closingRuleIndex,
+        'TXT 必须含书名、开篇与闭合 ====== 分隔线，且大纲与闭合分隔线均位于首章标题之前',
       )
       const exportedMd = fs.readFileSync(mdPath, 'utf8')
       assert.ok(exportedMd.includes('# 情节大纲') && exportedMd.includes('## 第1章：雨夜残拓') && exportedMd.includes('# 第1章 雨夜叩门声'), '合并 Markdown 必须含前置大纲与正文')

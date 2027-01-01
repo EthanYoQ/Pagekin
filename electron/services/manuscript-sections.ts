@@ -138,23 +138,51 @@ function excerpt(text: string) {
   return text.length <= 220 ? text : text.slice(0, 160) + '…' + text.slice(-55)
 }
 
+function pagekinTxtOutlineEnd(page: ManuscriptPage): number | undefined {
+  if (page.page !== undefined || page.headings?.length) return undefined
+  const txtBanner = PAGEKIN_TXT_BANNER.exec(page.content)
+  if (!txtBanner) return undefined
+  const rawTitle = txtBanner[1]!
+  const bookTitle = rawTitle.trim()
+  const equals = txtBanner[2]!
+  if (!bookTitle || /^=+$/u.test(bookTitle)) return undefined
+  const afterBanner = page.content.slice(txtBanner[0].length)
+  const headerHeading = parseReferenceHeadingLine(bookTitle)
+  const afterOutline = stripPagekinTxtOutline(afterBanner, equals, bookTitle, rawTitle, headerHeading)
+  return afterOutline === undefined ? undefined : page.content.length - afterOutline.length
+}
+
 export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Section[] {
   const result: Section[] = []
   let id = 0
   const scanned = pages.map(page => {
     const headings: Boundary[] = []
+    const outlineEnd = pagekinTxtOutlineEnd(page)
+    if (outlineEnd !== undefined) {
+      const prefixLines = lines(page.content.slice(0, outlineEnd))
+      for (const entry of boundaries({ ...page, content: page.content.slice(outlineEnd) })) {
+        if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+        headings.push({
+          ...entry,
+          line: entry.line + prefixLines,
+          offset: entry.offset + outlineEnd,
+          body: entry.body + outlineEnd,
+        })
+      }
+      if (headings.length > 0) return { page, headings, hasPagekinOutline: true }
+    }
     for (const entry of boundaries(page)) {
       if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
       headings.push(entry)
     }
-    return { page, headings }
+    return { page, headings, hasPagekinOutline: false }
   })
   const numbered = scanned.some(({ headings, page }) => headings.some(h => h.number > 0) || (page.number ?? 0) > 0)
   let chapterCount = 0
   const withFront = new Set<number>()
   const withChapter = new Set<number>()
   id = 0
-  for (const { page, headings } of scanned) {
+  for (const { page, headings, hasPagekinOutline } of scanned) {
     const { sourceIndex, content, title } = page
     const position = { sourceIndex, ...(page.page && { page: page.page }) }
     const fallback = {
@@ -177,12 +205,12 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
     const first = headings[0]
     const prefix = content.slice(0, first?.offset)
     const unmarked = !first && !lead && page.number === undefined
-    const embedded = headings.length === 1 && !first.level && first.number > 0 && prefix.trim().length > 0
+    const embedded = !hasPagekinOutline && headings.length === 1 && !first.level && first.number > 0 && prefix.trim().length > 0
       && (Boolean(page.number) || (first.weak && !/^(?:#\s+|《)/u.test(prefix)))
     const front = first ? !embedded && prefix.trim().length > 0
       : page.number === 0 || (unmarked && numbered && !chapterCount)
     if (front) {
-      const zero = page.number === 0
+      const zero = !hasPagekinOutline && page.number === 0
       if (zero) withChapter.delete(sourceIndex)
       else withFront.add(sourceIndex)
       const attachTo = !zero && chapterCount > 0
@@ -719,7 +747,7 @@ function stripPagekinTxtOutline(
   rawTitle: string,
   headerHeading: ReferenceHeadingLine | undefined,
 ): string | undefined {
-  if (headerHeading !== undefined && equals.length !== bookTitle.length * 2 && equals.length !== rawTitle.length * 2) {
+  if (equals.length !== bookTitle.length * 2 && equals.length !== rawTitle.length * 2) {
     return undefined
   }
   const firstBreak = afterBanner.search(/\r|\n/u)

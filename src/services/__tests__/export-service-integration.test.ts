@@ -26,7 +26,8 @@ import { closeProjectDatabase, getProjectDb } from '../../../electron/database'
 import { openCanonicalProjectFixture as initProjectDatabase } from '../../../test/helpers/canonical-project-fixture'
 import { FinalizationRepository } from '../../../electron/repositories/finalization-repository'
 import { ProjectCoreRepository } from '../../../electron/repositories/project-core-repository'
-import { parseReferenceChapters, splitReferenceText } from '../../../electron/services/manuscript-sections'
+import { composeManuscript, manuscriptSections, parseReferenceChapters, splitReferenceText } from '../../../electron/services/manuscript-sections'
+import { renderPlotOutlineSynopsis } from '../../shared/plot-outline-contract'
 import { ExternalFileGrantService } from '../../../electron/services/external-file-grant-service'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
 import { createWindowsSafeFileSystem } from '../../../electron/security/windows-safe-file-system'
@@ -481,6 +482,46 @@ describe('authoritative finalized export integration', () => {
     expect(parseReferenceChapters(txtWithContent, '断碑录.txt', 10, { sourceKind: 'text' }).map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
       { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。' },
       { number: 2, title: '水下三下板', content: '水底浑浊不堪。' },
+    ])
+
+    const generatedSynopsis = renderPlotOutlineSynopsis(
+      [
+        '## 第1章：雨夜残拓',
+        '沈砚在**雨夜**收到半块拓片。',
+        '',
+        '**======**',
+        '',
+        '# ======',
+        '',
+        '`======`',
+        '',
+        '---======---',
+        '',
+        '## 第2章：水下三响',
+        '旧闸口水底传来三声敲击。',
+      ].join('\n'),
+      10,
+      { totalChapters: 100, writingLanguage: 'zh-CN' },
+    )
+    ProjectCoreRepository.update({ synopsis: generatedSynopsis })
+    const txtGenerated = await exportNovel({ format: 'txt', grantId: grant.grantId, includeOutline: true }, snapshot, projectSession)
+    expect(txtGenerated).toMatchObject({ success: true, path: expect.stringMatching(/^断碑录-.+\.txt$/u) })
+    const txtGeneratedContent = fs.readFileSync(path.join(exportPath, txtGenerated.path!), 'utf8')
+    expect(txtGeneratedContent).not.toContain('> ')
+    expect(txtGeneratedContent).toContain('本大纲已覆盖至第 10 章（全书 100 章），其余章节将在后续批次继续生成。')
+    expect(txtGeneratedContent.split('\n======\n')).toHaveLength(3)
+    expect(splitReferenceText(txtGeneratedContent, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。' },
+      { number: 2, title: '水下三下板', content: '水底浑浊不堪。' },
+    ])
+    const sections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: txtGeneratedContent }])
+    const front = sections.find(section => section.choice.kind === 'front')
+    expect(front).toBeDefined()
+    const composed = composeManuscript(sections, [{ id: front!.choice.id, action: 'skip' }])
+    expect(composed.choices.some(choice => choice.problem === 'duplicate')).toBe(false)
+    expect(composed.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。' },
+      { number: 2, title: '水下三下板', content: '水底浑浊不堪。\n\n' },
     ])
   })
 })

@@ -18,7 +18,7 @@ import {
   sameProjectPathKey,
   sameProjectSessionContext,
 } from '../shared/project-session-context'
-import type { WritingLanguage } from '../shared/writing-language'
+import { type WritingLanguage, writingLanguageText } from '../shared/writing-language'
 import { pluralEn } from '../shared/plural-en'
 import { titleIsOwnChapterNumber } from '../shared/chapter-number-title'
 import { stripLeadingDuplicateChapterHeading } from '../shared/manuscript-heading-dedup'
@@ -238,18 +238,24 @@ function markdownToPlainText(markdown: string, collapseBlankLines = false): stri
 }
 
 function formatPlainTextOutline(outline: string, writingLanguage: WritingLanguage): string {
-  const plain = markdownToPlainText(outline.replace(/^[ \t]*={2,}[ \t]*$/gm, ''), true)
+  const withoutQuotes = outline
+    .replace(/\r\n?/g, '\n')
+    .replace(/^[ \t]*(?:>[ \t]?)+/gm, '')
+  const plain = markdownToPlainText(withoutQuotes, true)
+    .replace(/^[ \t]*={2,}[ \t]*$/gm, '')
+    .replace(/\n(?:[ \t]*\n){2,}/g, '\n\n')
+    .trim()
   if (!plain) return ''
   const firstLine = plain.split('\n', 1)[0].trim()
   if (PLAIN_OUTLINE_HEADING.test(firstLine) && !SENTENCE_TERMINAL_END.test(firstLine)) {
     return plain
   }
-  const heading = writingLanguage === 'en-US' ? 'Story Outline' : '故事大纲'
+  const heading = writingLanguageText(writingLanguage, '故事大纲', 'Story Outline')
   return `${heading}\n\n${plain}`
 }
 
 function splitOutlineFileName(writingLanguage: WritingLanguage): string {
-  return writingLanguage === 'en-US' ? '00_story_outline.md' : '00_故事大纲.md'
+  return writingLanguageText(writingLanguage, '00_故事大纲.md', '00_story_outline.md')
 }
 
 function exportOutputName(name: string, format: ExportFormat, disambiguate = false): string {

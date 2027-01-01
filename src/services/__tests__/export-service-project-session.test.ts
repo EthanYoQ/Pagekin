@@ -879,7 +879,7 @@ describe('exportNovel 故事大纲支持（#1636）', () => {
   })
 
   it('纯文本 TXT 大纲仅含分隔线标记时跳过空块', async () => {
-    mockCoreAndChapters('---\n\n======\n')
+    mockCoreAndChapters('---\n\n======\n\n**======**\n\n# ======\n\n`======`\n\n---======---\n\n> ======')
 
     const result = await exportNovel(
       { format: 'txt', grantId: 'export-grant', includeOutline: true },
@@ -890,6 +890,66 @@ describe('exportNovel 故事大纲支持（#1636）', () => {
     expect(result).toEqual({ success: true, path: 'Project A.txt' })
     const content = vi.mocked(ipc.invoke).mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3]
     expect(content).toBe(`Project A\n${banner}\n\n第1章 起航\n\n第一章正文。\n\n第2章 暗潮\n\n第二章正文。\n\n`)
+  })
+
+  it('纯文本 TXT 剥离行首引用符并在 Markdown 清理后移除包装等号分隔线', async () => {
+    mockCoreAndChapters([
+      '# 情节大纲',
+      '',
+      '## 第1章：雨夜残拓',
+      '沈砚收到半块拓片。',
+      '',
+      '**======**',
+      '',
+      '# ======',
+      '',
+      '`======`',
+      '',
+      '---======---',
+      '',
+      '> ======',
+      '',
+      '## 第2章：水下三响',
+      '水底传来三声敲击。',
+      '',
+      '> 本大纲已覆盖至第 10 章（全书 100 章），其余章节将在后续批次继续生成。',
+    ].join('\n'))
+
+    const result = await exportNovel(
+      { format: 'txt', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result).toEqual({ success: true, path: 'Project A.txt' })
+    const content = String(vi.mocked(ipc.invoke).mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3])
+    expect(content).toBe([
+      'Project A',
+      banner,
+      '',
+      '情节大纲',
+      '',
+      '第1章：雨夜残拓',
+      '沈砚收到半块拓片。',
+      '',
+      '第2章：水下三响',
+      '水底传来三声敲击。',
+      '',
+      '本大纲已覆盖至第 10 章（全书 100 章），其余章节将在后续批次继续生成。',
+      '',
+      banner,
+      '',
+      '第1章 起航',
+      '',
+      '第一章正文。',
+      '',
+      '第2章 暗潮',
+      '',
+      '第二章正文。',
+      '',
+      '',
+    ].join('\n'))
+    expect(content).not.toContain('> ')
   })
 
   it('分章 Markdown 写出大纲后定稿权威变化时中止并如实报告已写入大纲文件', async () => {

@@ -13,7 +13,7 @@ import { storedZip } from '../../services/__tests__/epub-test-fixture'
 import { prepareGlobalDataFixture } from '../../services/__tests__/global-data-fixture'
 import { ExternalFileGrantService } from '../../services/external-file-grant-service'
 import { importInspectionStore } from '../../services/import-inspection-store'
-import { parseReferenceChapters, splitReferenceText } from '../../services/manuscript-sections'
+import { composeManuscript, manuscriptSections, parseReferenceChapters, splitReferenceText } from '../../services/manuscript-sections'
 import { projectAccess } from '../../services/project-access'
 import { registerDatabaseController } from '../db-controller'
 import { registerImportController } from '../import-controller'
@@ -1673,6 +1673,9 @@ describe('拆解参考书无损往返书童带大纲纯文本 TXT（#1636）', (
     const mismatchedLength = '断碑录\n======\n\n故事大纲\n\n主角追查十年旧案。\n\n========\n\n第1章 归来\n\n正文一。'
     expect(splitReferenceText(mismatchedLength, 10, true).chapters[0]?.content).toContain('主角追查十年旧案。')
 
+    const thirdPartyArbitraryEquals = '普通书名\n=====\n\n故事大纲\n\n主角追查十年旧案。\n\n=====\n\n第1章 归来\n\n正文一。'
+    expect(splitReferenceText(thirdPartyArbitraryEquals, 10, true).chapters[0]?.content).toContain('主角追查十年旧案。')
+
     const nonOutlineProseBetweenRules = '断碑录\n======\n\n十年前的雨夜，旧书楼烧成了灰烬。\n\n======\n\n第1章 归来\n\n正文一。'
     expect(splitReferenceText(nonOutlineProseBetweenRules, 10, true).chapters[0]?.content).toContain('十年前的雨夜，旧书楼烧成了灰烬。')
 
@@ -1684,5 +1687,87 @@ describe('拆解参考书无损往返书童带大纲纯文本 TXT（#1636）', (
 
     const oversizedTxtWithOutline = `断碑录\n======\n\n情节大纲\n\n第1章：梗概\n大纲。\n\n======\n\n${Array.from({ length: 2000 }, (_, i) => `第${i + 1}章 标题\n\n正文。\n\n`).join('')}`
     expect(() => splitReferenceText(oversizedTxtWithOutline, 3, true)).toThrow('IMPORT_CHAPTER_COUNT_EXCEEDED')
+  })
+
+  it('导入我的原稿导回含分章大纲的书童导出 TXT 无重复第 1 章冲突且正文纯净', async () => {
+    const sections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: txtWithChapteredOutline }])
+    const frontSections = sections.filter(section => section.choice.kind === 'front')
+    expect(frontSections).toHaveLength(1)
+    expect(frontSections[0]!.source).toContain('情节大纲')
+    expect(frontSections[0]!.source).toContain('第1章：雨夜残拓')
+    const initial = composeManuscript(sections)
+    expect(initial.choices.some(choice => choice.problem === 'duplicate')).toBe(false)
+    expect(initial.chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 1, title: '雨夜叩门声' },
+      { number: 2, title: '水下三下板' },
+      { number: 3, title: '兽腹下的三响' },
+    ])
+
+    const skipped = composeManuscript(sections, [{ id: frontSections[0]!.choice.id, action: 'skip' }])
+    expect(skipped.choices.some(choice => choice.requiresDecision || choice.problem)).toBe(false)
+    expect(skipped.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上，门外传来三声急促的叩门。' },
+      { number: 2, title: '水下三下板', content: '水底浑浊不堪，锈蚀的铜环在暗流里发出闷响。' },
+      { number: 3, title: '兽腹下的三响', content: '火折子亮起，照出青铜兽腹上深浅不一的刻痕。\n' },
+    ])
+
+    const asMaterial = composeManuscript(sections, [{ id: frontSections[0]!.choice.id, action: 'material' }])
+    expect(asMaterial.materials.get(frontSections[0]!.choice.id)).toContain('第1章：雨夜残拓')
+    expect(asMaterial.chapters[0]?.content).toBe('雨点砸在青石瓦片上，门外传来三声急促的叩门。')
+
+    const legacySections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: txtWithChapteredOutline }], true)
+    const legacyChoices = legacySections.filter(({ choice }) => choice.kind === 'front').map(({ choice }) => ({ id: choice.id, action: 'keep' as const }))
+    const legacyComposed = composeManuscript(legacySections, legacyChoices, { prependToFirst: true })
+    expect(legacyComposed.choices.some(choice => choice.problem === 'duplicate')).toBe(false)
+    expect(legacyComposed.chapters.map(ch => ch.number)).toEqual([1, 2, 3])
+
+    const singleWeakChapterWithOutline = [
+      '第1章 失踪',
+      '============',
+      '',
+      '情节大纲',
+      '',
+      '第1章：雨夜残拓',
+      '大纲内容。',
+      '',
+      '============',
+      '',
+      '第1章 谁在那里？',
+      '',
+      '正文一。',
+    ].join('\n')
+    const singleSections = manuscriptSections([{ sourceIndex: 0, title: '第1章 失踪', number: 1, content: singleWeakChapterWithOutline }])
+    const singleFront = singleSections.find(section => section.choice.kind === 'front')
+    expect(singleFront).toBeDefined()
+    const singleSkipped = composeManuscript(singleSections, [{ id: singleFront!.choice.id, action: 'skip' }])
+    expect(singleSkipped.choices.some(choice => choice.problem === 'duplicate')).toBe(false)
+    expect(singleSkipped.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '谁在那里？', content: '正文一。' },
+    ])
+
+    choose('断碑录-作者原稿回导.txt', txtWithChapteredOutline)
+    const selected = await invoke('dialog:select-novel-files', {
+      runId: 'author-txt-outline-roundtrip',
+      purpose: 'author-manuscript',
+      locale: 'zh-CN',
+      expectedProjectPath: projectRoot,
+    }, session)
+    expect(selected?.success).toBe(true)
+    const preview = await invoke('db:import-run-author-preview', selected!.inspection!.inspectionId, projectRoot)
+    expect(preview.choices?.some(choice => choice.problem === 'duplicate')).toBe(false)
+    const previewFront = preview.choices?.find(choice => choice.kind === 'front')
+    expect(previewFront).toBeDefined()
+    const ready = await invoke('db:import-run-author-preview', selected!.inspection!.inspectionId, projectRoot, [
+      { id: previewFront!.id, action: 'skip' },
+    ])
+    expect(ready.classification).toBe('ready')
+    expect(ready.requiresDecision).toBeFalsy()
+    expect(ready.chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 1, title: '雨夜叩门声' },
+      { number: 2, title: '水下三下板' },
+      { number: 3, title: '兽腹下的三响' },
+    ])
+    expect(importInspectionStore.peek(selected!.inspection!.inspectionId, sender.id).chapters[0]?.content)
+      .toBe('雨点砸在青石瓦片上，门外传来三声急促的叩门。')
   })
 })

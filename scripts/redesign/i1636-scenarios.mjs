@@ -14,8 +14,10 @@ const BOOK = Object.freeze({
   synopsis: [
     '# 情节大纲', '',
     '## 第1章：雨夜残拓', '沈砚在**雨夜**收到半块`断碑`拓片，发现与十年前失踪案有关。', '',
+    '**======**', '',
     '---', '',
-    '## 第2章：水下三响', '潜入旧闸口寻找暗格，水底传来三声沉闷的敲击。',
+    '## 第2章：水下三响', '潜入旧闸口寻找暗格，水底传来三声沉闷的敲击。', '',
+    '> 本大纲已覆盖至第 2 章（全书 6 章），其余章节将在后续批次继续生成。',
   ].join('\n'),
   chapters: [
     { chapterNumber: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上，门外传来三声急促的叩门。' },
@@ -68,14 +70,22 @@ async function seedBook({ app, page, roots, invoke, reload }) {
 async function exportCurrentOption(dialog, exportDir) {
   const before = new Set(fs.readdirSync(exportDir))
   const status = dialog.getByRole('status')
+  const alert = dialog.getByRole('alert')
   const prevStatus = (await status.count()) > 0 ? (await status.innerText()).trim() : ''
   await dialog.getByRole('button', { name: '选择目录并导出', exact: true }).click()
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
+    if ((await alert.count()) > 0) {
+      const alertText = (await alert.innerText()).trim()
+      throw new Error(`导出返回错误提示：${alertText}`)
+    }
     const added = fs.readdirSync(exportDir).filter(name => !before.has(name))
-    if (added.length > 0 && (await status.count()) > 0) {
+    if (added.length > 1) {
+      throw new Error(`单次导出意外新增了多个条目：${added.join('、')}`)
+    }
+    if (added.length === 1 && (await status.count()) > 0) {
       const text = (await status.innerText()).trim()
-      if (text.startsWith('已导出到：') && (text !== prevStatus || added.length > 0)) {
+      if (text.startsWith('已导出到：') && text !== prevStatus && text.includes(added[0])) {
         return { createdName: added[0], statusText: text }
       }
     }
@@ -130,9 +140,11 @@ export const I1636_SCENARIOS = {
         assert.match(txtOn.createdName, /^断碑录-.+\.txt$/u)
         const txtOnBody = fs.readFileSync(path.join(exportDir, txtOn.createdName), 'utf8')
         assert.ok(txtOnBody.startsWith('断碑录\n======\n\n情节大纲\n\n第1章：雨夜残拓\n沈砚在雨夜收到半块断碑拓片'))
-        assert.ok(txtOnBody.includes('\n\n======\n\n第1章 雨夜叩门声\n\n雨点砸在青石瓦片上'))
+        assert.ok(txtOnBody.includes('本大纲已覆盖至第 2 章（全书 6 章），其余章节将在后续批次继续生成。\n\n======\n\n第1章 雨夜叩门声\n\n雨点砸在青石瓦片上'))
         assert.equal(txtOnBody.includes('**'), false)
         assert.equal(txtOnBody.includes('`'), false)
+        assert.equal(txtOnBody.includes('> '), false)
+        assert.equal(txtOnBody.split('\n======\n').length - 1, 2)
         await page.setViewportSize({ width: 1280, height: 900 })
         const visibility1280 = await assertDialogVisibility({ maxWidth: 1280, requireVisible: true })
         await shoot('i1636-export-txt-1280')
@@ -163,9 +175,6 @@ export const I1636_SCENARIOS = {
         assert.equal(mergedOffBody.includes('情节大纲'), false)
         assert.ok(mergedOffBody.includes('# 第1章 雨夜叩门声'))
         summary.mergedWithoutOutline = { file: mergedOff.createdName, hasOutline: false }
-
-        await outline.check()
-        await dialog.getByRole('radio', { name: '纯文本 TXT' }).click()
       })
 
       assert.equal(fs.readFileSync(existingMd, 'utf8'), SENTINEL_MD, '已有同名 .md 文件不得被覆盖')
