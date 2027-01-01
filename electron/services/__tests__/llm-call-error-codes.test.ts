@@ -70,6 +70,7 @@ function makeFixture(options: {
   dispatch?: GenerationRunServiceDependencies['dispatch']
   modelOverrides?: Partial<ModelProfile>
   reasoningReadiness?: import('../../llm/auto-reasoning-probe').ReasoningReadiness
+  onSnapshot?: Parameters<typeof createMainGenerationOwner>[0]['onSnapshot']
 } = {}) {
   const db = createSchemaDb()
   const model: ModelProfile = {
@@ -131,6 +132,7 @@ function makeFixture(options: {
     }),
     dispatch: options.dispatch,
     reasoningReadiness: options.reasoningReadiness,
+    onSnapshot: options.onSnapshot,
   })
   const begin = {
     operation: 'chapter-draft' as const,
@@ -373,6 +375,166 @@ describe('llm_calls.error_message 权威细分失败码落库 (#1561)', () => {
       promptTokens: 80,
       completionTokens: 30,
       totalTokens: 110,
+    })
+  })
+
+  it('服务商刚返回结果时的微任务窗口内关闭作品，同步结算仍保留已返回 token 用量', async () => {
+    let release: ((value: {
+      finishReason: string | null
+      usage: {
+        promptTokens: number | null
+        completionTokens: number | null
+        totalTokens: number | null
+        reasoningTokens: number | null
+        accounting: 'included-in-completion' | 'separately-billed' | 'unknown'
+        totalIncludesReasoning: boolean
+        trusted: boolean
+      } | null
+    }) => void) | undefined
+    const f = makeFixture({
+      dispatch: (_request, options) => {
+        options.onVisible({ kind: 'delta', text: '正文' })
+        return new Promise(resolve => { release = resolve })
+      },
+    })
+    const run = f.owner.begin(f.begin)
+    const pending = f.owner.execute({ handle: run.handle, invocationNonce: 'close-race-usage', task }).catch(() => undefined)
+    await vi.waitFor(() => expect(release).toBeDefined())
+    release!({
+      finishReason: 'stop',
+      usage: {
+        promptTokens: 80,
+        completionTokens: 30,
+        totalTokens: 110,
+        reasoningTokens: null,
+        accounting: 'included-in-completion',
+        totalIncludesReasoning: true,
+        trusted: true,
+      },
+    })
+    await Promise.resolve()
+    f.owner.suspendForProjectClose()
+    await pending
+
+    const row = f.db.prepare(
+      'SELECT success, error_message AS errorMessage, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens FROM llm_calls',
+    ).get()
+    expect(row).toEqual({
+      success: 0,
+      errorMessage: 'GENERATION_PROJECT_CLOSED',
+      promptTokens: 80,
+      completionTokens: 30,
+      totalTokens: 110,
+    })
+  })
+
+  it('流中先上报 onUsageEvidence 后遇到畸形 SSE 抛错，仍保留已观测 token 用量', async () => {
+    const payload = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: '开头' } }], usage: { prompt_tokens: 90, completion_tokens: 25, total_tokens: 115 } })}\n\n`,
+      'data: {not json}\n\n',
+    ].join('')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(payload, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    })))
+    const f = makeFixture()
+    const run = f.owner.begin(f.begin)
+    await f.owner.execute({ handle: run.handle, invocationNonce: 'usage-then-malformed-sse', task })
+
+    const row = f.db.prepare(
+      'SELECT success, error_message AS errorMessage, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens FROM llm_calls',
+    ).get()
+    expect(row).toEqual({
+      success: 0,
+      errorMessage: 'GENERATION_STREAM_INVALID',
+      promptTokens: 90,
+      completionTokens: 25,
+      totalTokens: 115,
+    })
+  })
+
+  it('流中先上报 onUsageEvidence 后用户主动取消，仍保留已观测 token 用量', async () => {
+    let markVisible!: () => void
+    const visibleArrived = new Promise<void>(resolve => { markVisible = resolve })
+    const encoder = new TextEncoder()
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: '半截正文' } }], usage: { prompt_tokens: 64, completion_tokens: 18, total_tokens: 82 } })}\n\n`,
+          ))
+          init?.signal?.addEventListener('abort', () => {
+            try { controller.error(new DOMException('aborted', 'AbortError')) } catch { return }
+          }, { once: true })
+        },
+      })
+      return Promise.resolve(new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+    }))
+    const f = makeFixture({
+      onSnapshot: snapshot => {
+        if (snapshot.text.includes('半截正文')) markVisible()
+      },
+    })
+    const run = f.owner.begin(f.begin)
+    const pending = f.owner.execute({ handle: run.handle, invocationNonce: 'usage-then-cancel', task })
+    await visibleArrived
+    f.owner.cancel(run.handle)
+    await pending
+
+    const row = f.db.prepare(
+      'SELECT success, error_message AS errorMessage, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens FROM llm_calls',
+    ).get()
+    expect(row).toEqual({
+      success: 0,
+      errorMessage: 'GENERATION_CANCELLED',
+      promptTokens: 64,
+      completionTokens: 18,
+      totalTokens: 82,
+    })
+  })
+
+  it('流中先上报 onUsageEvidence 后断网中断，仍保留已观测 token 用量', async () => {
+    let failStream!: () => void
+    let markVisible!: () => void
+    const visibleArrived = new Promise<void>(resolve => { markVisible = resolve })
+    const encoder = new TextEncoder()
+    vi.stubGlobal('fetch', vi.fn(() => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: '半截正文' } }], usage: { prompt_tokens: 72, completion_tokens: 21, total_tokens: 93 } })}\n\n`,
+          ))
+          failStream = () => controller.error(Object.assign(new Error('socket reset'), { code: 'ECONNRESET' }))
+        },
+      })
+      return Promise.resolve(new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      }))
+    }))
+    const f = makeFixture({
+      onSnapshot: snapshot => {
+        if (snapshot.text.includes('半截正文')) markVisible()
+      },
+    })
+    const run = f.owner.begin(f.begin)
+    const pending = f.owner.execute({ handle: run.handle, invocationNonce: 'usage-then-network-drop', task })
+    await visibleArrived
+    failStream()
+    await pending
+
+    const row = f.db.prepare(
+      'SELECT success, error_message AS errorMessage, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens FROM llm_calls',
+    ).get()
+    expect(row).toEqual({
+      success: 0,
+      errorMessage: 'NETWORK_ERROR',
+      promptTokens: 72,
+      completionTokens: 21,
+      totalTokens: 93,
     })
   })
 
