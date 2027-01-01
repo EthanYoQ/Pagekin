@@ -2732,7 +2732,7 @@ it('#1651 CodeRabbit r5115578717 cancelled-before-dispatch 尝试不计入已执
   const fWithCancelled = importGenerationFixture(cleanup, 3, stop, {
     ensureReady: vi.fn(async () => (
       readinessMode === 'fail'
-        ? { kind: 'failed' as const, failureCode: 'NETWORK_ERROR' }
+        ? { kind: 'failed' as const, failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' as const }
         : { kind: 'verified' as const, mapping }
     )),
     quarantineDirective: vi.fn(),
@@ -2822,7 +2822,7 @@ it('#1651 CodeRabbit r5115578717 cancelled-before-dispatch 尝试不计入已执
   const fOmitted = importGenerationFixture(cleanup, 3, stop, {
     ensureReady: vi.fn(async () => (
       omittedGateMode === 'fail'
-        ? { kind: 'failed' as const, failureCode: 'NETWORK_ERROR' }
+        ? { kind: 'failed' as const, failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' as const }
         : { kind: 'verified' as const, mapping }
     )),
     quarantineDirective: vi.fn(),
@@ -2871,7 +2871,7 @@ it('#1651 CodeRabbit r5115578717 cancelled-before-dispatch 尝试不计入已执
   expect(() => corruptImports.modelTransition(corruptStored, thinker.id, true)).toThrow('GENERATION_LEDGER_UNREADABLE')
 
   const fSoloCancelled = importGenerationFixture(cleanup, 1, stop, {
-    ensureReady: vi.fn(async () => ({ kind: 'failed' as const, failureCode: 'NETWORK_ERROR' })),
+    ensureReady: vi.fn(async () => ({ kind: 'failed' as const, failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' as const })),
     quarantineDirective: vi.fn(),
     invalidateNegativeCache: vi.fn(),
   })
