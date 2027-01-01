@@ -588,8 +588,11 @@ describe('生成故事架构与 AI 生成蓝图弹窗的单次临时换模型（
     expect(onConfirm).not.toHaveBeenCalled()
   })
 
-  it('useLLMStore 未初始化完成时禁用两个弹窗的空白新提交，保留 continuationHandle 续接，并在加载完成后自动恢复', async () => {
-    useLLMStore.setState({ loaded: false, models: [], defaultModelId: null, stageModelIds: {} })
+  it.each([
+    ['models 为空', []],
+    ['loadModels 先返回导致 models 非空', [DEFAULT_MODEL, PLANNER_MODEL, BACKUP_MODEL, EMBEDDER_MODEL]],
+  ] as const)('useLLMStore 未初始化完成（%s）时禁用三个弹窗的新提交，保留 continuationHandle 续接，并在 loaded 就绪后自动选中规划模型', async (_caseLabel, preloadedModels) => {
+    useLLMStore.setState({ loaded: false, models: [...preloadedModels], defaultModelId: null, stageModelIds: {} })
     const onArchConfirm = vi.fn().mockResolvedValue(undefined)
     await act(async () => root.render(
       <ArchitectureGenerateDialog
@@ -619,6 +622,7 @@ describe('生成故事架构与 AI 生成蓝图弹窗的单次临时换模型（
       />,
     ))
     await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    await expect.element(page.getByLabelText(/本次模型/)).toHaveValue('')
     await expect.element(page.getByRole('button', { name: /确认生成/ })).toBeDisabled()
     await expect.element(page.getByRole('alert')).toBeVisible()
 
@@ -648,6 +652,7 @@ describe('生成故事架构与 AI 生成蓝图弹窗的单次临时换模型（
       <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={6} onConfirm={onBlueprintConfirm} />,
     ))
     await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    await expect.element(page.getByLabelText(/本次模型/)).toHaveValue('')
     await expect.element(page.getByRole('button', { name: '开始生成' })).toBeDisabled()
     await expect.element(page.getByRole('button', { name: '继续第 7～10 章' })).toBeDisabled()
     await expect.element(page.getByRole('button', { name: '继续第 13～16 章' })).toBeEnabled()
@@ -669,6 +674,57 @@ describe('生成故事架构与 AI 生成蓝图弹窗的单次临时换模型（
     await expect.element(page.getByRole('button', { name: '开始生成' })).toBeEnabled()
     await expect.element(page.getByRole('button', { name: '继续第 7～10 章' })).toBeEnabled()
     expect(document.querySelector('[role="alert"]')).toBeNull()
+
+    await act(async () => page.getByRole('button', { name: '开始生成' }).click())
+    await vi.waitFor(() => expect(onBlueprintConfirm).toHaveBeenCalledTimes(2))
+    expect(onBlueprintConfirm).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      generationModelId: PLANNER_MODEL.id,
+    }))
+  })
+
+  it('提交流程等待慢权威 IPC 期间 useLLMStore.loaded 回落为 false 时，resolveForSubmit 拒绝误提交', async () => {
+    let pendingAuthority: { resolve: (value: unknown) => void } | null = null
+    let holdNextAuthority = false
+    let authorityReads = 0
+    const baseInvoke = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-authority-sequence') {
+        authorityReads += 1
+        if (holdNextAuthority) {
+          holdNextAuthority = false
+          return new Promise(resolve => { pendingAuthority = { resolve } })
+        }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    const onConfirm = vi.fn().mockResolvedValue(true)
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={0} onConfirm={onConfirm} />,
+    ))
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeEnabled()
+
+    holdNextAuthority = true
+    const readsBeforeClick = authorityReads
+    const click = act(async () => {
+      await page.getByRole('button', { name: '开始生成' }).click()
+    })
+    await vi.waitFor(() => expect(authorityReads).toBe(readsBeforeClick + 1))
+
+    await act(async () => {
+      useLLMStore.setState({ loaded: false })
+      pendingAuthority!.resolve({
+        status: 'empty',
+        lastChapterNumber: 0,
+        nextChapterNumber: 1,
+        gaps: [],
+        duplicateChapterNumbers: [],
+        authorityFingerprint: 'a'.repeat(64),
+      })
+    })
+    await click
+    expect(onConfirm).not.toHaveBeenCalled()
+    await expect.element(page.getByRole('alert').first()).toBeVisible()
   })
 
   it('RunModelField 在禁用态下同时禁用无模型时的去设置按钮', async () => {

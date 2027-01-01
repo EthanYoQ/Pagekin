@@ -22,7 +22,9 @@ export interface UsePlanningRunModelOptions {
 function evaluatePlanningRunModel(
   models: readonly ModelProfile[],
   candidateModelId: string | null,
+  loaded: boolean,
 ): PlanningRunModelSubmission {
+  if (!loaded) return { ok: false, errorKey: 'error.generationModelUnavailable' }
   if (!models.some(isGenerationModel)) {
     return { ok: false, errorKey: 'error.generationModelMissing' }
   }
@@ -38,6 +40,7 @@ export function usePlanningRunModel(
   sessionKey: string,
   options?: UsePlanningRunModelOptions,
 ) {
+  const loaded = useLLMStore(s => s.loaded)
   const models = useLLMStore(s => s.models)
   const defaultModelId = useLLMStore(s => s.defaultModelId)
   const planningModelId = useLLMStore(s => routeStageModel('planning', s).modelId)
@@ -75,17 +78,17 @@ export function usePlanningRunModel(
     setOverride(normalized ? { sessionKey, modelId: normalized } : null)
   }, [sessionKey])
 
-  const generationModels = models.filter(isGenerationModel)
-  const preferredModelId = availableGenerationModelId(models, planningModelId)
-    ?? generationModels[0]?.id
-    ?? null
-  const selectedModelId = modelId ?? preferredModelId
-  const evaluation = evaluatePlanningRunModel(models, selectedModelId)
+  const generationModels = loaded ? models.filter(isGenerationModel) : []
+  const preferredModelId = loaded
+    ? availableGenerationModelId(models, planningModelId) ?? generationModels[0]?.id ?? null
+    : null
+  const selectedModelId = loaded ? (modelId ?? preferredModelId) : null
+  const evaluation = evaluatePlanningRunModel(models, selectedModelId, loaded)
   const modelSelectionError = evaluation.ok ? null : translate(interfaceLocale, evaluation.errorKey)
 
   const resolveForSubmit = useCallback((candidateModelId: string | null): PlanningRunModelSubmission => {
     const latest = useLLMStore.getState()
-    return evaluatePlanningRunModel(latest.models, candidateModelId)
+    return evaluatePlanningRunModel(latest.models, candidateModelId, latest.loaded)
   }, [])
 
   return {

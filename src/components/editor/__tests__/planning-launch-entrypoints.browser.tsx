@@ -34,7 +34,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   useProjectStore.setState({ currentProject: project })
   useLocaleStore.setState({ locale: 'zh-CN' })
-  useLLMStore.setState({ models: [{ id: 'boundary-probe-model', purposes: ['generation'] }] as never, defaultModelId: 'boundary-probe-model' })
+  useLLMStore.setState({ loaded: true, models: [{ id: 'boundary-probe-model', purposes: ['generation'] }] as never, defaultModelId: 'boundary-probe-model', stageModelIds: {} })
   useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {} })
   setActiveProjectSessionContext({ projectId: project.id, projectPath: project.path, leaseId: project.sessionLease! })
   invoke = vi.fn(async (channel: string) => {
@@ -65,7 +65,7 @@ afterEach(async () => {
   setActiveProjectSessionContext(null)
   useProjectStore.setState(originalProject)
   useLocaleStore.setState(originalLocale)
-  useLLMStore.setState(originalLLM)
+  useLLMStore.setState(originalLLM, true)
   useWorkflowStore.setState(originalWorkflow)
 })
 
