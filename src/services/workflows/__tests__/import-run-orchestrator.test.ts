@@ -1391,4 +1391,131 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     expect(inferredRanges).toEqual([[4], [5, 6]])
     expect(getRun().stage).toBe('refresh')
   })
+
+  it('locates firstPendingChapter across pages when page 1 is fully committed and passes 101 to prepareBlueprintPlanning', async () => {
+    const first100 = Array.from({ length: 100 }, (_, index) => chapter(index + 1))
+    const committedCheckpoint = createImportRunChapterBatchCheckpointId(first100)
+    const { deps, receipts, getRun } = harness(105, {
+      purpose: 'reference',
+      referenceIsolated: true,
+      stage: 'blueprints',
+      completedBatches: { blueprints: [committedCheckpoint] },
+    })
+    receipts.set(`blueprints:${committedCheckpoint}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${committedCheckpoint}`,
+      stage: 'blueprints',
+      batchId: committedCheckpoint,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'd'.repeat(64),
+      state: 'committed',
+      payload: { chapters: first100.map(item => item.number) },
+      effectReceipt: { mode: 'reference-isolated', startChapter: 1, endChapter: 100, blueprints: [] },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+    const preparedFirstPending: Array<number | undefined> = []
+    deps.prepareBlueprintPlanning = vi.fn(async (_run, firstPendingChapter) => {
+      preparedFirstPending.push(firstPendingChapter)
+    })
+    const inferredRanges: number[][] = []
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      inferredRanges.push(batch.map(item => item.number))
+      await commit({ chapters: batch.map(item => item.number) })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'resume-page-2',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(preparedFirstPending).toEqual([101])
+    expect(inferredRanges).toEqual([[101, 102, 103], [104, 105]])
+    expect(getRun().stage).toBe('refresh')
+  })
+
+  it('passes undefined to prepareBlueprintPlanning when a cross-page gap exists after page 1 pending chapters', async () => {
+    const midCommitted = Array.from({ length: 5 }, (_, index) => chapter(index + 101))
+    const midCheckpoint = createImportRunChapterBatchCheckpointId(midCommitted)
+    const { deps, receipts, getRun } = harness(108, {
+      purpose: 'reference',
+      referenceIsolated: true,
+      stage: 'blueprints',
+      completedBatches: { blueprints: [midCheckpoint] },
+    })
+    receipts.set(`blueprints:${midCheckpoint}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${midCheckpoint}`,
+      stage: 'blueprints',
+      batchId: midCheckpoint,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'e'.repeat(64),
+      state: 'committed',
+      payload: { chapters: midCommitted.map(item => item.number) },
+      effectReceipt: { mode: 'reference-isolated', startChapter: 101, endChapter: 105, blueprints: [] },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+    const preparedFirstPending: Array<number | undefined> = []
+    deps.prepareBlueprintPlanning = vi.fn(async (_run, firstPendingChapter) => {
+      preparedFirstPending.push(firstPendingChapter)
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'cross-page-gap',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(preparedFirstPending).toEqual([undefined])
+    expect(getRun().stage).toBe('refresh')
+  })
+
+  it('skips prepareBlueprintPlanning when all chapters across multiple pages are already committed', async () => {
+    const all105 = Array.from({ length: 105 }, (_, index) => chapter(index + 1))
+    const checkpoint = createImportRunChapterBatchCheckpointId(all105)
+    const { deps, receipts, getRun } = harness(105, {
+      purpose: 'reference',
+      referenceIsolated: true,
+      stage: 'blueprints',
+      completedBatches: { blueprints: [checkpoint] },
+    })
+    receipts.set(`blueprints:${checkpoint}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${checkpoint}`,
+      stage: 'blueprints',
+      batchId: checkpoint,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'f'.repeat(64),
+      state: 'committed',
+      payload: { chapters: all105.map(item => item.number) },
+      effectReceipt: { mode: 'reference-isolated', startChapter: 1, endChapter: 105, blueprints: [] },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+    deps.prepareBlueprintPlanning = vi.fn(async () => undefined)
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1',
+      'blueprints',
+      'all-committed-multi-page',
+      { cancelled: false },
+      callbacks,
+    )
+
+    expect(deps.prepareBlueprintPlanning).not.toHaveBeenCalled()
+    expect(deps.inferBlueprints).not.toHaveBeenCalled()
+    expect(getRun().stage).toBe('refresh')
+  })
 })

@@ -41,7 +41,7 @@ import { retryDirectoryCharacterSync } from './directory-character-sync-recovery
 import type { WritingLanguage } from '../../shared/writing-language'
 import { countDraftUnits } from '../../shared/draft-units'
 import { note, type AuthorNote, type Failure } from '../../shared/failure'
-import { authorError, catalogNote, resultFailure, titledFallback } from '../../i18n/app-errors'
+import { authorError, catalogNote, errorCodeOf, resultFailure, titledFallback } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
 import type { WritingSkillStage } from '../../shared/writing-skills'
@@ -200,8 +200,6 @@ async function resolveImportBlueprintTemplateSafely(
   }
 }
 
-const MAX_IMPORT_RUN_CHAIN_DEPTH = 64
-
 function recordPriorBlueprintItems(
   target: Map<number, PriorImportBlueprintSummary>,
   items: readonly Partial<BlueprintData>[],
@@ -229,6 +227,7 @@ function productionDependencies(
   let planningTemplate: PromptTemplate | undefined
   let planningRunPurpose: ImportRunSnapshot['purpose'] = 'reference'
   let planningReferenceIsolated = false
+  let hasUnreadableAncestorPriorReceipts = false
   const bookChapterNumbers = new Set<number>()
   const bookPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
   const receiptPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
@@ -276,6 +275,7 @@ function productionDependencies(
   ) => {
     planningRunPurpose = run.purpose
     planningReferenceIsolated = run.referenceIsolated === true
+    hasUnreadableAncestorPriorReceipts = false
     let globalReceiptEffect: unknown
     if (planningReferenceIsolated && run.completedBatches.global?.includes('done')) {
       const receipt = await ipc.invokeWithProjectSession(
@@ -300,40 +300,53 @@ function productionDependencies(
     if (run.baseRunId && (needGlobal || needPriorBlueprints)) {
       const visited = new Set<string>([run.id])
       let nextRunId: string | undefined = run.baseRunId
-      let depth = 0
       while (
         nextRunId
         && !visited.has(nextRunId)
-        && depth < MAX_IMPORT_RUN_CHAIN_DEPTH
         && (needGlobal || needPriorBlueprints)
       ) {
         visited.add(nextRunId)
-        depth += 1
         const ancestor: ImportRunSnapshot | null = await ipc.invokeWithProjectSession(session, 'db:import-run-get', nextRunId, projectPath)
         if (!ancestor) break
         if (needPriorBlueprints) {
-          const receipts = await ipc.invokeWithProjectSession(
-            session,
-            'db:import-run-list-effect-receipts',
-            ancestor.id,
-            projectPath,
-          )
-          for (const receipt of receipts) {
-            if (
-              needGlobal
-              && receipt.state === 'committed'
-              && receipt.stage === 'global'
-              && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)
-            ) {
-              globalReceiptEffect = receipt.effectReceipt
-              needGlobal = false
+          let receipts: ImportRunEffectReceipt[] | undefined
+          try {
+            receipts = await ipc.invokeWithProjectSession(
+              session,
+              'db:import-run-list-effect-receipts',
+              ancestor.id,
+              projectPath,
+            )
+          } catch (error) {
+            if (ancestor.referenceIsolated !== true && errorCodeOf(error) === 'IMPORT_RUN_RECEIPT_CORRUPT') {
+              hasUnreadableAncestorPriorReceipts = true
+            } else {
+              throw error
             }
-            recordCommittedAncestorBlueprintReceipt(receipt)
           }
-          if (hasTightPriorWindow(earlyStopTargetChapter)) {
-            needPriorBlueprints = false
+          if (receipts) {
+            for (const receipt of receipts) {
+              if (
+                needGlobal
+                && ancestor.referenceIsolated === true
+                && receipt.state === 'committed'
+                && receipt.stage === 'global'
+                && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)
+              ) {
+                globalReceiptEffect = receipt.effectReceipt
+                needGlobal = false
+              }
+              recordCommittedAncestorBlueprintReceipt(receipt)
+            }
+            if (hasTightPriorWindow(earlyStopTargetChapter)) {
+              needPriorBlueprints = false
+            }
           }
-        } else if (needGlobal && ancestor.completedBatches.global?.includes('done')) {
+        } else if (
+          needGlobal
+          && ancestor.referenceIsolated === true
+          && ancestor.completedBatches.global?.includes('done')
+        ) {
           const receipt = await ipc.invokeWithProjectSession(
             session,
             'db:import-run-effect-receipt-get',
@@ -578,6 +591,7 @@ function productionDependencies(
         configSummary: planningConfigSummary,
         savedBlueprints: savedPriorBlueprintsForPlanning(),
         maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+        ...(hasUnreadableAncestorPriorReceipts ? { reserveMissingPriorSlots: true } : {}),
         ...(priorPlannedChapterNumbers?.length ? { priorPlannedChapterNumbers } : {}),
         planningSkillContent: context.writingSkills?.planning?.content,
         templateContent: planningTemplate?.content,

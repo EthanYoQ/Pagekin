@@ -100,6 +100,7 @@ export interface BlueprintInferenceBudgetEstimatorInput {
   configSummary?: string
   savedBlueprints?: readonly PriorBlueprintSummary[]
   maxPriorBlueprints?: number
+  reserveMissingPriorSlots?: boolean
   planningSkillContent?: string
   templateContent?: string
   taskGuidance?: string
@@ -254,6 +255,7 @@ export function createBlueprintInferenceBudgetEstimator(
 ): BlueprintInferenceBudgetEstimator {
   const writingLanguage = input.writingLanguage ?? 'zh-CN'
   const defaultPriorLimit = normalizePriorBlueprintLimit(input.maxPriorBlueprints)
+  const reserveMissingPriorSlots = input.reserveMissingPriorSlots === true
   const plannedLineBytes = ESTIMATED_PLANNED_PRIOR_BLUEPRINT_BYTES[writingLanguage]
   const invariant = computeInvariantPromptOverhead(input)
   const sortedBlueprints = mergePriorBlueprints(input.savedBlueprints, [])
@@ -280,6 +282,34 @@ export function createBlueprintInferenceBudgetEstimator(
     return totalBytes
   }
 
+  const plannedBytesFor = (savedCount: number, plannedCount: number): number => (
+    plannedCount > 0
+      ? plannedCount * plannedLineBytes + (savedCount > 0 ? plannedCount : plannedCount - 1)
+      : 0
+  )
+
+  const conservativePriorBytes = (
+    firstChapterNumber: number,
+    limit: number,
+    priorCount: number,
+    survivingSaved: number,
+    plannedOnly: number,
+    savedBytes: number,
+  ): number => {
+    const windowStart = Math.max(1, firstChapterNumber - limit)
+    const totalWindowChapters = Math.max(0, firstChapterNumber - windowStart)
+    const missingSlots = Math.max(0, totalWindowChapters - (survivingSaved + plannedOnly))
+    const paddedCurrentBytes = savedBytes + plannedBytesFor(survivingSaved, plannedOnly + missingSlots)
+    let windowSavedCount = 0
+    for (let index = priorCount - 1; index >= 0 && windowSavedCount < totalWindowChapters; index -= 1) {
+      if (sortedBlueprints[index]!.chapterNumber < windowStart) break
+      windowSavedCount += 1
+    }
+    const windowSavedBytes = priorBytesForWindow(priorCount, windowSavedCount)
+    const windowTotalBytes = windowSavedBytes + plannedBytesFor(windowSavedCount, totalWindowChapters - windowSavedCount)
+    return Math.max(paddedCurrentBytes, windowTotalBytes)
+  }
+
   const extraPromptBytesForBatch = (
     firstChapterNumber: number,
     maxPriorBlueprints?: number,
@@ -291,7 +321,11 @@ export function createBlueprintInferenceBudgetEstimator(
       return invariant.baseBytes
     }
     const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
-    const previousBytes = priorBytesForWindow(priorCount, limit)
+    const survivingSaved = Math.min(priorCount, limit)
+    const savedBytes = priorBytesForWindow(priorCount, survivingSaved)
+    const previousBytes = reserveMissingPriorSlots
+      ? conservativePriorBytes(firstChapterNumber, limit, priorCount, survivingSaved, 0, savedBytes)
+      : savedBytes
     return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
   }
 
@@ -327,10 +361,17 @@ export function createBlueprintInferenceBudgetEstimator(
         slots += 1
       }
       const savedBytes = priorBytesForWindow(priorCount, survivingSaved)
-      const plannedBytes = plannedOnly > 0
-        ? plannedOnly * plannedLineBytes + (survivingSaved > 0 ? plannedOnly : plannedOnly - 1)
-        : 0
-      return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * (savedBytes + plannedBytes)
+      const previousBytes = reserveMissingPriorSlots
+        ? conservativePriorBytes(
+            firstChapterNumber,
+            defaultPriorLimit,
+            priorCount,
+            survivingSaved,
+            plannedOnly,
+            savedBytes,
+          )
+        : savedBytes + plannedBytesFor(survivingSaved, plannedOnly)
+      return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
     }
   }
 

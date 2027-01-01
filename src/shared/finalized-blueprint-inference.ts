@@ -181,31 +181,30 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
       hasObservedChapter = true
     }
     const previous = current.at(-1)
-    if (previous && chapter.chapterNumber !== previous.chapterNumber + 1) {
+    if ((previous && chapter.chapterNumber !== previous.chapterNumber + 1) || current.length >= maxBatchSize) {
+      flush()
+    }
+    if (current.length > 0) {
+      const batchOverheadTokens = promptOverheadTokensFor(current[0]!.chapterNumber)
+      const nextCount = current.length + 1
+      const nextTotalTokens = batchOverheadTokens
+        + nextCount * BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER
+        + currentInputTokens
+        + chapterTokens
+      if (nextTotalTokens <= contextWindowTokens) {
+        current.push(chapter)
+        currentInputTokens += chapterTokens
+        continue
+      }
       flush()
     }
     if (chapterTokens > chapterMaxSingleInputTokens) {
-      flush()
       oversizedChapters.push(chapter)
       batches.push([chapter])
       continue
     }
-    if (current.length >= maxBatchSize) {
-      flush()
-    }
-    const batchOverheadTokens = current.length > 0
-      ? promptOverheadTokensFor(current[0]!.chapterNumber)
-      : chapterOverheadTokens
-    const nextCount = current.length + 1
-    const nextTotalTokens = batchOverheadTokens
-      + nextCount * BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER
-      + currentInputTokens
-      + chapterTokens
-    if (current.length > 0 && nextTotalTokens > contextWindowTokens) {
-      flush()
-    }
     current.push(chapter)
-    currentInputTokens += chapterTokens
+    currentInputTokens = chapterTokens
   }
   flush()
 

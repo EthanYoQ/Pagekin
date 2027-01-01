@@ -708,15 +708,59 @@ export class ImportRunOrchestrator {
         ? this.dependencies.planBlueprintBatches(segment, priorPlannedChapterNumbers)
         : splitContiguousBatches(segment, IMPORT_BLUEPRINT_BATCH_SIZE)
     )
+    const isPending = (chapter: ImportRunChapterSnapshot) => uncommitted(chapter) && needsBlueprint(chapter)
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
-    const firstPagePending = page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter))
-    if (page.length > 0 && (firstPagePending.length > 0 || page.length === IMPORT_CHAPTER_PAGE_SIZE)) {
-      const contiguousFirstPagePending = firstPagePending.length > 0
-        && firstPagePending.at(-1)!.number - firstPagePending[0]!.number + 1 === firstPagePending.length
-      await this.dependencies.prepareBlueprintPlanning?.(
+    let firstPagePending = page.filter(isPending)
+    while (page.length > 0 && firstPagePending.length === 0) {
+      stopIfCancelled(context, run.locale)
+      if (page.length < IMPORT_CHAPTER_PAGE_SIZE) {
+        page = []
+        break
+      }
+      const nextAfter = page.at(-1)!.number
+      if (nextAfter <= after) {
+        page = []
+        break
+      }
+      after = nextAfter
+      page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
+      firstPagePending = page.filter(isPending)
+    }
+    if (page.length > 0 && this.dependencies.prepareBlueprintPlanning) {
+      let contiguousPending = true
+      let lastPendingNumber = firstPagePending[0]!.number
+      for (let index = 1; index < firstPagePending.length; index += 1) {
+        const chapterNumber = firstPagePending[index]!.number
+        if (chapterNumber !== lastPendingNumber + 1) {
+          contiguousPending = false
+          break
+        }
+        lastPendingNumber = chapterNumber
+      }
+      if (contiguousPending && page.length === IMPORT_CHAPTER_PAGE_SIZE) {
+        let scanAfter = page.at(-1)!.number
+        let scanPage = await this.dependencies.listChapters(run.id, scanAfter, IMPORT_CHAPTER_PAGE_SIZE)
+        while (scanPage.length > 0 && contiguousPending) {
+          stopIfCancelled(context, run.locale)
+          for (const chapter of scanPage) {
+            if (!isPending(chapter)) continue
+            if (chapter.number !== lastPendingNumber + 1) {
+              contiguousPending = false
+              break
+            }
+            lastPendingNumber = chapter.number
+          }
+          if (!contiguousPending || scanPage.length < IMPORT_CHAPTER_PAGE_SIZE) break
+          const nextAfter = scanPage.at(-1)!.number
+          if (nextAfter <= scanAfter) break
+          scanAfter = nextAfter
+          scanPage = await this.dependencies.listChapters(run.id, scanAfter, IMPORT_CHAPTER_PAGE_SIZE)
+        }
+      }
+      await this.dependencies.prepareBlueprintPlanning(
         run,
-        contiguousFirstPagePending ? firstPagePending[0]!.number : undefined,
+        contiguousPending ? firstPagePending[0]!.number : undefined,
       )
     }
     if (this.dependencies.planBlueprintBatches && page.length > 0) {
@@ -730,7 +774,7 @@ export class ImportRunOrchestrator {
         let preflightAfter = page.at(-1)!.number
         let preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
         while (preflightPage.length > 0) {
-          const pendingPreflight = preflightPage.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter))
+          const pendingPreflight = preflightPage.filter(isPending)
           planPendingBlueprintBatches(
             pendingPreflight,
             { splitBatches, activeBatchId, planSegment, priorPlannedChapterNumbers: preflightPriorPlanned },
@@ -743,7 +787,7 @@ export class ImportRunOrchestrator {
     }
     while (page.length > 0) {
       const pendingBatches = planPendingBlueprintBatches(
-        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
+        page.filter(isPending),
         { splitBatches, activeBatchId, planSegment },
       )
       while (pendingBatches.length > 0) {

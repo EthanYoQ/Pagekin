@@ -1685,4 +1685,122 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       }),
     ).rejects.toThrow(/第 4 章超模型上限/u)
   })
+
+  it('admits chapter 2 into current batch [1, 2] before rejecting standalone chapter 2 as oversized under multi-placeholder prior overhead', () => {
+    const templateWith12ConfigPlaceholders = `${Array.from({ length: 12 }, () => '{{novel_config_summary}}').join('\n')}\n{{chapter_content}}`
+    const configSummary = 'x'.repeat(600)
+    const chapter1 = { number: 1, content: 'a' }
+    const chapter2 = { number: 2, content: 'b'.repeat(22_000) }
+
+    const combined = planImportBlueprintBatches([chapter1, chapter2], 'model-16k', {
+      contextWindowTokens: 16_384,
+      configSummary,
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      templateContent: templateWith12ConfigPlaceholders,
+      writingLanguage: 'zh-CN',
+    })
+    expect(combined.oversizedChapters).toEqual([])
+    expect(combined.batches.map(batch => batch.map(item => item.number))).toEqual([[1, 2]])
+
+    const standaloneChapter2 = planImportBlueprintBatches([chapter2], 'model-16k', {
+      contextWindowTokens: 16_384,
+      configSummary,
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      priorPlannedChapterNumbers: [1],
+      templateContent: templateWith12ConfigPlaceholders,
+      writingLanguage: 'zh-CN',
+    })
+    expect(standaloneChapter2.oversizedChapters.map(item => item.number)).toEqual([2])
+
+    const cannotFitCombined = planImportBlueprintBatches(
+      [{ number: 1, content: 'a'.repeat(12_000) }, chapter2],
+      'model-16k',
+      {
+        contextWindowTokens: 16_384,
+        configSummary,
+        maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+        templateContent: templateWith12ConfigPlaceholders,
+        writingLanguage: 'zh-CN',
+      },
+    )
+    expect(cannotFitCombined.oversizedChapters.map(item => item.number)).toEqual([2])
+    expect(cannotFitCombined.batches.map(batch => batch.map(item => item.number))).toEqual([[1], [2]])
+
+    const genuinelyOversized = planImportBlueprintBatches(
+      [chapter1, { number: 2, content: 'b'.repeat(40_000) }],
+      'model-16k',
+      {
+        contextWindowTokens: 16_384,
+        configSummary,
+        maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+        templateContent: templateWith12ConfigPlaceholders,
+        writingLanguage: 'zh-CN',
+      },
+    )
+    expect(genuinelyOversized.oversizedChapters.map(item => item.number)).toEqual([2])
+  })
+
+  it('reserves conservative prior bytes for missing window slots without overcharging filled windows when reserveMissingPriorSlots is enabled', () => {
+    const lineBytes = ESTIMATED_PLANNED_PRIOR_BLUEPRINT_BYTES['zh-CN']
+    const emptyEstimator = createBlueprintInferenceBudgetEstimator({
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      reserveMissingPriorSlots: true,
+      writingLanguage: 'zh-CN',
+    })
+    const emptyPlanned = emptyEstimator.forPlannedChapters([6, 7])
+    expect(emptyPlanned(1)).toBe(0)
+    expect(emptyPlanned(3)).toBe(2 * lineBytes + 1)
+    expect(emptyPlanned(6)).toBe(5 * lineBytes + 4)
+
+    const filledPrior: PriorImportBlueprintSummary[] = [96, 97, 98, 99, 100].map(chapterNumber => ({
+      chapterNumber,
+      title: `第${chapterNumber}章`,
+      keyEvents: '真实摘要',
+    }))
+    const filledPlain = createBlueprintInferenceBudgetEstimator({
+      savedBlueprints: filledPrior,
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      writingLanguage: 'zh-CN',
+    })
+    const filledReserved = createBlueprintInferenceBudgetEstimator({
+      savedBlueprints: filledPrior,
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      reserveMissingPriorSlots: true,
+      writingLanguage: 'zh-CN',
+    })
+    expect(filledReserved.forPlannedChapters([101])(101)).toBe(filledPlain.forPlannedChapters([101])(101))
+
+    const hugeOlderSaved: PriorImportBlueprintSummary = {
+      chapterNumber: 10,
+      title: '第十章',
+      keyEvents: '超长旧摘要内容。'.repeat(120),
+    }
+    const hugeEstimator = createBlueprintInferenceBudgetEstimator({
+      savedBlueprints: [hugeOlderSaved],
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      reserveMissingPriorSlots: true,
+      writingLanguage: 'zh-CN',
+    })
+    const hugePlain = createBlueprintInferenceBudgetEstimator({
+      savedBlueprints: [hugeOlderSaved],
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      writingLanguage: 'zh-CN',
+    })
+    expect(hugeEstimator.forPlannedChapters([50])(50)).toBe(
+      hugePlain.extraPromptBytesForBatch(50) + 4 * lineBytes + 4,
+    )
+
+    const tinyOlderSaved: PriorImportBlueprintSummary = {
+      chapterNumber: 10,
+      title: '十',
+      keyEvents: '短',
+    }
+    const tinyEstimator = createBlueprintInferenceBudgetEstimator({
+      savedBlueprints: [tinyOlderSaved],
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      reserveMissingPriorSlots: true,
+      writingLanguage: 'zh-CN',
+    })
+    expect(tinyEstimator.forPlannedChapters([50])(50)).toBe(5 * lineBytes + 4)
+  })
 })
