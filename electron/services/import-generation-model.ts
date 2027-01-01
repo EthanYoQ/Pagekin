@@ -36,6 +36,7 @@ export interface ReasoningReductionContext {
   hasReasoningControl?: boolean
   previousReasoningObserved?: boolean
   rejectedDirectives?: readonly ProviderReasoningDirective[]
+  executedReasoningBaselines?: readonly (ProviderReasoningDirective | null)[]
 }
 
 type ReasoningWeight =
@@ -144,23 +145,17 @@ function reasoningDirectiveWeight(
   }
 }
 
-export function isReasoningBudgetReduced(
+function isReducedFromSingleBaseline(
   previous: ProviderReasoningDirective | null | undefined,
   previousCapabilityReasoning: boolean | null | undefined,
-  current: ProviderReasoningDirective | undefined,
+  current: ProviderReasoningDirective,
+  next: ReasoningWeight,
   context?: ReasoningReductionContext,
 ): boolean {
-  if (!current) return false
-  if (context?.rejectedDirectives?.some(directive => sameProviderDirective(directive, current))) return false
   if (previous && sameProviderDirective(previous, current)) return false
   const prev = previous
     ? reasoningDirectiveWeight(previous, { mapping: context?.mapping, bound: 'min' })
     : null
-  const next = reasoningDirectiveWeight(current, {
-    mapping: context?.mapping,
-    effective: context?.currentEffective,
-    bound: 'max',
-  })
   if (!prev) {
     if (context?.previousReasoningObserved === false) return false
     const observedThinkingTokens = typeof context?.previousReasoningTokens === 'number'
@@ -192,6 +187,27 @@ export function isReasoningBudgetReduced(
     return next.rank <= 1
   }
   return false
+}
+
+export function isReasoningBudgetReduced(
+  previous: ProviderReasoningDirective | null | undefined,
+  previousCapabilityReasoning: boolean | null | undefined,
+  current: ProviderReasoningDirective | undefined,
+  context?: ReasoningReductionContext,
+): boolean {
+  if (!current) return false
+  if (context?.rejectedDirectives?.some(directive => sameProviderDirective(directive, current))) return false
+  const next = reasoningDirectiveWeight(current, {
+    mapping: context?.mapping,
+    effective: context?.currentEffective,
+    bound: 'max',
+  })
+  const baselines: readonly (ProviderReasoningDirective | null | undefined)[] = context?.executedReasoningBaselines?.length
+    ? (previous === undefined ? context.executedReasoningBaselines : [previous, ...context.executedReasoningBaselines])
+    : [previous]
+  return baselines.every(baseline =>
+    isReducedFromSingleBaseline(baseline, previousCapabilityReasoning, current, next, context),
+  )
 }
 
 function trySafeModelReceipt(model: ModelProfile): SafeGenerationModelReceipt | null {
@@ -259,6 +275,13 @@ export function hasUnderlyingModelIdentityChanged(
       && previousReceipt.capabilityEvidence.subjectFingerprint !== currentReceipt.capabilityEvidence.subjectFingerprint)
 }
 
+export function effectiveRunMaxOutputTokens(run: DurableGenerationRun): number | undefined {
+  const receipt = run.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt | undefined
+  if (!receipt) return undefined
+  const policy = readMainGenerationPolicy(run.binding.sourceManifest.policy)
+  return Math.min(receipt.capabilityEvidence.maxOutputTokens, policy.budget.maxOutputPerRequest)
+}
+
 export interface ImportModelTransitionInput {
   previousRun: DurableGenerationRun
   candidateModelId?: string
@@ -267,6 +290,8 @@ export interface ImportModelTransitionInput {
   previousReasoning: ProviderReasoningDirective | null
   previousReasoningTokens?: number | null
   previousReasoningObserved?: boolean
+  executedReasoningBaselines?: readonly (ProviderReasoningDirective | null)[]
+  highestEffectiveMaxOutput?: number
   rejectedReasoningDirectives?: readonly ProviderReasoningDirective[]
   reasoningStage: GenerationReasoningStage
   creativeStrategy?: CreativeStrategy
@@ -282,20 +307,18 @@ function evaluateSameModelUpgrade(
   const limits = resolveGenerationCapabilityConstraints(currentModel)
   if (limits.userMaxOutputTokens === null) return { kind: 'unchanged' }
   const sameRevision = sameModelId && currentReceipt.modelRevision === previousReceipt.modelRevision
-  if (!sameRevision) {
-    const previousPolicy = readMainGenerationPolicy(input.previousRun.binding.sourceManifest.policy)
-    const previousMaxOutput = Math.min(
-      previousReceipt.capabilityEvidence.maxOutputTokens,
-      previousPolicy.budget.maxOutputPerRequest,
-      limits.modelMaxOutputTokens ?? Infinity,
-    )
-    const currentPolicyCap = Math.min(limits.userMaxOutputTokens, limits.modelMaxOutputTokens ?? limits.userMaxOutputTokens)
-    const currentMaxOutput = Math.min(currentReceipt.capabilityEvidence.maxOutputTokens, currentPolicyCap)
-    if (currentMaxOutput > previousMaxOutput) {
-      return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'max-output-increased' }
-    }
-    if (currentMaxOutput < previousMaxOutput) return { kind: 'unchanged' }
+  const previousRunMaxOutput = effectiveRunMaxOutputTokens(input.previousRun)
+    ?? previousReceipt.capabilityEvidence.maxOutputTokens
+  const previousMaxOutput = Math.min(
+    Math.max(previousRunMaxOutput, input.highestEffectiveMaxOutput ?? 0),
+    limits.modelMaxOutputTokens ?? Infinity,
+  )
+  const currentPolicyCap = Math.min(limits.userMaxOutputTokens, limits.modelMaxOutputTokens ?? limits.userMaxOutputTokens)
+  const currentMaxOutput = Math.min(currentReceipt.capabilityEvidence.maxOutputTokens, currentPolicyCap)
+  if (!sameRevision && currentMaxOutput > previousMaxOutput) {
+    return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'max-output-increased' }
   }
+  if (currentMaxOutput < previousMaxOutput) return { kind: 'unchanged' }
   const mappingSource = resolveModelProfileReasoningSource(currentModel)
   if (mappingSource === 'probed' && !hasFreshProbedReasoning(currentModel)) return { kind: 'unchanged' }
   if (sameRevision && input.previousReasoning === null
@@ -311,6 +334,7 @@ function evaluateSameModelUpgrade(
     hasReasoningControl: Boolean(mapping),
     previousReasoningObserved: input.previousReasoningObserved ?? true,
     rejectedDirectives: input.rejectedReasoningDirectives ?? [],
+    executedReasoningBaselines: input.executedReasoningBaselines,
   })) {
     return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'reasoning-reduced' }
   }

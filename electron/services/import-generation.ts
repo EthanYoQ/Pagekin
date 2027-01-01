@@ -13,7 +13,12 @@ import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthorit
 import type { SafeGenerationModelReceipt } from './generation-source-binding'
 import { REASONING_REJECTED } from './generation-run-service'
 import { captureImportGenerationContext, importGenerationSlotKey, importSlotClick, IMPORT_STAGE_OPERATION } from './import-generation-source'
-import { evaluateImportModelTransition, hasUnderlyingModelIdentityChanged, type ImportModelTransition } from './import-generation-model'
+import {
+  effectiveRunMaxOutputTokens,
+  evaluateImportModelTransition,
+  hasUnderlyingModelIdentityChanged,
+  type ImportModelTransition,
+} from './import-generation-model'
 import { rootBudgetExhausted } from '../../src/shared/generation-contract'
 import { IMPORT_CARD_RECOVERY_PURPOSE } from '../../src/services/workflows/commands/import-inference-contract'
 
@@ -93,6 +98,9 @@ export class ImportGeneration {
   }
   private readRunAttemptReasoning(attemptIds: readonly string[], budget: GenerationBudgetReceipt) {
     let latest: { reasoning: ProviderReasoningDirective | null; reasoningStage?: GenerationReasoningStage; reasoningTokens: number | null } | null = null
+    const executedDirectives: ProviderReasoningDirective[] = []
+    let observedNullReasoning = false
+    let maxReasoningTokens: number | null = null
     const rejectedDirectives: ProviderReasoningDirective[] = []
     let observedRejected = false
     let observedRejectedStage: GenerationReasoningStage | undefined
@@ -119,11 +127,17 @@ export class ImportGeneration {
         if (parsedReasoning) pushUniqueDirective(rejectedDirectives, parsedReasoning)
         continue
       }
-      if (latest !== null) continue
       const reasoningTokens = typeof receipt.result?.usage?.reasoningTokens === 'number' ? receipt.result.usage.reasoningTokens : null
-      latest = { reasoning: parsedReasoning, reasoningStage: parsedStage, reasoningTokens }
+      if (reasoningTokens !== null) {
+        maxReasoningTokens = maxReasoningTokens === null ? reasoningTokens : Math.max(maxReasoningTokens, reasoningTokens)
+      }
+      if (parsedReasoning) pushUniqueDirective(executedDirectives, parsedReasoning)
+      else observedNullReasoning = true
+      if (latest === null) {
+        latest = { reasoning: parsedReasoning, reasoningStage: parsedStage, reasoningTokens }
+      }
     }
-    return { latest, rejectedDirectives, observedRejected, observedRejectedStage }
+    return { latest, executedDirectives, observedNullReasoning, maxReasoningTokens, rejectedDirectives, observedRejected, observedRejectedStage }
   }
   private reasoningEvidenceFor(run: DurableGenerationRun) {
     const slot = this.context(run).slot
@@ -146,8 +160,24 @@ export class ImportGeneration {
     const mergeRejected = (directives: readonly ProviderReasoningDirective[]) => {
       for (const directive of directives) pushUniqueDirective(rejectedDirectives, directive)
     }
+    const executedReasoningBaselines: (ProviderReasoningDirective | null)[] = []
+    let observedNullReasoning = false
+    const mergeExecuted = (directives: readonly ProviderReasoningDirective[], hadNull: boolean) => {
+      for (const directive of directives) {
+        if (!executedReasoningBaselines.some(existing => existing !== null && sameProviderDirective(existing, directive))) {
+          executedReasoningBaselines.push(directive)
+        }
+      }
+      if (hadNull && !observedNullReasoning) {
+        observedNullReasoning = true
+        executedReasoningBaselines.push(null)
+      }
+    }
     const direct = this.readRunAttemptReasoning(attemptIdsByRun.get(run.runId) ?? [], budget)
     mergeRejected(direct.rejectedDirectives)
+    mergeExecuted(direct.executedDirectives, direct.observedNullReasoning)
+    let maxReasoningTokens = direct.maxReasoningTokens
+    let highestEffectiveMaxOutput = effectiveRunMaxOutputTokens(run)
     let active = direct.latest, stageFallback: typeof active = null
     let observedRejected = direct.observedRejected, rejectedStage = direct.observedRejectedStage
     const slotKey = importGenerationSlotKey(slot)
@@ -155,33 +185,62 @@ export class ImportGeneration {
       .pluck().all(run.rootActionId) as string[]
     for (let index = rootRunIds.length - 1; index >= 0; index -= 1) {
       const priorId = rootRunIds[index]!
-      const priorAttemptIds = priorId === run.runId ? undefined : attemptIdsByRun.get(priorId)
-      if (!priorAttemptIds?.length) continue
+      if (priorId === run.runId) continue
       const prior = this.runs.get(priorId)
       if (!sameRootAndUnderlyingModel(prior)) continue
+      const priorMaxOutput = effectiveRunMaxOutputTokens(prior)
+      if (priorMaxOutput !== undefined) {
+        highestEffectiveMaxOutput = highestEffectiveMaxOutput === undefined
+          ? priorMaxOutput
+          : Math.max(highestEffectiveMaxOutput, priorMaxOutput)
+      }
+      const priorAttemptIds = attemptIdsByRun.get(priorId)
+      if (!priorAttemptIds?.length) continue
       const found = this.readRunAttemptReasoning(priorAttemptIds, budget)
       mergeRejected(found.rejectedDirectives)
       if (found.observedRejected) {
         observedRejected = true
         rejectedStage ??= found.observedRejectedStage
       }
+      const sameSlot = prior.binding.sourceManifest.importSlotKey === slotKey
+      const sameStage = sameSlot || (
+        IMPORT_OPERATIONS.has(String(prior.binding.sourceManifest.operation))
+        && Boolean(prior.binding.sourceManifest.importSlot)
+        && typeof prior.binding.sourceManifest.importSlotKey === 'string'
+        && (() => {
+          const priorSlot = this.context(prior).slot
+          return priorSlot.runId === slot.runId && priorSlot.stage === slot.stage
+        })()
+      )
+      if (!sameStage) continue
+      mergeExecuted(found.executedDirectives, found.observedNullReasoning)
+      if (found.maxReasoningTokens !== null) {
+        maxReasoningTokens = maxReasoningTokens === null ? found.maxReasoningTokens : Math.max(maxReasoningTokens, found.maxReasoningTokens)
+      }
       if (active || !found.latest) continue
-      if (prior.binding.sourceManifest.importSlotKey === slotKey) { active = found.latest; continue }
-      if (stageFallback || !IMPORT_OPERATIONS.has(String(prior.binding.sourceManifest.operation))
-        || !prior.binding.sourceManifest.importSlot || typeof prior.binding.sourceManifest.importSlotKey !== 'string') continue
-      const priorSlot = this.context(prior).slot
-      if (priorSlot.runId === slot.runId && priorSlot.stage === slot.stage) stageFallback = found.latest
+      if (sameSlot) active = found.latest
+      else if (!stageFallback) stageFallback = found.latest
     }
     const resolved = active ?? stageFallback
     if (resolved) {
       return {
-        previousReasoning: resolved.reasoning, previousReasoningTokens: resolved.reasoningTokens,
-        previousReasoningObserved: true, rejectedDirectives, reasoningStage: resolved.reasoningStage ?? defaultStage,
+        previousReasoning: resolved.reasoning,
+        previousReasoningTokens: maxReasoningTokens ?? resolved.reasoningTokens,
+        previousReasoningObserved: true,
+        executedReasoningBaselines,
+        highestEffectiveMaxOutput,
+        rejectedDirectives,
+        reasoningStage: resolved.reasoningStage ?? defaultStage,
       }
     }
     return {
-      previousReasoning: null, previousReasoningTokens: null,
-      previousReasoningObserved: observedRejected, rejectedDirectives, reasoningStage: rejectedStage ?? defaultStage,
+      previousReasoning: null,
+      previousReasoningTokens: null,
+      previousReasoningObserved: observedRejected,
+      executedReasoningBaselines,
+      highestEffectiveMaxOutput,
+      rejectedDirectives,
+      reasoningStage: rejectedStage ?? defaultStage,
     }
   }
   modelTransition(
@@ -196,9 +255,12 @@ export class ImportGeneration {
     const rejectedReasoningDirectives = [...evidence.rejectedDirectives]
     if (this.rejectedDirectivesForModel) {
       const previousModelId = (run.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId
-      const targetModel = (previousModelId ? this.loadModel(previousModelId) : null)
-        ?? (candidateModelId ? this.loadModel(candidateModelId) : null)
-      if (targetModel) {
+      const normalizedCandidateId = allowModelSwitch ? candidateModelId?.trim() || undefined : undefined
+      const modelIds = [previousModelId, normalizedCandidateId !== previousModelId ? normalizedCandidateId : undefined]
+      for (const modelId of modelIds) {
+        const targetModel = modelId ? this.loadModel(modelId) : null
+        if (!targetModel) continue
+        if (modelId === normalizedCandidateId && (targetModel.id !== modelId || !isGenerationModel(targetModel))) continue
         for (const directive of this.rejectedDirectivesForModel(targetModel)) {
           pushUniqueDirective(rejectedReasoningDirectives, directive)
         }
@@ -212,6 +274,8 @@ export class ImportGeneration {
       previousReasoning: evidence.previousReasoning,
       previousReasoningTokens: evidence.previousReasoningTokens,
       previousReasoningObserved: evidence.previousReasoningObserved,
+      executedReasoningBaselines: evidence.executedReasoningBaselines,
+      highestEffectiveMaxOutput: evidence.highestEffectiveMaxOutput,
       rejectedReasoningDirectives,
       reasoningStage: evidence.reasoningStage,
       creativeStrategy: this.creativeStrategy(),
@@ -423,7 +487,6 @@ export class ImportGeneration {
     const resetsCompact = (transition: ImportModelTransition) =>
       transition.kind === 'switched-model'
       || transition.kind === 'capacity-upgraded'
-      || transition.kind === 'previous-model-removed'
     const resetCompactSingle = resetsCompact(existingTransition) || resetsCompact(latestTransition)
     const retainedModelId = latestTransition.kind === 'switched-same-underlying-model'
       ? latestTransition.nextModelId
@@ -452,7 +515,7 @@ export class ImportGeneration {
       }
       if (latestTransition.kind === 'previous-model-removed') {
         assertReplacementGenerationModel()
-        return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
+        return { retryOf: existing, chapterCount: totalChapters, ...(resetCompactSingle ? { resetCompactSingle: true } : {}) }
       }
       return {
         retryOf: existing,
@@ -466,7 +529,7 @@ export class ImportGeneration {
     }
     if (latestTransition.kind === 'previous-model-removed') {
       assertReplacementGenerationModel()
-      return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
+      return { retryOf: existing, chapterCount: totalChapters, ...(resetCompactSingle ? { resetCompactSingle: true } : {}) }
     }
     const parentRootActionId = selection.parentRootActionId
       ?? (lineage && this.rootCanDispatch(lineage.rootActionId) ? lineage.rootActionId : undefined)

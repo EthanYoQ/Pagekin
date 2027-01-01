@@ -2546,7 +2546,7 @@ it('#1651 R4 Codex P2 + r5115234209 候选同底层克隆模型已被内存隔�
   const child1Slot = blueprintSlot(RUN, f.chapters.slice(0, 1))
   expect(() => beginImport(owner, child1Slot, exec2, cloneB.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
 
-  cloneB.reasoningMapping = {
+  models[1]!.reasoningMapping = {
     adapter: 'openai-thinking-budget',
     supportedEfforts: ['off', 'low', 'high'],
     providerValues: { off: 0, low: 1024, high: 4096 },
