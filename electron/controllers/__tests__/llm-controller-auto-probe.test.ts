@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, IpcHandler>(),
   models: { current: [] as unknown[] },
   globalConfig: { current: {} as Record<string, unknown> },
+  timeoutMarkers: { current: {} as Record<string, unknown> },
   failModelsWrite: { current: false },
 }))
 
@@ -40,7 +41,11 @@ vi.mock('../../utils/config-utils', () => ({
   }),
   tryReadJsonFile: vi.fn((filePath: string) => ({
     status: 'ok',
-    value: structuredClone(filePath === 'models.json' ? mocks.models.current : mocks.globalConfig.current),
+    value: structuredClone(
+      filePath === 'models.json' ? mocks.models.current
+        : filePath.endsWith('reasoning-probe-backoff.json') ? mocks.timeoutMarkers.current
+        : mocks.globalConfig.current,
+    ),
   })),
   writeJsonFile: vi.fn((filePath: string, value: unknown) => {
     if (filePath === 'models.json') {
@@ -48,6 +53,7 @@ vi.mock('../../utils/config-utils', () => ({
       mocks.models.current = structuredClone(value) as unknown[]
     }
     if (filePath === 'config.json') mocks.globalConfig.current = structuredClone(value) as Record<string, unknown>
+    if (filePath.endsWith('reasoning-probe-backoff.json')) mocks.timeoutMarkers.current = structuredClone(value) as Record<string, unknown>
   }),
 }))
 
@@ -90,6 +96,7 @@ beforeEach(() => {
   mocks.handlers.clear()
   mocks.models.current = [modelProfile()]
   mocks.globalConfig.current = {}
+  mocks.timeoutMarkers.current = {}
   mocks.failModelsWrite.current = false
 })
 
@@ -498,5 +505,39 @@ describe('llm-controller auto reasoning probe', () => {
     expect(stored().reasoningMapping).toBeUndefined()
     expect(stored().reasoningAutoProbe).toMatchObject({ version: 2, status: 'probed', mapping: LOW_MAPPING })
     expect(controller.modelExecutionLeases.begin(base.id).modelRevision).toBe(lease.modelRevision)
+  })
+
+  it('persists timeout backoff across controller restart without plaintext secrets and clears on clearReasoningMapping', async () => {
+    vi.useFakeTimers()
+    const first = registerLLMController({
+      emitAutoProbe: vi.fn(),
+      probe: async () => ({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' }),
+    })
+    try {
+      expect(await first.reasoningReadiness.ensureReady(stored(), { signal: new AbortController().signal, waitMs: 60_000 }))
+        .toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+      first.cancelAllAutoProbes()
+      expect(Object.keys(mocks.timeoutMarkers.current)).toEqual(['m1'])
+      expect(JSON.stringify(mocks.timeoutMarkers.current)).not.toContain(stored().apiKey)
+
+      mocks.handlers.clear()
+      const restartedProbe = vi.fn(() => new Promise<ReasoningProbeResult>(() => {}))
+      const second = registerLLMController({ emitAutoProbe: vi.fn(), probe: restartedProbe })
+      try {
+        const received = vi.fn()
+        void second.reasoningReadiness.ensureReady(stored(), { signal: new AbortController().signal, waitMs: 60_000 }).then(received)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+        expect(restartedProbe).toHaveBeenCalledOnce()
+
+        expect(await call('llm:save-model', stored(), { clearReasoningMapping: true })).toEqual({ success: true })
+        expect(Object.keys(mocks.timeoutMarkers.current)).toEqual([])
+      } finally {
+        second.cancelAllAutoProbes()
+      }
+    } finally {
+      first.cancelAllAutoProbes()
+      vi.useRealTimers()
+    }
   })
 })

@@ -237,6 +237,7 @@ export class GeminiProvider implements ILLMProvider {
         } catch (error) {
           if (providerError) throw error
           if (!opts.visibleOnly) return
+          providerError = 'LLM_STREAM_INVALID'
           transport.errorCode('STREAM_INVALID')
           throw error
         }
@@ -305,7 +306,7 @@ export class GeminiProvider implements ILLMProvider {
       if (opts.signal.aborted) {
         opts.onError('LLM_CANCELLED', opts.visibleOnly ? visible.text : undefined, visibleUsage)
       } else {
-        const code = providerError ?? (transport.networkFailure ? 'LLM_STREAM_NETWORK_FAILED' : String(error))
+        const code = providerError ?? (transport.networkFailure ? 'LLM_STREAM_NETWORK_FAILED' : 'LLM_STREAM_FAILED')
         opts.onError(code, opts.visibleOnly ? visible.text : undefined, visibleUsage)
       }
     } finally {
