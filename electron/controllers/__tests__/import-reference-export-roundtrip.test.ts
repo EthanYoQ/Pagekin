@@ -495,6 +495,179 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     expect(countIteratedMatches(mdOutlineOversized)).toBeLessThan(100)
   })
 
+  it('含大纲合并 Markdown 不因正文引文、多卷重置、倒叙首章、小剩余配额或第三方无尾分隔线而吞章', async () => {
+    const inlineQuoteInCh2 = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '## 第1章：梗概一', '大纲一。', '', '## 第2章：梗概二', '大纲二。', '', '---', '',
+      '# 第1章 雨夜叩门声', '', '正文一。', '', '---', '',
+      '# 第2章 水下三下板', '', '正文二。', '# 第1章 失踪者手记', '手记内容。', '', '---', '',
+      '# 第3章 兽腹下的三响', '', '正文三。', '', '---', '',
+    ].join('\n')
+    choose('正文引文二章.md', inlineQuoteInCh2)
+    expect((await selectReference('md-outline-inline-quote-ch2'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-outline-inline-quote-ch2').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: '雨夜叩门声', content: '正文一。' },
+      { title: '水下三下板', content: '正文二。' },
+      { title: '失踪者手记', content: '手记内容。' },
+      { title: '兽腹下的三响', content: '正文三。' },
+    ])
+
+    const inlineQuoteInLastCh = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '## 第1章：梗概一', '大纲一。', '', '---', '',
+      '# 第1章 雨夜叩门声', '', '正文一。', '', '---', '',
+      '# 第2章 水下三下板', '', '正文二。', '# 第1章 失踪者手记', '手记内容。', '', '---', '',
+    ].join('\n')
+    choose('正文引文末章.md', inlineQuoteInLastCh)
+    expect((await selectReference('md-outline-inline-quote-last'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-outline-inline-quote-last').map(ch => ch.title)).toEqual([
+      '雨夜叩门声', '水下三下板', '失踪者手记',
+    ])
+
+    const multiVolumeWithOutline = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '## 第1章：总纲', '全书梗概。', '', '---', '',
+      '# 第1章 卷一开端', '', '卷一正文一。', '', '---', '',
+      '# 第2章 卷一高潮', '', '卷一正文二。', '', '---', '',
+      '# 第1章 卷二开端', '', '卷二正文一。', '', '---', '',
+      '# 第2章 卷二高潮', '', '卷二正文二。', '', '---', '',
+    ].join('\n')
+    choose('多卷含大纲.md', multiVolumeWithOutline)
+    expect((await selectReference('md-outline-multi-volume'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-outline-multi-volume').map(ch => ch.title)).toEqual([
+      '卷一开端', '卷一高潮', '卷二开端', '卷二高潮',
+    ])
+
+    const flashbackWithOutline = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '## 第1章：梗概', '大纲。', '', '---', '',
+      '# 第2章 倒叙开篇', '', '倒叙正文。', '', '---', '',
+      '# 第1章 回到起点', '', '起点正文。', '', '---', '',
+    ].join('\n')
+    choose('倒叙含大纲.md', flashbackWithOutline)
+    expect((await selectReference('md-outline-flashback'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-outline-flashback').map(ch => ch.title)).toEqual([
+      '倒叙开篇', '回到起点',
+    ])
+
+    const thirdPartyOutlineNoTrailingRule = [
+      '# 断碑录', '', '> 悬疑 · 佚名', '', '---', '',
+      '# 大纲', '全书梗概。', '',
+      '# 第1章 雨夜', '第一章正文。', '', '---', '',
+      '# 第2章 黎明', '第二章正文。',
+    ].join('\n')
+    choose('第三方大纲无尾线.md', thirdPartyOutlineNoTrailingRule)
+    expect((await selectReference('md-3p-outline-no-tail'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-3p-outline-no-tail').map(ch => ({ src: ch.src, title: ch.title }))).toEqual([
+      { src: 1, title: '雨夜' },
+      { src: 2, title: '黎明' },
+    ])
+
+    const h1OutlineFourRealTwo = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章：梗概一', '大纲一。', '', '---', '',
+      '# 第2章：梗概二', '大纲二。', '', '---', '',
+      '# 第3章：梗概三', '大纲三。', '', '---', '',
+      '# 第4章：梗概四', '大纲四。', '', '---', '',
+      '# 第1章 雨夜叩门声', '', '正文一。', '', '---', '',
+      '# 第2章 水下三下板', '', '正文二。', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(h1OutlineFourRealTwo, 3, true).chapters.map(ch => ch.title)).toEqual([
+      '雨夜叩门声', '水下三下板',
+    ])
+  })
+
+  it.each([
+    [
+      '英文大纲后接 Prologue',
+      '# Dark Harbor\n\n> Mystery · General\n\n---\n\n# Plot Outline\n\nSummary.\n\n---\n\n# Prologue\n\nTen years ago the lighthouse burned.\n\n---\n\n# Chapter 1 Arrival\n\nRain hit the pier.\n\n---\n\n',
+      'Ten years ago the lighthouse burned.',
+      'Rain hit the pier.',
+    ],
+    [
+      '中文大纲后接序章',
+      '# 断碑录\n\n> 悬疑 · 全龄\n\n---\n\n# 情节大纲\n\n## 第1章：梗概\n大纲。\n\n---\n\n# 序章 十年前的火\n\n旧书楼在雨夜化为灰烬。\n\n---\n\n# 第1章 雨夜叩门声\n\n正文一。\n\n---\n\n',
+      '旧书楼在雨夜化为灰烬。',
+      '正文一。',
+    ],
+    [
+      '中文大纲后接第0章',
+      '# 断碑录\n\n> 悬疑 · 全龄\n\n---\n\n# 情节大纲\n\n## 第1章：梗概\n大纲。\n\n---\n\n# 第0章 楔子\n\n楔子真实正文。\n\n---\n\n# 第1章 雨夜叩门声\n\n正文一。\n\n---\n\n',
+      '楔子真实正文。',
+      '正文一。',
+    ],
+  ] as const)('合并 Markdown 大纲后紧跟真实序章时剥离大纲并完整保留序章（%s）', async (label, source, prologueSnippet, bodySnippet) => {
+    choose(`大纲后序章-${label}.md`, source)
+    expect((await selectReference(`md-outline-prologue-${label}`))?.success).toBe(true)
+    const chapters = persistedReferenceChapters(`md-outline-prologue-${label}`)
+    expect(chapters.some(ch => ch.content.includes(prologueSnippet))).toBe(true)
+    expect(chapters.some(ch => ch.content.includes(bodySnippet))).toBe(true)
+    expect(chapters.some(ch => ch.content.includes('Summary.') || ch.content.includes('大纲。'))).toBe(false)
+  })
+
+  it('书名本身带章号的合并 Markdown 导出正常剥离书头与大纲，非大纲混级二级章与混排纯文本章不被误吞', async () => {
+    const numberedBookEn = [
+      '# Chapter 1 Book', '', '> Mystery · General', '', '---', '',
+      '# Outline', '', '## Chapter 1 Plan', 'Summary one.', '', '---', '',
+      '# Chapter 1 Real', '', 'Real body.', '', '---', '',
+    ].join('\n')
+    choose('书名带章号英文.md', numberedBookEn)
+    expect((await selectReference('md-numbered-book-en'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-numbered-book-en').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'Real', content: 'Real body.' },
+    ])
+
+    const numberedBookZh = [
+      '# 第1章 失踪', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '## 第1章：梗概一', '大纲一。', '', '## 第2章：梗概二', '大纲二。', '', '---', '',
+      '# 第1章 雨夜叩门声', '', '正文一。', '', '---', '',
+      '# 第2章 水下三下板', '', '正文二。', '', '---', '',
+    ].join('\n')
+    choose('书名带章号中文.md', numberedBookZh)
+    expect((await selectReference('md-numbered-book-zh'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-numbered-book-zh').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '雨夜叩门声', content: '正文一。' },
+      { src: 2, title: '水下三下板', content: '正文二。' },
+    ])
+
+    const h2Ch1ThenH1Ch2 = [
+      '# 断碑录', '', '> 悬疑 · 佚名', '', '---', '',
+      '## 第1章 序幕', '', '真实第一章正文。', '', '---', '',
+      '# 第2章 归来', '', '真实第二章正文。', '', '---', '',
+    ].join('\n')
+    choose('混级二级首章.md', h2Ch1ThenH1Ch2)
+    expect((await selectReference('md-h2-ch1-then-h1-ch2'))?.success).toBe(true)
+    const mixedH2 = persistedReferenceChapters('md-h2-ch1-then-h1-ch2')
+    expect(mixedH2.map(ch => ({ src: ch.src, title: ch.title }))).toEqual([
+      { src: 1, title: '序幕' },
+      { src: 2, title: '归来' },
+    ])
+    expect(mixedH2[0]?.content).toContain('真实第一章正文。')
+
+    const h2PrefaceBeforeH1 = [
+      '# 断碑录', '', '> 悬疑 · 佚名', '', '---', '',
+      '## 卷首语', '', '十年前的那个雨夜，旧书楼烧成了灰烬。', '', '---', '',
+      '# 第1章 归来', '', '正文一。', '', '---', '',
+    ].join('\n')
+    choose('二级卷首语.md', h2PrefaceBeforeH1)
+    expect((await selectReference('md-h2-preface'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-h2-preface').some(ch => ch.content.includes('十年前的那个雨夜，旧书楼烧成了灰烬。'))).toBe(true)
+
+    const mixedMdAndPlain = [
+      '# Chapter 1 A', '', 'Body 1.', '',
+      '# Chapter 2 B', '', 'Body 2.', '',
+      'Chapter 3 C', '', 'Body 3.',
+    ].join('\n')
+    choose('混排纯文本章.md', mixedMdAndPlain)
+    expect((await selectReference('md-mixed-plain-ch3'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-mixed-plain-ch3').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'A', content: 'Body 1.' },
+      { src: 2, title: 'B', content: 'Body 2.' },
+      { src: 3, title: 'C', content: 'Body 3.' },
+    ])
+  })
+
   it('不误伤普通 Markdown 以 # 第1章 开头带引用块与分隔线的首章正文，也不把代码块内章标题拆章', async () => {
     const ordinaryMd = [
       '# 第1章 晨曦',
@@ -629,6 +802,43 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
       { src: 4, title: '暗室', content: '第一幕：暗室\n\n正文四。' },
       { src: 5, title: '追问', content: '第2章到底去哪儿了？' },
       { src: 6, title: '再问', content: '第2章 到底去哪儿了？' },
+    ])
+  })
+
+  it('拆解参考书 EPUB 不把卷标加本章标题页硬拆两章、不因首段问句丢章号、跳过多卷目录与标准中英版权页并识别书名号下划线标题', async () => {
+    const volAndChapterEpub = buildStandardEpub(
+      {
+        'ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><p class="vol">第一卷</p><p class="title">第1章 碑裂</p><p>正文一，风吹过断碑。</p></body></html>',
+        'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第二卷</h1><h2>第2章 潮生</h2><p>正文二。</p></body></html>',
+        'ch6.xhtml': '<html><head><title>第6章 再问</title></head><body><h1>再问</h1><p>第2章 到底去哪儿了？</p><p>她低头翻看目录。</p></body></html>',
+      },
+      ['ch1.xhtml', 'ch2.xhtml', 'ch6.xhtml'],
+    )
+    choose('卷标与问句.epub', volAndChapterEpub)
+    expect((await selectReference('epub-vol-and-question'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-vol-and-question').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '碑裂', content: '第一卷\n\n正文一，风吹过断碑。' },
+      { src: 2, title: '潮生', content: '第二卷\n\n正文二。' },
+      { src: 6, title: '再问', content: '第2章 到底去哪儿了？\n\n她低头翻看目录。' },
+    ])
+
+    const realWorldFrontMatterEpub = buildStandardEpub(
+      {
+        'toc.xhtml': '<html><head><title>目录</title></head><body><h1>目录</h1><p>卷一：风起旧港</p><ul><li>1. <a href="ch1.xhtml">第1章 碑裂</a></li><li>2. <a href="ch2.xhtml">第2章 潮生</a></li></ul><p>卷二：暗潮汹涌</p><p>卷三：青铜密室</p><p>卷四：终局谜底</p><ul><li>3. <a href="ch3.xhtml">第3章 归航</a></li></ul></body></html>',
+        'copyright.xhtml': '<html><head><title>版权信息</title></head><body><h1>版权信息</h1><p>书名：断碑录</p><p>作者：沈砚</p><p>策划编辑：张三</p><p>特约编辑：李四</p><p>出版时间：2026年5月</p><p>字数：30万字</p><p>电子书制作：青石数字出版</p><p>版权所有，侵权必究。</p></body></html>',
+        'ch1.xhtml': '<html><head><title>断碑录_第1章 碑裂</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+        'ch2.xhtml': '<html><head><title>第2章 潮生_断碑录</title></head><body><h1>潮生</h1><p>正文二。</p></body></html>',
+        'ch5.xhtml': '<html><head><title>《断碑录》第5章 暗潮</title></head><body><h1>暗潮</h1><p>正文五。</p></body></html>',
+      },
+      ['toc.xhtml', 'copyright.xhtml', 'ch1.xhtml', 'ch2.xhtml', 'ch5.xhtml'],
+      '<guide><reference type="toc" href="toc.xhtml"/><reference type="copyright-page" href="copyright.xhtml"/></guide>',
+    )
+    choose('真实多卷目录版权.epub', realWorldFrontMatterEpub)
+    expect((await selectReference('epub-real-front-matter'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-real-front-matter').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '碑裂', content: '正文一。' },
+      { src: 2, title: '潮生', content: '正文二。' },
+      { src: 5, title: '暗潮', content: '正文五。' },
     ])
   })
 

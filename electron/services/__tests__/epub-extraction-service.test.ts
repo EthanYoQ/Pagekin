@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { extractEpubChapters } from '../epub-extraction-service'
 import { storedZip } from './epub-test-fixture'
@@ -468,5 +468,85 @@ describe('EPUB chapter extraction', () => {
       { title: '第2章 潮生', content: '正文二。' },
     ])
     await expect(extractEpubChapters(tocWithRealProse)).resolves.toHaveLength(2)
+  })
+
+  it('protects short real chapters inside toc-named files while skipping numbered-list TOCs and standard publishing copyright pages', async () => {
+    const shortZhChapterInToc = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch2"/></spine></package>`,
+      'toc.xhtml': '<html><head><title>第1章 归来</title></head><body><h1>第1章 归来</h1><p>他回来了。</p><p><a href="ch2.xhtml">下一章</a></p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 后续</title></head><body><h1>第2章 后续</h1><p>第二章正文。</p></body></html>',
+    })
+    const shortEnChapterWithFootnoteInToc = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch2"/></spine></package>`,
+      'toc.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One</h1><p>Short body.<a href="#note">1</a></p></body></html>',
+      'ch2.xhtml': '<html><head><title>Chapter 2 Two</title></head><body><h1>Chapter 2 Two</h1><p>Second body.</p></body></html>',
+    })
+    const numberedListTocAndEnCopyright = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>',
+      'OPS/content.opf': `<package version="2.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="copyright" href="copyright.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="copyright"/><itemref idref="ch1"/></spine>
+      <guide><reference type="toc" href="toc.xhtml"/><reference type="copyright-page" href="copyright.xhtml"/></guide></package>`,
+      'OPS/toc.xhtml': `<html><head><title>Contents</title></head><body><h1>Contents</h1><ol>${Array.from({ length: 25 }, (_, i) => `<li>${i + 1}. <a href="ch${i + 1}.xhtml">Title ${i + 1}</a></li>`).join('')}</ol></body></html>`,
+      'OPS/copyright.xhtml': '<html><head><title>Copyright</title></head><body><p>eBook Edition</p><p>Edited by John Smith</p><p>Typesetting by Harbor Press</p><p>Library of Congress Cataloging-in-Publication Data</p><p>Names: Doe, Jane, author.</p><p>Title: Dark Harbor / Jane Doe.</p><p>10 9 8 7 6 5 4 3 2 1</p></body></html>',
+      'OPS/ch1.xhtml': '<html><head><title>Chapter 1 Arrival</title></head><body><h1>Arrival</h1><p>Rain hit the pier.</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(shortZhChapterInToc)).resolves.toHaveLength(2)
+    await expect(extractEpubChapters(shortEnChapterWithFootnoteInToc)).resolves.toHaveLength(2)
+    await expect(extractEpubChapters(numberedListTocAndEnCopyright)).resolves.toEqual([
+      { title: 'Chapter 1 Arrival', content: 'Rain hit the pier.' },
+    ])
+  })
+
+  it('parses guillemet/underscore title separators, avoids duplicating own chapter heading after volume label, and scans weak lines linearly', async () => {
+    const separatorsAndVolume = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch4" href="ch4.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/><itemref idref="ch4"/></spine></package>`,
+      'ch1.xhtml': '<html><head><title>《断碑录》第5章 暗潮</title></head><body><h1>暗潮</h1><p>正文五。</p></body></html>',
+      'ch2.xhtml': '<html><head><title>断碑录_第1章 碑裂</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+      'ch3.xhtml': '<html><head><title>第1章 碑裂_断碑录</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+      'ch4.xhtml': '<html><head><title>第1章 碑裂</title></head><body><p class="vol">第一卷</p><p class="title">第1章 碑裂</p><p>正文一。</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(separatorsAndVolume)).resolves.toEqual([
+      { title: '第5章 暗潮', content: '正文五。' },
+      { title: '第1章 碑裂', content: '正文一。' },
+      { title: '第1章 碑裂', content: '正文一。' },
+      { title: '第1章 碑裂', content: '第一卷\n\n第1章 碑裂\n\n正文一。' },
+    ])
+
+    const repeatedWeakArchive = simpleBook({
+      'chapter.xhtml': `<html><head><title>第1章 追问</title></head><body><h1>追问</h1>${'<p>第2章 到底在哪里？</p>'.repeat(200)}</body></html>`,
+    })
+    let sliceCalls = 0
+    const originalSlice = Array.prototype.slice
+    const spy = vi.spyOn(Array.prototype, 'slice').mockImplementation(function (this: unknown[], ...args: Parameters<typeof originalSlice>) {
+      sliceCalls++
+      return originalSlice.apply(this, args)
+    })
+    try {
+      await expect(extractEpubChapters(repeatedWeakArchive)).resolves.toEqual([
+        { title: '第1章 追问', content: Array.from({ length: 200 }, () => '第2章 到底在哪里？').join('\n\n') },
+      ])
+    } finally {
+      spy.mockRestore()
+    }
+    expect(sliceCalls).toBeLessThan(20)
   })
 })
