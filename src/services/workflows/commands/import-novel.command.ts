@@ -1041,6 +1041,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
+    const execution = this.requireGenerationExecution()
     const priorBlueprints = resolveImportPriorBlueprints(frozen)
     const removedModel = context.data.importRecoveryRemovedModel === true
     const planningModelId = trimmedImportRecoveryModelId(context) ?? context.generationModelId
@@ -1049,6 +1050,8 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       && frozen.modelContextWindowTokens > 0
       ? frozen.modelContextWindowTokens
       : undefined
+    const preserveOuterSlotBoundaries = removedModel
+      || (execution.mainOwned && Boolean(frozen))
     const planningBudget = {
       configSummary,
       savedBlueprints: priorBlueprints,
@@ -1059,6 +1062,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       systemRole: template.systemRole,
       writingLanguage,
       ...(frozenWindowTokens !== undefined ? { contextWindowTokens: frozenWindowTokens } : {}),
+      ...(preserveOuterSlotBoundaries ? { maxOutputTokens: null, reasoningActive: false } : {}),
     }
     let plannedBatches: ImportedChapter[][]
     if (removedModel) {
@@ -1165,7 +1169,6 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       validateItem: validateBlueprintSemanticItem,
     }
 
-    const execution = this.requireGenerationExecution()
     const planningSession = injectWritingSkillIntoSession(execution.session, context, 'planning')
     const initialCompactSingle = execution.mainOwned
       && orderedChapters.length === 1

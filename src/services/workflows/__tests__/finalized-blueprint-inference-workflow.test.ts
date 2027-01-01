@@ -100,9 +100,9 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
           apiKey: 'k',
           baseUrl: 'https://api.openai.com/v1',
           modelName: 'plan-128k',
-          capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
+          capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
-          maxTokens: 8192,
+          maxTokens: 16_384,
           temperature: 0.3,
           purposes: ['generation'],
         },
@@ -1055,5 +1055,129 @@ describe('createFinalizedBlueprintInferenceWorkflow', () => {
       ),
     ).rejects.toThrow(/第 12 章.*设置 → AI 模型/)
     expect(executeBatchMock).not.toHaveBeenCalled()
+  })
+
+  it('shrinks initial batch size for low maxOutputTokens and default-reasoning models like Qwen/Qwen3.8-27B', async () => {
+    const scenarios = [
+      {
+        label: '4K output model caps at 1 chapter per batch',
+        model: {
+          id: 'low-4k',
+          name: 'Low 4K',
+          provider: 'openai' as const,
+          protocol: 'openai' as const,
+          apiKey: 'k',
+          baseUrl: 'https://api.openai.com/v1',
+          modelName: 'gpt-4-turbo',
+          maxTokens: 4_096,
+          temperature: 0.3,
+          purposes: ['generation'] as ['generation'],
+        },
+        expectedBatches: [[1], [2], [3]],
+      },
+      {
+        label: 'Qwen/Qwen3.8-27B default reasoning (unsupported status) caps 16K output at 2 chapters per batch',
+        model: {
+          id: 'qwen-auto',
+          name: 'Qwen 3.8 27B',
+          provider: 'siliconflow' as const,
+          protocol: 'openai' as const,
+          apiKey: 'k',
+          baseUrl: 'https://api.siliconflow.cn/v1',
+          modelName: 'Qwen/Qwen3.8-27B',
+          reasoningOverride: 'auto' as const,
+          maxTokens: 16_384,
+          temperature: 0.3,
+          purposes: ['generation'] as ['generation'],
+        },
+        expectedBatches: [[1, 2], [3]],
+      },
+      {
+        label: 'Qwen/Qwen3.8-27B with reasoningOverride off restores full 3 chapters per batch',
+        model: {
+          id: 'qwen-off',
+          name: 'Qwen 3.8 27B Off',
+          provider: 'siliconflow' as const,
+          protocol: 'openai' as const,
+          apiKey: 'k',
+          baseUrl: 'https://api.siliconflow.cn/v1',
+          modelName: 'Qwen/Qwen3.8-27B',
+          reasoningOverride: 'off' as const,
+          maxTokens: 16_384,
+          temperature: 0.3,
+          purposes: ['generation'] as ['generation'],
+        },
+        expectedBatches: [[1, 2, 3]],
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      useLLMStore.setState({
+        models: [scenario.model],
+        defaultModelId: scenario.model.id,
+        stageModelIds: { planning: scenario.model.id },
+      })
+      const saved = new Set<number>()
+      mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+        if (channel === 'db:project-core-get') return { genre: '悬疑', premise: '雾港钟楼的秘密。' }
+        if (channel === 'db:finalized-chapters-without-blueprint') {
+          return [1, 2, 3].map(chapterNumber => ({
+            draftId: 400 + chapterNumber,
+            chapterNumber,
+            title: `第${chapterNumber}章`,
+            wordCount: 300,
+            contentBytes: 900,
+            contentHash: String(chapterNumber).repeat(64),
+          }))
+        }
+        if (channel === 'db:blueprint-get-all') {
+          return [...saved].sort((a, b) => a - b).map(savedBlueprint)
+        }
+        if (channel === 'db:draft-list-all') {
+          return [1, 2, 3].map(chapterNumber => ({
+            id: 400 + chapterNumber,
+            chapterNumber,
+            chapterTitle: `第${chapterNumber}章`,
+            version: 1,
+            status: 'finalized',
+          }))
+        }
+        if (channel === 'db:draft-get-full') {
+          const draftId = args[0] as number
+          const chapterNumber = draftId - 400
+          return {
+            id: draftId,
+            chapterNumber,
+            chapterTitle: `第${chapterNumber}章`,
+            version: 1,
+            status: 'finalized',
+            content: `第${chapterNumber}章短正文。`,
+            wordCount: 300,
+          }
+        }
+        throw new Error(`unexpected channel ${channel}`)
+      })
+
+      const observedBatches: number[][] = []
+      executeBatchMock.mockImplementation(async ({
+        batchInput,
+      }: {
+        batchInput?: import('../commands/infer-finalized-blueprints.command').FinalizedBlueprintBatchInput
+      }) => {
+        const nums = (batchInput?.chapters ?? []).map(chapter => chapter.number)
+        observedBatches.push(nums)
+        for (const num of nums) saved.add(num)
+        return { chapterNumbers: nums, characterSyncInput: nums.map(savedBlueprint) }
+      })
+
+      const definition = createFinalizedBlueprintInferenceWorkflow(PROJECT_PATH, PROJECT_SESSION, 'zh-CN')
+      await definition.steps[0]!.executor(
+        { id: `step-${scenario.model.id}`, name: definition.steps[0]!.name, status: 'running', logs: [] },
+        createRunContext(),
+        callbacks,
+      )
+
+      expect(observedBatches, scenario.label).toEqual(scenario.expectedBatches)
+    }
   })
 })

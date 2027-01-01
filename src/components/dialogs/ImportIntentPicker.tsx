@@ -1,9 +1,13 @@
 import { useId } from 'react'
-import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../shared/import-run'
 import { pluralEn } from '../../shared/plural-en'
+import type { CreativeStrategy } from '../../shared/reasoning-types'
 import type { StyleSampleSelectionStats } from '../../shared/style-sample-selection'
+import { resolveWritingLanguage, type WritingLanguage } from '../../shared/writing-language'
+import { resolveBlueprintModelBatchProfile } from '../../services/workflows/blueprint-inference-task'
 import type { ModularImportCostEstimate } from '../../services/workflows/import-workflow'
+import { useLLMStore } from '../../stores/llm-store'
 import { useLocaleStore } from '../../stores/locale-store'
+import { useProjectStore } from '../../stores/project-store'
 import { Check as Checkbox } from '../ui/Check'
 import {
   hasSelectedReferenceModules,
@@ -100,15 +104,34 @@ export function ImportIntentStep({
 export function ReferenceModulesList({
   referenceModules,
   inspectedChapterCount,
+  writingLanguage: writingLanguageProp,
+  creativeStrategy: creativeStrategyProp,
   onChangeReferenceModules,
 }: {
   referenceModules: ReferenceModuleSelection
   inspectedChapterCount?: number
+  writingLanguage?: WritingLanguage
+  creativeStrategy?: CreativeStrategy
   onChangeReferenceModules: (next: ReferenceModuleSelection) => void
 }) {
   const text = useLocaleStore(s => s.text)
+  const models = useLLMStore(s => s.models)
+  const defaultModelId = useLLMStore(s => s.defaultModelId)
+  const stageModelIds = useLLMStore(s => s.stageModelIds)
+  const currentWritingLanguage = useProjectStore(s => resolveWritingLanguage(s.currentProject?.novelConfig?.writingLanguage))
+  const currentCreativeStrategy = useProjectStore(s => s.currentProject?.novelConfig?.creativeStrategy)
+  const writingLanguage = writingLanguageProp ?? currentWritingLanguage
+  const creativeStrategy = writingLanguageProp !== undefined
+    ? creativeStrategyProp
+    : (creativeStrategyProp ?? currentCreativeStrategy)
+  const blueprintBatchSize = resolveBlueprintModelBatchProfile(undefined, {
+    operation: 'import-blueprints',
+    writingLanguage,
+    creativeStrategy,
+    modelState: { models, defaultModelId, stageModelIds },
+  }).initialBatchSize
   const blueprintCalls = inspectedChapterCount
-    ? Math.ceil(inspectedChapterCount / IMPORT_RUN_BLUEPRINT_BATCH_SIZE)
+    ? Math.ceil(inspectedChapterCount / blueprintBatchSize)
     : null
   const noReferenceModules = !hasSelectedReferenceModules(referenceModules)
 
@@ -162,7 +185,13 @@ export function ReferenceModulesList({
                 <span className="pi-check-desc" data-testid="reference-blueprints-calls">
                   {blueprintCalls !== null
                     ? text(`提炼每章情节结构与伏笔，调用 ${blueprintCalls} 次。`, `Extracts chapter plot structure and setups, ${blueprintCalls} ${pluralEn(blueprintCalls, 'call')}.`, `各章の構成と伏線を抽出します（${blueprintCalls}回呼び出し）。`)
-                    : text(`提炼每章情节结构与伏笔，每 ${IMPORT_RUN_BLUEPRINT_BATCH_SIZE} 章约调用 1 次。`, `Extracts chapter plot structure and setups, ~1 call per ${IMPORT_RUN_BLUEPRINT_BATCH_SIZE} ${pluralEn(IMPORT_RUN_BLUEPRINT_BATCH_SIZE, 'chapter')}.`, `各章の構成と伏線を抽出します（${IMPORT_RUN_BLUEPRINT_BATCH_SIZE}章ごとに約1回呼び出し）。`)}
+                    : text(
+                        `提炼每章情节结构与伏笔，每 ${blueprintBatchSize} 章约调用 1 次。`,
+                        blueprintBatchSize === 1
+                          ? 'Extracts chapter plot structure and setups, ~1 call per chapter.'
+                          : `Extracts chapter plot structure and setups, ~1 call per ${blueprintBatchSize} ${pluralEn(blueprintBatchSize, 'chapter')}.`,
+                        `各章の構成と伏線を抽出します（${blueprintBatchSize}章ごとに約1回呼び出し）。`,
+                      )}
                 </span>
               </>
             )}

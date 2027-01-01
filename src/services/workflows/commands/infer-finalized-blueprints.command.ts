@@ -22,16 +22,17 @@ import {
   utf8ByteLength,
 } from '../../../shared/finalized-blueprint-inference'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../../shared/project-session-context'
+import type { WritingLanguage } from '../../../shared/writing-language'
 import { useProjectStore } from '../../../stores/project-store'
 import { authorChapterTitle } from '../../chapter-retitle-rules'
 import { ipc } from '../../ipc-client'
-import { resolveOperationContextWindowTokens } from '../../model-routing'
 import { promptChapterHeading } from '../../prompt-language'
 import { resolvePromptTemplate, type PromptTemplate } from '../../prompt-templates'
 import { specificWriteFailure } from '../../specific-write-failure'
 import {
   buildBlueprintInferenceTask,
   createBlueprintInferenceBudgetEstimator,
+  resolveBlueprintModelBatchProfile,
   type BlueprintInferenceBudgetEstimator,
 } from '../blueprint-inference-task'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -123,9 +124,14 @@ const CHARACTER_SYNC_FAILED_NOTE = note(
 function planContiguousFinalizedSubBatches(
   orderedChapters: readonly FinalizedChapterForBlueprintInference[],
   generationModelId: string | undefined,
+  writingLanguage: WritingLanguage,
   interfaceLocale: CommandExecuteParams['context']['interfaceLocale'],
   estimator: BlueprintInferenceBudgetEstimator,
 ): FinalizedChapterForBlueprintInference[][] {
+  const modelProfile = resolveBlueprintModelBatchProfile(generationModelId, {
+    operation: 'infer-finalized-blueprints',
+    writingLanguage,
+  })
   const planned = planBlueprintInferenceBatches(
     orderedChapters.map(chapter => ({
       chapter,
@@ -133,11 +139,11 @@ function planContiguousFinalizedSubBatches(
       contentBytes: chapter.contentBytes ?? utf8ByteLength(chapter.content),
     })),
     {
-      contextWindowTokens: resolveOperationContextWindowTokens(
-        'infer-finalized-blueprints',
-        generationModelId,
-      ),
+      contextWindowTokens: modelProfile.contextWindowTokens,
       maxBatchSize: InferFinalizedBlueprintsCommand.MAX_ITEMS_PER_BATCH,
+      maxOutputTokens: modelProfile.maxOutputTokens,
+      reasoningActive: modelProfile.reasoningActive,
+      writingLanguage,
       extraPromptBytesForBatch: estimator.forPlannedChapters(
         orderedChapters.map(chapter => chapter.number),
       ),
@@ -211,6 +217,7 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
     planContiguousFinalizedSubBatches(
       orderedChapters,
       context.generationModelId,
+      writingLanguage,
       context.interfaceLocale,
       createBlueprintInferenceBudgetEstimator({
         configSummary,
@@ -262,6 +269,7 @@ export class InferFinalizedBlueprintsCommand extends BaseWorkflowCommand<Bluepri
     const plannedBatches = planContiguousFinalizedSubBatches(
       orderedChapters,
       context.generationModelId,
+      writingLanguage,
       context.interfaceLocale,
       createBlueprintInferenceBudgetEstimator({
         configSummary,

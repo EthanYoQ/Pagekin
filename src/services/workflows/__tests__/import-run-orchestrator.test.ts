@@ -1518,4 +1518,174 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     expect(deps.inferBlueprints).not.toHaveBeenCalled()
     expect(getRun().stage).toBe('refresh')
   })
+
+  it('downscales adaptiveMaxBatchSize immediately across subsequent unstarted batches in the same run after a 3-chapter or 2-chapter split', async () => {
+    const { ImportBlueprintBatchSplitRequestedError } = await import('../import-run-orchestrator')
+
+    const firstRun = harness(9, { stage: 'blueprints', completedBatches: {} })
+    const attemptsCap2: number[][] = []
+    firstRun.deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      const numbers = batch.map(item => item.number)
+      attemptsCap2.push(numbers)
+      if (batch.length >= 3) {
+        throw new ImportBlueprintBatchSplitRequestedError(1)
+      }
+      await commit({ chapters: numbers })
+    })
+
+    await new ImportRunOrchestrator(firstRun.deps).executeStage(
+      'run-1', 'blueprints', 'adaptive-cap-2', { cancelled: false }, callbacks,
+    )
+
+    expect(attemptsCap2).toEqual([
+      [1, 2, 3],
+      [1],
+      [2, 3],
+      [4, 5],
+      [6, 7],
+      [8, 9],
+    ])
+    expect(firstRun.getRun().stage).toBe('refresh')
+
+    const secondRun = harness(9, { stage: 'blueprints', completedBatches: {} })
+    const attemptsCap1: number[][] = []
+    secondRun.deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      const numbers = batch.map(item => item.number)
+      attemptsCap1.push(numbers)
+      if (batch.length > 1) {
+        throw new ImportBlueprintBatchSplitRequestedError(1)
+      }
+      await commit({ chapters: numbers })
+    })
+
+    await new ImportRunOrchestrator(secondRun.deps).executeStage(
+      'run-1', 'blueprints', 'adaptive-cap-1', { cancelled: false }, callbacks,
+    )
+
+    expect(attemptsCap1).toEqual([
+      [1, 2, 3],
+      [1],
+      [2, 3],
+      [2],
+      [3],
+      [4],
+      [5],
+      [6],
+      [7],
+      [8],
+      [9],
+    ])
+    expect(secondRun.getRun().stage).toBe('refresh')
+  })
+
+  it('preserves downscaledBlueprintBatchCaps across checkpoint replay and honors activeBlueprintBatch before applying initial cap to unstarted chapters', async () => {
+    const committed1 = createImportRunChapterBatchCheckpointId([chapter(1)])
+    const split123 = createImportRunChapterBatchCheckpointId([chapter(1), chapter(2), chapter(3)])
+    const active23 = createImportRunChapterBatchCheckpointId([chapter(2), chapter(3)])
+    const { deps, receipts, getRun } = harness(6, {
+      stage: 'blueprints',
+      completedBatches: { blueprints: [committed1] },
+      splitBlueprintBatches: { [split123]: 1 },
+      activeBlueprintBatch: active23,
+      downscaledBlueprintBatchCaps: { 'model-a:rev-1': 1 },
+    })
+    receipts.set(`blueprints:${committed1}`, {
+      schemaVersion: 1,
+      runId: 'run-1',
+      effectNamespace: 'import:reference:run-1',
+      effectKey: `blueprints:${committed1}`,
+      stage: 'blueprints',
+      batchId: committed1,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'd'.repeat(64),
+      state: 'committed',
+      payload: { chapters: [1] },
+      effectReceipt: { committed: true },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    })
+    const baseCommit = deps.commitEffectReceipt
+    deps.commitEffectReceipt = vi.fn(async (runId, stage, batchId, lease) => {
+      const committed = await baseCommit(runId, stage, batchId, lease)
+      const stripped = { ...committed.run }
+      delete stripped.splitBlueprintBatches
+      delete stripped.activeBlueprintBatch
+      delete stripped.downscaledBlueprintBatchCaps
+      return { ...committed, run: stripped }
+    })
+    const seenCaps: Array<Record<string, number> | undefined> = []
+    deps.resolveInitialBlueprintBatchCap = run => {
+      seenCaps.push(run.downscaledBlueprintBatchCaps)
+      return run.downscaledBlueprintBatchCaps?.['model-a:rev-1']
+    }
+    const inferredRanges: number[][] = []
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      inferredRanges.push(batch.map(item => item.number))
+      await commit({ chapters: batch.map(item => item.number) })
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1', 'blueprints', 'resume-downscaled-cap', { cancelled: false }, callbacks,
+    )
+
+    expect(seenCaps).toEqual([{ 'model-a:rev-1': 1 }])
+    expect(inferredRanges).toEqual([[2, 3], [4], [5], [6]])
+    expect(getRun().stage).toBe('refresh')
+  })
+
+  it('replans unstarted chapters in the same page immediately after an earlier slot commits a lengthy multi-byte summary', async () => {
+    const { deps, getRun } = harness(4, { stage: 'blueprints', completedBatches: {} })
+    const committedSummaries = new Map<number, number>()
+    deps.planBlueprintBatches = (chapters, _priorPlanned, maxBatchSize = 3) => {
+      const hasHeavyPrior = [...committedSummaries.values()].some(len => len >= 400)
+      const effectiveSize = hasHeavyPrior ? 1 : maxBatchSize
+      const batches: ImportRunChapterSnapshot[][] = []
+      for (let index = 0; index < chapters.length; index += effectiveSize) {
+        batches.push(chapters.slice(index, index + effectiveSize))
+      }
+      return batches
+    }
+    const executed: number[][] = []
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      executed.push(batch.map(item => item.number))
+      await commit({ chapters: batch.map(item => item.number) })
+      if (batch.some(item => item.number === 1)) {
+        committedSummaries.set(1, 400)
+      }
+    })
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1', 'blueprints', 'dynamic-replan-summary', { cancelled: false }, callbacks,
+    )
+
+    expect(executed).toEqual([[1, 2, 3], [4]])
+
+    const splitThenHeavy = harness(4, { stage: 'blueprints', completedBatches: {} })
+    const heavyAfterCh1 = new Map<number, number>()
+    splitThenHeavy.deps.planBlueprintBatches = (chapters, _priorPlanned, maxBatchSize = 3) => {
+      if (chapters[0]?.number === 1) return [[chapters[0]]]
+      const effectiveSize = (heavyAfterCh1.get(1) ?? 0) >= 400 ? 1 : maxBatchSize
+      const batches: ImportRunChapterSnapshot[][] = []
+      for (let index = 0; index < chapters.length; index += effectiveSize) {
+        batches.push(chapters.slice(index, index + effectiveSize))
+      }
+      return batches
+    }
+    const executedAfterHeavy: number[][] = []
+    splitThenHeavy.deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      executedAfterHeavy.push(batch.map(item => item.number))
+      await commit({ chapters: batch.map(item => item.number) })
+      if (batch.some(item => item.number === 1)) {
+        heavyAfterCh1.set(1, 400)
+      }
+    })
+
+    await new ImportRunOrchestrator(splitThenHeavy.deps).executeStage(
+      'run-1', 'blueprints', 'dynamic-replan-after-ch1', { cancelled: false }, callbacks,
+    )
+
+    expect(executedAfterHeavy).toEqual([[1], [2], [3], [4]])
+    expect(getRun().stage).toBe('refresh')
+    expect(splitThenHeavy.getRun().stage).toBe('refresh')
+  })
 })

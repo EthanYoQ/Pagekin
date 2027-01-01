@@ -2930,9 +2930,9 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
         apiKey: 'k',
         baseUrl: 'https://api.openai.com/v1',
         temperature: 0.3,
-        maxTokens: 8192,
+        maxTokens: 16_384,
         purposes: ['generation'],
-        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
         capabilitySources: { contextWindowTokens: 'manual' },
       }],
       defaultModelId: 'plan-128k',
@@ -3195,9 +3195,9 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
         apiKey: 'k',
         baseUrl: 'https://api.openai.com/v1',
         temperature: 0.3,
-        maxTokens: 4096,
+        maxTokens: 16_384,
         purposes: ['generation'],
-        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
         capabilitySources: { contextWindowTokens: 'manual' },
       }],
       defaultModelId: 'plan-16k',
@@ -3283,9 +3283,9 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
         apiKey: 'k',
         baseUrl: 'https://api.openai.com/v1',
         temperature: 0.3,
-        maxTokens: 4096,
+        maxTokens: 16_384,
         purposes: ['generation'],
-        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
         capabilitySources: { contextWindowTokens: 'manual' },
       }],
       defaultModelId: 'plan-16k',
@@ -3421,6 +3421,131 @@ describe('为缺蓝图的定稿章反推蓝图', () => {
     await expect.element(dialog).toBeVisible()
     await expect.element(dialog).toHaveTextContent('分 2 次完成，每次自动保存。')
     await expect.element(dialog.getByRole('button', { name: '补写 2 章蓝图' })).toBeEnabled()
+  })
+
+  it('反推确认弹窗按输出上限与思考特征同步预计批次数和分批说明（16K、Qwen/Qwen3.8-27B auto/off、4K，含中英日单复数）', async () => {
+    const models = [
+      {
+        id: 'gpt-4.1-16k',
+        name: 'GPT-4.1',
+        provider: 'openai' as const,
+        protocol: 'openai' as const,
+        modelName: 'gpt-4.1',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 16_384,
+        purposes: ['generation' as const],
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+      },
+      {
+        id: 'qwen-3.8-auto',
+        name: 'Qwen 3.8 27B',
+        provider: 'siliconflow' as const,
+        protocol: 'openai' as const,
+        modelName: 'Qwen/Qwen3.8-27B',
+        apiKey: 'k',
+        baseUrl: 'https://api.siliconflow.cn/v1',
+        temperature: 0.3,
+        maxTokens: 16_384,
+        reasoningOverride: 'auto' as const,
+        purposes: ['generation' as const],
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: true, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+      },
+      {
+        id: 'qwen-3.8-off',
+        name: 'Qwen 3.8 Off',
+        provider: 'siliconflow' as const,
+        protocol: 'openai' as const,
+        modelName: 'Qwen/Qwen3.8-27B',
+        apiKey: 'k',
+        baseUrl: 'https://api.siliconflow.cn/v1',
+        temperature: 0.3,
+        maxTokens: 16_384,
+        reasoningOverride: 'off' as const,
+        purposes: ['generation' as const],
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: true, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+      },
+      {
+        id: 'gpt-4-turbo-4k',
+        name: 'GPT-4 Turbo 4K',
+        provider: 'openai' as const,
+        protocol: 'openai' as const,
+        modelName: 'gpt-4-turbo',
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        temperature: 0.3,
+        maxTokens: 4_096,
+        purposes: ['generation' as const],
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 4_096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+      },
+    ]
+    useLLMStore.setState({
+      models,
+      defaultModelId: 'gpt-4.1-16k',
+      stageModelIds: { planning: 'gpt-4.1-16k' },
+    })
+
+    stored = [blueprint(1, '旧港')]
+    nextChapter = 8
+    finalizedWithoutBlueprint = [2, 3, 4, 5, 6, 7].map(chapterNumber => ({
+      draftId: 950 + chapterNumber,
+      chapterNumber,
+      title: `第${chapterNumber}章`,
+      wordCount: 1500,
+      contentBytes: 4500,
+      contentHash: String(chapterNumber).repeat(64),
+    }))
+    await renderPage()
+
+    await act(async () => page.getByRole('button', { name: '更多蓝图操作' }).click())
+    await act(async () => page.getByRole('menuitem', { name: '为缺蓝图的定稿章反推蓝图…' }).click())
+
+    const dialog = page.getByRole('dialog', { name: '为缺蓝图的定稿章反推蓝图' })
+    await expect.element(dialog).toBeVisible()
+    await expect.element(dialog).toHaveTextContent('分 2 次完成，每次自动保存。')
+    await expect.element(dialog).toHaveTextContent('每次最多处理 3 章')
+
+    await act(async () => useLLMStore.setState({ stageModelIds: { planning: 'qwen-3.8-auto' } }))
+    await expect.element(dialog).toHaveTextContent('分 3 次完成，每次自动保存。')
+    await expect.element(dialog).toHaveTextContent('每次最多处理 2 章')
+
+    await act(async () => useLLMStore.setState({ stageModelIds: { planning: 'qwen-3.8-off' } }))
+    await expect.element(dialog).toHaveTextContent('分 2 次完成，每次自动保存。')
+    await expect.element(dialog).toHaveTextContent('每次最多处理 3 章')
+
+    await act(async () => useLLMStore.setState({ stageModelIds: { planning: 'gpt-4-turbo-4k' } }))
+    await expect.element(dialog).toHaveTextContent('分 6 次完成，每次自动保存。')
+    await expect.element(dialog).toHaveTextContent('每次处理 1 章')
+    await expect.element(dialog).not.toHaveTextContent('每次最多处理 1 章')
+
+    try {
+      await act(async () => useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' }))
+      const enDialog = page.getByRole('dialog', { name: 'Infer blueprints for finalized chapters' })
+      await expect.element(enDialog).toHaveTextContent('Completed in 6 passes')
+      await expect.element(enDialog).toHaveTextContent('1 chapter per pass')
+      await expect.element(enDialog).not.toHaveTextContent('up to 1 chapter')
+
+      await act(async () => useLLMStore.setState({ stageModelIds: { planning: 'qwen-3.8-auto' } }))
+      await expect.element(enDialog).toHaveTextContent('Completed in 3 passes')
+      await expect.element(enDialog).toHaveTextContent('up to 2 chapters per pass')
+
+      await act(async () => useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' }))
+      const jaDialog = page.getByRole('dialog', { name: '定稿章の不足ブループリントを推定' })
+      await expect.element(jaDialog).toHaveTextContent('3回に分けて完了')
+      await expect.element(jaDialog).toHaveTextContent('最大2章ずつ処理し')
+
+      await act(async () => useLLMStore.setState({ stageModelIds: { planning: 'gpt-4-turbo-4k' } }))
+      await expect.element(jaDialog).toHaveTextContent('6回に分けて完了')
+      await expect.element(jaDialog).toHaveTextContent('1章ずつ処理し')
+      await expect.element(jaDialog).not.toHaveTextContent('最大1章ずつ')
+    } finally {
+      await act(async () => useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' }))
+    }
   })
 
   it('引用 bp:N 或 secret:... 的 AI 结论在被引用章节或秘密修改后自动隐藏', async () => {

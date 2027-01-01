@@ -2,6 +2,7 @@ import type { ProjectDirectoryGrant } from '../../shared/ipc-channels'
 import { useState, useCallback, useEffect, useId, useMemo, useRef } from 'react'
 import { Check, LoaderCircle, RotateCcw } from 'lucide-react'
 import { useProjectStore } from '../../stores/project-store'
+import { useLLMStore } from '../../stores/llm-store'
 import { useLayoutStore, type ImportNovelResumeRequest } from '../../stores/layout-store'
 import { useWorkflowStore } from '../../stores/workflow-store'
 import { ipc } from '../../services/ipc-client'
@@ -21,6 +22,7 @@ import {
   estimateImportCost,
   loadAuthorImportChapterNumbers,
 } from '../../services/workflows/import-workflow'
+import { resolveBlueprintModelBatchProfile } from '../../services/workflows/blueprint-inference-task'
 import { Button } from '../ui/Button'
 import { Notice } from '../ui/Notice'
 import { SegmentedControl, type SegmentOption } from '../ui/SegmentedControl'
@@ -182,6 +184,9 @@ function resumableRunLabel(run: ImportRunSnapshot): string {
 export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogProps) {
   const createProject = useProjectStore((s) => s.createProject)
   const currentProject = useProjectStore((s) => s.currentProject)
+  const llmModels = useLLMStore((s) => s.models)
+  const defaultModelId = useLLMStore((s) => s.defaultModelId)
+  const stageModelIds = useLLMStore((s) => s.stageModelIds)
   const importNovelResumeRequest = useLayoutStore((s) => s.importNovelResumeRequest)
   const startWorkflow = useWorkflowStore((s) => s.startWorkflow)
   const activeWorkflows = useWorkflowStore((s) => s.activeRuns)
@@ -1205,11 +1210,26 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const effectiveStyleSample = styleSampleActive && !preparedModulesChanged
     ? inspection?.styleSample
     : undefined
-  const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)
+  const destinationWritingLanguage = targetMode === 'new'
+    ? resolveWritingLanguage(locale)
+    : resolveWritingLanguage(currentProject?.novelConfig?.writingLanguage)
+  const destinationCreativeStrategy = targetMode === 'new'
+    ? undefined
+    : currentProject?.novelConfig?.creativeStrategy
+  const blueprintBatchSize = useMemo(
+    () => resolveBlueprintModelBatchProfile(undefined, {
+      operation: 'import-blueprints',
+      writingLanguage: destinationWritingLanguage,
+      creativeStrategy: destinationCreativeStrategy,
+      modelState: { models: llmModels, defaultModelId, stageModelIds },
+    }).initialBatchSize,
+    [defaultModelId, destinationCreativeStrategy, destinationWritingLanguage, llmModels, stageModelIds],
+  )
   const costEstimate = purpose === 'reference' && splitDone && inspection && referenceModulesValid
     ? estimateImportCost(inspection.totalWords, inspection.chapterCount, {
       ...moduleOptions,
-      writingLanguage,
+      writingLanguage: destinationWritingLanguage,
+      blueprintBatchSize,
       ...(effectiveStyleSample ? { styleSample: effectiveStyleSample } : {}),
     })
     : null
@@ -1465,6 +1485,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             <ReferenceModulesList
               referenceModules={referenceModules}
               inspectedChapterCount={inspection?.chapterCount}
+              writingLanguage={destinationWritingLanguage}
+              creativeStrategy={destinationCreativeStrategy}
               onChangeReferenceModules={changeReferenceModules}
             />
           )}
