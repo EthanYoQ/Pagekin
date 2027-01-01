@@ -2721,3 +2721,170 @@ it('#1651 R5 P2-2 非 REASONING_REJECTED 的 supersededByCompatibilityRetry 尝�
   const soloImports = new ImportGeneration(fOnlySuperseded.db, soloRepo, soloStored.binding.projectId, () => true, () => false, only(soloModel))
   expect(soloImports.modelTransition(soloStored, soloModel.id, true)).toEqual({ kind: 'unchanged' })
 }, 60_000)
+
+it('#1651 CodeRabbit r5115578717 cancelled-before-dispatch 尝试不计入已执行思考基线，同时保留拒收证据与损坏账本校验', async () => {
+  let readinessMode: 'fail' | 'verified' = 'fail'
+  const mapping = {
+    adapter: 'openai-reasoning-effort' as const,
+    supportedEfforts: ['off', 'low', 'high'] as const,
+    providerValues: { off: 'off', low: 'low', high: 'high' },
+  }
+  const fWithCancelled = importGenerationFixture(cleanup, 3, stop, {
+    ensureReady: vi.fn(async () => (
+      readinessMode === 'fail'
+        ? { kind: 'failed' as const, failureCode: 'NETWORK_ERROR' }
+        : { kind: 'verified' as const, mapping }
+    )),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const thinker: ModelProfile = {
+    ...model,
+    id: 'thinker-cancelled-before-dispatch-r6',
+    name: '派发前取消思考模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-cancelled-r6',
+    baseUrl: 'https://relay-cancelled-r6.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'off',
+    reasoningMapping: { ...mapping, supportedEfforts: [...mapping.supportedEfforts] },
+    capabilities: undefined,
+  }
+  const owner = fWithCancelled.openOwner('epoch-r6-cancelled-before-dispatch', only(thinker))
+  fWithCancelled.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot123 = blueprintSlot(RUN, fWithCancelled.chapters)
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, '派发前取消执行器').execution
+  const cancelledRun = beginImport(owner, slot123, exec1, thinker.id)
+  const preDispatchFailure = await owner.executeImportGeneration({
+    execution: exec1,
+    handle: cancelledRun.handle,
+    ordinal: 0,
+    task: blueprintTask,
+  })
+  expect(preDispatchFailure.outcome.status).toBe('incomplete')
+  expect(providerCalls(fWithCancelled)).toHaveLength(0)
+  const cancelledStatus = fWithCancelled.db.prepare(
+    "SELECT json_extract(attempt_json,'$.status') FROM generation_attempts WHERE run_id=?",
+  ).pluck().get(cancelledRun.handle.runId)
+  expect(cancelledStatus).toBe('cancelled-before-dispatch')
+
+  readinessMode = 'verified'
+  thinker.reasoningOverride = 'high'
+  fWithCancelled.current.dispatch = lengthTruncated
+  const highRun = beginImport(owner, slot123, exec1, thinker.id)
+  expect(highRun.handle.rootActionId).toBe(cancelledRun.handle.rootActionId)
+  await owner.executeImportGeneration({ execution: exec1, handle: highRun.handle, ordinal: 0, task: blueprintTask })
+  expect(owner.splitImportBlueprintSlot({ handle: highRun.handle, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhausted = rootBudget(fWithCancelled, highRun.handle.rootActionId).maxActiveElapsedMs
+  fWithCancelled.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted, highRun.handle.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  thinker.reasoningOverride = 'off'
+  fWithCancelled.spy.mockClear()
+  fWithCancelled.current.dispatch = stop
+  const exec2 = ImportRunRepository.startOrResume(RUN, '切回off解锁新根').execution
+  const child1Slot = blueprintSlot(RUN, fWithCancelled.chapters.slice(0, 1))
+  const unlocked = beginImport(owner, child1Slot, exec2, thinker.id)
+  expect(unlocked.handle.rootActionId).not.toBe(highRun.handle.rootActionId)
+  await owner.executeImportGeneration({ execution: exec2, handle: unlocked.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(fWithCancelled)[0]!.plan.options.reasoning).toEqual({
+    adapter: 'openai-reasoning-effort',
+    reasoningEffort: 'off',
+  })
+
+  const fControl = importGenerationFixture(cleanup, 3, lengthTruncated)
+  const controlThinker: ModelProfile = {
+    ...thinker,
+    id: 'thinker-cancelled-control-r6',
+    reasoningOverride: 'high',
+  }
+  const controlOwner = fControl.openOwner('epoch-r6-control', only(controlThinker))
+  fControl.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const controlSlot123 = blueprintSlot(RUN, fControl.chapters)
+  const controlExec1 = ImportRunRepository.startOrResume(RUN, '无取消对照组').execution
+  const controlHighRun = beginImport(controlOwner, controlSlot123, controlExec1, controlThinker.id)
+  await controlOwner.executeImportGeneration({ execution: controlExec1, handle: controlHighRun.handle, ordinal: 0, task: blueprintTask })
+  expect(controlOwner.splitImportBlueprintSlot({ handle: controlHighRun.handle, execution: controlExec1 })).toEqual({ retired: true, splitAt: 1 })
+  const controlExhausted = rootBudget(fControl, controlHighRun.handle.rootActionId).maxActiveElapsedMs
+  fControl.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(controlExhausted, controlHighRun.handle.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, controlExec1)
+
+  controlThinker.reasoningOverride = 'off'
+  const controlExec2 = ImportRunRepository.startOrResume(RUN, '对照组切off解锁').execution
+  const controlChild1 = blueprintSlot(RUN, fControl.chapters.slice(0, 1))
+  const controlUnlocked = beginImport(controlOwner, controlChild1, controlExec2, controlThinker.id)
+  expect(controlUnlocked.handle.rootActionId).not.toBe(controlHighRun.handle.rootActionId)
+
+  let omittedGateMode: 'fail' | 'verified' = 'fail'
+  const offDirective = { adapter: 'openai-reasoning-effort' as const, reasoningEffort: 'off' }
+  const fOmitted = importGenerationFixture(cleanup, 3, stop, {
+    ensureReady: vi.fn(async () => (
+      omittedGateMode === 'fail'
+        ? { kind: 'failed' as const, failureCode: 'NETWORK_ERROR' }
+        : { kind: 'verified' as const, mapping }
+    )),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+    rejectedDirectives: () => (omittedGateMode === 'fail' ? [offDirective] : []),
+  })
+  const omittedThinker: ModelProfile = {
+    ...thinker,
+    id: 'thinker-cancelled-omitted-r6',
+    reasoningOverride: 'off',
+  }
+  const omittedOwner = fOmitted.openOwner('epoch-r6-omitted', only(omittedThinker))
+  fOmitted.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const omittedSlot123 = blueprintSlot(RUN, fOmitted.chapters)
+  const oExec1 = ImportRunRepository.startOrResume(RUN, '派发前取消带拒收证据').execution
+  const oCancelled = beginImport(omittedOwner, omittedSlot123, oExec1, omittedThinker.id)
+  await omittedOwner.executeImportGeneration({ execution: oExec1, handle: oCancelled.handle, ordinal: 0, task: blueprintTask })
+
+  omittedGateMode = 'verified'
+  omittedThinker.reasoningOverride = 'high'
+  fOmitted.current.dispatch = lengthTruncated
+  const oHigh = beginImport(omittedOwner, omittedSlot123, oExec1, omittedThinker.id)
+  expect(oHigh.handle.rootActionId).toBe(oCancelled.handle.rootActionId)
+  await omittedOwner.executeImportGeneration({ execution: oExec1, handle: oHigh.handle, ordinal: 0, task: blueprintTask })
+  expect(omittedOwner.splitImportBlueprintSlot({ handle: oHigh.handle, execution: oExec1 })).toEqual({ retired: true, splitAt: 1 })
+  const oExhausted = rootBudget(fOmitted, oHigh.handle.rootActionId).maxActiveElapsedMs
+  fOmitted.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(oExhausted, oHigh.handle.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, oExec1)
+
+  omittedThinker.reasoningOverride = 'off'
+  const oExec2 = ImportRunRepository.startOrResume(RUN, '保留拒收证据校验').execution
+  const oChild1 = blueprintSlot(RUN, fOmitted.chapters.slice(0, 1))
+  expect(() => beginImport(omittedOwner, oChild1, oExec2, omittedThinker.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  omittedThinker.reasoningOverride = 'low'
+  const oLowUnlocked = beginImport(omittedOwner, oChild1, oExec2, omittedThinker.id)
+  expect(oLowUnlocked.handle.rootActionId).not.toBe(oHigh.handle.rootActionId)
+
+  const cancelledArtifactId = fWithCancelled.db.prepare('SELECT artifact_id FROM generation_artifacts WHERE run_id=?')
+    .pluck().get(cancelledRun.handle.runId) as string
+  fWithCancelled.db.prepare("UPDATE generation_artifacts SET artifact_json=json_set(artifact_json,'$.text','篡改取消前产物') WHERE artifact_id=?")
+    .run(cancelledArtifactId)
+  const corruptRepo = new GenerationRunRepository(() => fWithCancelled.db)
+  const corruptStored = corruptRepo.get(highRun.handle.runId)
+  const corruptImports = new ImportGeneration(fWithCancelled.db, corruptRepo, corruptStored.binding.projectId, () => true, () => false, only(thinker))
+  expect(() => corruptImports.modelTransition(corruptStored, thinker.id, true)).toThrow('GENERATION_LEDGER_UNREADABLE')
+
+  const fSoloCancelled = importGenerationFixture(cleanup, 1, stop, {
+    ensureReady: vi.fn(async () => ({ kind: 'failed' as const, failureCode: 'NETWORK_ERROR' })),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const soloThinker: ModelProfile = { ...thinker, id: 'thinker-solo-cancelled-r6', reasoningOverride: 'high' }
+  const soloOwner = fSoloCancelled.openOwner('epoch-r6-solo-cancelled', only(soloThinker))
+  fSoloCancelled.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const soloSlot = blueprintSlot(RUN, fSoloCancelled.chapters)
+  const soloExec = ImportRunRepository.startOrResume(RUN, '仅含派发前取消尝试').execution
+  const soloRun = beginImport(soloOwner, soloSlot, soloExec, soloThinker.id)
+  await soloOwner.executeImportGeneration({ execution: soloExec, handle: soloRun.handle, ordinal: 0, task: blueprintTask })
+  soloThinker.reasoningOverride = 'off'
+  const soloRepo = new GenerationRunRepository(() => fSoloCancelled.db)
+  const soloStored = soloRepo.get(soloRun.handle.runId)
+  const soloImports = new ImportGeneration(fSoloCancelled.db, soloRepo, soloStored.binding.projectId, () => true, () => false, only(soloThinker))
+  expect(soloImports.modelTransition(soloStored, soloThinker.id, true)).toEqual({ kind: 'unchanged' })
+}, 60_000)
