@@ -1,6 +1,6 @@
 import { ignoreFailure } from '../shared/ignore-failure'
 import { caughtFailure, displayedErrorMessage, failureText, authorError, reasonOf } from '../i18n/app-errors'
-import { authorOwned, note, type Failure } from '../shared/failure'
+import { authorOwned, note, type AuthorNote, type Failure } from '../shared/failure'
 import type { GenerationTransportDiagnostics } from '../shared/generation-contract'
 import type { CharacterProposalBatch } from '../shared/character-proposal'
 import { materialApprovalView, materialCharacterGroups, materialGroupsComplete } from '../shared/material-character-groups'
@@ -18,6 +18,7 @@ import {
   type BoundedCompletionFailureCode,
 } from '../services/workflows/bounded-completion'
 import { isWorkflowCancellation, WorkflowCancelledError } from '../services/workflows/workflow-cancellation'
+import { isWorkflowConfirmationPause, type ConfirmationPauseDetail } from '../services/workflows/workflow-confirmation-pause'
 import {
   formatPromptBudgetFailure,
   promptBudgetFailureFromError,
@@ -56,7 +57,14 @@ const PROMPT_BUDGET_EXCEEDED = note(
   '長すぎるため、送信していません。設定・ステップの指示・生成範囲を短くしてください。',
 )
 
-export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled'
+export type StepStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'skipped'
+  | 'cancelled'
+  | 'awaiting_confirmation'
 
 export type WorkflowStatus =
   | 'idle'
@@ -67,6 +75,7 @@ export type WorkflowStatus =
   | 'cancelled'
   | 'paused'
   | 'waiting'
+  | 'awaiting_confirmation'
 
 export type WorkflowFailureCode = BoundedCompletionFailureCode | PromptBudgetFailureCode
 
@@ -77,6 +86,7 @@ export interface WorkflowStep {
   progress?: number
   activityText?: string
   result?: string
+  confirmationNote?: AuthorNote
   failure?: Failure
   failureCode?: WorkflowFailureCode
   promptBudgetReport?: PromptBudgetReport
@@ -117,6 +127,7 @@ export interface WorkflowRun {
   currentStepIndex: number
   createdAt: string
   completedAt?: string
+  confirmationPause?: ConfirmationPauseDetail
   failure?: Failure
   failureCode?: WorkflowFailureCode
   promptBudgetReport?: PromptBudgetReport
@@ -330,7 +341,7 @@ const cancelRequestedHooks = new Map<string, (context: WorkflowContext) => void 
 const cancelBoundaryHooks = new Map<string, (context: WorkflowContext) => void | Promise<void>>()
 
 export function isTerminalRunStatus(status: WorkflowStatus): boolean {
-  return status === 'completed' || status === 'failed' || status === 'cancelled'
+  return status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'awaiting_confirmation'
 }
 
 function isCancellationPending(context: WorkflowContext): boolean {
@@ -797,6 +808,27 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
           ), context.uiLocale)
           break
         }
+        if (isWorkflowConfirmationPause(error)) {
+          const pausedAt = new Date().toISOString()
+          const pauseDetail = error.detail
+          updateStepById(set, run.id, i, {
+            status: 'awaiting_confirmation',
+            completedAt: pausedAt,
+            confirmationNote: pauseDetail.notice,
+          })
+          updateRunById(set, run.id, {
+            status: 'awaiting_confirmation',
+            completedAt: pausedAt,
+            confirmationPause: pauseDetail,
+          })
+          const pauseReason = failureText(context.interfaceLocale, { note: pauseDetail.notice })
+          get().addLog('info', uiText(
+            context.uiLocale,
+            `[待确认] [${definition.title}] 步骤: ${stepName} — ${pauseReason}`,
+            `[Needs confirmation] [${definition.title}] Step: ${stepName} — ${pauseReason}`,
+          ), context.uiLocale)
+          break
+        }
         const promptBudgetFailure = promptBudgetFailureFromError(error, context.uiLocale)
         const failureCode = getBoundedCompletionFailureCode(error)
           ?? promptBudgetFailure?.failureCode
@@ -831,7 +863,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     if (finalizeOutcome) updateRunById(set, run.id, { finalizeOutcome })
     if (context.data.revisionAllSkipped === true) updateRunById(set, run.id, { revisionAllSkipped: true })
     let finalRun = get().activeRuns.find(r => r.id === run.id)
-    if (finalRun?.status !== 'failed' && (finalRun?.status === 'cancelling' || context.cancelled)) {
+    if (finalRun?.status !== 'failed' && finalRun?.status !== 'awaiting_confirmation' && (finalRun?.status === 'cancelling' || context.cancelled)) {
       const finalizeCancellation = cancelBoundaryHooks.get(run.id)
       if (finalizeCancellation) {
         try {
@@ -899,7 +931,7 @@ export const useWorkflowStore = create<WorkflowState>()((set, get) => ({
     }
 
     const endedRun = get().activeRuns.find(r => r.id === run.id)
-    const notice = endedRun && definition.backgroundNotice && stageNotice(context.uiLocale, definition.backgroundNotice, endedRun)
+    const notice = endedRun && definition.backgroundNotice && stageNotice(context.interfaceLocale, definition.backgroundNotice, endedRun)
     if (notice) void ignoreFailure('stage notification failed', () => ipc.invoke('window:notify-stage', notice))
 
     set(s => {
