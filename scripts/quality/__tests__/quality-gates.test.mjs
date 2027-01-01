@@ -131,6 +131,71 @@ describe('check-change-scope.mjs', () => {
     assert.equal(JSON.parse(highRisk.stdout).status, 'WARN')
   })
 
+  it('downgrades pure non-product cleanup deletions over 1500 lines to high-risk WARN while blocking product, protected, binary, rename, and boundary violations', () => {
+    const policy = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts/quality/change-policy.json'), 'utf8'))
+    const baseCleanup = [
+      '0\t1200\t.release/scripts/obsolete-gate.mjs',
+      '0\t600\t.github/workflows/obsolete-gate.yml',
+      '12\t15\tscripts/obsolete-helper.mjs',
+    ].join('\n')
+
+    const cleanup = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: baseCleanup })
+    assert.equal(cleanup.status, 0)
+    const cleanupBody = JSON.parse(cleanup.stdout)
+    assert.equal(cleanupBody.status, 'WARN')
+    assert.equal(cleanupBody.cleanupDeletionDowngraded, true)
+    assert.equal(cleanupBody.handwrittenAdded, 12)
+    assert.equal(cleanupBody.handwrittenDeleted, 1815)
+    assert.ok(cleanupBody.warnings.some(warning => warning.includes('independent review')))
+
+    const atLimit1500 = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: '0\t1500\t.release/scripts/obsolete-gate.mjs\n' })
+    assert.equal(atLimit1500.status, 0)
+    const body1500 = JSON.parse(atLimit1500.stdout)
+    assert.equal(body1500.status, 'WARN')
+    assert.equal(body1500.cleanupDeletionDowngraded, false)
+
+    const atLimit1501 = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: '0\t1501\t.release/scripts/obsolete-gate.mjs\n' })
+    assert.equal(atLimit1501.status, 0)
+    const body1501 = JSON.parse(atLimit1501.stdout)
+    assert.equal(body1501.status, 'WARN')
+    assert.equal(body1501.cleanupDeletionDowngraded, true)
+
+    const added100 = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: '100\t1600\tscripts/obsolete-tool.mjs\n' })
+    assert.equal(added100.status, 0)
+    assert.equal(JSON.parse(added100.stdout).cleanupDeletionDowngraded, true)
+
+    const added101 = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: '101\t1600\tscripts/obsolete-tool.mjs\n' })
+    assert.equal(added101.status, 1)
+    assert.equal(JSON.parse(added101.stdout).status, 'BLOCK')
+
+    const blockedMixes = [
+      '0\t1\tsrc/main.ts',
+      '0\t1\telectron/main.ts',
+      '0\t1\telectron/controllers/__tests__/app-data-controller.test.ts',
+      '0\t1\tsrc/i18n/messages/en-US.ts',
+      '-\t-\tsrc/x.png',
+      '-\t-\tpublic/icon.png',
+      '1\t0\tcontracts/product/migration.json',
+    ]
+    for (const protectedPath of policy.protectedPaths) {
+      const sample = protectedPath.endsWith('/') ? `${protectedPath}sample.mjs` : protectedPath
+      blockedMixes.push(`0\t1\t${sample}`)
+    }
+    for (const extraLine of blockedMixes) {
+      const res = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: `${baseCleanup}\n${extraLine}\n` })
+      assert.equal(res.status, 1, `Expected BLOCK when mixing: ${extraLine}`)
+      const body = JSON.parse(res.stdout)
+      assert.equal(body.status, 'BLOCK')
+      assert.equal(body.cleanupDeletionDowngraded, false)
+    }
+
+    const renameOutOfProtected = ['0\t1600\t.release/scripts/obsolete-gate.mjs', '0\t1\t', 'scripts/quality/change-policy.json', 'scripts/tmp-policy.json', ''].join('\u0000')
+    assert.equal(runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: renameOutOfProtected }).status, 1)
+
+    const renameIntoProtected = ['0\t1600\t.release/scripts/obsolete-gate.mjs', '0\t1\t', 'scripts/tmp-policy.json', 'scripts/quality/change-policy.json', ''].join('\u0000')
+    assert.equal(runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], { input: renameIntoProtected }).status, 1)
+  })
+
   it('allows an over-1500-line PR with a verified commit-bound mechanical exception and blocks stale exceptions', () => {
     const temp = mkdtempSync(path.join(tmpdir(), 'scope-exc-'))
     try {

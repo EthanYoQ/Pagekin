@@ -4,6 +4,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const DEFAULT_POLICY_PATH = path.resolve(import.meta.dirname, 'change-policy.json')
+const CONTRACT_PROTECTED_PREFIXES = ['contracts/product/', 'test/product-contracts/']
+const MAX_CLEANUP_DELETION_ADDED_LINES = 100
 const isNonEmptyString = value => typeof value === 'string' && value.trim().length > 0
 const matchesPrefix = (filePath, prefixes) => prefixes.some(prefix => filePath === prefix || filePath.startsWith(prefix))
 const normalizePosix = filePath => filePath.replace(/\\/gu, '/').replace(/\/+/gu, '/').replace(/^\.\//u, '').replace(/^\//u, '')
@@ -185,6 +187,8 @@ export function evaluateChangeScope({
   const isGeneratedPath = filePath => generatedRegexes.some(regex => regex.test(filePath))
 
   let handwrittenLines = 0
+  let handwrittenAdded = 0
+  let handwrittenDeleted = 0
   let testLines = 0
   let generatedOrResourceLines = 0
   const binaryFiles = []
@@ -192,6 +196,7 @@ export function evaluateChangeScope({
   const affectedDomains = new Set()
   const touchedProtectedPaths = new Set()
   const touchedProductImplPaths = new Set()
+  let touchesCleanupExcludedPath = false
   const handwrittenFiles = []
   const exceptionMarkerFile = policy.mechanicalExceptionMarker.file
   const migrationMarkerFile = policy.contractMigrationMarker.file
@@ -208,10 +213,19 @@ export function evaluateChangeScope({
       generatedOrResourceLines += entry.total
     } else {
       handwrittenLines += entry.total
+      handwrittenAdded += entry.added
+      handwrittenDeleted += entry.deleted
       handwrittenFiles.push({ path: entry.displayPath, added: entry.added, deleted: entry.deleted, total: entry.total })
     }
 
     for (const filePath of entry.paths) {
+      if (
+        matchesPrefix(filePath, policy.productImplPaths) ||
+        matchesPrefix(filePath, policy.protectedPaths) ||
+        matchesPrefix(filePath, CONTRACT_PROTECTED_PREFIXES)
+      ) {
+        touchesCleanupExcludedPath = true
+      }
       if (filePath === migrationMarkerFile || filePath === exceptionMarkerFile) continue
       if (matchesPrefix(filePath, policy.protectedPaths)) touchedProtectedPaths.add(filePath)
       if (matchesPrefix(filePath, policy.productImplPaths) && !isTestPath(filePath) && !isGeneratedPath(filePath)) {
@@ -225,6 +239,7 @@ export function evaluateChangeScope({
   const reasons = []
   const warnings = []
   let highRiskWarning = false
+  let cleanupDeletionDowngraded = false
   const protectedList = [...touchedProtectedPaths].sort()
   const exceptionResult = mechanicalException !== null ? validateMechanicalException(mechanicalException, policy, { expectedCommits }) : null
   const migrationResult = migrationManifest !== null
@@ -232,6 +247,11 @@ export function evaluateChangeScope({
     : null
   const hasValidMigration = allowMigration || Boolean(migrationResult?.valid)
   const hasValidException = Boolean(exceptionResult?.valid)
+  const isPureNonProductCleanup =
+    !touchesCleanupExcludedPath &&
+    binaryFiles.length === 0 &&
+    handwrittenDeleted > 0 &&
+    handwrittenAdded <= MAX_CLEANUP_DELETION_ADDED_LINES
 
   if (unexpectedBinaryImplFiles.length > 0 && !hasValidException) {
     reasons.push(`Unexpected binary-classified product implementation file(s): ${unexpectedBinaryImplFiles.sort().join(', ')}. Binary files under src/ or electron/ cannot bypass handwritten line limits.`)
@@ -240,6 +260,10 @@ export function evaluateChangeScope({
   if (handwrittenLines > policy.maxHandwrittenLines) {
     if (hasValidException) {
       warnings.push(`Handwritten diff (${handwrittenLines} lines) exceeds ${policy.maxHandwrittenLines} lines, allowed by verified mechanical exception (${mechanicalException.type}).`)
+    } else if (isPureNonProductCleanup) {
+      highRiskWarning = true
+      cleanupDeletionDowngraded = true
+      warnings.push(`Pure non-product cleanup deletion (+${handwrittenAdded}/-${handwrittenDeleted}, ${handwrittenLines} lines) exceeds ${policy.maxHandwrittenLines} lines; marked as high-risk WARN and must complete independent review before merge.`)
     } else {
       const detail = exceptionResult && !exceptionResult.valid ? ` Invalid mechanical exception: ${exceptionResult.errors.join(' ')}` : ''
       reasons.push(`Handwritten diff has ${handwrittenLines} changed lines (limit: ${policy.maxHandwrittenLines}). Split this PR into smaller independently verifiable PRs under ${policy.maxHandwrittenLines} handwritten lines each, or supply a verified commit-bound ${exceptionMarkerFile} for pure mechanical changes.${detail}`)
@@ -268,6 +292,9 @@ export function evaluateChangeScope({
   return {
     status,
     handwrittenLines,
+    handwrittenAdded,
+    handwrittenDeleted,
+    cleanupDeletionDowngraded,
     testLines,
     generatedOrResourceLines,
     binaryFiles: binaryFiles.sort(),
