@@ -410,10 +410,16 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   }, [resetResults])
   const [topK, setTopK] = useState(10)
   const [clearing, setClearing] = useState(false)
+  const clearTokenRef = useRef<symbol | null>(null)
   const [restoringAll, setRestoringAll] = useState(false)
   const [restoringDraftIds, setRestoringDraftIds] = useState<ReadonlySet<number>>(() => new Set())
   const restoring = restoringAll || restoringDraftIds.size > 0
   const restoreTokenRef = useRef<symbol | null>(null)
+  const [resolvingProtectedCopy, setResolvingProtectedCopy] = useState(false)
+  const resolveTokenRef = useRef<symbol | null>(null)
+  const isFinalMutationBusy = () => (
+    restoreTokenRef.current !== null || resolveTokenRef.current !== null || clearTokenRef.current !== null
+  )
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -432,7 +438,14 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     ? restoreFailuresState.items.filter(item => recoverableIds.has(item.draftId))
     : []
   const blocked = missingFinals.filter(item => item.status !== 'recoverable')
-  const [protectedCopy, setProtectedCopy] = useState<{ chapterNumber: number; content: string; leaseId: string } | null>(null)
+  const [protectedCopy, setProtectedCopy] = useState<{
+    draftId: number
+    chapterNumber: number
+    content: string
+    session: ProjectSessionContext
+    reloadFailed?: boolean
+    reloadError?: string
+  } | null>(null)
   const [importing, setImporting] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [localDraft, setLocalDraft] = useState<KnowledgeDraft>(EMPTY_DRAFT)
@@ -562,10 +575,13 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         resetIndex()
         setLoadError('')
         setClearing(false)
+        clearTokenRef.current = null
         restoreTokenRef.current = null
+        resolveTokenRef.current = null
         dismissRestoreActionToast()
         setRestoringAll(false)
         setRestoringDraftIds(new Set())
+        setResolvingProtectedCopy(false)
         setRestoreFailuresState(null)
         setFinalCheck(undefined)
         setProtectedCopy(null)
@@ -660,7 +676,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
 
   const viewProtectedCopy = async ({ chapterNumber, draftId }: MissingFinalChapter) => {
     const session = currentCheck?.session
-    if (!isProjectSessionCurrent(session)) return
+    if (!isProjectSessionCurrent(session) || isFinalMutationBusy()) return
     try {
       const content = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(session, 'kb:read-protected-final-copy', draftId, session.projectPath))
       if (!isProjectSessionCurrent(session)) return
@@ -668,18 +684,13 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         void loadData()
         return
       }
-      setProtectedCopy({ chapterNumber, content, leaseId: session.leaseId })
+      setProtectedCopy({ draftId, chapterNumber, content, session })
     } catch (error) {
       if (isProjectSessionCurrent(session)) toast.error(failureText(currentInterfaceLocale(), reasonOf(error)))
     }
   }
 
-  const notifyRestoredFinalChapters = async (projectSession: ProjectSessionContext, restored: number) => {
-    const summary = text(
-      `已恢复 ${restored} 章定稿的字词检索`,
-      `Restored keyword search for ${restored} final ${pluralEn(restored, 'chapter')}.`,
-      `定稿済みの${restored}章のキーワード検索を復元しました。`,
-    )
+  const notifySearchRestored = async (projectSession: ProjectSessionContext, summary: string) => {
     const freshStatus = await ignoreFailure('未读到恢复后的检索索引状态', async () =>
       unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:get-vector-rebuild-status', projectSession.projectPath)),
     )
@@ -707,9 +718,145 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     })
   }
 
+  const notifyRestoredFinalChapters = async (projectSession: ProjectSessionContext, restored: number) => {
+    const summary = text(
+      `已恢复 ${restored} 章定稿的字词检索`,
+      `Restored keyword search for ${restored} final ${pluralEn(restored, 'chapter')}.`,
+      `定稿済みの${restored}章のキーワード検索を復元しました。`,
+    )
+    await notifySearchRestored(projectSession, summary)
+  }
+
+  const resolveProtectedCopy = async () => {
+    const current = protectedCopy && protectedCopy.session.leaseId === sessionLease ? protectedCopy : null
+    if (!current || current.reloadFailed || !isProjectSessionCurrent(current.session) || isFinalMutationBusy()) return
+    const { draftId, chapterNumber, content: expectedOldContent, session } = current
+    const expectedProjectPath = session.projectPath
+    const token = Symbol()
+    resolveTokenRef.current = token
+    dismissRestoreActionToast(session)
+    setResolvingProtectedCopy(true)
+    try {
+      const result = await ipc.invokeWithProjectSession(
+        session,
+        'kb:resolve-protected-final-copy',
+        expectedProjectPath,
+        draftId,
+        expectedOldContent,
+      )
+      if (!isProjectSessionCurrent(session)) return
+      if (result.success) {
+        if (mountedRef.current) {
+          setProtectedCopy(previous => (previous === current ? null : previous))
+          clearResults()
+        }
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession: session })
+        if (result.alreadyResolved) {
+          toast.info(text(
+            `第 ${chapterNumber} 章定稿已同步，无需重复处理。`,
+            `Chapter ${chapterNumber} is already synced. No action needed.`,
+            `第${chapterNumber}章の定稿はすでに同期済みです。再処理は不要です。`,
+          ))
+          return
+        }
+        const summary = result.backupSkippedEmpty || !result.backupFileName
+          ? text(
+              `已用当前定稿重新同步第 ${chapterNumber} 章检索。`,
+              `Resynced search for final chapter ${chapterNumber}.`,
+              `第${chapterNumber}章の定稿検索を再同期しました。`,
+            )
+          : text(
+              `已将旧副本另存为「${result.backupFileName}」，并完成第 ${chapterNumber} 章定稿同步。`,
+              `Saved the old copy as “${result.backupFileName}” and resynced final chapter ${chapterNumber}.`,
+              `旧コピーを「${result.backupFileName}」として保存し、第${chapterNumber}章の定稿を同期しました。`,
+            )
+        await notifySearchRestored(session, summary)
+        return
+      }
+      if (result.error === 'KNOWLEDGE_BASE_COPY_CHANGED') {
+        let latestContent: string | null | undefined
+        let reloadFailure: unknown
+        try {
+          latestContent = unwrapKnowledgeValue(
+            await ipc.invokeWithProjectSession(session, 'kb:read-protected-final-copy', draftId, expectedProjectPath),
+          )
+        } catch (error) {
+          reloadFailure = error
+        }
+        if (!isProjectSessionCurrent(session)) return
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession: session })
+        if (typeof latestContent === 'string') {
+          if (mountedRef.current) {
+            setProtectedCopy(previous => (
+              previous === current ? { ...current, content: latestContent, reloadFailed: false, reloadError: undefined } : previous
+            ))
+          }
+          toast.warning(text(
+            `第 ${chapterNumber} 章旧副本已变化，已重新读取，请核对后再操作。`,
+            `The old copy of chapter ${chapterNumber} changed. Reloaded it. Review before continuing.`,
+            `第${chapterNumber}章の旧コピーが変更されました。再読み込みした内容を確認してください。`,
+          ))
+          return
+        }
+        if (latestContent === null) {
+          if (mountedRef.current) {
+            setProtectedCopy(previous => (previous === current ? null : previous))
+          }
+          toast.info(text(
+            `第 ${chapterNumber} 章旧副本状态已变，请回到列表查看。`,
+            `Chapter ${chapterNumber} is no longer in conflict. Check the list for its latest state.`,
+            `第${chapterNumber}章の旧コピーの状態が変わりました。一覧で最新状態を確認してください。`,
+          ))
+          return
+        }
+        const errorMessage = reloadFailure !== undefined
+          ? failureText(currentInterfaceLocale(), titledFailure(
+              note(
+                '第 {chapter} 章旧副本已变化，未能重读最新内容',
+                'The old copy of chapter {chapter} changed and could not be reloaded.',
+                '第{chapter}章の旧コピーが変更されましたが、最新内容を読み込めませんでした。',
+                { chapter: chapterNumber },
+              ),
+              reasonOf(reloadFailure),
+            ))
+          : text(
+              `第 ${chapterNumber} 章旧副本已变化，未能重读最新内容。`,
+              `The old copy of chapter ${chapterNumber} changed and could not be reloaded.`,
+              `第${chapterNumber}章の旧コピーが変更されましたが、最新内容を読み込めませんでした。`,
+            )
+        if (mountedRef.current) {
+          setProtectedCopy(previous => (
+            previous === current ? { ...current, reloadFailed: true, reloadError: errorMessage } : previous
+          ))
+        }
+        toast.error(errorMessage)
+        return
+      }
+      if (result.backupDocId) {
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession: session })
+      }
+      toast.error(knowledgeFailureMessage(
+        result,
+        note(
+          '同步第 {chapter} 章定稿失败',
+          'Could not sync final chapter {chapter}.',
+          '第{chapter}章の定稿を同期できませんでした。',
+          { chapter: chapterNumber },
+        ),
+      ))
+    } catch (error) {
+      if (isProjectSessionCurrent(session)) toast.error(failureText(currentInterfaceLocale(), reasonOf(error)))
+    } finally {
+      if (resolveTokenRef.current === token) resolveTokenRef.current = null
+      if (mountedRef.current && isProjectSessionCurrent(session)) {
+        setResolvingProtectedCopy(false)
+      }
+    }
+  }
+
   const restoreFinalChapters = async (draftIds?: readonly number[]) => {
     const projectSession = currentCheck?.session
-    if (!isProjectSessionCurrent(projectSession) || restoreTokenRef.current !== null) return
+    if (!isProjectSessionCurrent(projectSession) || isFinalMutationBusy()) return
     const targets = draftIds === undefined
       ? recoverable.map(item => item.draftId)
       : [...new Set(draftIds)].filter(id => recoverableIds.has(id))
@@ -767,8 +914,11 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       toast.error(text('项目已切换，本次清空操作已取消', 'The project changed, so the clear operation was cancelled', 'プロジェクトが切り替わったため、今回の消去をキャンセルしました。'))
       return
     }
+    if (isFinalMutationBusy()) return
     dismissRestoreActionToast(projectSession)
     const expectedProjectPath = projectSession.projectPath
+    const token = Symbol()
+    clearTokenRef.current = token
     setClearing(true)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:clear-all', expectedProjectPath, confirmedIds)
@@ -785,6 +935,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       if (!isProjectSessionCurrent(projectSession)) return
       toast.error(appErrorMessage(currentInterfaceLocale(), error))
     } finally {
+      if (clearTokenRef.current === token) clearTokenRef.current = null
       if (isProjectSessionCurrent(projectSession)) {
         setClearing(false)
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
@@ -899,7 +1050,9 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     openDocument, saveDocument,
     searchQuery, setSearchQuery, topK, setTopK, changeLimit, searchResults, setSearchResults, searchedQuery, clearResults, searching, search,
     clearing, clearAll, restoring, restoringAll, restoringDraftIds, restoreFailures, restoreFinalChapters, missingCount: recoverable.length, blocked, finalCheckFailed: currentCheck?.failed,
-    viewProtectedCopy, protectedCopy: protectedCopy?.leaseId === sessionLease ? protectedCopy : null, closeProtectedCopy: () => setProtectedCopy(null),
+    viewProtectedCopy, resolvingProtectedCopy, resolveProtectedCopy,
+    protectedCopy: protectedCopy?.session.leaseId === sessionLease ? protectedCopy : null,
+    closeProtectedCopy: () => { if (resolveTokenRef.current === null) setProtectedCopy(null) },
     importing, importPlanningMaterials,
   }
 }

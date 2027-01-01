@@ -2142,6 +2142,282 @@ describe('知识库', () => {
     expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false)
     expect(button('重试第 2 章')).toBeUndefined()
   })
+
+  it('非空冲突旧副本弹窗明示影响、执行中防关闭与互斥、成功后关窗消警并按检索模型状态提供一键补语义索引', async () => {
+    const base = invoke.getMockImplementation()!
+    let missing = [
+      { chapterNumber: 2, draftId: 16, status: 'recoverable' as const },
+      { chapterNumber: 3, draftId: 17, status: 'conflict' as const },
+    ]
+    let embeddingConfigured = true
+    let vectorlessCount = 0
+    let resolveSync!: () => void
+    const resolveCalls: unknown[][] = []
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') return '旧副本手改批注：三号站台暗门。'
+      if (channel === 'kb:resolve-protected-final-copy') {
+        resolveCalls.push(args)
+        return new Promise(resolve => {
+          resolveSync = () => {
+            missing = [{ chapterNumber: 2, draftId: 16, status: 'recoverable' }]
+            vectorlessCount = 2
+            resolve({
+              success: true,
+              backupDocId: 'backup-3',
+              backupFileName: '第3章旧副本备份.txt',
+            })
+          }
+        })
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        return {
+          embeddingConfigured,
+          canRebuild: embeddingConfigured,
+          totalChunks: 10,
+          vectorlessCount,
+          activeVectorDimension: embeddingConfigured ? 768 : 0,
+        }
+      }
+      if (channel === 'kb:backfill-vectors') return { success: true, processed: 2, failed: 0 }
+      return base(channel, ...args)
+    })
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('查看第 3 章旧副本')).toBeTruthy())
+    await click('查看第 3 章旧副本')
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog).toBeTruthy()
+    expect(dialog.textContent).toContain('可将这份旧副本另存到「创作资料」书架（写作、审稿时会参考，不需要时可随时编辑或清空）')
+    expect(dialog.textContent).toContain('原定稿正文不变。')
+    expect(visibleWords()).not.toMatch(IMPLEMENTATION_TERMS)
+
+    const syncBtn = button('另存为创作资料并覆盖同步')!
+    expect(syncBtn).toBeTruthy()
+    await act(async () => syncBtn.click())
+
+    expect(button('同步中…')?.disabled).toBe(true)
+    expect(button('关闭')?.disabled).toBe(true)
+    expect(button('恢复定稿检索')?.disabled).toBe(true)
+    expect(button('查看第 3 章旧副本')?.disabled).toBe(true)
+
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy()
+
+    await act(async () => resolveSync())
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+    await vi.waitFor(() => expect(button('查看第 3 章旧副本')).toBeUndefined())
+    expect(resolveCalls).toEqual([[session.projectPath, 17, '旧副本手改批注：三号站台暗门。', session]])
+
+    const toastAction = await vi.waitFor(() => {
+      const btn = [...document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button')]
+        .find(node => node.textContent?.trim() === '补全语义索引')
+      expect(btn).toBeTruthy()
+      return btn!
+    })
+    expect(document.querySelector('.pi-toast:not([data-exiting])')?.textContent).toContain('已将旧副本另存为「第3章旧副本备份.txt」，并完成第 3 章定稿同步。')
+    await act(async () => toastAction.click())
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'kb:backfill-vectors')).toHaveLength(1))
+
+    embeddingConfigured = false
+    missing = [{ chapterNumber: 4, draftId: 18, status: 'conflict' }]
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') return '第四章旧副本'
+      if (channel === 'kb:resolve-protected-final-copy') {
+        missing = []
+        return { success: true, backupDocId: 'backup-4', backupFileName: '第4章旧副本备份.txt' }
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        return { embeddingConfigured: false, canRebuild: false, totalChunks: 10, vectorlessCount: 4, activeVectorDimension: 0 }
+      }
+      return base(channel, ...args)
+    })
+    await click('刷新资料')
+    await vi.waitFor(() => expect(button('查看第 4 章旧副本')).toBeTruthy())
+    await click('查看第 4 章旧副本')
+    await click('另存为创作资料并覆盖同步')
+    await vi.waitFor(() => expect([...document.querySelectorAll('.pi-toast:not([data-exiting])')]
+      .some(node => node.textContent?.includes('已将旧副本另存为「第4章旧副本备份.txt」，并完成第 4 章定稿同步。'))).toBe(true))
+    expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false)
+  })
+
+  it('纯空白冲突旧副本显示空副本说明与「覆盖同步定稿」按钮，alreadyResolved 幂等友好提示', async () => {
+    const base = invoke.getMockImplementation()!
+    let missing = [{ chapterNumber: 3, draftId: 17, status: 'conflict' as const }]
+    let mode: 'empty' | 'already' = 'empty'
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') return '   \n  '
+      if (channel === 'kb:resolve-protected-final-copy') {
+        missing = []
+        return mode === 'empty'
+          ? { success: true, backupSkippedEmpty: true }
+          : { success: true, alreadyResolved: true }
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        return { embeddingConfigured: false, canRebuild: false, totalChunks: 9, vectorlessCount: 0, activeVectorDimension: 0 }
+      }
+      return base(channel, ...args)
+    })
+    const successSpy = vi.spyOn(toast, 'success').mockImplementation(() => undefined)
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => undefined)
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('查看第 3 章旧副本')).toBeTruthy())
+    await click('查看第 3 章旧副本')
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.textContent).toContain('这份旧副本内容为空，可直接用当前定稿重新同步第 3 章检索并消除告警。原定稿正文不变。')
+    expect(button('覆盖同步定稿')).toBeTruthy()
+    expect(button('另存为创作资料并覆盖同步')).toBeUndefined()
+
+    await click('覆盖同步定稿')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+    await vi.waitFor(() => expect(successSpy).toHaveBeenCalledWith('已用当前定稿重新同步第 3 章检索。'))
+
+    mode = 'already'
+    missing = [{ chapterNumber: 3, draftId: 17, status: 'conflict' }]
+    await click('刷新资料')
+    await vi.waitFor(() => expect(button('查看第 3 章旧副本')).toBeTruthy())
+    await click('查看第 3 章旧副本')
+    await click('覆盖同步定稿')
+    await vi.waitFor(() => expect(infoSpy).toHaveBeenCalledWith('第 3 章定稿已同步，无需重复处理。'))
+  })
+
+  it('冲突旧副本返回 KNOWLEDGE_BASE_COPY_CHANGED 时自动重读最新旧副本内容，切书后会话隔离不越界提示', async () => {
+    const base = invoke.getMockImplementation()!
+    const missing = [{ chapterNumber: 3, draftId: 17, status: 'conflict' as const }]
+    let currentCopy = '初次打开看到的旧副本'
+    let holdResolve = false
+    let releaseResolve!: () => void
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') return currentCopy
+      if (channel === 'kb:resolve-protected-final-copy') {
+        if (holdResolve) {
+          return new Promise(resolve => {
+            releaseResolve = () => resolve({ success: true, backupDocId: 'b3', backupFileName: '第3章旧副本备份.txt' })
+          })
+        }
+        currentCopy = '外部刚修改后的最新旧副本'
+        return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+      }
+      return base(channel, ...args)
+    })
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => undefined)
+    const successSpy = vi.spyOn(toast, 'success').mockImplementation(() => undefined)
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('查看第 3 章旧副本')).toBeTruthy())
+    await click('查看第 3 章旧副本')
+    expect(document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value).toBe('初次打开看到的旧副本')
+
+    await click('另存为创作资料并覆盖同步')
+    await vi.waitFor(() => expect(warnSpy).toHaveBeenCalledWith('第 3 章旧副本已变化，已重新读取，请核对后再操作。'))
+    await vi.waitFor(() => expect(document.querySelector<HTMLTextAreaElement>('[role="dialog"] textarea')?.value).toBe('外部刚修改后的最新旧副本'))
+
+    holdResolve = true
+    await click('另存为创作资料并覆盖同步')
+    await vi.waitFor(() => expect(releaseResolve).toBeTypeOf('function'))
+
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) }))
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+
+    await act(async () => releaseResolve())
+    await Promise.resolve()
+    expect(successSpy).not.toHaveBeenCalled()
+    expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false)
+  })
+
+  it.each([
+    ['reject', async (): Promise<unknown> => { throw new Error('KNOWLEDGE_BASE_UNWRITABLE') }],
+    ['undefined', async (): Promise<unknown> => undefined],
+  ] as const)('冲突旧副本返回 KNOWLEDGE_BASE_COPY_CHANGED 且重读失败（%s）时，不谎称已重读、给出错误提示并保持覆写按钮禁用', async (_kind, failRead) => {
+    const base = invoke.getMockImplementation()!
+    const missing = [{ chapterNumber: 3, draftId: 17, status: 'conflict' as const }]
+    let readCount = 0
+    let resolveCalls = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') {
+        readCount += 1
+        if (readCount === 1) return '初次打开看到的旧副本'
+        return failRead()
+      }
+      if (channel === 'kb:resolve-protected-final-copy') {
+        resolveCalls += 1
+        return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+      }
+      return base(channel, ...args)
+    })
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => undefined)
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('查看第 3 章旧副本')).toBeTruthy())
+    await click('查看第 3 章旧副本')
+
+    const syncButton = () => button('另存为创作资料并覆盖同步')!
+    expect(syncButton().disabled).toBe(false)
+    await click('另存为创作资料并覆盖同步')
+
+    await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1))
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(errorSpy.mock.calls[0]?.[0]).toContain('第 3 章旧副本已变化')
+    expect(errorSpy.mock.calls[0]?.[0]).not.toMatch(IMPLEMENTATION_TERMS)
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog).toBeTruthy()
+    expect(dialog.querySelector('.pi-notice[data-tone="danger"]')?.textContent).toContain('旧副本已变化，未能重新读取')
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('初次打开看到的旧副本')
+    expect(syncButton().disabled).toBe(true)
+    expect(button('关闭')?.disabled).toBe(false)
+
+    await act(async () => syncButton().click())
+    expect(resolveCalls).toBe(1)
+
+    await click('关闭')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+  })
+
+  it('英文界面下冲突旧副本重读失败显示英文错误且不启用覆写按钮', async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    const base = invoke.getMockImplementation()!
+    const missing = [{ chapterNumber: 3, draftId: 17, status: 'conflict' as const }]
+    let readCount = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') {
+        readCount += 1
+        if (readCount === 1) return 'Initial edited old copy'
+        throw new Error('KNOWLEDGE_BASE_UNWRITABLE')
+      }
+      if (channel === 'kb:resolve-protected-final-copy') {
+        return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+      }
+      return base(channel, ...args)
+    })
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => undefined)
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+
+    await act(async () => root!.render(<StageKnowledge tabId={KB_TAB} />))
+    await vi.waitFor(() => expect(button('View old copy of chapter 3')).toBeTruthy())
+    await click('View old copy of chapter 3')
+    await click('Save to planning material and sync')
+
+    await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1))
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(errorSpy.mock.calls[0]?.[0]).toContain('could not be reloaded')
+    expect(errorSpy.mock.calls[0]?.[0]).not.toMatch(/[A-Z]{3,}_|\p{Script=Han}/u)
+    expect(errorSpy.mock.calls[0]?.[0]).not.toMatch(IMPLEMENTATION_TERMS)
+    expect(button('Save to planning material and sync')?.disabled).toBe(true)
+    expect(button('Close')?.disabled).toBe(false)
+  })
 })
 
 describe('导入同名资料', () => {

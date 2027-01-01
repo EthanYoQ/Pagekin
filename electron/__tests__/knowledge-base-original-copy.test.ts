@@ -303,3 +303,27 @@ it('keeps only a few copy reads in flight when many copies are checked cold', as
   expect(peak).toBeGreaterThan(1)
   expect(peak).toBeLessThanOrEqual(8)
 })
+
+it('removes unpublished copy json when chunk publication fails during importText', async () => {
+  const projectPath = workspace()
+  const model = { provider: 'openai', baseUrl: '', apiKey: '' }
+  const db = await getConnection(projectPath)
+  const createTable = db.createTable
+  const failPublish = vi.spyOn(db, 'createTable').mockImplementation(async (...args) => {
+    if (args[0] === 'chunks') throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    return Reflect.apply(createTable, db, args)
+  })
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect(await importText('发布失败的正文', '失败资料.txt', projectPath, 'openai', model, 'author-material')).toEqual({
+      success: false,
+      error: 'KNOWLEDGE_BASE_DISK_FULL',
+    })
+  } finally {
+    failPublish.mockRestore()
+    errorSpy.mockRestore()
+  }
+  const copiesDir = path.join(getProjectDataRoot(projectPath), 'knowledge-copies')
+  expect(fs.existsSync(copiesDir) ? fs.readdirSync(copiesDir) : []).toEqual([])
+  expect(await listDocuments(projectPath)).toEqual([])
+})
