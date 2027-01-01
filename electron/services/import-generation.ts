@@ -2,11 +2,14 @@ import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import type { BeginGenerationRequest } from '../../src/shared/generation-owner-contract'
 import type { ImportGenerationContext, ImportGenerationSlot } from '../../src/shared/import-generation'
+import type { ModelProfile } from '../../src/shared/ipc-channels'
+import { REASONING_STAGES, type CreativeStrategy, type GenerationReasoningStage, type ProviderReasoningDirective } from '../../src/shared/reasoning-types'
 import { GenerationRunRepository, type DurableGenerationRun, type GenerationBudgetReceipt } from '../repositories/generation-run-repository'
 import { clickOfRootKey, runIndexOf, type GenerationClick } from '../repositories/generation-run-index'
 import { ImportRunRepository } from '../repositories/import-run-repository'
 import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { captureImportGenerationContext, importGenerationSlotKey, importSlotClick, IMPORT_STAGE_OPERATION } from './import-generation-source'
+import { evaluateImportModelTransition, type ImportModelTransition } from './import-generation-model'
 import { rootBudgetExhausted } from '../../src/shared/generation-contract'
 import { IMPORT_CARD_RECOVERY_PURPOSE } from '../../src/services/workflows/commands/import-inference-contract'
 
@@ -24,13 +27,103 @@ function anotherImport(root: GenerationClick | undefined, importRunId: string): 
 }
 
 export class ImportGeneration {
+  private readonly runExecutionEpochs = new Map<string, number>()
+
   constructor(
     private readonly db: Database.Database,
     private readonly runs: GenerationRunRepository,
     private readonly projectId: string,
     private readonly sourcesCurrent: (run: DurableGenerationRun) => boolean = () => true,
     private readonly modelRemoved: (run: DurableGenerationRun) => boolean = () => false,
+    private readonly loadModel?: (id: string) => ModelProfile | null,
+    private readonly currentProjectEpoch?: string,
   ) {}
+  recordRunExecutionEpoch(runId: string, epoch: number): void {
+    if (!this.runExecutionEpochs.has(runId)) this.runExecutionEpochs.set(runId, epoch)
+  }
+  private isNewExecution(run: DurableGenerationRun, execution: ImportRunExecutionAuthority): boolean {
+    if (this.currentProjectEpoch !== undefined && run.binding.epoch !== this.currentProjectEpoch) return true
+    const recorded = this.runExecutionEpochs.get(run.runId)
+    return recorded !== undefined && execution.epoch > recorded
+  }
+  private creativeStrategy(): CreativeStrategy | undefined {
+    return this.db.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
+  }
+  private readAttemptReasoning(run: DurableGenerationRun): {
+    reasoning: ProviderReasoningDirective | null
+    reasoningStage?: GenerationReasoningStage
+  } | null {
+    const budget = this.runs.budget(run.rootActionId)
+    const attemptIds = this.attemptIds(run)
+    for (let index = attemptIds.length - 1; index >= 0; index -= 1) {
+      const attemptId = attemptIds[index]!
+      try {
+        const receipt = this.runs.receipt(attemptId, budget)
+        if (receipt.attempt.supersededByCompatibilityRetry) continue
+      } catch {
+        continue
+      }
+      const row = this.db.prepare(
+        "SELECT json_extract(usage_receipt_json,'$.reasoning') AS reasoning, json_extract(usage_receipt_json,'$.replayTask.reasoningStage') AS stage FROM generation_attempts WHERE attempt_id=?",
+      ).get(attemptId) as { reasoning: string | null; stage: string | null } | undefined
+      let parsedReasoning: ProviderReasoningDirective | null = null
+      if (typeof row?.reasoning === 'string') {
+        try {
+          parsedReasoning = JSON.parse(row.reasoning) as ProviderReasoningDirective
+        } catch {
+          parsedReasoning = null
+        }
+      }
+      const parsedStage = row?.stage && REASONING_STAGES.includes(row.stage as GenerationReasoningStage)
+        ? row.stage as GenerationReasoningStage
+        : undefined
+      return { reasoning: parsedReasoning, reasoningStage: parsedStage }
+    }
+    return null
+  }
+  private reasoningEvidenceFor(run: DurableGenerationRun): {
+    previousReasoning: ProviderReasoningDirective | null
+    reasoningStage: GenerationReasoningStage
+  } {
+    const slot = this.context(run).slot
+    const defaultStage: GenerationReasoningStage = slot.stage === 'style' ? 'drafting' : 'planning'
+    const direct = this.readAttemptReasoning(run)
+    if (direct) {
+      return { previousReasoning: direct.reasoning, reasoningStage: direct.reasoningStage ?? defaultStage }
+    }
+    const targetReceipt = run.binding.sourceManifest.modelReceipt as { modelId?: string; modelRevision?: string } | undefined
+    const chain = this.findChain(slot)
+    for (let index = chain.length - 1; index >= 0; index -= 1) {
+      const prior = chain[index]!
+      if (prior.runId === run.runId) continue
+      const priorReceipt = prior.binding.sourceManifest.modelReceipt as { modelId?: string; modelRevision?: string } | undefined
+      if (priorReceipt?.modelId !== targetReceipt?.modelId || priorReceipt?.modelRevision !== targetReceipt?.modelRevision) continue
+      const found = this.readAttemptReasoning(prior)
+      if (found) {
+        return { previousReasoning: found.reasoning, reasoningStage: found.reasoningStage ?? defaultStage }
+      }
+    }
+    return { previousReasoning: null, reasoningStage: defaultStage }
+  }
+  modelTransition(
+    run: DurableGenerationRun,
+    candidateModelId: string | undefined,
+    allowModelSwitch: boolean,
+  ): ImportModelTransition {
+    if (!this.loadModel) {
+      return this.modelRemoved(run) ? { kind: 'previous-model-removed' } : { kind: 'unchanged' }
+    }
+    const { previousReasoning, reasoningStage } = this.reasoningEvidenceFor(run)
+    return evaluateImportModelTransition({
+      previousRun: run,
+      candidateModelId,
+      allowModelSwitch,
+      loadModel: this.loadModel,
+      previousReasoning,
+      reasoningStage,
+      creativeStrategy: this.creativeStrategy(),
+    })
+  }
   findChain(slot: ImportGenerationSlot): DurableGenerationRun[] {
     const key = importGenerationSlotKey(slot)
     if (this.runs.sealedClaims((click, root) => click.projectId === this.projectId && IMPORT_OPERATIONS.has(click.operation)
@@ -91,7 +184,7 @@ export class ImportGeneration {
   hasAttempts(run: DurableGenerationRun): boolean {
     return this.runs.attemptCount(run.runId) > 0
   }
-  pendingBlueprintLengthRecovery(run: DurableGenerationRun): boolean {
+  pendingBlueprintLengthRecovery(run: DurableGenerationRun, preferredModelId?: string): boolean {
     if (this.runs.importRetired(run.runId)) return false
     const slot = this.context(run).slot
     if (slot.stage !== 'blueprints') return false
@@ -104,6 +197,7 @@ export class ImportGeneration {
     const budget = this.runs.budget(run.rootActionId)
     if (budget.attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))) return false
     if (!this.sourcesCurrent(run) || this.modelRemoved(run)) return false
+    if (this.modelTransition(run, preferredModelId, true).kind !== 'unchanged') return false
     const activeAttempts = this.attemptIds(run).flatMap(attemptId => {
       try {
         const receipt = this.runs.receipt(attemptId, budget)
@@ -121,7 +215,7 @@ export class ImportGeneration {
     }
     return true
   }
-  retryable(run: DurableGenerationRun): boolean {
+  retryable(run: DurableGenerationRun, preferredModelId?: string): boolean {
     if (this.splitRetired(run)) return false
     if (this.runs.importRetired(run.runId)) return true
     const slot = this.context(run).slot
@@ -130,7 +224,9 @@ export class ImportGeneration {
     if (budget.attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))) return false
     if (this.rejected(run)) return true
     if (!this.sourcesCurrent(run)) return true
-    return this.hasAttempts(run) ? budget.root.status === 'cancelled' : !this.rootCanDispatch(run.rootActionId) || this.modelRemoved(run)
+    if (this.hasAttempts(run)) return budget.root.status === 'cancelled'
+    if (!this.rootCanDispatch(run.rootActionId)) return true
+    return this.modelTransition(run, preferredModelId, true).kind !== 'unchanged'
   }
   abandonIfUnableToRequest(run: DurableGenerationRun): void {
     if (this.rootCanDispatch(run.rootActionId) && !this.modelRemoved(run)) return
@@ -159,7 +255,7 @@ export class ImportGeneration {
     ImportRunRepository.assertExecutionAuthority(slot.runId, execution)
     this.assertSlotRunning(slot)
   }
-  admit(selection: BeginGenerationRequest): { existing?: DurableGenerationRun; retryOf?: DurableGenerationRun; parentRootActionId?: string; modelId?: string; chapterCount?: number } | undefined {
+  admit(selection: BeginGenerationRequest): { existing?: DurableGenerationRun; retryOf?: DurableGenerationRun; parentRootActionId?: string; modelId?: string; chapterCount?: number; resetCompactSingle?: boolean } | undefined {
     const slot = selection.importSlot
     if (!slot) {
       if (selection.importExecution || selection.importBlueprintRetryMode !== undefined || ['import-global-facts', 'import-blueprints'].includes(selection.operation)) throw new Error('GENERATION_IMPORT_SLOT_REQUIRED')
@@ -182,7 +278,7 @@ export class ImportGeneration {
     const modelOf = (run: DurableGenerationRun) => (run.binding.sourceManifest.modelReceipt as { modelId: string }).modelId
     if (existing) {
       if (this.splitRetired(existing)) throw new Error('GENERATION_IMPORT_SLOT_SPLIT')
-      if (!this.retryable(existing)) {
+      if (!this.retryable(existing, selection.modelId)) {
         if (selection.modelId !== modelOf(existing)) throw new Error('GENERATION_IMPORT_MODEL_CHANGED')
         return { existing }
       }
@@ -213,26 +309,52 @@ export class ImportGeneration {
           && ImportRunRepository.getEffectReceipt(prior.runId, prior.stage, prior.batchId)?.state === 'committed'
       })
     if (selection.parentRootActionId && selection.parentRootActionId !== lineage?.rootActionId) throw new Error('GENERATION_IMPORT_ROOT_CHANGED')
+    const allowModelSwitch = latest !== undefined && (
+      this.isNewExecution(latest, selection.importExecution)
+      || existing !== undefined
+    )
+    const latestTransition = latest ? this.modelTransition(latest, selection.modelId, allowModelSwitch) : { kind: 'unchanged' as const }
+    const existingTransition = existing
+      ? (existing.runId === latest?.runId ? latestTransition : this.modelTransition(existing, selection.modelId, true))
+      : { kind: 'unchanged' as const }
+    const unlockedByModelOrCapacity = latestTransition.kind === 'switched-model' || latestTransition.kind === 'capacity-upgraded'
+    const resetCompactSingle = existingTransition.kind !== 'unchanged' || latestTransition.kind !== 'unchanged'
     if (splitLineage && lineage) {
       const budget = this.runs.budget(lineage.rootActionId)
+      if (!budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))) {
+        throw new Error('GENERATION_LEDGER_UNREADABLE')
+      }
+      if (budget.blockedCode && budget.blockedCode !== 'ROOT_BUDGET_EXHAUSTED') {
+        throw new Error(budget.blockedCode)
+      }
+      if (unlockedByModelOrCapacity) {
+        return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
+      }
       if (!['active', 'paused'].includes(budget.root.status) || budget.blockedCode
         || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
         throw new Error(budget.blockedCode ?? 'ROOT_BUDGET_EXHAUSTED')
       }
-      if (!budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))) {
-        throw new Error('GENERATION_LEDGER_UNREADABLE')
+      if (latestTransition.kind === 'previous-model-removed') {
+        return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
       }
-      if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }
       return {
         retryOf: existing,
         parentRootActionId: selection.parentRootActionId ?? lineage.rootActionId,
         modelId: latest && modelOf(latest),
+        ...(resetCompactSingle ? { resetCompactSingle: true } : {}),
       }
     }
-    if (latest && this.modelRemoved(latest)) return { retryOf: existing, chapterCount: totalChapters }
+    if (unlockedByModelOrCapacity || latestTransition.kind === 'previous-model-removed') {
+      return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
+    }
     const parentRootActionId = selection.parentRootActionId
       ?? (lineage && this.rootCanDispatch(lineage.rootActionId) ? lineage.rootActionId : undefined)
-    return { retryOf: existing, parentRootActionId, modelId: latest && modelOf(latest),
-      chapterCount: parentRootActionId ? undefined : totalChapters }
+    return {
+      retryOf: existing,
+      parentRootActionId,
+      modelId: latest && modelOf(latest),
+      chapterCount: parentRootActionId ? undefined : totalChapters,
+      ...(resetCompactSingle ? { resetCompactSingle: true } : {}),
+    }
   }
 }

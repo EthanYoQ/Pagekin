@@ -693,7 +693,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (selection.importSlot) {
         const existing = imports.find(selection.importSlot)
         if (existing && imports.splitRetired(existing)) throw new Error('GENERATION_IMPORT_SLOT_SPLIT')
-        if (existing && !imports.retryable(existing)) return existing
+        if (existing && !imports.retryable(existing, selection.modelId)) return existing
       }
       if (selection.finalizationGenerationSlot) {
         const slotKey = finalizationSlotKey(selection.finalizationGenerationSlot)
@@ -722,6 +722,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (batch?.currentChapterRunHandle && !superseding && batch.currentChapterRunHandle.runId !== next.runId) throw new Error('GENERATION_BATCH_RECOVERY_REQUIRED')
       if (continuation && !continuation.continuationHandle) repository.bindDirectoryContinuation(continuation.operationId, handleOf(next))
       const inheritCompactSingle = importAdmission?.retryOf !== undefined
+        && !importAdmission.resetCompactSingle
         && !repository.importRetired(importAdmission.retryOf.runId)
         && repository.importBlueprintRetryMode(importAdmission.retryOf.runId) === 'compact-single'
         && (importAdmission.retryOf.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId === selection.modelId
@@ -730,6 +731,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       }
       return next
       }).immediate()
+      if (selection.importSlot && selection.importExecution) {
+        imports.recordRunExecutionEpoch(run.runId, selection.importExecution.epoch)
+      }
       if (run.binding.epoch === deps.epoch && !runLeases.has(run.runId)) runLeases.set(run.runId, lease.leaseId)
       else deps.leases.close(lease.leaseId)
       return viewOf(run)
@@ -1312,7 +1316,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (!matches) throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
     }, version)
   }, deps.transferOrigin)
-  const imports = new ImportGeneration(deps.database, repository, deps.projectId, finishedResultCurrent, modelRemoved)
+  const imports = new ImportGeneration(deps.database, repository, deps.projectId, finishedResultCurrent, modelRemoved, deps.loadModel, deps.epoch)
   const legacyRosters = new LegacyRosterGeneration(deps.database, repository, deps.projectId, characters)
   const graphs = new GraphGeneration(deps.database, repository, deps.projectId)
   const finalizations = new FinalizationGeneration(deps.database, repository, deps.projectId, characters, deps.transferOrigin)
@@ -1947,7 +1951,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const { run } = requireEditorInlineRun(handle)
       repository.recordEditorInlineDelivery(run.runId)
     },
-    readImportGeneration: (slot: ImportGenerationSlot, runId?: string, options?: { recoverPendingBlueprintSplit?: boolean }) => {
+    readImportGeneration: (slot: ImportGenerationSlot, runId?: string, options?: { recoverPendingBlueprintSplit?: boolean; preferredModelId?: string }) => {
       assertCurrent()
       const run = imports.find(slot)
       if (!run) return null
@@ -1960,8 +1964,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       })
       if (run.runId === runId) return payload()
       if (imports.splitRetired(run)) return null
-      if (options?.recoverPendingBlueprintSplit && imports.pendingBlueprintLengthRecovery(run)) return payload()
-      if (imports.retryable(run)) return null
+      if (options?.recoverPendingBlueprintSplit && imports.pendingBlueprintLengthRecovery(run, options.preferredModelId)) return payload()
+      if (imports.retryable(run, options?.preferredModelId)) return null
       return payload()
     },
     assertImportGenerationSources: (handle: MainGenerationRunHandle, slot?: ImportGenerationSlot, allowLegacyStyle = false) => {

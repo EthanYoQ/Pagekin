@@ -8,6 +8,7 @@ import type { ImportRunExecutionLease } from '../../../src/shared/import-run'
 import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import type { GenerationRunServiceDependencies } from '../generation-run-service'
 import type { MainGenerationPlan } from '../main-generation-plan'
+import { isReasoningBudgetReduced } from '../import-generation-model'
 import {
   blueprintEffect,
   blueprintSlot,
@@ -89,11 +90,7 @@ function readWithPreferred(
   slot: ImportGenerationSlot,
   options?: { recoverPendingBlueprintSplit?: boolean; preferredModelId?: string },
 ) {
-  return (owner.readImportGeneration as (
-    slot: ImportGenerationSlot,
-    runId?: string,
-    options?: { recoverPendingBlueprintSplit?: boolean; preferredModelId?: string },
-  ) => ReturnType<ImportGenerationFixture['owner']['readImportGeneration']>)(slot, undefined, options)
+  return owner.readImportGeneration(slot, undefined, options)
 }
 
 it('#1651 单章 length 处于 pendingBlueprintLengthRecovery 时，换已注册新模型解除锁定并另开新根完成蓝图', async () => {
@@ -476,4 +473,95 @@ it('#1651 已有完整 stop 未提交产出的槽位不因传 preferredModelId �
   const styleRun = beginImport(owner, styleSlot, exec1, large.id)
   expect(styleRun.handle.rootActionId).toBe(globalRun.handle.rootActionId)
   expect(owner.readImportGeneration(styleSlot, styleRun.handle.runId)?.modelId).toBe(model.id)
+}, 60_000)
+
+it('#1651 同模型仅调高思考档位不视作有效输出能力提升，仍继承 compact-single；各类思考指令降档与预算缩减判定准确', async () => {
+  expect(isReasoningBudgetReduced(
+    { adapter: 'gemini-thinking-budget', thinkingBudget: 8192 },
+    true,
+    { adapter: 'gemini-thinking-budget', thinkingBudget: 2048 },
+  )).toBe(true)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'openai-thinking-budget', thinkingBudget: 4096 },
+    true,
+    { adapter: 'openai-thinking-budget', thinkingBudget: 0 },
+  )).toBe(true)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'deepseek-v4-thinking', thinking: 'enabled', reasoningEffort: 'high' },
+    true,
+    { adapter: 'deepseek-v4-thinking', thinking: 'disabled' },
+  )).toBe(true)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'siliconflow-v4-thinking', reasoningEffort: 'max' },
+    true,
+    { adapter: 'siliconflow-v4-thinking', reasoningEffort: 'high' },
+  )).toBe(true)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'gemini-thinking-level', thinkingLevel: 'high' },
+    true,
+    { adapter: 'gemini-thinking-level', thinkingLevel: 'low' },
+  )).toBe(true)
+  expect(isReasoningBudgetReduced(
+    null,
+    true,
+    { adapter: 'deepseek-v4-thinking', thinking: 'disabled' },
+  )).toBe(true)
+  expect(isReasoningBudgetReduced(
+    null,
+    false,
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'off' },
+  )).toBe(false)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
+    true,
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'high' },
+  )).toBe(false)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'gemini-thinking-budget', thinkingBudget: 2048 },
+    true,
+    { adapter: 'gemini-thinking-budget', thinkingBudget: 4096 },
+  )).toBe(false)
+
+  const f = importGenerationFixture(cleanup, 1)
+  const thinkingModel: ModelProfile = {
+    ...model,
+    id: 'thinking-increase-model',
+    modelName: 'custom-thinking-model',
+    baseUrl: 'https://example.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'low',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'high'],
+      providerValues: { off: 'off', low: 'low', high: 'high' },
+    },
+    capabilities: {
+      contextWindowTokens: 65536,
+      maxOutputTokens: 4096,
+      reasoning: true,
+      structuredOutput: true,
+      usage: true,
+    },
+  }
+  const owner = f.openOwner('epoch-reasoning-increase', id => (id === thinkingModel.id ? thinkingModel : null))
+  const exec1 = ImportRunRepository.startOrResume(RUN, '思考升档执行器').execution
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot = blueprintSlot(RUN, f.chapters)
+
+  f.current.dispatch = lengthTruncated
+  const firstRun = beginImport(owner, singleSlot, exec1, thinkingModel.id)
+  await owner.executeImportGeneration({ execution: exec1, handle: firstRun.handle, ordinal: 0, task: blueprintTask })
+
+  const compactRun = beginImport(owner, singleSlot, exec1, thinkingModel.id, {
+    parentRootActionId: firstRun.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner.executeImportGeneration({ execution: exec1, handle: compactRun.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  thinkingModel.reasoningOverride = 'high'
+  const exec2 = ImportRunRepository.startOrResume(RUN, '升档续跑').execution
+  const retried = beginImport(owner, singleSlot, exec2, thinkingModel.id)
+  expect(retried.handle.rootActionId).toBe(firstRun.handle.rootActionId)
+  expect(owner.readImportGeneration(singleSlot, retried.handle.runId)?.blueprintRetryMode).toBe('compact-single')
 }, 60_000)

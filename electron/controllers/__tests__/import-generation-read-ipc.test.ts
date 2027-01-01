@@ -119,10 +119,6 @@ it('import-generation:read IPC 透传 preferredModelId 解除未发请求空槽�
   expect(legacyRead?.view.handle.runId).toBe(opened.handle.runId)
   expect(legacyRead?.modelId).toBe(smallModel.id)
 
-  const switchedRead = await (mocks.handlers.get('import-generation:read')!(
-    { sender },
-    { slot, preferredModelId: largeModel.id },
-    { ...session },
-  ))
+  const switchedRead = await invoke('import-generation:read', { slot, preferredModelId: largeModel.id })
   expect(switchedRead).toBeNull()
 })
