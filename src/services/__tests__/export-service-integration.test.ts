@@ -30,12 +30,41 @@ import { composeManuscript, manuscriptSections, parseReferenceChapters, splitRef
 import { renderPlotOutlineSynopsis } from '../../shared/plot-outline-contract'
 import { ExternalFileGrantService } from '../../../electron/services/external-file-grant-service'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
-import { createWindowsSafeFileSystem } from '../../../electron/security/windows-safe-file-system'
+import { createWindowsSafeFileSystem, type SecureFileSystem } from '../../../electron/security/windows-safe-file-system'
 import { setActiveProjectSessionContext } from '../../shared/project-session-context'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { exportNovel } from '../export-service'
 
 const temporaryRoots: string[] = []
+
+const exclusiveCreateTestSecureFileSystem: SecureFileSystem = {
+  ...nodeTestSecureFileSystem,
+  async writeTextAtomically(capability, content, beforeReplace, mode = 'replace') {
+    if (mode !== 'create') {
+      return nodeTestSecureFileSystem.writeTextAtomically(capability, content, beforeReplace, mode)
+    }
+    await nodeTestSecureFileSystem.writeTextAtomically(
+      capability,
+      content,
+      async () => {
+        await beforeReplace?.()
+        if (await nodeTestSecureFileSystem.exists(capability)) {
+          throw new Error('SECURE_FS_ALREADY_EXISTS')
+        }
+      },
+      mode,
+    )
+  },
+}
+
+const outlineExportFileSystems: ReadonlyArray<readonly [string, () => SecureFileSystem]> = process.platform === 'win32'
+  ? [
+      ['Windows 真实文件助手', () => createWindowsSafeFileSystem()],
+      ['非 Windows 排他创建适配器', () => exclusiveCreateTestSecureFileSystem],
+    ]
+  : [
+      ['非 Windows 排他创建适配器', () => exclusiveCreateTestSecureFileSystem],
+    ]
 
 function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
@@ -341,7 +370,7 @@ describe('authoritative finalized export integration', () => {
     },
   )
 
-  it('三种格式按 includeOutline 落盘输出故事大纲，且保留目标目录已有同名文件', async () => {
+  it.each(outlineExportFileSystems)('三种格式按 includeOutline 落盘输出故事大纲，且保留目标目录已有同名文件（%s）', async (_label, createFileSystem) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-export-outline-'))
     temporaryRoots.push(root)
     const projectPath = path.join(root, 'project')
@@ -394,7 +423,7 @@ describe('authoritative finalized export integration', () => {
     })
     registerExternalFileGrantController(
       grants,
-      process.platform === 'win32' ? createWindowsSafeFileSystem() : nodeTestSecureFileSystem,
+      createFileSystem(),
     )
     const projectSession: ProjectSessionContext = { projectId: 'proj-outline', leaseId: 'lease-outline', projectPath }
     setActiveProjectSessionContext(projectSession)
