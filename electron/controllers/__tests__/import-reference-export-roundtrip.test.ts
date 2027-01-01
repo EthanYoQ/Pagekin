@@ -13,6 +13,7 @@ import { storedZip } from '../../services/__tests__/epub-test-fixture'
 import { prepareGlobalDataFixture } from '../../services/__tests__/global-data-fixture'
 import { ExternalFileGrantService } from '../../services/external-file-grant-service'
 import { importInspectionStore } from '../../services/import-inspection-store'
+import { splitReferenceText } from '../../services/manuscript-sections'
 import { projectAccess } from '../../services/project-access'
 import { registerDatabaseController } from '../db-controller'
 import { registerImportController } from '../import-controller'
@@ -219,6 +220,15 @@ describe('拆解参考书无损导入书童自身导出 TXT', () => {
       { src: 1, title: '归来', content: '======\n第一章真实正文。' },
       { src: 2, title: '暗潮', content: '第二章真实正文。' },
     ])
+
+    const setextWithPrologueLine = '第1章 归来\n======\n\n序言：这是第一章的第一句话。\n正文继续。\n\n第2章 暗潮\n======\n\n第二章正文。'
+    choose('第三方Setext序言句.txt', setextWithPrologueLine)
+    const thirdResult = await selectReference('txt-setext-prologue-line')
+    expect(thirdResult?.success).toBe(true)
+    expect(persistedReferenceChapters('txt-setext-prologue-line').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '归来', content: '======\n\n序言：这是第一章的第一句话。\n正文继续。' },
+      { src: 2, title: '暗潮', content: '======\n\n第二章正文。' },
+    ])
   })
 })
 
@@ -312,15 +322,20 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     ])
   })
 
-  it('含前置 # 情节大纲（带 ## 第1章 纲要条）的合并 Markdown 不拆出大纲伪章且严格对齐 1..3 章', async () => {
-    choose('断碑录-含大纲.md', mergedMdWithOutline)
-    const sample = await invoke('dialog:select-style-sample-file', projectRoot, session)
-    expect(sample?.success).toBe(true)
-    expect(sample?.chapterCount).toBe(3)
-    expect(sample?.chapterTitles).toEqual(['雨夜叩门声', '水下三下板', '兽腹下的三响'])
-    expect(sample?.sampleTexts?.[0]).toBe('雨夜叩门声\n雨点砸在瓦片上，门外响起三声叩门。')
+  it.each([
+    ['拆解参考书', { styleOnly: false }],
+    ['只学文风', { styleOnly: true }],
+  ] as const)('%s 导入含前置 # 情节大纲（带 ## 第1章 纲要条）的合并 Markdown 不拆出大纲伪章且严格对齐 1..3 章', async (label, options) => {
+    choose(`断碑录-含大纲-${label}.md`, mergedMdWithOutline)
+    if (!options.styleOnly) {
+      const sample = await invoke('dialog:select-style-sample-file', projectRoot, session)
+      expect(sample?.success).toBe(true)
+      expect(sample?.chapterCount).toBe(3)
+      expect(sample?.chapterTitles).toEqual(['雨夜叩门声', '水下三下板', '兽腹下的三响'])
+      expect(sample?.sampleTexts?.[0]).toBe('雨夜叩门声\n雨点砸在瓦片上，门外响起三声叩门。')
+    }
 
-    const result = await selectReference('md-with-outline')
+    const result = await selectReference(`md-with-outline-${label}`, options)
     expect(result?.success).toBe(true)
     expect(result?.preparation?.inspection?.chapterCount).toBe(3)
     expect(result?.preparation?.inspection?.preview).toEqual([
@@ -329,7 +344,7 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
       { number: 3, title: '兽腹下的三响', wordCount: countDraftUnits('火折子映出青铜兽腹上的刻痕。'), targetStatus: 'new' },
     ])
     reopen()
-    expect(persistedReferenceChapters('md-with-outline')).toEqual([
+    expect(persistedReferenceChapters(`md-with-outline-${label}`)).toEqual([
       { number: 1, src: 1, title: '雨夜叩门声', wordCount: countDraftUnits('雨点砸在瓦片上，门外响起三声叩门。'), content: '雨点砸在瓦片上，门外响起三声叩门。' },
       { number: 2, src: 2, title: '水下三下板', wordCount: countDraftUnits('水底浑浊，铜环发出闷响。'), content: '水底浑浊，铜环发出闷响。' },
       { number: 3, src: 3, title: '兽腹下的三响', wordCount: countDraftUnits('火折子映出青铜兽腹上的刻痕。'), content: '火折子映出青铜兽腹上的刻痕。' },
@@ -348,6 +363,16 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
       [{ src: 1, title: '雨夜叩门声', content: '正文一。' }, { src: 2, title: '水下三下板', content: '正文二。' }],
     ],
     [
+      '一级标题大纲定稿从第5章起',
+      '# 断碑录\n\n> 悬疑 · 全龄\n\n---\n\n# 情节大纲\n\n# 第1章：梗概一\n大纲一。\n\n# 第2章：梗概二\n大纲二。\n\n---\n\n# 第5章 正文五\n\n正文五。\n\n---\n\n# 第6章 正文六\n\n正文六。\n\n---\n\n',
+      [{ src: 5, title: '正文五', content: '正文五。' }, { src: 6, title: '正文六', content: '正文六。' }],
+    ],
+    [
+      '一级标题大纲内含分隔线与修订',
+      '# 断碑录\n\n> 悬疑 · 全龄\n\n---\n\n# 情节大纲\n\n# 第1章：初版梗概\n初版。\n\n---\n\n# 第1章：修订梗概\n修订。\n\n---\n\n# 第1章 雨夜叩门声\n\n正文一。\n\n---\n\n# 第2章 水下三下板\n\n正文二。\n\n---\n\n',
+      [{ src: 1, title: '雨夜叩门声', content: '正文一。' }, { src: 2, title: '水下三下板', content: '正文二。' }],
+    ],
+    [
       '英文 Plot Outline',
       '# Dark Harbor\n\n> Mystery · General\n\n---\n\n# Plot Outline\n\n## Chapter 1: Rain\nSummary one.\n\n## Chapter 2: Tide\nSummary two.\n\n---\n\n# Chapter 1 Arrival\n\nBody one.\n\n---\n\n# Chapter 2 Ebb\n\nBody two.\n\n---\n\n',
       [{ src: 1, title: 'Arrival', content: 'Body one.' }, { src: 2, title: 'Ebb', content: 'Body two.' }],
@@ -357,6 +382,117 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     const result = await selectReference(`md-variant-${label}`)
     expect(result?.success).toBe(true)
     expect(persistedReferenceChapters(`md-variant-${label}`).map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual(expected)
+  })
+
+  it.each([
+    [
+      '中文序章',
+      '# 断碑录\n\n> 悬疑 · 佚名\n\n---\n\n# 序章 十年前的火\n\n十年前的那个雨夜，旧书楼烧成了灰烬。\n\n---\n\n# 第1章 雨夜叩门声\n\n雨点砸在瓦片上。\n\n---\n\n# 第2章 水下三下板\n\n水底浑浊不堪。',
+      '十年前的那个雨夜，旧书楼烧成了灰烬。',
+    ],
+    [
+      '第0章序幕',
+      '# 断碑录\n\n> 悬疑 · 佚名\n\n---\n\n# 第0章 序幕\n\n序幕真实正文。\n\n---\n\n# 第1章 雨夜叩门声\n\n雨点砸在瓦片上。',
+      '序幕真实正文。',
+    ],
+    [
+      '英文 Prologue',
+      '# Dark Harbor\n\n> Mystery · Anonymous\n\n---\n\n# Prologue: Ten Years Ago\n\nThe old lighthouse burned to ash.\n\n---\n\n# Chapter 1 Arrival\n\nRain hit the pier.',
+      'The old lighthouse burned to ash.',
+    ],
+  ] as const)('绝不静默删除第三方 Markdown 书头后的真实序章（%s）', async (label, source, expectedSnippet) => {
+    choose(`第三方序章-${label}.md`, source)
+    const result = await selectReference(`md-real-prologue-${label}`)
+    expect(result?.success).toBe(true)
+    const chapters = persistedReferenceChapters(`md-real-prologue-${label}`)
+    expect(chapters.some(ch => ch.content.includes(expectedSnippet))).toBe(true)
+  })
+
+  it('绝不静默删除倒叙首章与普通 Markdown 的混级章节、无井号正文行、非书童大纲序章及章尾场景分隔线', async () => {
+    const reverseFlashback = '# 第2章 晨曦\n\n> 题记 · 某年秋\n\n---\n\n第一段正文。\n\n---\n\n# 第1章 倒叙\n\n第二段正文。'
+    choose('倒叙首章.md', reverseFlashback)
+    expect((await selectReference('md-reverse-first'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-reverse-first').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: '晨曦', content: '> 题记 · 某年秋\n\n---\n\n第一段正文。\n\n---' },
+      { title: '倒叙', content: '第二段正文。' },
+    ])
+
+    const mixedLevels = '# 第1章 甲\n\n正文一。\n\n## 第2章 乙\n\n正文二。\n\n# 第3章 丙\n\n正文三。'
+    choose('混级标题.md', mixedLevels)
+    const mixedSample = await invoke('dialog:select-style-sample-file', projectRoot, session)
+    expect(mixedSample?.chapterTitles).toEqual(['甲', '乙', '丙'])
+    expect((await selectReference('md-mixed-levels'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-mixed-levels').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '甲', content: '正文一。' },
+      { src: 2, title: '乙', content: '正文二。' },
+      { src: 3, title: '丙', content: '正文三。' },
+    ])
+
+    const bookTitleH1ChaptersH2 = '# 第1章 失踪\n\n## 第1章 序幕\n\n正文一。\n\n## 第2章 暗潮\n\n正文二。'
+    choose('书名含章号挂H2.md', bookTitleH1ChaptersH2)
+    expect((await selectReference('md-h1-book-h2-chapters'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-h1-book-h2-chapters').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '序幕', content: '正文一。' },
+      { src: 2, title: '暗潮', content: '正文二。' },
+    ])
+
+    const mdWithLevelZeroProse = '# 第1章 归来\n\n正文一。\n第2章 回\n第2章 到底在哪里？\n\n# 第2章 暗潮\n\n正文二。'
+    choose('正文无井号行.md', mdWithLevelZeroProse)
+    expect((await selectReference('md-level0-prose'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-level0-prose').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '归来', content: '正文一。\n第2章 回\n第2章 到底在哪里？' },
+      { src: 2, title: '暗潮', content: '正文二。' },
+    ])
+
+    const plainPrologueWithOutline = '序章 往事\n\n他在桌上写下：\n# 大纲\n## 第1章 计划\n计划正文。\n\n# 第1章 正式开始\n\n正文一。'
+    choose('序章提及大纲.md', plainPrologueWithOutline)
+    expect((await selectReference('md-plain-prologue-outline'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-plain-prologue-outline').some(ch => ch.content.includes('序章 往事'))).toBe(true)
+
+    const ordinaryTrailingRule = '# 第1章 甲\n\n正文一。\n\n---\n\n# 第2章 乙\n\n正文二。\n\n---'
+    choose('普通章尾分隔线.md', ordinaryTrailingRule)
+    const ruleSample = await invoke('dialog:select-style-sample-file', projectRoot, session)
+    expect(ruleSample?.sampleTexts).toEqual(['甲\n正文一。\n\n---', '乙\n正文二。\n\n---'])
+    expect((await selectReference('md-ordinary-trailing-rule'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-ordinary-trailing-rule').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '甲', content: '正文一。\n\n---' },
+      { src: 2, title: '乙', content: '正文二。\n\n---' },
+    ])
+  })
+
+  it('超限章节扫描保持有界，遇超限直接拒绝而不扫描后续百万行', () => {
+    const plainOversized = '第1章 标题\n正文。\n'.repeat(2000)
+    const mdOutlineOversized = `# 断碑录\n\n> 悬疑 · 全龄\n\n---\n\n# 情节大纲\n\n# 第1章：梗概\n大纲。\n\n---\n\n${Array.from({ length: 2000 }, (_, i) => `# 第${i + 1}章 标题\n\n正文。\n\n---\n\n`).join('')}`
+    const countIteratedMatches = (input: string) => {
+      let steps = 0
+      const original = String.prototype.matchAll
+      const spy = vi.spyOn(String.prototype, 'matchAll').mockImplementation(function (this: string, pattern: RegExp) {
+        const inner = original.call(this, pattern)
+        return {
+          [Symbol.iterator]() { return this },
+          next() {
+            steps++
+            return inner.next()
+          },
+          return(value?: unknown) {
+            return inner.return?.(value) ?? { done: true, value: undefined }
+          },
+          throw(error?: unknown) {
+            if (inner.throw) return inner.throw(error)
+            throw error
+          },
+        } as RegExpStringIterator<RegExpExecArray>
+      })
+      try {
+        expect(() => splitReferenceText(input, 3, true)).toThrow('IMPORT_CHAPTER_COUNT_EXCEEDED')
+      } finally {
+        spy.mockRestore()
+      }
+      return steps
+    }
+
+    expect(countIteratedMatches(plainOversized)).toBeLessThan(100)
+    expect(countIteratedMatches(mdOutlineOversized)).toBeLessThan(100)
   })
 
   it('不误伤普通 Markdown 以 # 第1章 开头带引用块与分隔线的首章正文，也不把代码块内章标题拆章', async () => {
@@ -403,9 +539,12 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
     ['titlepage.xhtml', 'ch1.xhtml', 'ch2.xhtml', 'ch3.xhtml'],
   )
 
-  it('拆解参考书导入含前置扉页且仅 head title 含章号的标准 EPUB 不顺延章号、不重复标题', async () => {
-    choose('断碑录.epub', standardEpub)
-    const result = await selectReference('epub-standard-ref')
+  it.each([
+    ['拆解参考书', { styleOnly: false }],
+    ['只学文风', { styleOnly: true }],
+  ] as const)('%s 导入含前置扉页且仅 head title 含章号的标准 EPUB 不顺延章号、不重复标题', async (label, options) => {
+    choose(`断碑录-${label}.epub`, standardEpub)
+    const result = await selectReference(`epub-standard-ref-${label}`, options)
     expect(result?.success).toBe(true)
     expect(result?.preparation?.inspection?.chapterCount).toBe(3)
     expect(result?.preparation?.inspection?.preview).toEqual([
@@ -414,7 +553,7 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
       { number: 3, title: '归航', wordCount: countDraftUnits('正文三，灯火照见河面。'), targetStatus: 'new' },
     ])
     reopen()
-    expect(persistedReferenceChapters('epub-standard-ref')).toEqual([
+    expect(persistedReferenceChapters(`epub-standard-ref-${label}`)).toEqual([
       { number: 1, src: 1, title: '碑裂', wordCount: countDraftUnits('正文一，风吹过断碑。'), content: '正文一，风吹过断碑。' },
       { number: 2, src: 2, title: '潮生', wordCount: countDraftUnits('正文二，江水漫上石阶。'), content: '正文二，江水漫上石阶。' },
       { number: 3, src: 3, title: '归航', wordCount: countDraftUnits('正文三，灯火照见河面。'), content: '正文三，灯火照见河面。' },
@@ -436,7 +575,64 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
     ])
   })
 
-  it('导入我的原稿导入含前置 titlepage.xhtml 的标准 EPUB 不撞号且无需手动删扉页', async () => {
+  it('拆解参考书连续跳过 cover -> toc -> copyright 前置页并保留含真实长正文的非标扉页', async () => {
+    const tocBeforeCopyrightEpub = buildStandardEpub(
+      {
+        'cover.xhtml': '<html><head><title>封面</title></head><body><h1>断碑录</h1></body></html>',
+        'toc.xhtml': '<html><head><title>目录</title></head><body><h1>目录</h1><p><a href="ch1.xhtml">第1章 碑裂</a></p><p><a href="ch2.xhtml">第2章 潮生</a></p><p>共 2 章</p></body></html>',
+        'copyright.xhtml': '<html><head><title>版权页</title></head><body><p>版权所有 2026</p></body></html>',
+        'ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+        'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>潮生</h1><p>正文二。</p></body></html>',
+      },
+      ['cover.xhtml', 'toc.xhtml', 'copyright.xhtml', 'ch1.xhtml', 'ch2.xhtml'],
+      '<guide><reference type="cover" href="cover.xhtml"/><reference type="toc" href="toc.xhtml"/><reference type="copyright-page" href="copyright.xhtml"/></guide>',
+    )
+    choose('含目录版权.epub', tocBeforeCopyrightEpub)
+    expect((await selectReference('epub-toc-before-copyright'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-toc-before-copyright').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '碑裂', content: '正文一。' },
+      { src: 2, title: '潮生', content: '正文二。' },
+    ])
+
+    const proseInTitlepageEpub = buildStandardEpub(
+      {
+        'titlepage.xhtml': '<html><head><title>断碑录</title></head><body><h1>卷首语</h1><p>十年前的那个雨夜，旧书楼烧成了灰烬。这是一段真实开篇正文，作者误放进了扉页文件中。</p></body></html>',
+        'ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+      },
+      ['titlepage.xhtml', 'ch1.xhtml'],
+    )
+    choose('扉页正文参考.epub', proseInTitlepageEpub)
+    expect((await selectReference('epub-titlepage-prose-ref'))?.success).toBe(true)
+    const refChapters = persistedReferenceChapters('epub-titlepage-prose-ref')
+    expect(refChapters).toHaveLength(2)
+    expect(refChapters[0]?.content).toContain('十年前的那个雨夜')
+  })
+
+  it('拆解参考书 EPUB 保留书名后缀下的真实 h1 章名、h2 小节、异名 h1 与单句问句章', async () => {
+    const edgeEpub = buildStandardEpub(
+      {
+        'ch1.xhtml': '<html><head><title>第1章 - 断碑录</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+        'ch2.xhtml': '<html><head><title>第2章 潮生 - 断碑录</title></head><body><h1>潮生</h1><p>正文二。</p></body></html>',
+        'ch3.xhtml': '<html><head><title>第3章 归航</title></head><body><h2>第一节 序幕</h2><p>正文三甲。</p><h2>第二节 尾声</h2><p>正文三乙。</p></body></html>',
+        'ch4.xhtml': '<html><head><title>第4章 暗室</title></head><body><h1>第一幕：暗室</h1><p>正文四。</p></body></html>',
+        'ch5.xhtml': '<html><head><title>第5章 追问</title></head><body><h1>追问</h1><p>第2章到底去哪儿了？</p></body></html>',
+        'ch6.xhtml': '<html><head><title>第6章 再问</title></head><body><h1>再问</h1><p>第2章 到底去哪儿了？</p></body></html>',
+      },
+      ['ch1.xhtml', 'ch2.xhtml', 'ch3.xhtml', 'ch4.xhtml', 'ch5.xhtml', 'ch6.xhtml'],
+    )
+    choose('标题边界.epub', edgeEpub)
+    expect((await selectReference('epub-title-edges'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-title-edges').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '碑裂', content: '正文一。' },
+      { src: 2, title: '潮生', content: '正文二。' },
+      { src: 3, title: '归航', content: '第一节 序幕\n\n正文三甲。\n\n第二节 尾声\n\n正文三乙。' },
+      { src: 4, title: '暗室', content: '第一幕：暗室\n\n正文四。' },
+      { src: 5, title: '追问', content: '第2章到底去哪儿了？' },
+      { src: 6, title: '再问', content: '第2章 到底去哪儿了？' },
+    ])
+  })
+
+  it('导入我的原稿严守原稿守恒契约：含 titlepage.xhtml 的 EPUB 交由作者核对，不静默丢弃扉页或其中正文', async () => {
     choose('断碑录-原稿.epub', standardEpub)
     const selected = await invoke('dialog:select-novel-files', {
       runId: 'epub-author-standard',
@@ -445,11 +641,17 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
       expectedProjectPath: projectRoot,
     }, session)
     expect(selected?.success).toBe(true)
-    const preview = await invoke('db:import-run-author-preview', selected!.inspection!.inspectionId, projectRoot)
-    expect(preview.classification).toBe('ready')
-    expect(preview.requiresDecision).toBeFalsy()
-    expect(preview.newChapterNumbers).toEqual([1, 2, 3])
-    expect(preview.chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+    const initial = await invoke('db:import-run-author-preview', selected!.inspection!.inspectionId, projectRoot)
+    const front = initial.choices?.find(choice => choice.kind === 'front')
+    expect(front).toBeDefined()
+    expect(initial.requiresDecision).toBe(true)
+    expect(initial.newChapterNumbers).toEqual([1, 2, 3])
+    const skipped = await invoke('db:import-run-author-preview', selected!.inspection!.inspectionId, projectRoot, [
+      { id: front!.id, action: 'skip' },
+    ])
+    expect(skipped.classification).toBe('ready')
+    expect(skipped.requiresDecision).toBeFalsy()
+    expect(skipped.chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
       { number: 1, title: '碑裂' },
       { number: 2, title: '潮生' },
       { number: 3, title: '归航' },
@@ -460,5 +662,29 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
       '正文二，江水漫上石阶。',
       '正文三，灯火照见河面。',
     ])
+
+    const proseInTitlepageEpub = buildStandardEpub(
+      {
+        'titlepage.xhtml': '<html><head><title>断碑录</title></head><body><h1>卷首语</h1><p>十年前的那个雨夜，旧书楼烧成了灰烬。</p></body></html>',
+        'ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><h1>碑裂</h1><p>正文一。</p></body></html>',
+      },
+      ['titlepage.xhtml', 'ch1.xhtml'],
+    )
+    choose('扉页正文原稿.epub', proseInTitlepageEpub)
+    const proseSelected = await invoke('dialog:select-novel-files', {
+      runId: 'epub-author-titlepage-prose',
+      purpose: 'author-manuscript',
+      locale: 'zh-CN',
+      expectedProjectPath: projectRoot,
+    }, session)
+    expect(proseSelected?.success).toBe(true)
+    const prosePreview = await invoke('db:import-run-author-preview', proseSelected!.inspection!.inspectionId, projectRoot)
+    const proseFront = prosePreview.choices?.find(choice => choice.kind === 'front')
+    expect(proseFront?.excerpt).toContain('十年前的那个雨夜')
+    const kept = await invoke('db:import-run-author-preview', proseSelected!.inspection!.inspectionId, projectRoot, [
+      { id: proseFront!.id, action: 'keep' },
+    ])
+    expect(kept.classification).toBe('ready')
+    expect(importInspectionStore.peek(proseSelected!.inspection!.inspectionId, sender.id).chapters[0]?.content).toContain('十年前的那个雨夜')
   })
 })
