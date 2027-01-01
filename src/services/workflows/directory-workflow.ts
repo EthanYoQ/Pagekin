@@ -1,4 +1,4 @@
-import { ignoreFailure } from '../../shared/ignore-failure'
+import { ignoreFailure, ignoreFailureSync } from '../../shared/ignore-failure'
 import type { DirectoryGenerationProgress } from '../../shared/generation-owner-contract'
 import { BLUEPRINT_CHARACTER_STATES_INPUT_ID } from '../../shared/blueprint-character-states'
 import { DEFAULT_PLANNING_TARGET_UNITS } from '../../shared/plot-outline-contract'
@@ -39,7 +39,7 @@ import {
   hasPendingBlueprintRenameRefresh,
   onDirectoryBlueprintsLoadFailed,
   onDirectoryBlueprintsLoaded,
-} from '../../shared/character-roster'
+} from '../../shared/blueprint-rename-refresh'
 import { planningRecoverable } from '../../shared/planning-recovery'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
 
@@ -205,15 +205,18 @@ export async function loadDirectoryBlueprints(
   expectedProjectPath: string,
   projectSession: ProjectSessionContext,
 ): Promise<ChapterBlueprint[]> {
+  let sorted: ChapterBlueprint[]
   try {
     const blueprints = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', expectedProjectPath)
-    const sorted = blueprints.sort((a, b) => a.chapterNumber - b.chapterNumber)
-    onDirectoryBlueprintsLoaded(projectSession, sorted)
-    return sorted
+    sorted = blueprints.sort((a, b) => a.chapterNumber - b.chapterNumber)
   } catch (error) {
     onDirectoryBlueprintsLoadFailed(projectSession)
     throw error
   }
+  ignoreFailureSync('blueprint rename ledger reconciliation failed', () => {
+    onDirectoryBlueprintsLoaded(projectSession, sorted)
+  })
+  return sorted
 }
 
 export async function saveChapterBlueprint(

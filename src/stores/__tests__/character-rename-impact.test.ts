@@ -10,6 +10,17 @@ import type { ChapterBlueprint } from '../../services/workflows/directory-workfl
 import { globalEventBus } from '../../shared/event-bus'
 import { setActiveProjectSessionContext } from '../../shared/project-session-context'
 import {
+  acknowledgeBlueprintRenameRefresh,
+  clearPendingBlueprintRenameSync,
+  getPendingBlueprintRenameRefreshSnapshot,
+  hasPendingBlueprintRenameRefresh,
+  onDirectoryBlueprintsLoadFailed,
+  onDirectoryBlueprintsLoaded,
+  recordBlueprintRenameRefreshRequired,
+  registerMountedBlueprintEditor,
+  subscribeBlueprintRenameRefresh,
+} from '../../shared/blueprint-rename-refresh'
+import {
   reconcileBlueprintDraftForCharacterRename,
   type CharacterRenameImpact,
   type CharacterRosterCommitReceipt,
@@ -640,6 +651,214 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       expect(refreshed).toEqual([])
     } finally {
       off()
+    }
+  })
+
+  it('已挂载蓝图页签在改名后直接关闭卸载时立即清空待同步状态，不改写后续合法新建草稿中的旧名', async () => {
+    const savedCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '码头碰头',
+      keyEvents: '',
+      characters: ['沈青', '陆九'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆九',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const remoteCh1: ChapterBlueprint = {
+      ...savedCh1,
+      characters: ['沈青', '陆沉'],
+      povCharacter: '陆沉',
+    }
+    useEditorStore.setState({
+      tabs: [],
+      draftLedgers: {},
+      setDraftLedger: (key: string, content: string) =>
+        useEditorStore.setState(state => ({ draftLedgers: { ...state.draftLedgers, [key]: content } })),
+      setProjectEditorDirty: vi.fn(),
+    } as never)
+
+    const editor = registerMountedBlueprintEditor(sessionA)
+    try {
+      invoke.mockResolvedValueOnce({
+        success: true,
+        receipt: {
+          operationId: 'op-close-tab',
+          payloadHash: '1'.repeat(64),
+          revision: 2,
+          idempotent: false,
+          snapshot: makeSnapshot('陆沉', 2),
+          renameImpact: {
+            renames: [{ characterId: 'c-1', previousName: '陆九', newName: '陆沉' }],
+            approvedBlueprintReplacements: { 陆九: '陆沉' },
+            syncedBlueprintChapters: [1],
+            syncedCharactersFieldCount: 1,
+            syncedPovFieldCount: 1,
+            skippedAmbiguousBlueprintChapters: [],
+            remnants: {
+              blueprintProseChapters: [],
+              coreFields: [],
+              characterProfileCount: 0,
+              finalizedChapters: [],
+              draftChapters: [],
+              continuityChapters: [],
+            },
+          },
+        },
+      })
+
+      useCharacterStore.getState().renameCharacter('c-1', '陆沉')
+      await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
+
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(true)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.hasStaleMountedEditor).toBe(true)
+
+      editor.unregister()
+
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(false)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+
+      const laterDraft: ChapterBlueprint = {
+        ...remoteCh1,
+        title: '后续新建草稿',
+        characters: ['沈青', '陆九'],
+        povCharacter: '陆九',
+      }
+      const seededLedger = updateChapterCardProjectDraft(
+        createEmptyChapterCardDraftLedger(),
+        sessionA.projectPath,
+        [laterDraft],
+        new Set([1]),
+        new Map([[1, remoteCh1]]),
+      )
+      useEditorStore.setState({
+        draftLedgers: { [CHAPTER_CARD_TAB_ID]: JSON.stringify(seededLedger) },
+      } as never)
+
+      onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
+
+      const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+      const projectDraft = getChapterCardProjectDraft(ledger, sessionA.projectPath)
+      expect(projectDraft?.blueprints[0]).toMatchObject({
+        title: '后续新建草稿',
+        characters: ['沈青', '陆九'],
+        povCharacter: '陆九',
+      })
+    } finally {
+      editor.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('无已挂载编辑器时保留一次性远端协调并在首次加载后立即消费清零，绝不重复执行第二次', () => {
+    const remoteCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆沉'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆沉',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const reconcile = vi.fn()
+    try {
+      recordBlueprintRenameRefreshRequired(sessionA, reconcile)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        projectSession: sessionA,
+        hasStaleMountedEditor: false,
+        refreshFailed: false,
+      })
+
+      onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
+      expect(reconcile).toHaveBeenCalledTimes(1)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+
+      onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
+      expect(reconcile).toHaveBeenCalledTimes(1)
+    } finally {
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('多编辑器刷新失败后重载成功：复位 refreshFailed、发布新快照、只消费一次协调闭包，并继续保护尚未确认的另一编辑器', () => {
+    const remoteCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆沉'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆沉',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const editorA = registerMountedBlueprintEditor(sessionA)
+    const editorB = registerMountedBlueprintEditor(sessionA)
+    const reconcile = vi.fn()
+    const snapshots: Array<ReturnType<typeof getPendingBlueprintRenameRefreshSnapshot>> = []
+    const unsubscribe = subscribeBlueprintRenameRefresh(() => {
+      snapshots.push(getPendingBlueprintRenameRefreshSnapshot())
+    })
+    try {
+      recordBlueprintRenameRefreshRequired(sessionA, reconcile)
+      const revision = getPendingBlueprintRenameRefreshSnapshot()!.revision
+
+      onDirectoryBlueprintsLoadFailed(sessionA)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        revision,
+        refreshFailed: true,
+        hasStaleMountedEditor: true,
+      })
+
+      snapshots.length = 0
+      onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
+
+      expect(reconcile).toHaveBeenCalledTimes(1)
+      expect(snapshots).toHaveLength(1)
+      expect(snapshots[0]).toMatchObject({
+        revision,
+        refreshFailed: false,
+        hasStaleMountedEditor: true,
+      })
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(true)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editorA.editorId, revision)
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(true)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        revision,
+        refreshFailed: false,
+        hasStaleMountedEditor: true,
+      })
+
+      onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
+      expect(reconcile).toHaveBeenCalledTimes(1)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editorB.editorId, revision)
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(false)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+    } finally {
+      unsubscribe()
+      editorA.unregister()
+      editorB.unregister()
+      clearPendingBlueprintRenameSync()
     }
   })
 })

@@ -5,6 +5,7 @@ import {
   resolveDirectoryContinuation,
   terminalDirectoryProgress,
   commitDirectoryBlueprintRange,
+  loadDirectoryBlueprints,
   parseTextBlueprints,
   parseTextBlueprintsStrict,
   createDirectoryWorkflow,
@@ -12,6 +13,13 @@ import {
   saveChapterBlueprint,
   type ChapterBlueprint,
 } from '../directory-workflow'
+import {
+  clearPendingBlueprintRenameSync,
+  getBlueprintLoadToken,
+  getPendingBlueprintRenameRefreshSnapshot,
+  recordBlueprintRenameRefreshRequired,
+  registerMountedBlueprintEditor,
+} from '../../../shared/blueprint-rename-refresh'
 import { useProjectStore } from '../../../stores/project-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
@@ -394,6 +402,30 @@ describe('blueprint persistence helpers', () => {
       session,
       shown('en-US'),
     )).rejects.toThrow(/^The blueprints were not saved\. Something unexpected went wrong\. Try again\.$/u)
+  })
+
+  it('蓝图数据库读取成功后若改名账本协调抛出异常：不伪装成远端加载失败，仍返回已读取蓝图', async () => {
+    stubIpcInvoke([blueprint])
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const editor = registerMountedBlueprintEditor(session)
+    const tokenBefore = getBlueprintLoadToken()
+    try {
+      recordBlueprintRenameRefreshRequired(session, () => {
+        throw new Error('LEDGER_PERSIST_FAILED')
+      })
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(getBlueprintLoadToken()).toBeGreaterThan(tokenBefore)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        projectSession: session,
+        refreshFailed: false,
+        hasStaleMountedEditor: true,
+      })
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      editor.unregister()
+      clearPendingBlueprintRenameSync()
+    }
   })
 })
 

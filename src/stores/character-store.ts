@@ -13,10 +13,12 @@ import type {
 } from '../../electron/repositories/character-repository'
 import {
   clearPendingBlueprintRenameSync,
+  recordBlueprintRenameRefreshRequired,
+} from '../shared/blueprint-rename-refresh'
+import {
   hasCharacterRenameImpact,
   normalizeCharacterAliases,
   reconcileBlueprintDraftForCharacterRename,
-  recordBlueprintRenameRefreshRequired,
   storedCharacterContextInclusion,
   type CharacterRenameImpact,
   type CharacterStateTextField,
@@ -925,7 +927,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
               projectKey,
               syncedSet,
               approvedReplacements,
-              remoteBlueprints as readonly ChapterBlueprint[],
+              remoteBlueprints,
             )
           })
           globalEventBus.emit('REFRESH_RESOURCE', {

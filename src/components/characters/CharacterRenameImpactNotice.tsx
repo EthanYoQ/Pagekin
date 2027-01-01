@@ -46,9 +46,10 @@ function formatChapterList(chapters: readonly number[], text: LocalizedText) {
     items.map(r => (r.start === r.end ? `${r.start}` : `${r.start}${dash}${r.end}`)).join(sep)
   const render = (items: readonly ChapterRange[], overflow: boolean) => {
     const single = items.length === 1 && items[0]!.start === items[0]!.end && !overflow
+    const enHeading = single ? 'Chapter' : 'Chapters'
     return text(
       overflow ? `第 ${tokens(items, '、', '–')} 章等共 ${total} 章` : `第 ${tokens(items, '、', '–')} 章`,
-      overflow ? `Chapters ${tokens(items, ', ', '–')} (${total} total)` : `${single ? 'Chapter' : 'Chapters'} ${tokens(items, ', ', '–')}`,
+      overflow ? `Chapters ${tokens(items, ', ', '–')} (${total} total)` : `${enHeading} ${tokens(items, ', ', '–')}`,
       overflow ? `第${tokens(items, '・', '〜')}章など計${total}章` : `第${tokens(items, '・', '〜')}章`,
     )
   }
@@ -63,6 +64,34 @@ function formatRenamePairs(impact: CharacterRenameImpact, text: LocalizedText): 
   )).join(text('、', ', ', '、'))
   if (impact.renames.length <= MAX_INLINE_RENAMES) return pairs
   return text(`${pairs}等 ${impact.renames.length} 位角色`, `${pairs}, and ${impact.renames.length - MAX_INLINE_RENAMES} more`, `${pairs}ほか計${impact.renames.length}人`)
+}
+
+function resolveNoticeTone(ambiguousCount: number, hasRemnants: boolean): NoticeTone {
+  if (ambiguousCount > 0) return 'warn'
+  if (hasRemnants) return 'info'
+  return 'ok'
+}
+
+function resolveNoticeTitle(syncedCount: number, ambiguousCount: number, text: LocalizedText): string {
+  if (syncedCount > 0) {
+    return text(
+      `已同步 ${syncedCount} 章蓝图的出场与视角人物`,
+      `Updated Characters and Point of view in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`,
+      `${syncedCount}章のブループリントの登場人物・視点人物を同期しました`,
+    )
+  }
+  if (ambiguousCount > 0) {
+    return text(
+      '角色已改名，部分蓝图因同名未自动更新',
+      'Character renamed; some blueprints skipped due to shared names',
+      '人物名を変更しました（同名のため一部ブループリントは未更新）',
+    )
+  }
+  return text(
+    '角色已改名，以下内容仍保留旧名',
+    'Character renamed; existing prose still uses the previous name',
+    '人物名を変更しました（以下の本文には旧名が残っています）',
+  )
 }
 
 export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string }) {
@@ -85,12 +114,8 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
     || remnants.characterProfileCount > 0 || remnants.finalizedChapters.length > 0
     || remnants.draftChapters.length > 0 || remnants.continuityChapters.length > 0
 
-  const tone: NoticeTone = ambiguousCount > 0 ? 'warn' : hasRemnants ? 'info' : 'ok'
-  const title = syncedCount > 0
-    ? text(`已同步 ${syncedCount} 章蓝图的出场与视角人物`, `Updated Characters and Point of view in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`, `${syncedCount}章のブループリントの登場人物・視点人物を同期しました`)
-    : ambiguousCount > 0
-      ? text('角色已改名，部分蓝图因同名未自动更新', 'Character renamed; some blueprints skipped due to shared names', '人物名を変更しました（同名のため一部ブループリントは未更新）')
-      : text('角色已改名，以下内容仍保留旧名', 'Character renamed; existing prose still uses the previous name', '人物名を変更しました（以下の本文には旧名が残っています）')
+  const tone = resolveNoticeTone(ambiguousCount, hasRemnants)
+  const title = resolveNoticeTitle(syncedCount, ambiguousCount, text)
 
   const pairs = formatRenamePairs(impact, text)
   const syncedChapters = syncedCount > 0 ? formatChapterList(impact.syncedBlueprintChapters, text) : null

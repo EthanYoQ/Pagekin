@@ -8,9 +8,13 @@ import '../../../../styles/paper-ink/index.css'
 import '../../stage.css'
 import {
   clearPendingBlueprintRenameSync,
+  getPendingBlueprintRenameRefreshSnapshot,
+} from '../../../../shared/blueprint-rename-refresh'
+import {
   type CharacterRenameImpact,
   type CharacterRosterCommitReceipt,
 } from '../../../../shared/character-roster'
+import { globalEventBus } from '../../../../shared/event-bus'
 import {
   CHAPTER_CARD_TAB_ID,
   getChapterCardProjectDraft,
@@ -604,6 +608,115 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
         characters: ['沈青', '陆沉'],
         povCharacter: '沈青',
       })
+    })
+  })
+
+  it('改名时蓝图页已挂载但未刷新直接关闭页签：重新打开蓝图并在草稿中合法输入旧名后重载，新草稿旧名不被过期协调闭包改写', async () => {
+    const baseInvoke = invoke.getMockImplementation()!
+    let failBlueprintRefresh = false
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:character-roster-commit') {
+        const res = await baseInvoke(channel, ...args)
+        failBlueprintRefresh = true
+        return res
+      }
+      if (channel === 'db:blueprint-get-all' && failBlueprintRefresh) {
+        throw new Error('IPC_BLUEPRINT_REFRESH_FAILED')
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const nameInput = [...host!.querySelectorAll<HTMLElement>('.cast-field')]
+      .find(field => field.querySelector('label')?.textContent === '姓名')!
+      .querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '陆沉')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const saveCharacterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存角色'))!
+    await act(async () => saveCharacterButton.click())
+
+    await vi.waitFor(() => {
+      const bpNotice = host!.querySelector<HTMLElement>('.stage-bp .pi-notice')
+      expect(bpNotice).not.toBeNull()
+      expect(bpNotice!.textContent).toContain('重新加载蓝图')
+    })
+
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+
+    failBlueprintRefresh = false
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+    })
+
+    const personInput = host!.querySelector<HTMLInputElement>('.stage-bp-person-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(personInput, '陆九')
+      personInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      personInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const getAllCallsBeforeReload = invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-get-all').length
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', {
+        resources: ['blueprints'],
+        projectPath: session.projectPath,
+        projectSession: session,
+      })
+    })
+
+    await vi.waitFor(() => {
+      const getAllCallsAfterReload = invoke.mock.calls.filter(([channel]) => channel === 'db:blueprint-get-all').length
+      expect(getAllCallsAfterReload).toBeGreaterThan(getAllCallsBeforeReload)
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
     })
   })
 })

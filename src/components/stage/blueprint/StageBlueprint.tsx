@@ -42,7 +42,7 @@ import {
   getPendingBlueprintRenameRefreshSnapshot,
   registerMountedBlueprintEditor,
   subscribeBlueprintRenameRefresh,
-} from '../../../shared/character-roster'
+} from '../../../shared/blueprint-rename-refresh'
 import {
   projectSessionContextFromProject,
   sameProjectPathKey,
