@@ -412,6 +412,40 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
     }
   })
 
+  it('英文修复提示过滤 characterId 中的汉字，且未知中文键被过滤时不重复拼接 target', () => {
+    const f = makeOwnerFixture([])
+    const initialTask: GenerationTask = {
+      purpose: 'finalized-character-state',
+      output: 'structured-data',
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'user' },
+      ],
+    }
+    const quote = '林岚冷声说：\u3000「快把银票交出来……」'
+
+    const hanIdPayload = JSON.stringify({
+      updates: [{ characterId: '林岚', currentState: { location: { bad: true } }, evidence: { text: quote } }],
+    })
+    let hanIdErr: Error | undefined
+    try { parseFinalizedCharacterStateResponse(hanIdPayload, f.prepared.context) } catch (e) { hanIdErr = e as Error }
+    expect(hanIdErr).toBeDefined()
+    const hanIdPrompt = buildFinalizationRepairTask(initialTask, 'en-US', hanIdPayload, 1, hanIdErr).messages.at(-1)!.content
+    expect(hanIdPrompt).toContain('updates[0].currentState.location (updates[0])')
+    expect(hanIdPrompt).not.toMatch(/\p{Script=Han}/u)
+
+    const hanFieldPayload = JSON.stringify({
+      updates: [{ characterId: 'char-lin', 心情: '警惕', currentState: { location: '北塔' }, evidence: { text: quote } }],
+    })
+    let hanFieldErr: Error | undefined
+    try { parseFinalizedCharacterStateResponse(hanFieldPayload, f.prepared.context) } catch (e) { hanFieldErr = e as Error }
+    expect(hanFieldErr).toBeDefined()
+    const hanFieldPrompt = buildFinalizationRepairTask(initialTask, 'en-US', hanFieldPayload, 1, hanFieldErr).messages.at(-1)!.content
+    expect(hanFieldPrompt).toContain('updates[0] (char-lin) is not a supported top-level update field')
+    expect(hanFieldPrompt).not.toContain('updates[0] (char-lin) (updates[0] (char-lin))')
+    expect(hanFieldPrompt).not.toMatch(/\p{Script=Han}/u)
+  })
+
   it('存量升级历史已封存产物与待审提议只读重放兼容未知键与顶层 updatedAtChapter，同时新运行首次提交仍严格拒收', async () => {
     const cleanReply = JSON.stringify({
       updates: [
@@ -544,5 +578,255 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       handle: cardsRefresh.view.handle,
       artifact: { artifactId: strictArtifact.artifactId, revision: strictArtifact.revision, textHash: strictArtifact.textHash },
     })).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
+
+  it('老书历史封存按持久化 sourceHash 还原旧语义（顶层 location、id 别名、已批准态与 DUPLICATE_ID），且防篡改与新运行严格拒收不变', async () => {
+    const cleanReply = JSON.stringify({
+      updates: [
+        {
+          characterId: 'char-lin',
+          name: '林岚',
+          currentState: { recentEvents: '逼问银票' },
+          evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+        },
+        {
+          name: '黑衣人',
+          currentState: { recentEvents: '守在北塔门前' },
+          evidence: { text: '周研握紧长剑守在北塔门前。' },
+        },
+      ],
+    })
+    const duplicateStrictReply = JSON.stringify({
+      updates: [
+        {
+          characterId: 'char-lin',
+          currentState: { location: '南门' },
+          evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+        },
+        {
+          id: 'char-lin',
+          name: '黑衣人',
+          currentState: { location: '北塔' },
+          evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+        },
+      ],
+    })
+
+    const scenarioCases: Array<{
+      name: string
+      legacyReply: string
+      approveBeforeUpgrade: boolean
+      expectedUnresolvedReason: 'name-only'
+      expectedCurrentState: Record<string, string>
+    }> = [
+      {
+        name: 'top-level-location-pending',
+        legacyReply: JSON.stringify({
+          updates: [
+            {
+              characterId: 'char-lin',
+              currentState: { recentEvents: '逼问银票' },
+              evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+            },
+            {
+              name: '黑衣人',
+              location: '北塔门前',
+              currentState: { recentEvents: '守在北塔门前' },
+              evidence: { text: '周研握紧长剑守在北塔门前。' },
+            },
+          ],
+        }),
+        approveBeforeUpgrade: false,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { recentEvents: '守在北塔门前' },
+      },
+      {
+        name: 'top-level-location-already-approved',
+        legacyReply: JSON.stringify({
+          updates: [
+            {
+              characterId: 'char-lin',
+              currentState: { recentEvents: '逼问银票' },
+              evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+            },
+            {
+              name: '黑衣人',
+              location: '北塔门前',
+              currentState: { recentEvents: '守在北塔门前' },
+              evidence: { text: '周研握紧长剑守在北塔门前。' },
+            },
+          ],
+        }),
+        approveBeforeUpgrade: true,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { recentEvents: '守在北塔门前' },
+      },
+      {
+        name: 'unresolved-id-alias-pending',
+        legacyReply: JSON.stringify({
+          updates: [
+            {
+              characterId: 'char-lin',
+              currentState: { recentEvents: '逼问银票' },
+              evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+            },
+            {
+              id: 'npc_1',
+              name: '黑衣人',
+              currentState: { recentEvents: '守在北塔门前' },
+              evidence: { text: '周研握紧长剑守在北塔门前。' },
+            },
+          ],
+        }),
+        approveBeforeUpgrade: false,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { recentEvents: '守在北塔门前' },
+      },
+      {
+        name: 'conflicting-bound-id-duplicate-id',
+        legacyReply: duplicateStrictReply,
+        approveBeforeUpgrade: false,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { location: '北塔' },
+      },
+    ]
+
+    for (const scenario of scenarioCases) {
+      const f = makeOwnerFixture(['第一章要点：北塔对峙。', cleanReply, duplicateStrictReply, duplicateStrictReply])
+      const notesSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
+      const cardsSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+
+      const notesHandle = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' }).view.handle
+      const notesExec = await f.owner.executeFinalizationGeneration({ handle: notesHandle })
+      const notesArtifact = notesExec.run.artifacts.at(-1)!
+      f.owner.commitFinalizationGeneration({
+        handle: notesHandle,
+        artifact: { artifactId: notesArtifact.artifactId, revision: notesArtifact.revision, textHash: notesArtifact.textHash },
+      })
+
+      const cardsHandle = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' }).view.handle
+      const cardsExec = await f.owner.executeFinalizationGeneration({ handle: cardsHandle })
+      const cardsArtifact = cardsExec.run.artifacts.at(-1)!
+      const cardsReceipt = f.owner.commitFinalizationGeneration({
+        handle: cardsHandle,
+        artifact: { artifactId: cardsArtifact.artifactId, revision: cardsArtifact.revision, textHash: cardsArtifact.textHash },
+      })
+      expect(cardsReceipt.stepKey === 'character_cards' && cardsReceipt.proposalBatchId, scenario.name).toBeTruthy()
+      const oldBatchId = cardsReceipt.stepKey === 'character_cards' ? cardsReceipt.proposalBatchId! : ''
+
+      if (scenario.approveBeforeUpgrade) {
+        const beforeUpgradeBatch = f.owner.characterProposals.readPendingFinalized(oldBatchId)
+        f.owner.characterProposals.approve({
+          proposalBatchId: oldBatchId,
+          expectedRevision: beforeUpgradeBatch.revision,
+          operationId: `op-pre-approve-${scenario.name}`,
+          selections: [{ selectionKey: beforeUpgradeBatch.items[0]!.selectionKey, action: 'create' }],
+        })
+      }
+
+      const legacyParsed = parseFinalizedCharacterStateResponse(scenario.legacyReply, f.prepared.context, { legacySealedReplay: true })
+      expect(legacyParsed.unresolved, scenario.name).toHaveLength(1)
+      expect(legacyParsed.unresolved[0]!.reason, scenario.name).toBe(scenario.expectedUnresolvedReason)
+      expect(legacyParsed.unresolved[0]!.currentState, scenario.name).toEqual(scenario.expectedCurrentState)
+
+      const legacyHash = textHash(scenario.legacyReply)
+      const oldAttemptRow = f.db.prepare('SELECT attempt_id, usage_receipt_json FROM generation_attempts WHERE run_id=?').get(cardsHandle.runId) as {
+        attempt_id: string
+        usage_receipt_json: string
+      }
+      f.db.prepare("UPDATE generation_artifacts SET artifact_json=json_set(artifact_json,'$.text',?,'$.textHash',?) WHERE artifact_id=?")
+        .run(scenario.legacyReply, legacyHash, cardsArtifact.artifactId)
+
+      const oldProposalRow = f.db.prepare('SELECT source_key, raw_value FROM character_identity_proposals WHERE proposal_id=?').get(oldBatchId) as {
+        source_key: string
+        raw_value: string
+      }
+      const oldEnvelope = JSON.parse(oldProposalRow.raw_value) as {
+        proof: { items: Array<{ selectionKey: string; sourceId: string; fields: Record<string, unknown>; relationships: unknown[]; rawValue: unknown }>; sourceHash: string }
+        batch: {
+          proposalBatchId: string
+          source: { kind: 'finalized-generation'; handle: unknown; artifact: { artifactId: string; revision: number; textHash: string } }
+          items: Array<{ selectionKey: string; sourceId: string; fields: Record<string, unknown>; relationships: unknown[]; rawValue: unknown }>
+        }
+      }
+      const legacyUnresolved = legacyParsed.unresolved[0]!
+      oldEnvelope.batch.source.artifact.textHash = legacyHash
+      oldEnvelope.proof.items[0]!.rawValue = structuredClone(legacyUnresolved)
+      oldEnvelope.batch.items[0]!.rawValue = structuredClone(legacyUnresolved)
+      oldEnvelope.proof.sourceHash = textHash(JSON.stringify([oldEnvelope.batch.source, oldEnvelope.proof.items]))
+      const newBatchId = `cpb:${textHash(JSON.stringify(['proj-1642', oldEnvelope.batch.source]))}`
+      oldEnvelope.batch.proposalBatchId = newBatchId
+      const newProposalRaw = JSON.stringify(oldEnvelope)
+      f.db.prepare('DELETE FROM character_identity_proposals WHERE proposal_id=?').run(oldBatchId)
+      f.db.prepare('INSERT INTO character_identity_proposals(proposal_id,owner_character_id,source_key,source_hash,raw_value,candidate_ids_json) VALUES(?,NULL,?,?,?,?)')
+        .run(newBatchId, oldProposalRow.source_key, textHash(newProposalRaw), newProposalRaw, '[]')
+
+      const usage = JSON.parse(oldAttemptRow.usage_receipt_json) as {
+        finalizationEffect: {
+          artifact: { textHash: string }
+          receipt: { proposalBatchId?: string; unresolved?: unknown[] }
+          receiptHash: string
+        }
+      }
+      usage.finalizationEffect.artifact.textHash = legacyHash
+      usage.finalizationEffect.receipt.proposalBatchId = newBatchId
+      usage.finalizationEffect.receipt.unresolved = [structuredClone(legacyUnresolved)]
+      usage.finalizationEffect.receiptHash = textHash(JSON.stringify(usage.finalizationEffect.receipt))
+      f.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?')
+        .run(JSON.stringify(usage), oldAttemptRow.attempt_id)
+
+      const reopened = f.reopen()
+      f.db.transaction(() => refreshCharacterIdentityProjection(f.db)).immediate()
+
+      const readCards = reopened.readFinalizationGeneration({ slot: cardsSlot })
+      expect(readCards?.effect?.stepKey, scenario.name).toBe('character_cards')
+
+      if (!scenario.approveBeforeUpgrade) {
+        const pendingList = reopened.characterProposals.listPendingFinalized()
+        expect(pendingList, scenario.name).toHaveLength(1)
+        expect(pendingList[0]!.proposalBatchId, scenario.name).toBe(newBatchId)
+        const pendingBatch = reopened.characterProposals.readPendingFinalized(newBatchId)
+        expect((pendingBatch.items[0]!.rawValue as { currentState: Record<string, string>; reason: string }), scenario.name).toMatchObject({
+          currentState: scenario.expectedCurrentState,
+          reason: scenario.expectedUnresolvedReason,
+        })
+        const approved = reopened.characterProposals.approve({
+          proposalBatchId: newBatchId,
+          expectedRevision: pendingBatch.revision,
+          operationId: `op-approve-${scenario.name}`,
+          selections: [{ selectionKey: pendingBatch.items[0]!.selectionKey, action: 'create' }],
+        })
+        expect(approved.created, scenario.name).toHaveLength(1)
+      }
+
+      const notesRefresh = reopened.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic', refreshMode: true })
+      expect(notesRefresh.view.handle.runId, scenario.name).toBeTruthy()
+      const cardsRefresh = reopened.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic', refreshMode: true })
+      expect(cardsRefresh.view.handle.runId, scenario.name).toBeTruthy()
+
+      if (scenario.name === 'conflicting-bound-id-duplicate-id') {
+        const strictRefreshExec = await reopened.executeFinalizationGeneration({ handle: cardsRefresh.view.handle })
+        const strictArtifact = strictRefreshExec.run.artifacts.at(-1)!
+        expect(() => reopened.commitFinalizationGeneration({
+          handle: cardsRefresh.view.handle,
+          artifact: { artifactId: strictArtifact.artifactId, revision: strictArtifact.revision, textHash: strictArtifact.textHash },
+        })).toThrow('FINALIZED_CHARACTER_DUPLICATE_ID')
+        expect(() => reopened.characterProposals.stage({
+          kind: 'finalized-generation',
+          handle: cardsRefresh.view.handle,
+          artifact: { artifactId: strictArtifact.artifactId, revision: strictArtifact.revision, textHash: strictArtifact.textHash },
+        })).toThrow('FINALIZED_CHARACTER_DUPLICATE_ID')
+      }
+
+      if (scenario.name === 'top-level-location-pending') {
+        const tampered = JSON.parse(newProposalRaw) as typeof oldEnvelope
+        ;(tampered.proof.items[0]!.rawValue as { currentState: Record<string, string> }).currentState.recentEvents = '被篡改事件'
+        tampered.proof.sourceHash = textHash(JSON.stringify([tampered.batch.source, tampered.proof.items]))
+        const tamperedRaw = JSON.stringify(tampered)
+        f.db.prepare('UPDATE character_identity_proposals SET source_hash=?, raw_value=? WHERE proposal_id=?')
+          .run(textHash(tamperedRaw), tamperedRaw, newBatchId)
+        expect(() => reopened.readFinalizationGeneration({ slot: cardsSlot })).toThrow('CHARACTER_PROPOSAL_SOURCE_CHANGED')
+      }
+    }
   })
 })

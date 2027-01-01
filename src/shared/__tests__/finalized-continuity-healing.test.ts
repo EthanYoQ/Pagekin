@@ -1394,6 +1394,47 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
       reasonKind: 'multiple-exact-matches',
     })
   })
+
+  it('8,000 层嵌套未知字段返回结构化 FINALIZED_CHARACTER_FIELD_INVALID 而不抛 RangeError 栈溢出', () => {
+    const content = '林岚站在北塔门前。'
+    const ctx = makeContext(content)
+    const nested = `${'{"x":'.repeat(8_000)}null${'}'.repeat(8_000)}`
+    const topLevelPayload = `{"updates":[{"characterId":"char-lin","currentState":{"location":"北塔"},"extra":${nested},"evidence":{"text":"${content}"}}]}`
+    const stateLevelPayload = `{"updates":[{"characterId":"char-lin","currentState":{"location":"北塔","nestedExtra":${nested}},"evidence":{"text":"${content}"}}]}`
+
+    const topDiag = parseFinalizedCharacterStateResponseWithDiagnostics(topLevelPayload, ctx)
+    expect(topDiag.updates).toEqual([])
+    expect(topDiag.rejected).toEqual([
+      expect.objectContaining({
+        updateIndex: 0,
+        code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+        reasonKind: 'field-invalid',
+        field: 'extra',
+      }),
+    ])
+    expect(() => parseFinalizedCharacterStateResponse(topLevelPayload, ctx)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    const stateDiag = parseFinalizedCharacterStateResponseWithDiagnostics(stateLevelPayload, ctx)
+    expect(stateDiag.updates).toEqual([])
+    expect(stateDiag.rejected).toEqual([
+      expect.objectContaining({
+        updateIndex: 0,
+        code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+        reasonKind: 'field-invalid',
+        field: 'currentState.nestedExtra',
+      }),
+    ])
+
+    const emptyUnknownPayload = JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: '北塔', harmless: { a: '', b: null, c: [] } },
+        extraEmpty: { nested: { empty: '   ' } },
+        evidence: { text: content },
+      }],
+    })
+    expect(parseFinalizedCharacterStateResponse(emptyUnknownPayload, ctx).updates).toHaveLength(1)
+  })
 })
 
 describe('#1642 目标 3：7 类校验错误人话拆分、细分诊断与 MANUAL_ONLY_RETRY_CODES', () => {
