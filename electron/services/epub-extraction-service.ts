@@ -2,6 +2,7 @@ import path from 'node:path'
 import type { Readable } from 'node:stream'
 import * as yauzl from 'yauzl'
 import { findChapterMarker } from '../../src/shared/chapter-ordinal'
+import { countDraftUnits } from '../../src/shared/draft-units'
 import { isPrologueHeadingLine, parseReferenceHeadingLine } from './manuscript-sections'
 
 export const EPUB_MAX_ARCHIVE_ENTRIES = 10_000
@@ -177,12 +178,18 @@ const BLOCK_TAGS = new Set([
 const CLOSE_SCRIPT = /<\/script(?=[\s>])/giu
 const CLOSE_STYLE = /<\/style(?=[\s>])/giu
 const FRONT_MATTER_GUIDE_TYPES = new Set([
-  'cover', 'title-page', 'titlepage', 'copyright-page', 'copyright', 'colophon', 'toc',
+  'cover', 'title-page', 'titlepage', 'copyright-page', 'copyright', 'colophon',
 ])
 const FRONT_MATTER_EPUB_TYPES = new Set([
-  'cover', 'titlepage', 'halftitlepage', 'copyright-page', 'colophon', 'imprint', 'toc',
+  'cover', 'titlepage', 'halftitlepage', 'copyright-page', 'colophon', 'imprint',
+])
+const BODY_MATTER_EPUB_TYPES = new Set([
+  'bodymatter', 'chapter', 'part', 'prologue', 'volume', 'subchapter', 'division', 'epilogue',
 ])
 const FRONT_MATTER_STEM = /^(?:0+[-_.\s]*)?(?:title[-_]?page|half[-_]?title(?:[-_]?page)?|cover(?:[-_]?page)?|copyright(?:[-_]?page)?|colophon|imprint(?:[-_]?page)?)$/iu
+const FRONT_MATTER_TOC_STEM = /^(?:0+[-_.\s]*)?(?:toc|table[-_]?of[-_]?contents|contents|nav(?:igation)?)$/iu
+const FRONT_MATTER_META_LINE = /(?:copyright|©|\(c\)|all rights reserved|isbn|issn|published by|work of fiction|any resemblance|no part of this|printed in|first edition|cover design|版权|著作权|翻印必究|侵权必究|虚构作品|如有雷同|书号|出版社|出版发行|作者[：:]|著[：:]|译者[：:]|书名[：:]|编著[：:]|责任编辑|装帧|封面设计|未经.*(?:许可|授权))|^\s*by\s+[\p{L}\s.'-]{1,40}$/iu
+const NARRATIVE_SENTENCE_END = /[。！？!?](?:[\p{Pe}\p{Pf}"']|$|\s)|[.!?](?:\s|["'”’)\]]|$)/u
 
 function findTagEndQuoteAware(html: string, start: number): number {
   let quote = ''
@@ -298,44 +305,106 @@ function extractDocumentTitle(document: string) {
   return { documentTitle: htmlToText(title ?? ''), headings }
 }
 
-function extractGuideFrontMatterPaths(opf: string, packageDirectory: string): Set<string> {
-  const paths = new Set<string>()
+function extractOpfBookTitle(opf: string): string {
+  const raw = /<(?:[\w-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?title>/iu.exec(opf)?.[1]
+  return raw ? htmlToText(raw) : ''
+}
+
+function extractGuideRoles(
+  opf: string,
+  packageDirectory: string,
+): { frontMatterPaths: Set<string>; tocPaths: Set<string> } {
+  const frontMatterPaths = new Set<string>()
+  const tocPaths = new Set<string>()
   const guide = /<(?:[\w-]+:)?guide\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?guide\s*>/iu.exec(opf)?.[1]
-  if (!guide) return paths
+  if (!guide) return { frontMatterPaths, tocPaths }
   for (const reference of allTagAttributes(guide, 'reference')) {
     const type = reference.type?.trim().toLowerCase()
-    if (!type || !reference.href || !FRONT_MATTER_GUIDE_TYPES.has(type)) continue
+    if (!type || !reference.href) continue
     try {
-      paths.add(resolveManifestArchivePath(packageDirectory, reference.href))
+      const archivePath = resolveManifestArchivePath(packageDirectory, reference.href)
+      if (type === 'toc') tocPaths.add(archivePath)
+      else if (FRONT_MATTER_GUIDE_TYPES.has(type)) frontMatterPaths.add(archivePath)
     } catch {
       continue
     }
   }
-  return paths
+  return { frontMatterPaths, tocPaths }
 }
 
-function hasFrontMatterEpubType(document: string, manifestProperties: string): boolean {
-  const tokens: string[] = []
-  if (manifestProperties) tokens.push(...manifestProperties.toLowerCase().split(/\s+/u))
-  const bodyAttrs = firstTagAttributes(document, 'body')
-  if (bodyAttrs?.['epub:type']) tokens.push(...bodyAttrs['epub:type'].toLowerCase().split(/\s+/u))
-  const bodyInner = extractBody(document).trim()
-  const leadingBlock = /^<(?:[\w-]+:)?(?:section|div|article)\b([^>]*)>/iu.exec(bodyInner)
-  if (leadingBlock) {
-    const blockType = attributes(leadingBlock[1])['epub:type']
-    if (blockType) tokens.push(...blockType.toLowerCase().split(/\s+/u))
+function splitTokens(raw?: string): string[] {
+  return raw ? raw.toLowerCase().split(/\s+/u).filter(Boolean) : []
+}
+
+function findMatchingElementEnd(html: string, openStart: number, targetTag: string): number {
+  let depth = 0
+  let cursor = openStart
+  while (cursor < html.length) {
+    const open = html.indexOf('<', cursor)
+    if (open === -1) return -1
+    const end = findTagEndQuoteAware(html, open + 1)
+    if (end === -1) return -1
+    const tag = tagNameAt(html, open, end)
+    if (tag === targetTag) {
+      const closing = html[open + 1] === '/'
+      const selfClosing = !closing && html.slice(open, end).trimEnd().endsWith('/')
+      if (closing) {
+        depth--
+        if (depth === 0) return end + 1
+      } else if (!selfClosing) {
+        depth++
+      } else if (depth === 0) {
+        return end + 1
+      }
+    }
+    cursor = end + 1
   }
-  return tokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
+  return -1
 }
 
-function extractNumberedTitleSegment(label: string): { segment: string; hasSubtitle: boolean } | undefined {
+function classifyEpubType(document: string, manifestProperties: string): 'none' | 'front' | 'toc' | 'mixed' {
+  const bodyHtml = extractBody(document)
+  for (const match of bodyHtml.matchAll(/<[\w:-]+\b([^>]*)>/gu)) {
+    const tokens = splitTokens(attributes(match[1])['epub:type'])
+    if (tokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
+  }
+  const rootTokens = [
+    ...splitTokens(manifestProperties),
+    ...splitTokens(firstTagAttributes(document, 'body')?.['epub:type']),
+  ]
+  if (rootTokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
+  if (rootTokens.includes('toc')) return 'toc'
+  if (rootTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))) return 'front'
+
+  const trimmedBody = bodyHtml.trim()
+  const leadingBlock = /^<(?:[\w-]+:)?(section|div|article|nav)\b([^>]*)>/iu.exec(trimmedBody)
+  if (!leadingBlock) return 'none'
+  const blockTag = leadingBlock[1]!.toLowerCase()
+  const blockTokens = splitTokens(attributes(leadingBlock[2]!)['epub:type'])
+  const isTocBlock = blockTokens.includes('toc')
+  const isFrontBlock = blockTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
+  if (!isTocBlock && !isFrontBlock) return 'none'
+  const closeEnd = findMatchingElementEnd(trimmedBody, 0, blockTag)
+  if (closeEnd === -1 || htmlToText(trimmedBody.slice(closeEnd), false).trim()) return 'mixed'
+  return isTocBlock ? 'toc' : 'front'
+}
+
+function extractNumberedTitleSegment(label: string): {
+  markerText: string
+  segment: string
+  subtitle: string
+  hasSubtitle: boolean
+  rawAfterMarker: string
+} | undefined {
   const marker = findChapterMarker(label)
   if (!marker || label[marker.end] === '的') return undefined
   if (!Number.isSafeInteger(marker.number) || marker.number < 1) return undefined
   if (marker.index > 0 && !/[\s\-—–·:：/|【[《（(]$/u.test(label.slice(0, marker.index))) return undefined
+  const markerText = label.slice(marker.index, marker.end).trim()
   const segment = label.slice(marker.index).trim()
-  const subtitle = label.slice(marker.end).replace(/^[\s：:·—-]+/u, '').trim()
-  return { segment, hasSubtitle: subtitle.length > 0 }
+  const rawAfterMarker = label.slice(marker.end)
+  const subtitle = rawAfterMarker.replace(/^[\s：:·—–-]+/u, '').trim()
+  return { markerText, segment, subtitle, hasSubtitle: subtitle.length > 0, rawAfterMarker }
 }
 
 function isChapterOrPrologueLine(rawLine: string, includePrologue: boolean): boolean {
@@ -349,41 +418,143 @@ function documentHasChapterOrPrologue(
   body: string,
   titles: ReturnType<typeof extractDocumentTitle>,
 ): boolean {
-  if (titles.documentTitle && isChapterOrPrologueLine(titles.documentTitle, true)) return true
-  if (titles.headings.some(heading => isChapterOrPrologueLine(heading.title, true))) return true
+  if (
+    titles.documentTitle
+    && (Boolean(extractNumberedTitleSegment(titles.documentTitle)) || isChapterOrPrologueLine(titles.documentTitle, true))
+  ) {
+    return true
+  }
+  if (titles.headings.some(heading => Boolean(extractNumberedTitleSegment(heading.title)) || isChapterOrPrologueLine(heading.title, true))) {
+    return true
+  }
   return body.split('\n').some(line => isChapterOrPrologueLine(line, true))
+}
+
+function hasSubstantiveProse(
+  body: string,
+  headings: ReadonlyArray<{ title: string; level: number }>,
+): boolean {
+  const headingTexts = new Set(headings.map(heading => heading.title.replace(/\s+/gu, ' ').trim()))
+  const paragraphs = body
+    .split(/\n{2,}/u)
+    .map(part => part.replace(/\s+/gu, ' ').trim())
+    .filter(part => part.length > 0 && !headingTexts.has(part) && !FRONT_MATTER_META_LINE.test(part))
+  if (paragraphs.length === 0) return false
+  const totalUnits = paragraphs.reduce((sum, part) => sum + countDraftUnits(part), 0)
+  if (totalUnits >= 40) return true
+  const hasNarrativeSentence = paragraphs.some(part => NARRATIVE_SENTENCE_END.test(part) && countDraftUnits(part) >= 8)
+  if (hasNarrativeSentence && (paragraphs.length >= 2 || totalUnits >= 12)) return true
+  return paragraphs.length >= 3 && totalUnits >= 20
+}
+
+function stripAnchorElements(html: string): { withoutAnchors: string; anchorCount: number } {
+  let anchorCount = 0
+  const withoutAnchors = html.replace(/<a\b[^>]*>[\s\S]*?<\/a\s*>/giu, () => {
+    anchorCount++
+    return ' '
+  })
+  return { withoutAnchors, anchorCount }
+}
+
+function isTocFrontMatter(
+  document: string,
+  titles: ReturnType<typeof extractDocumentTitle>,
+  hasExplicitTocMetadata: boolean,
+): boolean {
+  const bodyHtml = extractBody(document)
+  const { withoutAnchors, anchorCount } = stripAnchorElements(bodyHtml)
+  const nonLinkText = htmlToText(withoutAnchors, false)
+  if (hasSubstantiveProse(nonLinkText, titles.headings)) return false
+  if (anchorCount > 0) return true
+  if (!hasExplicitTocMetadata) return false
+  const nonHeadingLines = nonLinkText
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && !isChapterOrPrologueLine(line, true))
+  return !hasSubstantiveProse(nonHeadingLines.join('\n\n'), titles.headings)
+}
+
+function normalizeHeadingComparison(value: string): string {
+  return value.replace(/\s+/gu, ' ').trim().toLowerCase()
+}
+
+function remainingHasChapterWithBody(
+  remaining: string,
+  subsequentHeadings: ReadonlyArray<{ title: string; level: number }>,
+): boolean {
+  if (subsequentHeadings.some(heading => Boolean(extractNumberedTitleSegment(heading.title)))) {
+    return true
+  }
+  const lines = remaining.split('\n')
+  for (let index = 0; index < lines.length; index++) {
+    const parsed = parseReferenceHeadingLine(lines[index]!.trim())
+    if (!parsed) continue
+    const nextNonEmpty = lines.slice(index + 1).find(line => line.trim().length > 0)?.trim()
+    if (!nextNonEmpty) continue
+    if (parsed.weak && parseReferenceHeadingLine(nextNonEmpty)) continue
+    return true
+  }
+  return false
 }
 
 function resolveChapterTitleAndContent(
   body: string,
   titles: ReturnType<typeof extractDocumentTitle>,
   author: boolean,
+  bookTitle: string,
 ): { title: string; content: string } {
-  const firstHeading = titles.headings[0]?.title ?? ''
+  const firstHeadingObj = titles.headings[0]
+  const firstHeading = firstHeadingObj?.title ?? ''
   const docTitle = titles.documentTitle
-  if (author || !firstHeading || !docTitle || extractNumberedTitleSegment(firstHeading)) {
+  if (author || !docTitle) {
     return { title: firstHeading || docTitle, content: body }
   }
+  if (firstHeading && extractNumberedTitleSegment(firstHeading)) {
+    return { title: firstHeading, content: body }
+  }
   const docNumbered = extractNumberedTitleSegment(docTitle)
-  if (!docNumbered) return { title: firstHeading, content: body }
+  if (!docNumbered) {
+    return { title: firstHeading || docTitle, content: body }
+  }
+  if (!firstHeadingObj || firstHeadingObj.level > 1) {
+    const resolvedTitle = docNumbered.segment
+    const hasMore = remainingHasChapterWithBody(body, titles.headings)
+    return {
+      title: resolvedTitle,
+      content: hasMore ? `${resolvedTitle}\n\n${body}` : body,
+    }
+  }
   const normalizedHeading = firstHeading
     .split('\n')
     .map(line => line.replace(/[\t ]+/gu, ' ').trim())
     .filter(Boolean)
     .join('\n')
-  const resolvedTitle = docNumbered.hasSubtitle
-    ? docNumbered.segment
-    : `${docNumbered.segment} ${normalizedHeading}`
-  const headingPrefix = `${normalizedHeading}\n\n`
-  if (!body.startsWith(headingPrefix)) {
-    return { title: resolvedTitle, content: body }
+  const h1Norm = normalizeHeadingComparison(normalizedHeading)
+  const subNorm = normalizeHeadingComparison(docNumbered.subtitle)
+  const bookNorm = bookTitle ? normalizeHeadingComparison(bookTitle) : ''
+  const subtitleStartsWithH1Suffix = subNorm.startsWith(h1Norm)
+    && /^\s*(?:[-—–|·/]|[(（[])/u.test(subNorm.slice(h1Norm.length))
+  const subtitleIsBookSuffix = /^\s+[-—–|/]\s+/u.test(docNumbered.rawAfterMarker)
+    || (Boolean(bookNorm) && subNorm === bookNorm)
+
+  let resolvedTitle: string
+  let h1RepresentedInTitle: boolean
+  if (!docNumbered.hasSubtitle || subNorm === h1Norm || subtitleStartsWithH1Suffix || subtitleIsBookSuffix) {
+    resolvedTitle = `${docNumbered.markerText} ${normalizedHeading}`
+    h1RepresentedInTitle = true
+  } else {
+    resolvedTitle = docNumbered.segment
+    h1RepresentedInTitle = false
   }
-  const remaining = body.slice(headingPrefix.length)
-  const hasMoreChapterHeadings = titles.headings.slice(1).some(heading => Boolean(extractNumberedTitleSegment(heading.title)))
-    || remaining.split('\n').some(line => isChapterOrPrologueLine(line, false))
+
+  const headingPrefix = `${normalizedHeading}\n\n`
+  const contentBody = h1RepresentedInTitle && body.startsWith(headingPrefix)
+    ? body.slice(headingPrefix.length)
+    : body
+  const hasMore = remainingHasChapterWithBody(contentBody, titles.headings.slice(1))
   return {
     title: resolvedTitle,
-    content: hasMoreChapterHeadings ? `${resolvedTitle}\n\n${remaining}` : remaining,
+    content: hasMore ? `${resolvedTitle}\n\n${contentBody}` : contentBody,
   }
 }
 
@@ -521,7 +692,8 @@ export async function extractEpubChapters(
       assertSupportedEncryption(encryptionXml, manifestByArchivePath, entries)
     }
 
-    const guideFrontMatterPaths = extractGuideFrontMatterPaths(opf, packageDirectory)
+    const opfBookTitle = extractOpfBookTitle(opf)
+    const guideRoles = extractGuideRoles(opf, packageDirectory)
     const extractedEntries: Array<{ chapter: EpubChapter; isFrontMatter: boolean }> = []
     for (const itemref of allTagAttributes(opf, 'itemref')) {
       if (itemref.linear?.toLowerCase() === 'no') continue
@@ -537,12 +709,28 @@ export async function extractEpubChapters(
       if (!body.trim()) continue
       const titles = extractDocumentTitle(document)
       const stem = path.posix.parse(documentPath).name
-      const hasFrontMatterSignal = guideFrontMatterPaths.has(documentPath)
-        || hasFrontMatterEpubType(document, item.properties)
-        || FRONT_MATTER_STEM.test(stem)
-        || FRONT_MATTER_STEM.test(itemref.idref ?? '')
-      const isFrontMatter = hasFrontMatterSignal && !documentHasChapterOrPrologue(body, titles)
-      const resolved = resolveChapterTitleAndContent(body, titles, author)
+      let isFrontMatter = false
+      if (!author) {
+        const epubType = classifyEpubType(document, item.properties)
+        if (epubType !== 'mixed') {
+          const hasTocMeta = guideRoles.tocPaths.has(documentPath) || epubType === 'toc'
+          const hasTocSignal = hasTocMeta
+            || FRONT_MATTER_TOC_STEM.test(stem)
+            || FRONT_MATTER_TOC_STEM.test(itemref.idref ?? '')
+          if (hasTocSignal && isTocFrontMatter(document, titles, hasTocMeta)) {
+            isFrontMatter = true
+          } else {
+            const hasFrontSignal = guideRoles.frontMatterPaths.has(documentPath)
+              || epubType === 'front'
+              || FRONT_MATTER_STEM.test(stem)
+              || FRONT_MATTER_STEM.test(itemref.idref ?? '')
+            isFrontMatter = hasFrontSignal
+              && !documentHasChapterOrPrologue(body, titles)
+              && !hasSubstantiveProse(body, titles.headings)
+          }
+        }
+      }
+      const resolved = resolveChapterTitleAndContent(body, titles, author, opfBookTitle)
       const chapter: EpubChapter = resolved.title
         ? { title: resolved.title, content: resolved.content, ...(author && titles) }
         : { title: stem, titleFromPath: true, content: resolved.content }

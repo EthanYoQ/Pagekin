@@ -35,17 +35,27 @@ const EPUB_CHAPTERS = Object.freeze([
   { chapterNumber: 3, title: '归航', content: '天亮前雾气渐渐散去，远处驶来一艘无帆旧船，甲板上整齐摆着三盏风灯。' },
 ])
 
-const TARGET_BOOKS = Object.freeze({ txt: '验参考TXT', md: '验参考MD', epub: '验参考EPUB' })
+const TARGET_BOOKS = Object.freeze({
+  txt: '验参考TXT',
+  md: '验参考MD',
+  epub: '验参考EPUB',
+  styleTxt: '验文风TXT',
+  styleMd: '验文风MD',
+  styleEpub: '验文风EPUB',
+})
 
 function buildStandardEpubFile(filePath) {
   const archive = storedZip({
     mimetype: 'application/epub+zip',
     'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>',
-    'OPS/content.opf': `<package version="2.0"><manifest><item id="titlepage" href="titlepage.xhtml" media-type="application/xhtml+xml"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="titlepage"/><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine></package>`,
+    'OPS/content.opf': `<package version="2.0"><manifest><item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/><item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/><item id="titlepage" href="titlepage.xhtml" media-type="application/xhtml+xml"/><item id="copyright" href="copyright.xhtml" media-type="application/xhtml+xml"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="cover"/><itemref idref="toc"/><itemref idref="titlepage"/><itemref idref="copyright"/><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine><guide><reference type="cover" href="cover.xhtml"/><reference type="toc" href="toc.xhtml"/><reference type="title-page" href="titlepage.xhtml"/><reference type="copyright-page" href="copyright.xhtml"/></guide></package>`,
+    'OPS/cover.xhtml': '<html><head><title>封面</title></head><body><h1>断碑录</h1></body></html>',
+    'OPS/toc.xhtml': `<html><head><title>目录</title></head><body><h1>目录</h1><ul>${EPUB_CHAPTERS.map(ch => `<li><a href="ch${ch.chapterNumber}.xhtml">第${ch.chapterNumber}章 ${ch.title}</a></li>`).join('')}</ul><p>共 3 章</p></body></html>`,
     'OPS/titlepage.xhtml': '<html><head><title>断碑录</title></head><body><h1>断碑录</h1><p>断碑录 · 作者：测试</p></body></html>',
+    'OPS/copyright.xhtml': '<html><head><title>版权页</title></head><body><p>版权所有 2026</p></body></html>',
     ...Object.fromEntries(EPUB_CHAPTERS.map(ch => [
       `OPS/ch${ch.chapterNumber}.xhtml`,
-      `<html><head><title>第${ch.chapterNumber}章 ${ch.title}</title></head><body><h1>${ch.title}</h1><p>${ch.content}</p></body></html>`,
+      `<html><head><title>第${ch.chapterNumber}章 ${ch.title} - 断碑录</title></head><body><h1>${ch.title}</h1><p>${ch.content}</p></body></html>`,
     ])),
   })
   fs.writeFileSync(filePath, archive)
@@ -121,10 +131,9 @@ async function seedExportAndTargetBooks({ app, page, roots, invoke, reload }) {
     chapters: SOURCE_BOOK.chapters.map(ch => ({ ...ch, wordCount: countUnits(ch.content) })),
   }, created.projectPath, session)).success, true)
 
-  const targets = {
-    txt: (await createBook(app, page, roots, invoke, TARGET_BOOKS.txt)).projectPath,
-    md: (await createBook(app, page, roots, invoke, TARGET_BOOKS.md)).projectPath,
-    epub: (await createBook(app, page, roots, invoke, TARGET_BOOKS.epub)).projectPath,
+  const targets = {}
+  for (const [key, bookName] of Object.entries(TARGET_BOOKS)) {
+    targets[key] = (await createBook(app, page, roots, invoke, bookName)).projectPath
   }
   fs.writeFileSync(path.join(roots.temp, 'i1593-targets.json'), JSON.stringify(targets), 'utf8')
   await reload()
@@ -132,11 +141,14 @@ async function seedExportAndTargetBooks({ app, page, roots, invoke, reload }) {
   await stage.stageButton(page, '正文').waitFor({ state: 'visible' })
 }
 
-async function verifyReferenceFormat({ app, page, shoot, previousName, targetName, targetPath, filePath, shotName, expectedChapters }) {
+async function verifyReferenceFormat({
+  app, page, shoot, previousName, targetName, targetPath, filePath, shotName, expectedChapters,
+  intentTestId = 'import-purpose-reference',
+}) {
   await stage.backToLibrary(page, previousName)
   await stage.openFromLibrary(page, targetName)
   const dialog = await openImportDialog(page)
-  await dialog.getByTestId('import-purpose-reference').click()
+  await dialog.getByTestId(intentTestId).click()
   await dialog.getByTestId('import-step-next').click()
   await dialog.getByTestId('import-target-current').click()
 
@@ -238,6 +250,9 @@ export const I1593_SCENARIOS = {
         txt: await verifyReferenceFormat({ app, page, shoot, previousName: SOURCE_BOOK.name, targetName: TARGET_BOOKS.txt, targetPath: targets.txt, filePath: txtPath, shotName: 'i1593-ref-txt', expectedChapters: SOURCE_BOOK.chapters }),
         mergedMdWithOutline: await verifyReferenceFormat({ app, page, shoot, previousName: TARGET_BOOKS.txt, targetName: TARGET_BOOKS.md, targetPath: targets.md, filePath: mdPath, shotName: 'i1593-ref-md-outline', expectedChapters: SOURCE_BOOK.chapters }),
         standardEpub: await verifyReferenceFormat({ app, page, shoot, previousName: TARGET_BOOKS.md, targetName: TARGET_BOOKS.epub, targetPath: targets.epub, filePath: epubPath, shotName: 'i1593-ref-epub', expectedChapters: EPUB_CHAPTERS }),
+        styleOnlyTxt: await verifyReferenceFormat({ app, page, shoot, previousName: TARGET_BOOKS.epub, targetName: TARGET_BOOKS.styleTxt, targetPath: targets.styleTxt, filePath: txtPath, shotName: 'i1593-style-txt', expectedChapters: SOURCE_BOOK.chapters, intentTestId: 'import-intent-style-only' }),
+        styleOnlyMdWithOutline: await verifyReferenceFormat({ app, page, shoot, previousName: TARGET_BOOKS.styleTxt, targetName: TARGET_BOOKS.styleMd, targetPath: targets.styleMd, filePath: mdPath, shotName: 'i1593-style-md-outline', expectedChapters: SOURCE_BOOK.chapters, intentTestId: 'import-intent-style-only' }),
+        styleOnlyEpub: await verifyReferenceFormat({ app, page, shoot, previousName: TARGET_BOOKS.styleMd, targetName: TARGET_BOOKS.styleEpub, targetPath: targets.styleEpub, filePath: epubPath, shotName: 'i1593-style-epub', expectedChapters: EPUB_CHAPTERS, intentTestId: 'import-intent-style-only' }),
       }
     },
   },

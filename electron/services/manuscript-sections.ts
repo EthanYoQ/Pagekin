@@ -44,12 +44,9 @@ const prologue = /^(?:序章|序言|楔子|引子|前言|prologue)(?:$|[\s:：·
 const TRAILING_CHAPTER_SEPARATOR = /(?:^|\r?\n)(?:\r?\n)?---[ \t]*(?:\r?\n)*$/u
 const RE_REF_CN_LEADING_PROSE_PUNCT = /^(?:[，；]|。(?!。*$))/u
 const RE_REF_CN_PROSE_BODY_START = /^[\p{L}\p{N}\p{Pe}\p{Pf}]/u
-const RE_REF_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
-const PAGEKIN_TXT_BANNER = /^\ufeff?(?:[ \t]*\r?\n)*([^\r\n]+)\r?\n={2,}[ \t]*\r?\n(?:[ \t]*\r?\n)*/u
+const PAGEKIN_TXT_BANNER = /^\ufeff?(?:[ \t]*\r?\n)*([^\r\n]+)\r?\n(={2,})[ \t]*\r?\n(?:[ \t]*\r?\n)+/u
 const PAGEKIN_MD_HEADER = /^\ufeff?(?:[ \t]*\r?\n)*(#[ \t]+\S[^\r\n]*)\r?\n(?:[ \t]*\r?\n)+>[ \t]*[^\r\n]*·[^\r\n]*\r?\n(?:[ \t]*\r?\n)+---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/u
 const OUTLINE_HEADING_PREFIX = /^#[ \t]+(?:情节大纲|故事大纲|剧情大纲|大纲|plot[ \t]+outline|story[ \t]+outline|outline|プロットアウトライン)(?:$|\s|[:：])/iu
-const OUTLINE_HEADING_ANY_LINE = /(?:^|\r?\n)#[ \t]+(?:情节大纲|故事大纲|剧情大纲|大纲|plot[ \t]+outline|story[ \t]+outline|outline|プロットアウトライン)(?:$|\s|[:：])/iu
-const ENDS_WITH_RULE_SEPARATOR = /(?:^|\r?\n)---[ \t]*\r?\n(?:[ \t]*\r?\n)*$/u
 
 function closedFences(content: string) {
   const tokens = Array.from(content.matchAll(/^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu), match => ({
@@ -407,12 +404,21 @@ export interface ReferenceParsedChapter {
   wordCount: number
 }
 
+export interface ReferenceHeadingLine {
+  level: number
+  number?: number
+  title: string
+  isZero: boolean
+  weak: boolean
+}
+
 interface ReferenceHeadingMatch {
   offset: number
   bodyOffset: number
   level: number
   number?: number
   title: string
+  weak: boolean
 }
 
 export function isPrologueHeadingLine(trimmed: string): boolean {
@@ -421,7 +427,7 @@ export function isPrologueHeadingLine(trimmed: string): boolean {
   return prologue.test(label)
 }
 
-export function parseReferenceHeadingLine(trimmed: string): { level: number; number?: number; title: string } | undefined {
+export function parseReferenceHeadingLine(trimmed: string): ReferenceHeadingLine | undefined {
   if (!trimmed) return undefined
   const level = /^(#{1,6})\s+/u.exec(trimmed)?.[1].length ?? 0
   const label = level ? trimmed.slice(level).trimStart() : trimmed
@@ -429,18 +435,19 @@ export function parseReferenceHeadingLine(trimmed: string): { level: number; num
   if (!marker || marker.index !== 0 || label[marker[0].length] === '的') return undefined
   const ordinal = parseChapterOrdinal(marker[1] ?? marker[2]!)
   if (ordinal === null) return undefined
+  const rest = label.slice(marker[0].length)
   if (!level) {
-    const rest = label.slice(marker[0].length)
     if (!label.startsWith('第')) {
       if (/^\s*[,;]/u.test(rest)) return undefined
     } else {
       if (RE_REF_CN_LEADING_PROSE_PUNCT.test(rest)) return undefined
-      if (RE_REF_CN_PROSE_BODY_START.test(rest) && RE_REF_CN_PROSE_PERIOD_END.test(rest)) return undefined
+      if (RE_REF_CN_PROSE_BODY_START.test(rest) && sentenceEnd.test(rest)) return undefined
     }
   }
-  const title = label.slice(marker[0].length).replace(/^[\s：:·—-]+/u, '') || label
+  const title = rest.replace(/^[\s：:·—-]+/u, '') || label
   const number = ordinal > 0 && Number.isSafeInteger(ordinal) ? ordinal : undefined
-  return { level, number, title }
+  const weak = !level && /^\s*[\p{L}\p{N}]/u.test(rest) && sentenceEnd.test(label)
+  return { level, number, title, isZero: ordinal === 0, weak }
 }
 
 function referenceChapterNumberFromTitle(label: string): number | undefined {
@@ -457,100 +464,193 @@ function extractReferenceTitleFromLabel(label: string): string {
   return plain.slice(marker.end).replace(/^[\s：:·—-]+/u, '') || plain
 }
 
-function scanReferenceHeadings(content: string): ReferenceHeadingMatch[] {
-  const fences = closedFences(content)
+function endsWithRuleSeparator(text: string, start: number, end: number): boolean {
+  let cursor = end
+  let sawNewline = false
+  while (cursor > start) {
+    const ch = text[cursor - 1]
+    if (ch === '\n' || ch === '\r') {
+      sawNewline = true
+      cursor--
+    } else if (ch === ' ' || ch === '\t') {
+      cursor--
+    } else {
+      break
+    }
+  }
+  if (!sawNewline || cursor - start < 3) return false
+  if (text.slice(cursor - 3, cursor) !== '---') return false
+  const lineStart = cursor - 3
+  return lineStart === start || text[lineStart - 1] === '\n' || text[lineStart - 1] === '\r'
+}
+
+function* scanReferenceHeadingMatches(
+  content: string,
+  fences: ReadonlyMap<number, number>,
+  markdownOnly = false,
+): Generator<ReferenceHeadingMatch> {
   let consumed = 0
-  const headings: ReferenceHeadingMatch[] = []
   for (const match of content.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     if (!match[0] && match.index === content.length) break
     consumed = fences.get(match.index) ?? consumed
     if (match.index < consumed) continue
-    const parsed = parseReferenceHeadingLine(match[0].trim())
+    const trimmed = match[0].trim()
+    if (!trimmed) continue
+    if (markdownOnly && !trimmed.startsWith('#')) continue
+    const parsed = parseReferenceHeadingLine(trimmed)
     if (!parsed) continue
-    headings.push({
+    if (markdownOnly && parsed.level === 0) continue
+    yield {
       offset: match.index,
       bodyOffset: match.index + match[0].length,
       level: parsed.level,
       number: parsed.number,
       title: parsed.title,
-    })
+      weak: parsed.weak,
+    }
   }
-  return headings
 }
 
-function stripPagekinExportFrontMatter(raw: string): string {
+function segmentHasPrologueOrHeading(segment: string): boolean {
+  const fences = closedFences(segment)
+  let consumed = 0
+  for (const match of segment.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
+    if (!match[0] && match.index === segment.length) break
+    consumed = fences.get(match.index) ?? consumed
+    if (match.index < consumed) continue
+    const trimmed = match[0].trim()
+    if (!trimmed) continue
+    if (/^#[ \t]+\S/u.test(trimmed)) return true
+    if (isPrologueHeadingLine(trimmed)) return true
+    if (parseReferenceHeadingLine(trimmed)?.isZero) return true
+  }
+  return false
+}
+
+function stripPagekinExportFrontMatter(
+  raw: string,
+  maxChapters: number,
+): { content: string; matchedMergedMdExport: boolean } {
   const txtBanner = PAGEKIN_TXT_BANNER.exec(raw)
   if (txtBanner) {
     const bookTitle = txtBanner[1]!.trim()
+    const equals = txtBanner[2]!
     const afterBanner = raw.slice(txtBanner[0].length)
-    const firstLine = afterBanner.split(/\r?\n/u, 1)[0]?.trim() ?? ''
-    if (bookTitle && !/^=+$/u.test(bookTitle) && (Boolean(parseReferenceHeadingLine(firstLine)) || prologue.test(firstLine))) {
-      return afterBanner
+    const [rawFirstLine = '', rawSecondLine = ''] = afterBanner.split(/\r?\n/u, 2)
+    const firstLine = rawFirstLine.trim()
+    const secondLine = rawSecondLine.trim()
+    const headerHeading = parseReferenceHeadingLine(bookTitle)
+    const firstLineHeading = parseReferenceHeadingLine(firstLine)
+    const validChapterAfter = firstLineHeading !== undefined
+      && firstLineHeading.level === 0
+      && firstLineHeading.number !== undefined
+      && !/^={2,}$/u.test(secondLine)
+    const allowedHeader = headerHeading === undefined
+      || (
+        equals.length === bookTitle.length * 2
+        && headerHeading.number !== undefined
+        && firstLineHeading?.number !== undefined
+        && firstLineHeading.number <= headerHeading.number
+      )
+    if (bookTitle && !/^=+$/u.test(bookTitle) && validChapterAfter && allowedHeader) {
+      return { content: afterBanner, matchedMergedMdExport: false }
     }
   }
   const mdHeader = PAGEKIN_MD_HEADER.exec(raw)
-  if (!mdHeader) return raw
+  if (!mdHeader) return { content: raw, matchedMergedMdExport: false }
   const headerHeading = parseReferenceHeadingLine(mdHeader[1]!.trim())
   const afterHeader = raw.slice(mdHeader[0].length)
-  const h1Chapters = scanReferenceHeadings(afterHeader).filter(
-    (heading): heading is ReferenceHeadingMatch & { number: number } => heading.level === 1 && heading.number !== undefined,
-  )
-  if (h1Chapters.length === 0) return raw
-  const firstChapter = h1Chapters[0]!
-  if (firstChapter.offset === 0) {
-    if (headerHeading?.number !== undefined && firstChapter.number > headerHeading.number) return raw
-    return afterHeader
-  }
+  const endsWithExportRule = TRAILING_CHAPTER_SEPARATOR.test(afterHeader)
   const startsWithOutline = OUTLINE_HEADING_PREFIX.test(afterHeader)
-  if (startsWithOutline) {
-    for (let index = 1; index < h1Chapters.length; index++) {
-      const previous = h1Chapters[index - 1]!
-      const current = h1Chapters[index]!
-      if (current.number <= previous.number && ENDS_WITH_RULE_SEPARATOR.test(afterHeader.slice(0, current.offset))) {
-        return afterHeader.slice(current.offset)
+  const fences = closedFences(afterHeader)
+
+  if (!startsWithOutline) {
+    let firstH1: { offset: number; number: number } | undefined
+    for (const heading of scanReferenceHeadingMatches(afterHeader, fences, true)) {
+      if (heading.level === 1 && heading.number !== undefined) {
+        firstH1 = { offset: heading.offset, number: heading.number }
+        break
       }
     }
-    return afterHeader.slice(firstChapter.offset)
+    if (!firstH1) return { content: raw, matchedMergedMdExport: false }
+    if (firstH1.offset === 0) {
+      if (headerHeading !== undefined) {
+        if (!endsWithExportRule || headerHeading.number === undefined || firstH1.number > headerHeading.number) {
+          return { content: raw, matchedMergedMdExport: false }
+        }
+      }
+      return { content: afterHeader, matchedMergedMdExport: endsWithExportRule }
+    }
+    if (headerHeading !== undefined) return { content: raw, matchedMergedMdExport: false }
+    const beforeFirst = afterHeader.slice(0, firstH1.offset)
+    if (
+      endsWithExportRule
+      && endsWithRuleSeparator(afterHeader, 0, firstH1.offset)
+      && !segmentHasPrologueOrHeading(beforeFirst)
+    ) {
+      return { content: afterHeader.slice(firstH1.offset), matchedMergedMdExport: true }
+    }
+    return { content: raw, matchedMergedMdExport: false }
   }
-  if (headerHeading?.number !== undefined && firstChapter.number > headerHeading.number) return raw
-  if (ENDS_WITH_RULE_SEPARATOR.test(afterHeader.slice(0, firstChapter.offset))) {
-    return afterHeader.slice(firstChapter.offset)
+
+  if (headerHeading !== undefined) return { content: raw, matchedMergedMdExport: false }
+  const maxH1Scan = MAX_IMPORT_CHAPTERS * 2 + 2
+  let scannedH1 = 0
+  let suffixStartOffset: number | undefined
+  let suffixCount = 0
+  let prevNum = 0
+  let prevEnd = 0
+  for (const heading of scanReferenceHeadingMatches(afterHeader, fences, true)) {
+    if (heading.level !== 1 || heading.number === undefined) continue
+    scannedH1++
+    const hasRuleBefore = endsWithRuleSeparator(afterHeader, prevEnd, heading.offset)
+    if (suffixStartOffset !== undefined && hasRuleBefore && heading.number > prevNum) {
+      suffixCount++
+      prevNum = heading.number
+    } else if (hasRuleBefore) {
+      suffixStartOffset = heading.offset
+      suffixCount = 1
+      prevNum = heading.number
+    } else {
+      suffixStartOffset = undefined
+      suffixCount = 0
+      prevNum = heading.number
+    }
+    prevEnd = heading.bodyOffset
+    if (suffixCount > maxChapters || scannedH1 >= maxH1Scan) break
   }
-  return headerHeading ? raw : afterHeader
+  if (suffixStartOffset !== undefined) {
+    return { content: afterHeader.slice(suffixStartOffset), matchedMergedMdExport: endsWithExportRule }
+  }
+  return { content: raw, matchedMergedMdExport: false }
 }
 
-export function splitReferenceText(
-  content: string,
+function splitReferenceStream(
+  normalized: string,
+  fences: ReadonlyMap<number, number>,
   maxChapters: number,
-  stripExportEnvelope = true,
-): { hasHeadings: boolean; chapters: ReferenceParsedChapter[] } {
-  const normalized = stripExportEnvelope ? stripPagekinExportFrontMatter(content) : content
-  const rawHeadings = scanReferenceHeadings(normalized)
-  if (rawHeadings.length === 0) return { hasHeadings: false, chapters: [] }
-  const primaryLevel = rawHeadings.reduce(
-    (lowest, heading) => (heading.level > 0 && (lowest === 0 || heading.level < lowest) ? heading.level : lowest),
-    0,
-  )
-  const headings = primaryLevel > 0
-    ? rawHeadings.filter(heading => heading.level === 0 || heading.level <= primaryLevel)
-    : rawHeadings
-  const firstHeadingOffset = headings[0]!.offset
-  const hadSubordinateBeforeFirst = primaryLevel > 0
-    && rawHeadings.some(heading => heading.offset < firstHeadingOffset && heading.level > primaryLevel)
+  stripTrailingRule: boolean,
+  markdownOnly: boolean,
+): { hasHeadings: boolean; chapters: ReferenceParsedChapter[]; foundMarkdownHeading: boolean } {
   const chapters: ReferenceParsedChapter[] = []
+  let current: ReferenceHeadingMatch | undefined
+  let firstHeadingOffset = 0
+  let hasHeadings = false
   let autoNumber = 0
-  for (let index = 0; index < headings.length; index++) {
-    const current = headings[index]!
-    const end = headings[index + 1]?.offset ?? normalized.length
+  let markdownCount = 0
+  let sawPlainHeading = false
+
+  const finish = (end: number) => {
+    if (!current) return
     autoNumber++
-    const cleanedBody = normalized.slice(current.bodyOffset, end).replace(TRAILING_CHAPTER_SEPARATOR, '')
-    if (!cleanedBody.trim()) continue
+    const rawBody = normalized.slice(current.bodyOffset, end)
+    const cleanedBody = stripTrailingRule ? rawBody.replace(TRAILING_CHAPTER_SEPARATOR, '') : rawBody
+    if (!cleanedBody.trim()) return
     if (chapters.length >= maxChapters) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
     let preamble = ''
     if (chapters.length === 0 && firstHeadingOffset > 0) {
       const before = normalized.slice(0, firstHeadingOffset)
-      const isOutlinePreamble = hadSubordinateBeforeFirst && OUTLINE_HEADING_ANY_LINE.test(before)
-      if (!isOutlinePreamble && hasDraftUnits(before)) {
+      if (hasDraftUnits(before)) {
         preamble = before.endsWith('\n') || before.endsWith('\r') ? before : `${before}\n`
       }
     }
@@ -562,7 +662,51 @@ export function splitReferenceText(
       wordCount: countDraftUnits(text),
     })
   }
-  return { hasHeadings: true, chapters }
+
+  for (const heading of scanReferenceHeadingMatches(normalized, fences, markdownOnly)) {
+    const activeMarkdownOnly = markdownOnly || markdownCount >= 2
+    if (activeMarkdownOnly && heading.level === 0) continue
+    if (heading.level > 0) {
+      markdownCount++
+      if (!markdownOnly && markdownCount >= 2 && sawPlainHeading) {
+        return { hasHeadings: false, chapters: [], foundMarkdownHeading: true }
+      }
+    } else if (markdownCount > 0 && heading.weak) {
+      continue
+    }
+    if (heading.weak) {
+      const nextLine = normalized.slice(heading.bodyOffset).trimStart().split(/\r?\n/u, 1)[0]?.trim() ?? ''
+      if (!nextLine || parseReferenceHeadingLine(nextLine)) continue
+    }
+    if (heading.level === 0) sawPlainHeading = true
+    if (!hasHeadings) {
+      hasHeadings = true
+      firstHeadingOffset = heading.offset
+      current = heading
+      continue
+    }
+    finish(heading.offset)
+    current = heading
+  }
+  finish(normalized.length)
+  return { hasHeadings, chapters, foundMarkdownHeading: false }
+}
+
+export function splitReferenceText(
+  content: string,
+  maxChapters: number,
+  stripExportEnvelope = true,
+): { hasHeadings: boolean; chapters: ReferenceParsedChapter[] } {
+  const { content: normalized, matchedMergedMdExport } = stripExportEnvelope
+    ? stripPagekinExportFrontMatter(content, maxChapters)
+    : { content, matchedMergedMdExport: false }
+  const fences = closedFences(normalized)
+  const firstPass = splitReferenceStream(normalized, fences, maxChapters, matchedMergedMdExport, false)
+  if (!firstPass.hasHeadings && firstPass.foundMarkdownHeading) {
+    const markdownPass = splitReferenceStream(normalized, fences, maxChapters, matchedMergedMdExport, true)
+    return { hasHeadings: markdownPass.hasHeadings, chapters: markdownPass.chapters }
+  }
+  return { hasHeadings: firstPass.hasHeadings, chapters: firstPass.chapters }
 }
 
 export function parseReferenceChapters(

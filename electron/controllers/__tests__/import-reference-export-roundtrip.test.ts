@@ -474,8 +474,8 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
             steps++
             return inner.next()
           },
-          return(value?: unknown) {
-            return inner.return?.(value) ?? { done: true, value: undefined }
+          return() {
+            return inner.return?.() ?? { done: true, value: undefined }
           },
           throw(error?: unknown) {
             if (inner.throw) return inner.throw(error)
