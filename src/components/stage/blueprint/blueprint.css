@@ -447,9 +447,16 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .stage-bp-ctl:hover {
+  .stage-bp-ctl:hover:not(:disabled) {
     background: var(--wash);
   }
+}
+
+.stage-bp-title:disabled, .stage-bp-ctl:disabled, .stage-bp-role select:disabled, .stage-bp-pov:disabled, .stage-bp-person-input:disabled {
+  background: var(--wash);
+  color: var(--ink-3);
+  border-color: transparent;
+  cursor: not-allowed;
 }
 
 .stage-bp-ctl:focus-visible {

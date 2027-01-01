@@ -1179,27 +1179,23 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
     }
   })
 
-  it('后续保存角色不含 renameImpact 时清除 store 里残留的旧 renameImpact', async () => {
-    useCharacterStore.setState({
-      renameImpact: {
-        projectSession: sessionA,
-        impact: {
-          renames: [{ characterId: 'c-1', previousName: '陆九', newName: '陆沉' }],
-          syncedBlueprintChapters: [1],
-          syncedCharactersFieldCount: 1,
-          syncedPovFieldCount: 0,
-          skippedAmbiguousBlueprintChapters: [],
-          remnants: {
-            blueprintProseChapters: [],
-            coreFields: [],
-            characterProfileCount: 0,
-            finalizedChapters: [],
-            draftChapters: [],
-            continuityChapters: [],
-          },
-        },
+  it('后续普通保存角色不含 renameImpact 时保留现有未关闭的 renameImpact，直到关闭或新改名替换', async () => {
+    const existingImpact: CharacterRenameImpact = {
+      renames: [{ characterId: 'c-1', previousName: '陆九', newName: '陆沉' }],
+      syncedBlueprintChapters: [1],
+      syncedCharactersFieldCount: 1,
+      syncedPovFieldCount: 0,
+      skippedAmbiguousBlueprintChapters: [],
+      remnants: {
+        blueprintProseChapters: [],
+        coreFields: [],
+        characterProfileCount: 1,
+        finalizedChapters: [],
+        draftChapters: [],
+        continuityChapters: [],
       },
-    } as never)
+    }
+    useCharacterStore.setState({ renameImpact: { projectSession: sessionA, impact: existingImpact } } as never)
 
     invoke.mockResolvedValueOnce({
       success: true,
@@ -1215,7 +1211,46 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
     useCharacterStore.getState().updateField('c-1', 'notes', '补充背景')
     await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
 
-    expect(useCharacterStore.getState().renameImpact).toBeNull()
+    expect(useCharacterStore.getState().renameImpact).toEqual({ projectSession: sessionA, impact: existingImpact })
+  })
+
+  it('keepWhenUnmounted 为 false 的协调器执行一次后即被消费，后续加载不再重复回放', () => {
+    const remoteCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆沉'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆沉',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const editor = registerMountedBlueprintEditor(sessionA)
+    const reconcile = vi.fn()
+    try {
+      recordBlueprintRenameRefreshRequired(sessionA, reconcile, { keepWhenUnmounted: false })
+      const revision = getPendingBlueprintRenameRefreshSnapshot()!.revision
+
+      onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
+      expect(reconcile).toHaveBeenCalledTimes(1)
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(true)
+
+      onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
+      expect(reconcile).toHaveBeenCalledTimes(1)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editor.editorId, revision)
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(false)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+    } finally {
+      editor.unregister()
+      clearPendingBlueprintRenameSync()
+    }
   })
 
   it('isBlueprintEditorLockedForRename 覆盖异步同步窗口与单编辑器过期集合并触发订阅通知', () => {

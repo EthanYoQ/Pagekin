@@ -13,16 +13,9 @@ export interface PendingBlueprintRenameRefreshState {
   readonly hasStaleMountedEditor: boolean
 }
 
-export interface BlueprintRenameRefreshOptions {
-  keepWhenUnmounted?: boolean
-}
+export interface BlueprintRenameRefreshOptions { keepWhenUnmounted?: boolean }
 
-interface QueuedBlueprintReconciler {
-  planId: number
-  keepWhenUnmounted: boolean
-  run: BlueprintRemoteReconciler
-}
-
+interface QueuedBlueprintReconciler { planId: number; keepWhenUnmounted: boolean; run: BlueprintRemoteReconciler }
 interface InternalPendingBlueprintRenameSync {
   projectSession: ProjectSessionContext
   revision: number
@@ -47,6 +40,9 @@ const notifyBlueprintRenameSyncListeners = (): void => {
 
 const hasActiveRenameSyncHold = (projectSession: ProjectSessionContext): boolean =>
   [...activeBlueprintRenameSyncHolds.values()].some(held => sameProjectSessionContext(held, projectSession))
+
+const matchesPendingSession = (projectSession: ProjectSessionContext): boolean =>
+  Boolean(pendingBlueprintRenameSync && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession))
 
 function publishBlueprintRenameSyncSnapshot(): void {
   pendingBlueprintRenameSnapshot = pendingBlueprintRenameSync
@@ -89,10 +85,7 @@ export function beginBlueprintRenameSync(projectSession: ProjectSessionContext):
   }
 }
 
-export function registerMountedBlueprintEditor(
-  projectSession: ProjectSessionContext,
-  explicitEditorId?: string,
-): { editorId: string; unregister: () => void } {
+export function registerMountedBlueprintEditor(projectSession: ProjectSessionContext, explicitEditorId?: string): { editorId: string; unregister: () => void } {
   const editorId = explicitEditorId ?? `bp-editor-${++blueprintEditorSequence}`
   mountedBlueprintEditors.set(editorId, projectSession)
   return {
@@ -114,7 +107,6 @@ export function recordBlueprintRenameRefreshRequired(
     .map(([editorId]) => editorId)
   const keepWhenUnmounted = options?.keepWhenUnmounted ?? Boolean(reconcileWithRemote)
   if (matchingEditors.length === 0 && (!reconcileWithRemote || !keepWhenUnmounted)) return
-
   blueprintRenameSyncRevision += 1
   const entry = reconcileWithRemote ? { planId: ++blueprintReconcilerSequence, keepWhenUnmounted, run: reconcileWithRemote } : null
   if (pendingBlueprintRenameSync && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)) {
@@ -137,24 +129,17 @@ export function recordBlueprintRenameRefreshRequired(
 }
 
 export function hasDeferredBlueprintReconcilers(projectSession: ProjectSessionContext): boolean {
-  return Boolean(
-    pendingBlueprintRenameSync
-    && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
-    && pendingBlueprintRenameSync.reconcilers.some(item => item.keepWhenUnmounted),
-  )
+  return matchesPendingSession(projectSession) && pendingBlueprintRenameSync!.reconcilers.some(item => item.keepWhenUnmounted)
 }
 
-export function onDirectoryBlueprintsLoaded(
-  projectSession: ProjectSessionContext,
-  remoteBlueprints: readonly DirectoryBlueprintSnapshot[],
-): void {
-  if (!pendingBlueprintRenameSync || !sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)) return
-  const pending = pendingBlueprintRenameSync
+export function onDirectoryBlueprintsLoaded(projectSession: ProjectSessionContext, remoteBlueprints: readonly DirectoryBlueprintSnapshot[]): void {
+  if (!matchesPendingSession(projectSession)) return
+  const pending = pendingBlueprintRenameSync!
   const consumedIds = new Set<number>()
   for (const entry of [...pending.reconcilers]) {
     ignoreFailureSync('blueprint rename ledger reconciliation failed', () => {
       entry.run(remoteBlueprints)
-      if (entry.keepWhenUnmounted) consumedIds.add(entry.planId)
+      consumedIds.add(entry.planId)
     })
   }
   if (pendingBlueprintRenameSync !== pending) return
@@ -166,41 +151,25 @@ export function onDirectoryBlueprintsLoaded(
 }
 
 export function markBlueprintEditorRefreshFailed(projectSession: ProjectSessionContext, editorId: string, revision?: number): void {
-  if (
-    !pendingBlueprintRenameSync
-    || !sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
-    || (revision !== undefined && pendingBlueprintRenameSync.revision !== revision)
-    || !pendingBlueprintRenameSync.staleEditorIds.has(editorId)
-    || pendingBlueprintRenameSync.failedEditorIds.has(editorId)
-  ) return
-  pendingBlueprintRenameSync.failedEditorIds.add(editorId)
+  if (!matchesPendingSession(projectSession)) return
+  const pending = pendingBlueprintRenameSync!
+  if ((revision !== undefined && pending.revision !== revision) || !pending.staleEditorIds.has(editorId) || pending.failedEditorIds.has(editorId)) return
+  pending.failedEditorIds.add(editorId)
   publishBlueprintRenameSyncSnapshot()
 }
 
 export function acknowledgeBlueprintRenameRefresh(projectSession: ProjectSessionContext, editorId: string, revision: number): void {
-  if (
-    !pendingBlueprintRenameSync
-    || !sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
-    || pendingBlueprintRenameSync.revision !== revision
-  ) return
+  if (!matchesPendingSession(projectSession) || pendingBlueprintRenameSync!.revision !== revision) return
   dropEditorFromPending(editorId)
 }
 
 export function isBlueprintEditorLockedForRename(projectSession: ProjectSessionContext | null | undefined, editorId: string): boolean {
   if (!projectSession) return false
-  return hasActiveRenameSyncHold(projectSession) || Boolean(
-    pendingBlueprintRenameSync
-    && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
-    && pendingBlueprintRenameSync.staleEditorIds.has(editorId),
-  )
+  return hasActiveRenameSyncHold(projectSession) || (matchesPendingSession(projectSession) && pendingBlueprintRenameSync!.staleEditorIds.has(editorId))
 }
 
 export function hasPendingBlueprintRenameRefresh(projectSession: ProjectSessionContext): boolean {
-  return hasActiveRenameSyncHold(projectSession) || Boolean(
-    pendingBlueprintRenameSync
-    && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
-    && pendingBlueprintRenameSync.staleEditorIds.size > 0,
-  )
+  return hasActiveRenameSyncHold(projectSession) || (matchesPendingSession(projectSession) && pendingBlueprintRenameSync!.staleEditorIds.size > 0)
 }
 
 export function clearPendingBlueprintRenameSync(projectSession?: ProjectSessionContext): void {

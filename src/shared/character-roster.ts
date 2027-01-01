@@ -156,94 +156,50 @@ export interface CharacterRosterCommitRequest {
   stateEffectiveChapter?: number
 }
 
-export const CHARACTER_RENAME_CORE_FIELDS = [
-  'coreOutline',
-  'worldSetting',
-  'protagonistProfile',
-  'premise',
-  'worldbuilding',
-  'synopsis',
-  'globalGuidance',
-] as const
-
+export const CHARACTER_RENAME_CORE_FIELDS = ['coreOutline', 'worldSetting', 'protagonistProfile', 'premise', 'worldbuilding', 'synopsis', 'globalGuidance'] as const
 export type CharacterRenameCoreField = typeof CHARACTER_RENAME_CORE_FIELDS[number]
-
-export interface CharacterRenameRecord {
-  characterId: string
-  previousName: string
-  newName: string
-}
-
+export interface CharacterRenameRecord { characterId: string; previousName: string; newName: string }
 export interface CharacterRenameRemnants {
-  blueprintProseChapters: number[]
-  coreFields: CharacterRenameCoreField[]
-  characterProfileCount: number
-  finalizedChapters: number[]
-  draftChapters: number[]
-  continuityChapters: number[]
+  blueprintProseChapters: number[]; coreFields: CharacterRenameCoreField[]; characterProfileCount: number
+  finalizedChapters: number[]; draftChapters: number[]; continuityChapters: number[]
 }
-
 export interface CharacterRenameImpact {
-  renames: CharacterRenameRecord[]
-  approvedBlueprintReplacements?: Record<string, string>
-  syncedBlueprintChapters: number[]
-  syncedCharactersFieldCount: number
-  syncedPovFieldCount: number
-  skippedAmbiguousBlueprintChapters: number[]
-  remnants: CharacterRenameRemnants
+  renames: CharacterRenameRecord[]; approvedBlueprintReplacements?: Record<string, string>
+  syncedBlueprintChapters: number[]; syncedCharactersFieldCount: number; syncedPovFieldCount: number
+  skippedAmbiguousBlueprintChapters: number[]; remnants: CharacterRenameRemnants
 }
 
 export function hasCharacterRenameImpact(impact: CharacterRenameImpact | null | undefined): boolean {
   if (!impact || impact.renames.length === 0) return false
-  return impact.syncedBlueprintChapters.length > 0
-    || impact.skippedAmbiguousBlueprintChapters.length > 0
-    || impact.remnants.blueprintProseChapters.length > 0
-    || impact.remnants.coreFields.length > 0
-    || impact.remnants.characterProfileCount > 0
-    || impact.remnants.finalizedChapters.length > 0
-    || impact.remnants.draftChapters.length > 0
-    || impact.remnants.continuityChapters.length > 0
+  return impact.syncedBlueprintChapters.length > 0 || impact.skippedAmbiguousBlueprintChapters.length > 0
+    || impact.remnants.blueprintProseChapters.length > 0 || impact.remnants.coreFields.length > 0
+    || impact.remnants.characterProfileCount > 0 || impact.remnants.finalizedChapters.length > 0
+    || impact.remnants.draftChapters.length > 0 || impact.remnants.continuityChapters.length > 0
 }
 
-export interface BlueprintStructuredCharacterFields {
-  chapterNumber: number
-  characters: string[]
-  povCharacter?: string
-}
-
+export interface BlueprintStructuredCharacterFields { chapterNumber: number; characters: string[]; povCharacter?: string }
 export interface BlueprintRenameReconcileInput<T extends BlueprintStructuredCharacterFields> {
-  local: T
-  saved?: T
-  remote?: T
-  approvedReplacements?: Readonly<Record<string, string>>
+  local: T; saved?: T; remote?: T; approvedReplacements?: Readonly<Record<string, string>>
 }
 
 export function reconcileBlueprintDraftForCharacterRename<T extends BlueprintStructuredCharacterFields>({
-  local,
-  saved,
-  remote,
-  approvedReplacements,
+  local, saved, remote, approvedReplacements,
 }: BlueprintRenameReconcileInput<T>): T {
   const byKey = new Map<string, string>()
   if (approvedReplacements) {
     for (const [rawKey, target] of Object.entries(approvedReplacements)) {
-      const key = characterRosterIdentityKey(rawKey)
-      const nextName = target.trim()
+      const key = characterRosterIdentityKey(rawKey), nextName = target.trim()
       if (key && nextName) byKey.set(key, nextName)
     }
   }
   const mapName = (raw: string): string => {
     const trimmed = raw.trim()
-    if (!trimmed) return raw
-    return byKey.get(characterRosterIdentityKey(trimmed)) ?? raw
+    return trimmed ? (byKey.get(characterRosterIdentityKey(trimmed)) ?? raw) : raw
   }
-  const sameCharacters = (a: readonly string[], b: readonly string[]) =>
-    a.length === b.length && a.every((name, index) => name === b[index])
+  const sameCharacters = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((name, index) => name === b[index])
   let nextCharacters = local.characters
   if (remote && saved && sameCharacters(local.characters, saved.characters)) {
-    nextCharacters = sameCharacters(local.characters, remote.characters)
-      ? local.characters
-      : [...remote.characters]
+    nextCharacters = sameCharacters(local.characters, remote.characters) ? local.characters : [...remote.characters]
   } else if (byKey.size > 0) {
     let changed = false
     const mapped = local.characters.map(name => {
@@ -261,11 +217,7 @@ export function reconcileBlueprintDraftForCharacterRename<T extends BlueprintStr
     nextPov = mapName(local.povCharacter)
   }
   if (nextCharacters === local.characters && nextPov === local.povCharacter) return local
-  return {
-    ...local,
-    characters: nextCharacters,
-    ...(nextPov === local.povCharacter ? {} : { povCharacter: nextPov }),
-  }
+  return { ...local, characters: nextCharacters, ...(nextPov === local.povCharacter ? {} : { povCharacter: nextPov }) }
 }
 
 export interface CharacterRosterCommitReceipt {

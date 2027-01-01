@@ -23,7 +23,6 @@ const CORE_FIELD_LABELS: Readonly<Record<CharacterRenameCoreField, Trilingual>> 
   synopsis: ['情节大纲', 'Outline', 'プロットアウトライン'],
   globalGuidance: ['全局写作要求', 'Global guidance', '作品全体の執筆指示'],
 }
-
 const MAX_INLINE_RANGES = 4
 const MAX_INLINE_RENAMES = 3
 
@@ -40,13 +39,11 @@ function toChapterRanges(chapters: readonly number[]): ChapterRange[] {
 }
 
 function formatChapterList(chapters: readonly number[], text: LocalizedText) {
-  const ranges = toChapterRanges(chapters), total = new Set(chapters).size
-  const truncated = ranges.length > MAX_INLINE_RANGES
+  const ranges = toChapterRanges(chapters), total = new Set(chapters).size, truncated = ranges.length > MAX_INLINE_RANGES
   const tokens = (items: readonly ChapterRange[], sep: string, dash: string) =>
     items.map(r => (r.start === r.end ? `${r.start}` : `${r.start}${dash}${r.end}`)).join(sep)
   const render = (items: readonly ChapterRange[], overflow: boolean) => {
-    const single = items.length === 1 && items[0]!.start === items[0]!.end && !overflow
-    const enHeading = single ? 'Chapter' : 'Chapters'
+    const enHeading = items.length === 1 && items[0]!.start === items[0]!.end && !overflow ? 'Chapter' : 'Chapters'
     return text(
       overflow ? `第 ${tokens(items, '、', '–')} 章等共 ${total} 章` : `第 ${tokens(items, '、', '–')} 章`,
       overflow ? `Chapters ${tokens(items, ', ', '–')} (${total} total)` : `${enHeading} ${tokens(items, ', ', '–')}`,
@@ -73,30 +70,41 @@ function syncedFieldsLabel(charsCount: number, povCount: number, text: Localized
 }
 
 function resolveNoticeTone(ambiguousCount: number, hasRemnants: boolean): NoticeTone {
-  if (ambiguousCount > 0) return 'warn'
-  if (hasRemnants) return 'info'
-  return 'ok'
+  return ambiguousCount > 0 ? 'warn' : hasRemnants ? 'info' : 'ok'
 }
 
 function resolveNoticeTitle(syncedCount: number, ambiguousCount: number, fieldsLabel: string, text: LocalizedText): string {
-  if (syncedCount > 0) {
+  if (syncedCount > 0) return text(`已同步 ${syncedCount} 章蓝图的${fieldsLabel}`, `Updated ${fieldsLabel} in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`, `${syncedCount}章のブループリントの${fieldsLabel}を同期しました`)
+  if (ambiguousCount > 0) return text('角色已改名，部分蓝图因同名未自动更新', 'Character renamed; some blueprints skipped due to shared names', '人物名を変更しました（同名のため一部ブループリントは未更新）')
+  return text('角色已改名，以下内容仍保留旧名', 'Character renamed; existing content still keeps the previous name', '人物名を変更しました（以下の内容には旧名が残っています）')
+}
+
+function formatSyncedSentence(
+  pairs: string,
+  chaptersInline: string,
+  bodyFields: string,
+  hasPromptRemnants: boolean,
+  ambiguousCount: number,
+  text: LocalizedText,
+): string {
+  if (hasPromptRemnants) {
     return text(
-      `已同步 ${syncedCount} 章蓝图的${fieldsLabel}`,
-      `Updated ${fieldsLabel} in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`,
-      `${syncedCount}章のブループリントの${fieldsLabel}を同期しました`,
+      `已按 ${pairs} 同步更新${chaptersInline}蓝图的${bodyFields}；下方仍有相关内容保留旧名，写新章前建议一并核对。`,
+      `Updated ${bodyFields} in ${chaptersInline} (${pairs}). Related content below still keeps the previous name; review it before drafting new chapters.`,
+      `${pairs} に合わせて${chaptersInline}のブループリントの${bodyFields}を更新しました。下の関連内容には旧名が残っているため、新しい章を書く前にあわせてご確認ください。`,
     )
   }
   if (ambiguousCount > 0) {
     return text(
-      '角色已改名，部分蓝图因同名未自动更新',
-      'Character renamed; some blueprints skipped due to shared names',
-      '人物名を変更しました（同名のため一部ブループリントは未更新）',
+      `已按 ${pairs} 同步更新${chaptersInline}蓝图的${bodyFields}。`,
+      `Updated ${bodyFields} in ${chaptersInline} (${pairs}).`,
+      `${pairs} に合わせて${chaptersInline}のブループリントの${bodyFields}を更新しました。`,
     )
   }
   return text(
-    '角色已改名，以下内容仍保留旧名',
-    'Character renamed; existing content still keeps the previous name',
-    '人物名を変更しました（以下の内容には旧名が残っています）',
+    `已按 ${pairs} 同步更新${chaptersInline}蓝图的${bodyFields}，新建草稿将直接使用新名。`,
+    `Updated ${bodyFields} in ${chaptersInline} (${pairs}). New drafts will use the updated name.`,
+    `${pairs} に合わせて${chaptersInline}のブループリントの${bodyFields}を更新しました。今後の新規草稿では新しい名前が使われます。`,
   )
 }
 
@@ -105,29 +113,24 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   const currentProject = useProjectStore(state => state.currentProject)
   const renameImpact = useCharacterStore(state => state.renameImpact)
   const dismissRenameImpact = useCharacterStore(state => state.dismissRenameImpact)
-
   const currentSession = captureProjectSession(currentProject)
   if (!renameImpact || !currentSession || !sameProjectSessionContext(renameImpact.projectSession, currentSession)
     || !sameProjectPathKey(renameImpact.projectSession.projectPath, projectKey) || !hasCharacterRenameImpact(renameImpact.impact)) {
     return null
   }
-
-  const { impact } = renameImpact
-  const { remnants } = impact
-  const syncedCount = impact.syncedBlueprintChapters.length
-  const ambiguousCount = impact.skippedAmbiguousBlueprintChapters.length
-  const hasRemnants = remnants.blueprintProseChapters.length > 0 || remnants.coreFields.length > 0
-    || remnants.characterProfileCount > 0 || remnants.finalizedChapters.length > 0
-    || remnants.draftChapters.length > 0 || remnants.continuityChapters.length > 0
-
+  const { impact } = renameImpact, { remnants } = impact
+  const syncedCount = impact.syncedBlueprintChapters.length, ambiguousCount = impact.skippedAmbiguousBlueprintChapters.length
+  const hasPromptRemnants = remnants.blueprintProseChapters.length > 0 || remnants.coreFields.length > 0
+    || remnants.characterProfileCount > 0 || remnants.continuityChapters.length > 0
+  const hasRemnants = hasPromptRemnants || remnants.finalizedChapters.length > 0 || remnants.draftChapters.length > 0
   const tone = resolveNoticeTone(ambiguousCount, hasRemnants)
   const titleFields = syncedFieldsLabel(impact.syncedCharactersFieldCount, impact.syncedPovFieldCount, text, false)
   const bodyFields = syncedFieldsLabel(impact.syncedCharactersFieldCount, impact.syncedPovFieldCount, text, true)
   const title = resolveNoticeTitle(syncedCount, ambiguousCount, titleFields, text)
-
   const pairs = formatRenamePairs(impact, text)
   const syncedChapters = syncedCount > 0 ? formatChapterList(impact.syncedBlueprintChapters, text) : null
   const ambiguousChapters = ambiguousCount > 0 ? formatChapterList(impact.skippedAmbiguousBlueprintChapters, text) : null
+  const syncedSentence = syncedChapters ? formatSyncedSentence(pairs, syncedChapters.inline, bodyFields, hasPromptRemnants, ambiguousCount, text) : null
 
   const scopeItems: string[] = []
   const overflowDetails: Array<{ label: string; full: string }> = []
@@ -137,7 +140,6 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
     scopeItems.push(text(`${label}（${formatted.inline}）`, `${label} (${formatted.inline})`, `${label}（${formatted.inline}）`))
     if (formatted.truncated) overflowDetails.push({ label, full: formatted.full })
   }
-
   if (syncedChapters?.truncated) overflowDetails.push({ label: text('已同步蓝图', 'Synced blueprints', '同期済みブループリント'), full: syncedChapters.full })
   if (ambiguousChapters?.truncated) overflowDetails.push({ label: text('同名未自动更新', 'Skipped due to shared names', '同名のため未更新'), full: ambiguousChapters.full })
   addChapterScope(remnants.blueprintProseChapters, text('蓝图剧情描述', 'Blueprint descriptions', 'ブループリント本文'))
@@ -155,8 +157,6 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
 
   const firstBlueprintChapter = impact.syncedBlueprintChapters[0] ?? impact.skippedAmbiguousBlueprintChapters[0] ?? remnants.blueprintProseChapters[0]
   const openBlueprints = () => openBuiltinEditor('chapter-card-editor', text('章节蓝图', 'Chapter blueprint', '章のブループリント'), 'chapter-card', undefined, firstBlueprintChapter)
-
-  const hasPromptRemnants = remnants.blueprintProseChapters.length > 0 || remnants.coreFields.length > 0
   const ambiguousSingular = new Set(impact.skippedAmbiguousBlueprintChapters).size === 1
 
   return (
@@ -172,25 +172,7 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
         </>
       )}
     >
-      {syncedChapters && (
-        <p>{hasPromptRemnants
-          ? text(
-              `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的${bodyFields}；下方仍有剧情描述或大纲保留旧名，写新章前建议一并核对。`,
-              `Updated ${bodyFields} in ${syncedChapters.inline} (${pairs}). Descriptions or outlines below still keep the previous name; review them before drafting new chapters.`,
-              `${pairs} に合わせて${syncedChapters.inline}のブループリントの${bodyFields}を更新しました。下のあらすじやアウトラインには旧名が残っているため、新しい章を書く前にあわせてご確認ください。`,
-            )
-          : ambiguousCount > 0
-            ? text(
-                `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的${bodyFields}。`,
-                `Updated ${bodyFields} in ${syncedChapters.inline} (${pairs}).`,
-                `${pairs} に合わせて${syncedChapters.inline}のブループリントの${bodyFields}を更新しました。`,
-              )
-            : text(
-                `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的${bodyFields}，新建草稿将直接使用新名。`,
-                `Updated ${bodyFields} in ${syncedChapters.inline} (${pairs}). New drafts will use the updated name.`,
-                `${pairs} に合わせて${syncedChapters.inline}のブループリントの${bodyFields}を更新しました。今後の新規草稿では新しい名前が使われます。`,
-              )}</p>
-      )}
+      {syncedSentence && <p>{syncedSentence}</p>}
       {ambiguousChapters && (
         <p>{text(
           `${ambiguousChapters.inline}蓝图存在同名角色，对应的同名引用未自动改写，请前往蓝图手动确认。`,

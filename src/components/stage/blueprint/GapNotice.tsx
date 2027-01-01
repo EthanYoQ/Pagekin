@@ -10,11 +10,12 @@ import { restoreTrashedChapter } from '../trash/trash-actions'
 
 export type GapTrash = TrashedChapter | null | 'unknown'
 
-export default function GapNotice({ gap, blueprint, unsaved, trashed, onWrite, onAddBlueprint, clearAction }: {
+export default function GapNotice({ gap, blueprint, unsaved, trashed, disabled, onWrite, onAddBlueprint, clearAction }: {
   gap: ChapterGap
   blueprint: ChapterBlueprint | null
   unsaved: boolean
   trashed: GapTrash
+  disabled?: boolean
   onWrite: (blueprint: ChapterBlueprint) => void
   onAddBlueprint: (chapterNumber: number) => void
   clearAction?: ReactNode
@@ -56,13 +57,13 @@ export default function GapNotice({ gap, blueprint, unsaved, trashed, onWrite, o
   const actions = (
     <>
       {inTrash && (
-        <Button variant="secondary" size="sm" disabled={restoring} onClick={restore}>
+        <Button variant="secondary" size="sm" disabled={restoring || disabled} onClick={restore}>
           <RotateCcw size={13} aria-hidden />{restoring ? text('恢复中…', 'Restoring…', '復元中…') : text('恢复', 'Restore', '復元')}
         </Button>
       )}
       {blueprint
-        ? !unsaved && <Button variant="secondary" size="sm" onClick={() => onWrite(blueprint)}>{writeLabel}</Button>
-        : <Button variant="secondary" size="sm" onClick={() => onAddBlueprint(head)}>{addLabel}</Button>}
+        ? !unsaved && <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onWrite(blueprint)}>{writeLabel}</Button>
+        : <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onAddBlueprint(head)}>{addLabel}</Button>}
       {clearAction}
     </>
   )
