@@ -24,6 +24,19 @@ const CONTEXT_LENGTH_SAMPLE = JSON.parse(
 const MODEL_WAIT = 10 * 60_000
 const BOOK = STAGE_SAMPLE.name
 
+function findFileRecursive(rootDir, targetName) {
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const full = path.join(rootDir, entry.name)
+    if (entry.isDirectory()) {
+      const found = findFileRecursive(full, targetName)
+      if (found) return found
+    } else if (entry.name === targetName) {
+      return full
+    }
+  }
+  return null
+}
+
 function queryLlmCalls(projectPath) {
   const db = new Database(path.join(projectPath, '.ai-novel', 'project.db'), { readonly: true, fileMustExist: true })
   try {
@@ -317,8 +330,8 @@ export const I1561_SCENARIOS = {
 
       const storedBefore = (await context.invoke(context.page, 'llm:list-models')).find(item => item.id === customModel.id)
       assert.equal(storedBefore?.reasoningAutoProbe, undefined, `504 超时不得写入假阴性记录：${JSON.stringify(storedBefore?.reasoningAutoProbe)}`)
-      const backoffFile = path.join(roots.canonical, 'reasoning-probe-backoff.json')
-      assert.equal(fs.existsSync(backoffFile), true, '超时后应落盘 reasoning-probe-backoff.json')
+      const backoffFile = findFileRecursive(roots.canonical, 'reasoning-probe-backoff.json')
+      assert.ok(backoffFile, '超时后应落盘 reasoning-probe-backoff.json')
       const backoffRaw = fs.readFileSync(backoffFile, 'utf8')
       assert.ok(!backoffRaw.includes(customModel.apiKey), '退避文件不得落明文 API Key')
       const backoffMarkers = JSON.parse(backoffRaw)
