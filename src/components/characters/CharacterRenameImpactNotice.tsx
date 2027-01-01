@@ -1,10 +1,6 @@
 import { ChevronRight } from 'lucide-react'
 import type { LocalizedText } from '../../i18n/core'
-import {
-  hasCharacterRenameImpact,
-  type CharacterRenameCoreField,
-  type CharacterRenameImpact,
-} from '../../shared/character-roster'
+import { hasCharacterRenameImpact, type CharacterRenameCoreField, type CharacterRenameImpact } from '../../shared/character-roster'
 import { pluralEn } from '../../shared/plural-en'
 import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/project-session-context'
 import { useCharacterStore } from '../../stores/character-store'
@@ -16,6 +12,7 @@ import { Button } from '../ui/Button'
 import { Notice, type NoticeTone } from '../ui/Notice'
 
 type Trilingual = readonly [zh: string, en: string, ja: string]
+interface ChapterRange { start: number; end: number }
 
 const CORE_FIELD_LABELS: Readonly<Record<CharacterRenameCoreField, Trilingual>> = {
   coreOutline: ['核心大纲', 'Core outline', 'コアアウトライン'],
@@ -30,76 +27,42 @@ const CORE_FIELD_LABELS: Readonly<Record<CharacterRenameCoreField, Trilingual>> 
 const MAX_INLINE_RANGES = 4
 const MAX_INLINE_RENAMES = 3
 
-interface ChapterRange {
-  start: number
-  end: number
-}
-
 function toChapterRanges(chapters: readonly number[]): ChapterRange[] {
-  if (chapters.length === 0) return []
   const sorted = [...new Set(chapters)].sort((a, b) => a - b)
+  if (sorted.length === 0) return []
   const ranges: ChapterRange[] = [{ start: sorted[0]!, end: sorted[0]! }]
-  for (let index = 1; index < sorted.length; index += 1) {
-    const chapter = sorted[index]!
-    const current = ranges[ranges.length - 1]!
-    if (chapter === current.end + 1) current.end = chapter
-    else ranges.push({ start: chapter, end: chapter })
+  for (let i = 1; i < sorted.length; i += 1) {
+    const ch = sorted[i]!, current = ranges[ranges.length - 1]!
+    if (ch === current.end + 1) current.end = ch
+    else ranges.push({ start: ch, end: ch })
   }
   return ranges
 }
 
-function formatRangeTokens(ranges: readonly ChapterRange[], separator: string, dash: string): string {
-  return ranges.map(range => (range.start === range.end ? `${range.start}` : `${range.start}${dash}${range.end}`)).join(separator)
-}
-
-function formatChapterList(
-  chapters: readonly number[],
-  text: LocalizedText,
-  limit = MAX_INLINE_RANGES,
-): { inline: string; full: string; truncated: boolean } {
-  const ranges = toChapterRanges(chapters)
-  const total = new Set(chapters).size
-  const truncated = ranges.length > limit
-  const visible = truncated ? ranges.slice(0, limit) : ranges
-
-  const render = (items: readonly ChapterRange[], withOverflow: boolean) => {
-    const zhTokens = formatRangeTokens(items, '、', '–')
-    const enTokens = formatRangeTokens(items, ', ', '–')
-    const jaTokens = formatRangeTokens(items, '・', '〜')
-    const single = items.length === 1 && items[0]!.start === items[0]!.end && !withOverflow
+function formatChapterList(chapters: readonly number[], text: LocalizedText) {
+  const ranges = toChapterRanges(chapters), total = new Set(chapters).size
+  const truncated = ranges.length > MAX_INLINE_RANGES
+  const tokens = (items: readonly ChapterRange[], sep: string, dash: string) =>
+    items.map(r => (r.start === r.end ? `${r.start}` : `${r.start}${dash}${r.end}`)).join(sep)
+  const render = (items: readonly ChapterRange[], overflow: boolean) => {
+    const single = items.length === 1 && items[0]!.start === items[0]!.end && !overflow
     return text(
-      withOverflow ? `第 ${zhTokens} 章等共 ${total} 章` : `第 ${zhTokens} 章`,
-      withOverflow
-        ? `Chapters ${enTokens} (${total} total)`
-        : `${single ? 'Chapter' : 'Chapters'} ${enTokens}`,
-      withOverflow ? `第${jaTokens}章など計${total}章` : `第${jaTokens}章`,
+      overflow ? `第 ${tokens(items, '、', '–')} 章等共 ${total} 章` : `第 ${tokens(items, '、', '–')} 章`,
+      overflow ? `Chapters ${tokens(items, ', ', '–')} (${total} total)` : `${single ? 'Chapter' : 'Chapters'} ${tokens(items, ', ', '–')}`,
+      overflow ? `第${tokens(items, '・', '〜')}章など計${total}章` : `第${tokens(items, '・', '〜')}章`,
     )
   }
-
-  return {
-    inline: render(visible, truncated),
-    full: render(ranges, false),
-    truncated,
-  }
+  return { inline: render(truncated ? ranges.slice(0, MAX_INLINE_RANGES) : ranges, truncated), full: render(ranges, false), truncated }
 }
 
-function formatRenamePairs(
-  impact: CharacterRenameImpact,
-  text: LocalizedText,
-): string {
-  const shown = impact.renames.slice(0, MAX_INLINE_RENAMES)
-  const joiner = text('、', ', ', '、')
-  const pairs = shown.map(item => text(
+function formatRenamePairs(impact: CharacterRenameImpact, text: LocalizedText): string {
+  const pairs = impact.renames.slice(0, MAX_INLINE_RENAMES).map(item => text(
     `「${item.previousName}」→「${item.newName}」`,
     `"${item.previousName}" to "${item.newName}"`,
     `「${item.previousName}」→「${item.newName}」`,
-  )).join(joiner)
+  )).join(text('、', ', ', '、'))
   if (impact.renames.length <= MAX_INLINE_RENAMES) return pairs
-  return text(
-    `${pairs}等 ${impact.renames.length} 位角色`,
-    `${pairs}, and ${impact.renames.length - MAX_INLINE_RENAMES} more`,
-    `${pairs}ほか計${impact.renames.length}人`,
-  )
+  return text(`${pairs}等 ${impact.renames.length} 位角色`, `${pairs}, and ${impact.renames.length - MAX_INLINE_RENAMES} more`, `${pairs}ほか計${impact.renames.length}人`)
 }
 
 export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string }) {
@@ -109,13 +72,8 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   const dismissRenameImpact = useCharacterStore(state => state.dismissRenameImpact)
 
   const currentSession = captureProjectSession(currentProject)
-  if (
-    !renameImpact
-    || !currentSession
-    || !sameProjectSessionContext(renameImpact.projectSession, currentSession)
-    || !sameProjectPathKey(renameImpact.projectSession.projectPath, projectKey)
-    || !hasCharacterRenameImpact(renameImpact.impact)
-  ) {
+  if (!renameImpact || !currentSession || !sameProjectSessionContext(renameImpact.projectSession, currentSession)
+    || !sameProjectPathKey(renameImpact.projectSession.projectPath, projectKey) || !hasCharacterRenameImpact(renameImpact.impact)) {
     return null
   }
 
@@ -123,94 +81,44 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   const { remnants } = impact
   const syncedCount = impact.syncedBlueprintChapters.length
   const ambiguousCount = impact.skippedAmbiguousBlueprintChapters.length
-  const hasRemnants = remnants.blueprintProseChapters.length > 0
-    || remnants.coreFields.length > 0
-    || remnants.characterProfileCount > 0
-    || remnants.finalizedChapters.length > 0
-    || remnants.draftChapters.length > 0
+  const hasRemnants = remnants.blueprintProseChapters.length > 0 || remnants.coreFields.length > 0
+    || remnants.characterProfileCount > 0 || remnants.finalizedChapters.length > 0 || remnants.draftChapters.length > 0
 
   const tone: NoticeTone = ambiguousCount > 0 ? 'warn' : hasRemnants ? 'info' : 'ok'
   const title = syncedCount > 0
-    ? text(
-        `已同步 ${syncedCount} 章蓝图的出场与视角人物`,
-        `Updated Characters and Point of view in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`,
-        `${syncedCount}章のブループリントの登場人物・視点人物を同期しました`,
-      )
+    ? text(`已同步 ${syncedCount} 章蓝图的出场与视角人物`, `Updated Characters and Point of view in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`, `${syncedCount}章のブループリントの登場人物・視点人物を同期しました`)
     : ambiguousCount > 0
-      ? text(
-          '角色已改名，部分蓝图因同名未自动更新',
-          'Character renamed; some blueprints skipped due to shared names',
-          '人物名を変更しました（同名のため一部ブループリントは未更新）',
-        )
-      : text(
-          '角色已改名，以下内容仍保留旧名',
-          'Character renamed; existing prose still uses the previous name',
-          '人物名を変更しました（以下の本文には旧名が残っています）',
-        )
+      ? text('角色已改名，部分蓝图因同名未自动更新', 'Character renamed; some blueprints skipped due to shared names', '人物名を変更しました（同名のため一部ブループリントは未更新）')
+      : text('角色已改名，以下内容仍保留旧名', 'Character renamed; existing prose still uses the previous name', '人物名を変更しました（以下の本文には旧名が残っています）')
 
   const pairs = formatRenamePairs(impact, text)
-  const syncedChaptersText = syncedCount > 0 ? formatChapterList(impact.syncedBlueprintChapters, text) : null
-  const ambiguousChaptersText = ambiguousCount > 0 ? formatChapterList(impact.skippedAmbiguousBlueprintChapters, text) : null
+  const syncedChapters = syncedCount > 0 ? formatChapterList(impact.syncedBlueprintChapters, text) : null
+  const ambiguousChapters = ambiguousCount > 0 ? formatChapterList(impact.skippedAmbiguousBlueprintChapters, text) : null
 
   const scopeItems: string[] = []
   const overflowDetails: Array<{ label: string; full: string }> = []
-
-  if (remnants.blueprintProseChapters.length > 0) {
-    const formatted = formatChapterList(remnants.blueprintProseChapters, text)
-    const label = text('蓝图剧情描述', 'Blueprint descriptions', 'ブループリント本文')
+  const addChapterScope = (chapters: readonly number[], label: string) => {
+    if (chapters.length === 0) return
+    const formatted = formatChapterList(chapters, text)
     scopeItems.push(text(`${label}（${formatted.inline}）`, `${label} (${formatted.inline})`, `${label}（${formatted.inline}）`))
     if (formatted.truncated) overflowDetails.push({ label, full: formatted.full })
   }
 
+  if (syncedChapters?.truncated) overflowDetails.push({ label: text('已同步蓝图', 'Synced blueprints', '同期済みブループリント'), full: syncedChapters.full })
+  addChapterScope(remnants.blueprintProseChapters, text('蓝图剧情描述', 'Blueprint descriptions', 'ブループリント本文'))
   if (remnants.coreFields.length > 0) {
-    const labels = [...new Set(remnants.coreFields.map(field => text(...CORE_FIELD_LABELS[field])))]
-    const joined = labels.join(text('、', ', ', '、'))
+    const joined = [...new Set(remnants.coreFields.map(field => text(...CORE_FIELD_LABELS[field])))].join(text('、', ', ', '、'))
     scopeItems.push(text(`设定与架构（${joined}）`, `Setup and architecture (${joined})`, `設定・構成（${joined}）`))
   }
-
   if (remnants.characterProfileCount > 0) {
     const count = remnants.characterProfileCount
-    scopeItems.push(text(
-      `角色档案文本（${count} 位）`,
-      `Character profiles (${count} ${pluralEn(count, 'character')})`,
-      `人物プロフィール本文（${count}人）`,
-    ))
+    scopeItems.push(text(`角色档案文本（${count} 位）`, `Character profiles (${count} ${pluralEn(count, 'character')})`, `人物プロフィール本文（${count}人）`))
   }
+  addChapterScope(remnants.finalizedChapters, text('已定稿正文', 'Finalized chapters', '定稿本文'))
+  addChapterScope(remnants.draftChapters, text('未定稿草稿', 'Working drafts', '未定稿の草稿'))
 
-  if (remnants.finalizedChapters.length > 0) {
-    const formatted = formatChapterList(remnants.finalizedChapters, text)
-    const label = text('已定稿正文', 'Finalized chapters', '定稿本文')
-    scopeItems.push(text(`${label}（${formatted.inline}）`, `${label} (${formatted.inline})`, `${label}（${formatted.inline}）`))
-    if (formatted.truncated) overflowDetails.push({ label, full: formatted.full })
-  }
-
-  if (remnants.draftChapters.length > 0) {
-    const formatted = formatChapterList(remnants.draftChapters, text)
-    const label = text('未定稿草稿', 'Working drafts', '未定稿の草稿')
-    scopeItems.push(text(`${label}（${formatted.inline}）`, `${label} (${formatted.inline})`, `${label}（${formatted.inline}）`))
-    if (formatted.truncated) overflowDetails.push({ label, full: formatted.full })
-  }
-
-  if (syncedChaptersText?.truncated) {
-    overflowDetails.unshift({
-      label: text('已同步蓝图', 'Synced blueprints', '同期済みブループリント'),
-      full: syncedChaptersText.full,
-    })
-  }
-
-  const firstBlueprintChapter = impact.syncedBlueprintChapters[0]
-    ?? impact.skippedAmbiguousBlueprintChapters[0]
-    ?? remnants.blueprintProseChapters[0]
-
-  const openBlueprints = () => {
-    openBuiltinEditor(
-      'chapter-card-editor',
-      text('章节蓝图', 'Chapter blueprint', '章のブループリント'),
-      'chapter-card',
-      undefined,
-      firstBlueprintChapter,
-    )
-  }
+  const firstBlueprintChapter = impact.syncedBlueprintChapters[0] ?? impact.skippedAmbiguousBlueprintChapters[0] ?? remnants.blueprintProseChapters[0]
+  const openBlueprints = () => openBuiltinEditor('chapter-card-editor', text('章节蓝图', 'Chapter blueprint', '章のブループリント'), 'chapter-card', undefined, firstBlueprintChapter)
 
   return (
     <Notice
@@ -219,54 +127,37 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
       actions={(
         <>
           {firstBlueprintChapter !== undefined && (
-            <Button variant="secondary" size="sm" onClick={openBlueprints}>
-              {text('前往蓝图', 'Open blueprints', 'ブループリントを開く')}
-            </Button>
+            <Button variant="secondary" size="sm" onClick={openBlueprints}>{text('前往蓝图', 'Open blueprints', 'ブループリントを開く')}</Button>
           )}
-          <Button variant="text" size="sm" onClick={dismissRenameImpact}>
-            {text('知道了', 'Dismiss', '閉じる')}
-          </Button>
+          <Button variant="text" size="sm" onClick={dismissRenameImpact}>{text('知道了', 'Dismiss', '閉じる')}</Button>
         </>
       )}
     >
-      {syncedChaptersText && (
-        <p>
-          {text(
-            `已按 ${pairs} 同步更新${syncedChaptersText.inline}蓝图的「出场人物」与「视角人物」，新建草稿将直接使用新名。`,
-            `Updated Characters and Point of view in ${syncedChaptersText.inline} (${pairs}). New drafts will use the updated name.`,
-            `${pairs} に合わせて${syncedChaptersText.inline}のブループリントの「登場人物」と「視点人物」を更新しました。今後の新規草稿では新しい名前が使われます。`,
-          )}
-        </p>
+      {syncedChapters && (
+        <p>{text(
+          `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的「出场人物」与「视角人物」，新建草稿将直接使用新名。`,
+          `Updated Characters and Point of view in ${syncedChapters.inline} (${pairs}). New drafts will use the updated name.`,
+          `${pairs} に合わせて${syncedChapters.inline}のブループリントの「登場人物」と「視点人物」を更新しました。今後の新規草稿では新しい名前が使われます。`,
+        )}</p>
       )}
-      {ambiguousChaptersText && (
-        <p>
-          {text(
-            `${ambiguousChaptersText.inline}蓝图存在同名角色，未自动改写「出场人物」或「视角人物」，请前往蓝图手动确认。`,
-            `${ambiguousChaptersText.inline} share a character name with another cast member, so Characters and Point of view were left unchanged for you to review.`,
-            `${ambiguousChaptersText.inline}のブループリントには同名の人物があるため、「登場人物」「視点人物」は自動更新していません。ブループリントで手動確認してください。`,
-          )}
-        </p>
+      {ambiguousChapters && (
+        <p>{text(
+          `${ambiguousChapters.inline}蓝图存在同名角色，未自动改写「出场人物」或「视角人物」，请前往蓝图手动确认。`,
+          `${ambiguousChapters.inline} share a character name with another cast member, so Characters and Point of view were left unchanged for you to review.`,
+          `${ambiguousChapters.inline}のブループリントには同名の人物があるため、「登場人物」「視点人物」は自動更新していません。ブループリントで手動確認してください。`,
+        )}</p>
       )}
       {hasRemnants && (
-        <p>
-          {text(
-            `已定稿正文、大纲与剧情描述等自由文本按设计不会自动替换，仍保留旧名：${scopeItems.join('；')}。可按需核对。`,
-            `Finalized prose, outlines, and free-text descriptions are not replaced automatically and still keep the previous name: ${scopeItems.join('; ')}. Review as needed.`,
-            `定稿本文、アウトライン、あらすじなどの自由記述は設計上自動置換されません。旧名が残っている箇所：${scopeItems.join('・')}。必要に応じてご確認ください。`,
-          )}
-        </p>
+        <p>{text(
+          `已定稿正文、大纲与剧情描述等自由文本按设计不会自动替换，仍保留旧名：${scopeItems.join('；')}。可按需核对。`,
+          `Finalized prose, outlines, and free-text descriptions are not replaced automatically and still keep the previous name: ${scopeItems.join('; ')}. Review as needed.`,
+          `定稿本文、アウトライン、あらすじなどの自由記述は設計上自動置換されません。旧名が残っている箇所：${scopeItems.join('・')}。必要に応じてご確認ください。`,
+        )}</p>
       )}
       {overflowDetails.length > 0 && (
         <details className="cast-rename-details">
-          <summary>
-            <ChevronRight size={13} aria-hidden />
-            {text('查看全部涉及章节', 'View all affected chapters', '対象の章をすべて表示')}
-          </summary>
-          <ul>
-            {overflowDetails.map(item => (
-              <li key={item.label}>{item.label}{text('：', ': ', '：')}{item.full}</li>
-            ))}
-          </ul>
+          <summary><ChevronRight size={13} aria-hidden />{text('查看全部涉及章节', 'View all affected chapters', '対象の章をすべて表示')}</summary>
+          <ul>{overflowDetails.map(item => <li key={item.label}>{item.label}{text('：', ': ', '：')}{item.full}</li>)}</ul>
         </details>
       )}
     </Notice>
