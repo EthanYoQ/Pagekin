@@ -131,6 +131,48 @@ describe('check-change-scope.mjs', () => {
     assert.equal(JSON.parse(highRisk.stdout).status, 'WARN')
   })
 
+  it('downgrades pure non-product cleanup deletions over 1500 lines to high-risk WARN while still blocking product or contract deletions', () => {
+    const cleanup = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], {
+      input: [
+        '0\t1200\t.release/scripts/obsolete-gate.mjs',
+        '0\t600\t.github/workflows/obsolete-gate.yml',
+        '12\t15\tscripts/quality/change-policy.json',
+      ].join('\n'),
+    })
+    assert.equal(cleanup.status, 0)
+    const cleanupBody = JSON.parse(cleanup.stdout)
+    assert.equal(cleanupBody.status, 'WARN')
+    assert.equal(cleanupBody.cleanupDeletionDowngraded, true)
+    assert.equal(cleanupBody.handwrittenAdded, 12)
+    assert.equal(cleanupBody.handwrittenDeleted, 1815)
+    assert.ok(cleanupBody.warnings.some(warning => warning.includes('independent review')))
+
+    const productDelete = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], {
+      input: '0\t1800\telectron/security/safe-file-system.ts\n',
+    })
+    assert.equal(productDelete.status, 1)
+    assert.equal(JSON.parse(productDelete.stdout).status, 'BLOCK')
+    assert.equal(JSON.parse(productDelete.stdout).cleanupDeletionDowngraded, false)
+
+    const contractDelete = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], {
+      input: '0\t1800\tcontracts/product/import-recovery.json\n',
+    })
+    assert.equal(contractDelete.status, 1)
+    assert.equal(JSON.parse(contractDelete.stdout).status, 'BLOCK')
+
+    const contractTestMix = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], {
+      input: '0\t1800\t.release/scripts/obsolete-gate.mjs\n0\t200\ttest/product-contracts/import-recovery.test.ts\n',
+    })
+    assert.equal(contractTestMix.status, 1)
+    assert.equal(JSON.parse(contractTestMix.stdout).status, 'BLOCK')
+
+    const heavyRewrite = runNode(SCOPE_SCRIPT, ['--numstat-stdin', '--json'], {
+      input: '200\t1600\tscripts/custom-tool.mjs\n',
+    })
+    assert.equal(heavyRewrite.status, 1)
+    assert.equal(JSON.parse(heavyRewrite.stdout).status, 'BLOCK')
+  })
+
   it('allows an over-1500-line PR with a verified commit-bound mechanical exception and blocks stale exceptions', () => {
     const temp = mkdtempSync(path.join(tmpdir(), 'scope-exc-'))
     try {
