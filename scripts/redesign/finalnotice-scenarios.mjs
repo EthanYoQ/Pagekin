@@ -154,7 +154,7 @@ export const FINALNOTICE_SCENARIOS = {
   'finalnotice-filter': failing('finalnotice-filter', ({ stream }) => stream('', 'content_filter'), FILTERED, { switchModel: true }),
   'finalnotice-blocked400': failing('finalnotice-blocked400', ({ reject }) => reject(BLOCKED_REPLY), FILTERED, { switchModel: true }),
   'finalnotice-unknown400': failing('finalnotice-unknown400', ({ reject }) => reject({ error: { message: 'Content Exists Risk', type: 'invalid_request_error', code: 'invalid_request_error' } }), '定稿已保存，这一步没拿到结果。请重试。'),
-  'finalnotice-broken': failing('finalnotice-broken', ({ stream }) => stream('抱歉，这段内容我无法处理。', 'stop'), '定稿已保存，角色没更新。请重试，或给「定稿后处理」换模型。'),
+  'finalnotice-broken': failing('finalnotice-broken', ({ stream }) => stream('抱歉，这段内容我无法处理。', 'stop'), '定稿已保存，返回格式不完整。请重试或换「定稿后处理」模型。'),
   'finalnotice-success': { model: true, setup: seedStageSample, run: async ({ page, fake }) => {
     answerCharacterState(fake, ({ stream }) => stream(GOOD_STATE, 'stop'))
     await finalizeChapter3(page)

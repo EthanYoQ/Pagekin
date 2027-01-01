@@ -130,7 +130,7 @@ async function stoppedAtBlueprints(context, purpose) {
   const first = purpose === 'author' ? await startAuthorImport(context, CHAPTERS) : await startReferenceImport(context)
   assert.match(first, /还差蓝图/u)
   const savedBefore = purpose === 'author' ? await blueprintNumbers(context) : await referenceBlueprintNumbers(context)
-  assert.deepEqual(savedBefore, [1, 2, 3])
+  assert.deepEqual(savedBefore, [1, 2, 3, 4, 5])
   if (purpose === 'reference') assert.deepEqual(await blueprintNumbers(context), [])
   fake.replyReview(inferenceReply)
   await deleteModel(page)

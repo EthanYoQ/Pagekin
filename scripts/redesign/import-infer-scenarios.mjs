@@ -128,13 +128,13 @@ export function manuscript(roots, chapters) {
   return file
 }
 
-export async function seedEmptyBook(context) {
+export async function seedEmptyBook(context, { model = FAKE_MODEL } = {}) {
   const { app, page, roots, invoke, reload } = context
   const created = await invoke(page, 'project:create', { parentGrantId: (await chooseProjectDirectoryGrant(app, page, roots.projects)).grantId,
     name: EMPTY_BOOK, genre: '', targetAudience: '', writingLanguage: 'zh-CN' }, randomUUID(), null)
   assert.equal(created.success, true, created.error)
-  assert.equal((await invoke(page, 'llm:save-model', FAKE_MODEL)).success, true)
-  assert.equal((await invoke(page, 'llm:set-default-model', FAKE_MODEL.id)).success, true)
+  assert.equal((await invoke(page, 'llm:save-model', model)).success, true)
+  assert.equal((await invoke(page, 'llm:set-default-model', model.id)).success, true)
   await trackOpenedSession(app)
   await reload()
   await stage.openFromLibrary(page, EMPTY_BOOK)
@@ -441,7 +441,7 @@ export const IMPORT_INFER_SCENARIOS = {
     const failed = await readBook(context)
     assert.equal(failed.core.writingStyle, INFERRED_STYLE, '失败前反推的文风已保存')
     assert.equal(failed.core.genre, '', '蓝图之后才反推设定，失败时全局设定尚未写入')
-    assert.deepEqual(failed.blueprints.map(item => item.chapterNumber), [1, 2, 3], '失败前提交的蓝图已保存，失败的一批没有写入')
+    assert.deepEqual(failed.blueprints.map(item => item.chapterNumber), [1, 2, 3, 4, 5], '失败前提交的蓝图已保存，失败的一批没有写入')
     await runSheet.tab(page, '诊断').click()
     const logLine = runSheet.sheet(page).locator('.run-log-line').filter({ hasText: '蓝图推演没完成' }).first()
     const diagnostic = await logLine.innerText()
@@ -468,7 +468,7 @@ export const IMPORT_INFER_SCENARIOS = {
     assert.equal(styleRequests, 1, '继续导入没有重新反推文风')
     const globalRequests = fake.chats.filter(chat => chat.messages.some(message => message.content.includes('逆向推演出这部小说的完整设定体系'))).length
     assert.equal(globalRequests, 1, '继续导入只请求一次全局设定反推')
-    assert.deepEqual(blueprintRequests(), ['1', '2', '3', '4', '5', '6', '6', '4', '5', '6', '7'], '继续导入只重新请求失败的那一批及后续批次')
+    assert.deepEqual(blueprintRequests(), ['1', '2', '3', '4', '5', '6', '6', '6', '7'], '继续导入只重新请求失败的那一批及后续批次')
     await settle(page)
     await shoot('import-infer-blueprint-invalid-continued')
     return { stepError, diagnostic, globalRequests, blueprintRequests: blueprintRequests() }

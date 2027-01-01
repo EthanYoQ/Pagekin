@@ -4,11 +4,12 @@ import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
 import { FAKE_MODEL } from './fake-model.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import { seedStageSample } from './scenarios.mjs'
 import { finalizeChapter } from './f491-scenarios.mjs'
 
 const MINI = Object.freeze({ ...FAKE_MODEL, id: 'i552-mini', name: '驱动夹具小模型', modelName: 'gpt-4.1-mini' })
-const REQUESTS_PER_RUN = 3
+const REQUESTS_PER_RUN = 2
 
 const BAD = {
   paraphrase: id => ({ updates: [{ characterId: id, currentState: { recentEvents: '在灯室找到纸条' }, evidence: { text: '林岚把那张纸条夹进了父亲的地图里。' } }] }),
@@ -29,7 +30,7 @@ const castChats = fake => fake.chats.filter(chat => chat.kind === 'character-sta
 function assertExplained(row, label) {
   assert.equal(row.state, 'failed', `${label}：角色状态更新记为失败`)
   assert.match(row.detail, /定稿已保存/u, `${label}：说明正文已保存`)
-  assert.match(row.detail, /给「定稿后处理」换模型/u, `${label}：告诉作者可以换「定稿后处理」的模型`)
+  assert.match(row.detail, /换「定稿后处理」模型/u, `${label}：告诉作者可以换「定稿后处理」的模型`)
   assert.doesNotMatch(row.detail, /FINALIZED_CHARACTER|Error invoking/u, `${label}：不露原始错误码`)
 }
 
@@ -71,45 +72,65 @@ async function lastRunMeta(page) {
   return (await card.locator('.run-card-meta').innerText()).trim()
 }
 
-const scenario = variant => ({ model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
-  const saved = await invoke(page, 'llm:save-model', MINI)
-  assert.equal(saved.success, true, saved.error)
-} }), run: async context => {
-  const { page, fake } = context
-  fake.replyCharacterState(prompt => {
-    const id = /"characterId": "([^"]+)",\s*"name": "林岚"/u.exec(prompt)?.[1]
-    return id ? JSON.stringify(BAD[variant](id)) : '{"updates":[]}'
-  })
-  await finalizeChapter(page, 3)
-  await waitChats(fake, REQUESTS_PER_RUN)
-  await settled(page)
-  await page.waitForTimeout(1500)
-  const first = { row: await readRow(page), chats: castChats(fake).map(chat => chat.model) }
-  await context.shoot(`i552-${variant}-1-finalized`)
-  assertExplained(first.row, '首跑')
-  assert.deepEqual(first.chats, Array(REQUESTS_PER_RUN).fill(FAKE_MODEL.modelName), '首跑发 3 次，用默认模型')
-
-  const retrySameModel = await retryOnce(context, castRow(page).getByRole('button'), `i552-${variant}-2-retry`)
-  assertExplained(retrySameModel.row, '原模型重试')
-  assert.deepEqual(retrySameModel.newChats, Array(REQUESTS_PER_RUN).fill(FAKE_MODEL.modelName), '重试与首跑一样发 3 次')
-
-  await assignFinalization(page, MINI.id)
-  if (!await castRow(page).isVisible()) await chapterView.open(page, 3)
-  const retryAfterSwitch = await retryOnce(context, castRow(page).getByRole('button'), `i552-${variant}-3-retry-after-switch`)
-  assertExplained(retryAfterSwitch.row, '换模型后重试')
-  assert.deepEqual(retryAfterSwitch.newChats, Array(REQUESTS_PER_RUN).fill(MINI.modelName), '换了「定稿后处理」的模型后，重试发给新模型')
-  const runMeta = await lastRunMeta(page)
-  await context.shoot(`i552-${variant}-4-run-card-after-switch`)
-  assert.match(runMeta, new RegExp(MINI.name, 'u'), '运行卡显示新模型')
-
-  await chapterView.open(page, 3)
-  const cardRetry = await retryOnce(context, chapterView.postProcess(page).getByRole('button', { name: '重试失败步骤' }), `i552-${variant}-5-card-retry`)
-  assertExplained(cardRetry.row, '整卡重试')
-  assert.deepEqual(cardRetry.newChats, Array(REQUESTS_PER_RUN).fill(MINI.modelName), '整卡重试也用新模型、发 3 次')
-  return { variant, first, retrySameModel, retryAfterSwitch, runMeta, cardRetry }
-} })
-
 export const I552_SCENARIOS = {
-  'i552-paraphrase': scenario('paraphrase'),
-  'i552-flat': scenario('flat'),
+  'i552-paraphrase': { model: true, setup: context => seedStageSample(context, { beforeReload: async ({ page, invoke }) => {
+    const saved = await invoke(page, 'llm:save-model', MINI)
+    assert.equal(saved.success, true, saved.error)
+  } }), run: async context => {
+    const { page, fake } = context
+    fake.replyCharacterState(prompt => {
+      const id = /"characterId": "([^"]+)",\s*"name": "林岚"/u.exec(prompt)?.[1]
+      return id ? JSON.stringify(BAD.paraphrase(id)) : '{"updates":[]}'
+    })
+    await finalizeChapter(page, 3)
+    await waitChats(fake, REQUESTS_PER_RUN)
+    await settled(page)
+    await page.waitForTimeout(1500)
+    const first = { row: await readRow(page), chats: castChats(fake).map(chat => chat.model) }
+    await context.shoot('i552-paraphrase-1-finalized')
+    assertExplained(first.row, '首跑')
+    assert.deepEqual(first.chats, Array(REQUESTS_PER_RUN).fill(FAKE_MODEL.modelName), `首跑发 ${REQUESTS_PER_RUN} 次，用默认模型`)
+
+    const retrySameModel = await retryOnce(context, castRow(page).getByRole('button'), 'i552-paraphrase-2-retry')
+    assertExplained(retrySameModel.row, '原模型重试')
+    assert.deepEqual(retrySameModel.newChats, Array(REQUESTS_PER_RUN).fill(FAKE_MODEL.modelName), `重试与首跑一样发 ${REQUESTS_PER_RUN} 次`)
+
+    await assignFinalization(page, MINI.id)
+    if (!await castRow(page).isVisible()) await chapterView.open(page, 3)
+    const retryAfterSwitch = await retryOnce(context, castRow(page).getByRole('button'), 'i552-paraphrase-3-retry-after-switch')
+    assertExplained(retryAfterSwitch.row, '换模型后重试')
+    assert.deepEqual(retryAfterSwitch.newChats, Array(REQUESTS_PER_RUN).fill(MINI.modelName), '换了「定稿后处理」的模型后，重试发给新模型')
+    const runMeta = await lastRunMeta(page)
+    await context.shoot('i552-paraphrase-4-run-card-after-switch')
+    assert.match(runMeta, new RegExp(MINI.name, 'u'), '运行卡显示新模型')
+
+    await chapterView.open(page, 3)
+    const cardRetry = await retryOnce(context, chapterView.postProcess(page).getByRole('button', { name: '重试失败步骤' }), 'i552-paraphrase-5-card-retry')
+    assertExplained(cardRetry.row, '整卡重试')
+    assert.deepEqual(cardRetry.newChats, Array(REQUESTS_PER_RUN).fill(MINI.modelName), `整卡重试也用新模型、发 ${REQUESTS_PER_RUN} 次`)
+    return { variant: 'paraphrase', first, retrySameModel, retryAfterSwitch, runMeta, cardRetry }
+  } },
+
+  'i552-flat': { model: true, setup: context => seedStageSample(context, { beforeReload: () => trackOpenedSession(context.app) }), run: async context => {
+    const { app, page, fake, invoke } = context
+    fake.replyCharacterState(prompt => {
+      const id = /"characterId": "([^"]+)",\s*"name": "林岚"/u.exec(prompt)?.[1]
+      return id ? JSON.stringify(BAD.flat(id)) : '{"updates":[]}'
+    })
+    await finalizeChapter(page, 3)
+    await waitChats(fake, 1)
+    await settled(page)
+    await page.waitForTimeout(1500)
+    await chapterView.postProcess(page).getByText('4 / 4 完成').waitFor({ state: 'visible', timeout: 15_000 })
+    const rowState = await castRow(page).getAttribute('data-state')
+    const chats = castChats(fake).map(chat => chat.model)
+    const session = await uiSession(app)
+    const roster = await invoke(page, 'db:character-roster-read', context.samplePath, session)
+    const linLan = roster.entries.find(entry => entry.name === '林岚')
+    await context.shoot('i552-flat-1-finalized')
+    assert.equal(rowState, 'success', '平铺字段首轮自愈后角色状态更新成功')
+    assert.deepEqual(chats, [FAKE_MODEL.modelName], '平铺字段首轮即成功，仅发 1 次请求')
+    assert.equal(linLan?.currentState?.recentEvents, '在灯室找到纸条', '平铺字段自愈后角色状态已真实写入数据库')
+    return { variant: 'flat', rowState, chats, recentEvents: linLan?.currentState?.recentEvents ?? null }
+  } },
 }
