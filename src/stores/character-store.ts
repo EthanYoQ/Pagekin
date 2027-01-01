@@ -14,10 +14,20 @@ import type {
 import {
   hasCharacterRenameImpact,
   normalizeCharacterAliases,
+  reconcileBlueprintDraftForCharacterRename,
   storedCharacterContextInclusion,
   type CharacterRenameImpact,
+  type CharacterRosterEntry,
   type CharacterStateTextField,
 } from '../shared/character-roster'
+import {
+  CHAPTER_CARD_TAB_ID,
+  getChapterCardProjectDraft,
+  parseChapterCardDraftLedger,
+  persistChapterCardDraftLedger,
+  updateChapterCardProjectDraft,
+} from '../components/editor/chapter-card-draft-ledger'
+import type { ChapterBlueprint } from '../services/workflows/directory-workflow'
 import { globalEventBus } from '../shared/event-bus'
 import {
   characterCardFromRosterEntry,
@@ -200,6 +210,64 @@ interface SessionOperation<T> {
   projectSession: ProjectSessionContext
   promise: Promise<T>
   kind: 'save' | 'rename' | 'delete' | 'adopt'
+}
+
+async function reconcileDirtyBlueprintDraftsAfterRename(
+  projectKey: string,
+  projectSession: ProjectSessionContext,
+  renameImpact: CharacterRenameImpact,
+  postActiveEntries: readonly CharacterRosterEntry[],
+): Promise<void> {
+  const syncedSet = new Set(renameImpact.syncedBlueprintChapters)
+  if (syncedSet.size === 0) return
+  const readDraft = () => {
+    const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+    const draft = getChapterCardProjectDraft(ledger, projectKey)
+      ?? ledger.projects.find(project => sameProjectPathKey(project.projectKey, projectKey))
+    return { ledger, draft }
+  }
+  const initial = readDraft()
+  if (!initial.draft?.dirtyChapterNumbers.some(chapter => syncedSet.has(chapter))) return
+
+  let remoteBlueprints: ChapterBlueprint[] | null = null
+  try {
+    const loaded = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', projectKey)
+    if (Array.isArray(loaded)) remoteBlueprints = loaded
+  } catch {
+    remoteBlueprints = null
+  }
+  if (!isCharacterProjectSessionCurrent(projectSession)) return
+
+  const { ledger, draft } = readDraft()
+  if (!draft || !draft.dirtyChapterNumbers.some(chapter => syncedSet.has(chapter))) return
+
+  const dirtySet = new Set(draft.dirtyChapterNumbers)
+  const savedByChapter = new Map((draft.savedBlueprints ?? []).map(item => [item.chapterNumber, item]))
+  const remoteByChapter = new Map((remoteBlueprints ?? []).map(item => [item.chapterNumber, item]))
+  const skippedAmbiguousSet = new Set(renameImpact.skippedAmbiguousBlueprintChapters)
+  const nextBlueprints = draft.blueprints.map(local => {
+    if (!syncedSet.has(local.chapterNumber)) return local
+    const remote = remoteByChapter.get(local.chapterNumber)
+    if (!dirtySet.has(local.chapterNumber)) return remote ?? local
+    return reconcileBlueprintDraftForCharacterRename({
+      local,
+      saved: savedByChapter.get(local.chapterNumber),
+      remote,
+      renames: renameImpact.renames,
+      skippedAmbiguous: skippedAmbiguousSet.has(local.chapterNumber),
+      postActiveEntries,
+    })
+  })
+  const nextSaved = new Map(savedByChapter)
+  for (const chapter of draft.dirtyChapterNumbers) {
+    if (!syncedSet.has(chapter)) continue
+    const remote = remoteByChapter.get(chapter)
+    if (remote) nextSaved.set(chapter, remote)
+  }
+  persistChapterCardDraftLedger(
+    useEditorStore.getState(),
+    updateChapterCardProjectDraft(ledger, draft.projectKey, nextBlueprints, dirtySet, nextSaved),
+  )
 }
 
 let characterSaveInFlight: SessionOperation<void> | null = null
@@ -795,6 +863,13 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
         })
       }
       if (renameImpact && renameImpact.syncedBlueprintChapters.length > 0) {
+        await reconcileDirtyBlueprintDraftsAfterRename(
+          projectKey,
+          projectSession,
+          renameImpact,
+          result.receipt.snapshot.entries,
+        )
+        if (!isCharacterProjectSessionCurrent(projectSession)) return
         globalEventBus.emit('REFRESH_RESOURCE', {
           resources: ['blueprints'],
           projectPath: projectKey,

@@ -49,6 +49,17 @@ const CORE_COLUMN_MAP: ReadonlyArray<readonly [CharacterRenameCoreField, string]
   ['coreOutline', 'core_outline'], ['worldSetting', 'world_setting'], ['protagonistProfile', 'protagonist_profile'],
   ['premise', 'premise'], ['worldbuilding', 'worldbuilding'], ['synopsis', 'synopsis'], ['globalGuidance', 'global_guidance'],
 ]
+const CONTINUITY_COLUMNS = ['character_states', 'continuity_facts', 'character_state_candidates', 'chapter_notes'] as const
+
+function hasOtherOwner(owners: ReadonlySet<string> | undefined, characterId: string): boolean {
+  if (!owners) return false
+  for (const owner of owners) if (owner !== characterId) return true
+  return false
+}
+
+function hasRelation(db: Database.Database, name: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = ? AND type IN ('table', 'view')").get(name))
+}
 
 function addOwner(map: Map<string, Set<string>>, key: string, characterId: string): void {
   if (!key) return
@@ -111,8 +122,10 @@ export function buildBlueprintRenamePlan(context: CharacterRenameSyncContext): B
     const oldTrimmed = rename.previousName.trim(), newTrimmed = rename.newName.trim()
     if (!oldTrimmed || !newTrimmed || oldTrimmed === newTrimmed) continue
     const oldKey = characterRosterIdentityKey(oldTrimmed)
+    const newKey = characterRosterIdentityKey(newTrimmed)
     const owners = preActiveOwners.get(oldKey)
-    if (!owners || owners.size !== 1 || !owners.has(rename.characterId)) {
+    if (!owners || owners.size !== 1 || !owners.has(rename.characterId)
+      || hasOtherOwner(postActiveOwners.get(newKey), rename.characterId)) {
       ambiguousKeys.add(oldKey)
       continue
     }
@@ -121,16 +134,29 @@ export function buildBlueprintRenamePlan(context: CharacterRenameSyncContext): B
   }
 
   for (const rename of context.renames) {
-    const oldKey = characterRosterIdentityKey(rename.previousName), newTrimmed = rename.newName.trim()
+    const oldTrimmed = rename.previousName.trim(), newTrimmed = rename.newName.trim()
+    if (!oldTrimmed || !newTrimmed || oldTrimmed === newTrimmed) continue
+    const oldKey = characterRosterIdentityKey(oldTrimmed)
     const newKey = characterRosterIdentityKey(newTrimmed)
-    if (!newTrimmed) continue
+    const targetConflict = hasOtherOwner(postActiveOwners.get(newKey), rename.characterId)
     for (const row of context.preAllAliases) {
       if (row.characterId !== rename.characterId || row.validThrough === null || row.sourceKey.startsWith('alias:')) continue
       const histTrimmed = row.name.trim(), histKey = characterRosterIdentityKey(histTrimmed)
+      if (!histTrimmed || histKey === oldKey || histKey === newKey || keyReplacements.has(histKey)) continue
+      const ownedByOther = hasOtherOwner(preActiveOwners.get(histKey), rename.characterId)
+        || hasOtherOwner(postActiveOwners.get(histKey), rename.characterId)
+        || hasOtherOwner(allAliasOwners.get(histKey), rename.characterId)
+      if (ownedByOther) {
+        ambiguousKeys.add(histKey)
+        continue
+      }
       const owners = allAliasOwners.get(histKey)
-      if (!histTrimmed || histKey === oldKey || histKey === newKey || keyReplacements.has(histKey)
-        || (preActiveOwners.get(histKey)?.size ?? 0) > 0 || (postActiveOwners.get(histKey)?.size ?? 0) > 0
+      if ((preActiveOwners.get(histKey)?.size ?? 0) > 0 || (postActiveOwners.get(histKey)?.size ?? 0) > 0
         || !owners || owners.size !== 1 || !owners.has(rename.characterId)) continue
+      if (targetConflict) {
+        ambiguousKeys.add(histKey)
+        continue
+      }
       exactReplacements.set(histTrimmed, newTrimmed)
       keyReplacements.set(histKey, newTrimmed)
     }
@@ -212,7 +238,7 @@ function scanCharacterProfileRemnants(db: Database.Database, matchers: readonly 
 }
 
 function scanDraftRemnants(db: Database.Database, matchers: readonly ((value: string) => boolean)[]) {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'drafts' AND type IN ('table', 'view')").get()) {
+  if (!hasRelation(db, 'drafts')) {
     return { finalizedChapters: [] as number[], draftChapters: [] as number[] }
   }
   const rows = db.prepare(`
@@ -231,6 +257,32 @@ function scanDraftRemnants(db: Database.Database, matchers: readonly ((value: st
     else working.add(row.chapter_number)
   }
   return { finalizedChapters: [...finalized].sort((a, b) => a - b), draftChapters: [...working].sort((a, b) => a - b) }
+}
+
+function scanContinuityRemnants(db: Database.Database, matchers: readonly ((value: string) => boolean)[]): number[] {
+  if (!hasRelation(db, 'summary_snapshots')) return []
+  const cols = tableColumns(db, 'summary_snapshots')
+  const present = CONTINUITY_COLUMNS.filter(column => cols.has(column))
+  if (!cols.has('chapter_number') || present.length === 0) return []
+  const filterDrafts = cols.has('draft_id') && hasRelation(db, 'drafts')
+  const sql = filterDrafts
+    ? `SELECT s.chapter_number, ${present.map(column => `s.${column}`).join(', ')} FROM summary_snapshots s
+       WHERE s.draft_id IS NULL OR EXISTS (
+         SELECT 1 FROM drafts d WHERE d.id = s.draft_id AND d.status <> 'deleted'
+           AND (d.status = 'finalized' OR NOT EXISTS (SELECT 1 FROM drafts df WHERE df.chapter_number = d.chapter_number AND df.status = 'finalized'))
+       )
+       ORDER BY s.chapter_number ASC`
+    : `SELECT chapter_number, ${present.join(', ')} FROM summary_snapshots ORDER BY chapter_number ASC`
+  const rows = db.prepare(sql).all() as Array<Record<string, unknown>>
+  const matched = new Set<number>()
+  for (const row of rows) {
+    const chapter = row.chapter_number
+    if (typeof chapter !== 'number' || !Number.isInteger(chapter)) continue
+    if (present.some(column => typeof row[column] === 'string' && matchesAnyRemnant(row[column], matchers))) {
+      matched.add(chapter)
+    }
+  }
+  return [...matched].sort((a, b) => a - b)
 }
 
 export function syncRenamedCharactersInBlueprintsAndScanImpact(
@@ -290,6 +342,7 @@ export function syncRenamedCharactersInBlueprintsAndScanImpact(
       coreFields: scanCoreFieldRemnants(db, matchers),
       characterProfileCount: scanCharacterProfileRemnants(db, matchers),
       ...scanDraftRemnants(db, matchers),
+      continuityChapters: scanContinuityRemnants(db, matchers),
     },
   }
 }

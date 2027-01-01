@@ -82,7 +82,8 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   const syncedCount = impact.syncedBlueprintChapters.length
   const ambiguousCount = impact.skippedAmbiguousBlueprintChapters.length
   const hasRemnants = remnants.blueprintProseChapters.length > 0 || remnants.coreFields.length > 0
-    || remnants.characterProfileCount > 0 || remnants.finalizedChapters.length > 0 || remnants.draftChapters.length > 0
+    || remnants.characterProfileCount > 0 || remnants.finalizedChapters.length > 0
+    || remnants.draftChapters.length > 0 || remnants.continuityChapters.length > 0
 
   const tone: NoticeTone = ambiguousCount > 0 ? 'warn' : hasRemnants ? 'info' : 'ok'
   const title = syncedCount > 0
@@ -105,6 +106,7 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   }
 
   if (syncedChapters?.truncated) overflowDetails.push({ label: text('已同步蓝图', 'Synced blueprints', '同期済みブループリント'), full: syncedChapters.full })
+  if (ambiguousChapters?.truncated) overflowDetails.push({ label: text('同名未自动更新', 'Skipped due to shared names', '同名のため未更新'), full: ambiguousChapters.full })
   addChapterScope(remnants.blueprintProseChapters, text('蓝图剧情描述', 'Blueprint descriptions', 'ブループリント本文'))
   if (remnants.coreFields.length > 0) {
     const joined = [...new Set(remnants.coreFields.map(field => text(...CORE_FIELD_LABELS[field])))].join(text('、', ', ', '、'))
@@ -116,6 +118,7 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   }
   addChapterScope(remnants.finalizedChapters, text('已定稿正文', 'Finalized chapters', '定稿本文'))
   addChapterScope(remnants.draftChapters, text('未定稿草稿', 'Working drafts', '未定稿の草稿'))
+  addChapterScope(remnants.continuityChapters, text('章节要点与连续性记录', 'Chapter notes and continuity records', '章の要点・整合性記録'))
 
   const firstBlueprintChapter = impact.syncedBlueprintChapters[0] ?? impact.skippedAmbiguousBlueprintChapters[0] ?? remnants.blueprintProseChapters[0]
   const openBlueprints = () => openBuiltinEditor('chapter-card-editor', text('章节蓝图', 'Chapter blueprint', '章のブループリント'), 'chapter-card', undefined, firstBlueprintChapter)
@@ -142,9 +145,9 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
       )}
       {ambiguousChapters && (
         <p>{text(
-          `${ambiguousChapters.inline}蓝图存在同名角色，未自动改写「出场人物」或「视角人物」，请前往蓝图手动确认。`,
-          `${ambiguousChapters.inline} share a character name with another cast member, so Characters and Point of view were left unchanged for you to review.`,
-          `${ambiguousChapters.inline}のブループリントには同名の人物があるため、「登場人物」「視点人物」は自動更新していません。ブループリントで手動確認してください。`,
+          `${ambiguousChapters.inline}蓝图存在同名角色，对应的同名引用未自动改写，请前往蓝图手动确认。`,
+          `${ambiguousChapters.inline} contain a name shared with another cast member, so the matching ambiguous references were left unchanged for you to review.`,
+          `${ambiguousChapters.inline}のブループリントには同名の人物があるため、該当する同名参照は自動更新していません。ブループリントで手動確認してください。`,
         )}</p>
       )}
       {hasRemnants && (

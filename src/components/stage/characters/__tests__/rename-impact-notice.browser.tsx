@@ -96,6 +96,7 @@ beforeEach(async () => {
           characterProfileCount: 1,
           finalizedChapters: [1],
           draftChapters: [],
+          continuityChapters: [1],
         },
       }
       const receipt: CharacterRosterCommitReceipt = {
@@ -121,6 +122,11 @@ beforeEach(async () => {
       return { success: true, receipt }
     }
     if (channel === 'db:blueprint-get-all') return structuredClone(blueprintRows)
+    if (channel === 'db:blueprint-upsert') {
+      const saved = args[0] as (typeof blueprintRows)[number]
+      blueprintRows = blueprintRows.map(row => (row.chapterNumber === saved.chapterNumber ? structuredClone(saved) : row))
+      return { success: true }
+    }
     if (channel === 'db:draft-list-all') return []
     if (channel === 'db:blueprint-relationship-hints') return {}
     if (channel === 'db:character-continuity-preflight-nodes') return []
@@ -216,6 +222,7 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
       expect(notice!.textContent).toContain('故事前提')
       expect(notice!.textContent).toContain('情节大纲')
       expect(notice!.textContent).toContain('已定稿正文')
+      expect(notice!.textContent).toContain('章节要点与连续性记录（第 1 章）')
     })
 
     const notice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
@@ -242,9 +249,9 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
   })
 
   it.each([
-    ['en-US', 'Characters', 'Point of view', 'not replaced automatically', 'Open blueprints', 'Dismiss'],
-    ['ja-JP', '登場人物', '視点人物', '自動置換されません', 'ブループリントを開く', '閉じる'],
-  ] as const)('支持 %s 界面文案且不出现实现黑话', async (locale, castLabel, povLabel, boundaryText, openLabel, dismissLabel) => {
+    ['en-US', 'Characters', 'Point of view', 'not replaced automatically', 'Chapter notes and continuity records', 'Open blueprints', 'Dismiss'],
+    ['ja-JP', '登場人物', '視点人物', '自動置換されません', '章の要点・整合性記録', 'ブループリントを開く', '閉じる'],
+  ] as const)('支持 %s 界面文案且不出现实现黑话', async (locale, castLabel, povLabel, boundaryText, continuityLabel, openLabel, dismissLabel) => {
     useLocaleStore.setState({ locale: locale === 'ja-JP' ? 'en-US' : locale, interfaceLocale: locale })
     const impact: CharacterRenameImpact = {
       renames: [{ characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' }],
@@ -258,6 +265,7 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
         characterProfileCount: 1,
         finalizedChapters: [1],
         draftChapters: [2],
+        continuityChapters: [1],
       },
     }
     useCharacterStore.setState({ renameImpact: { projectSession: session, impact } } as never)
@@ -272,7 +280,8 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
     expect(notice.textContent).toContain(castLabel)
     expect(notice.textContent).toContain(povLabel)
     expect(notice.textContent).toContain(boundaryText)
-    expect(notice.textContent).not.toMatch(/SQLite|JSON|pov_character|project_core|blueprints\./i)
+    expect(notice.textContent).toContain(continuityLabel)
+    expect(notice.textContent).not.toMatch(/SQLite|JSON|pov_character|project_core|blueprints\.|summary_snapshots/i)
     expect([...notice.querySelectorAll('button')].map(btn => btn.textContent)).toEqual([openLabel, dismissLabel])
   })
 
@@ -289,6 +298,7 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
         characterProfileCount: 0,
         finalizedChapters: [],
         draftChapters: [],
+        continuityChapters: [],
       },
     }
     useCharacterStore.setState({ renameImpact: { projectSession: session, impact: okImpact } } as never)
@@ -304,5 +314,95 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
     const details = notice.querySelector<HTMLDetailsElement>('.cast-rename-details')!
     expect(details).not.toBeNull()
     expect(details.textContent).toContain('第 1、3、5、7、9、11 章')
+  })
+
+  it('同章部分同步且存在多段不连续同名跳过章时：文案精准区分同名引用并在折叠详情展示全部跳过章号', async () => {
+    const partialImpact: CharacterRenameImpact = {
+      renames: [
+        { characterId: 'c-shenqing', previousName: '沈青', newName: '沈砚' },
+        { characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' },
+      ],
+      syncedBlueprintChapters: [1],
+      syncedCharactersFieldCount: 1,
+      syncedPovFieldCount: 0,
+      skippedAmbiguousBlueprintChapters: [1, 3, 5, 7, 9, 11],
+      remnants: {
+        blueprintProseChapters: [],
+        coreFields: [],
+        characterProfileCount: 0,
+        finalizedChapters: [],
+        draftChapters: [],
+        continuityChapters: [],
+      },
+    }
+    useCharacterStore.setState({ renameImpact: { projectSession: session, impact: partialImpact } } as never)
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    const notice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(notice.dataset.tone).toBe('warn')
+    expect(notice.textContent).toContain('同步更新第 1 章蓝图')
+    expect(notice.textContent).toContain('对应的同名引用未自动改写')
+    expect(notice.textContent).not.toContain('未自动改写「出场人物」或「视角人物」')
+    const details = notice.querySelector<HTMLDetailsElement>('.cast-rename-details')!
+    expect(details).not.toBeNull()
+    expect(details.textContent).toContain('同名未自动更新：第 1、3、5、7、9、11 章')
+  })
+
+  it('蓝图存在未保存标题编辑时：角色改名保存后蓝图页保留未保存标题并即时更新出场与视角人物', async () => {
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·未保存')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const nameInput = [...host!.querySelectorAll<HTMLElement>('.cast-field')]
+      .find(field => field.querySelector('label')?.textContent === '姓名')!
+      .querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '陆沉')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const saveButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存角色'))!
+    await act(async () => saveButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港·未保存')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+      expect(host!.querySelector<HTMLSelectElement>('.stage-bp-pov')?.value).toBe('陆沉')
+    })
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+
+    await vi.waitFor(() => {
+      expect(blueprintRows[0]).toMatchObject({
+        chapterNumber: 1,
+        title: '夜访盐港·未保存',
+        characters: ['沈青', '陆沉'],
+        povCharacter: '陆沉',
+      })
+    })
   })
 })

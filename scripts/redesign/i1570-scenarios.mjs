@@ -6,6 +6,7 @@ import * as blueprint from './pages/blueprint.mjs'
 import * as stage from './pages/stage.mjs'
 import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import { seedStageSample } from './scenarios.mjs'
+import { STAGE_SAMPLE } from './stage-sample.mjs'
 
 const makeBp = (chapterNumber, title, role, purpose, keyEvents, characters, povCharacter, extra = {}) => ({
   chapterNumber, title, role, purpose, keyEvents, characters, povCharacter,
@@ -117,7 +118,13 @@ export const I1570_SCENARIOS = {
       )
       assert.equal(dbProof.blueprints[0].keyEvents, SEEDED_BLUEPRINTS[0].keyEvents)
       assert.ok(dbProof.blueprints.slice(4).every(bp => bp.characters.length === 0 && bp.povCharacter === ''))
-      assert.ok(dbProof.finalized.length >= 2 && dbProof.finalized.some(row => row.body.includes('林岚') && !row.body.includes('林晚')))
+      const expectedFinalized = Object.entries(STAGE_SAMPLE.finalized)
+        .map(([chapterNumber, body]) => ({ chapterNumber: Number(chapterNumber), body }))
+        .sort((a, b) => a.chapterNumber - b.chapterNumber)
+      assert.deepEqual(
+        dbProof.finalized.map(({ chapterNumber, body }) => ({ chapterNumber: Number(chapterNumber), body })),
+        expectedFinalized,
+      )
       return {
         noticeTitle, noticeTone, noticeStyles, overflow1280, povValue,
         syncedChapters: dbProof.blueprints.filter(bp => bp.characters.includes('林晚')).map(bp => bp.chapterNumber),

@@ -178,6 +178,7 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
         characterProfileCount: 2,
         finalizedChapters: [1],
         draftChapters: [2],
+        continuityChapters: [],
       },
     })
 
@@ -205,6 +206,7 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
     ])
     expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([1, 2, 3])
     expect(receipt.renameImpact?.syncedPovFieldCount).toBe(3)
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([])
   })
 
   it('链式改名（A->B, B->C）按单轮映射同步，不把原 A 误改为 C', () => {
@@ -213,7 +215,7 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
     request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '沈青'
     request.entries.find(entry => entry.characterId === 'c-shenqing')!.name = '沈砚'
 
-    f.save(request)
+    const receipt = f.save(request)
 
     expect(BlueprintRepository.getAll(f.db).map(bp => ({
       chapter: bp.chapterNumber,
@@ -224,6 +226,7 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
       { chapter: 2, characters: ['沈青', '陆沉', '沈砚'], pov: '沈砚' },
       { chapter: 3, characters: ['沈砚'], pov: '沈砚' },
     ])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([])
   })
 
   it('两个同名活跃角色只改其中一位时，不盲目改写蓝图中的同名引用并标记同名跳过章号', () => {
@@ -436,5 +439,145 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
     expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([1])
     expect(receipt.renameImpact?.remnants.blueprintProseChapters).toEqual([])
     expect(receipt.renameImpact?.remnants.coreFields).toEqual(['premise'])
+  })
+
+  it('改名目标与另一活跃角色主名冲突时：跳过自动合并、保留蓝图原值并上报跳过章号', () => {
+    const f = createFixture()
+    const request = f.buildRequest('target-primary-conflict')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '沈青'
+
+    const receipt = f.save(request)
+
+    expect(BlueprintRepository.getAll(f.db).map(bp => ({
+      chapter: bp.chapterNumber,
+      characters: bp.characters,
+      pov: bp.povCharacter,
+    }))).toEqual([
+      { chapter: 1, characters: ['沈青', '陆九'], pov: '陆九' },
+      { chapter: 2, characters: ['陆九', '陆沉', '沈青'], pov: '沈青' },
+      { chapter: 3, characters: ['沈青'], pov: '沈青' },
+    ])
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2])
+  })
+
+  it('改名目标与另一活跃角色次级别名冲突时：跳过自动合并、保留蓝图原值并上报跳过章号', () => {
+    const f = createFixture()
+    const rev = f.db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number
+    commitCharacterIdentities(f.db, {
+      approval: {
+        operationId: 'add-target-alias',
+        expectedRevision: rev,
+        action: 'author-edit',
+        source: { kind: 'author', source: { projectId: scope.projectId, epoch: scope.epoch, sourceId: 'target-alias', revision: rev, contentHash: 'd'.repeat(64) } },
+      },
+      changes: [{ characterId: 'c-shenqing', fields: {}, aliases: ['陆沉'] }],
+      creations: [],
+      retireIds: [],
+      relationships: [],
+      resolutions: [],
+    }, () => true)
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    const request = f.buildRequest('target-alias-conflict')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+
+    const receipt = f.save(request)
+
+    expect(BlueprintRepository.getAll(f.db)[0]!.characters).toEqual(['沈青', '陆九'])
+    expect(BlueprintRepository.getAll(f.db)[0]!.povCharacter).toBe('陆九')
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2])
+  })
+
+  it('历史主名被另一活跃角色持有为别名时：改名跳过该历史引用并在影响提示中暴露对应章号，未命中蓝图时不产生空警报', () => {
+    const f = createFixture()
+    const rev = f.db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number
+    commitCharacterIdentities(f.db, {
+      approval: {
+        operationId: 'hist-conflict-setup',
+        expectedRevision: rev,
+        action: 'author-edit',
+        source: { kind: 'author', source: { projectId: scope.projectId, epoch: scope.epoch, sourceId: 'hist-conflict', revision: rev, contentHash: 'e'.repeat(64) } },
+      },
+      changes: [
+        { characterId: 'c-lujiu', fields: { name: '陆九郎' } },
+        { characterId: 'c-shenqing', fields: {}, aliases: ['陆九'] },
+      ],
+      creations: [],
+      retireIds: [],
+      relationships: [],
+      resolutions: [],
+    }, () => true)
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    const request = f.buildRequest('rename-with-hist-conflict')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+    const receipt = f.save(request)
+
+    expect(BlueprintRepository.getAll(f.db)[0]!.characters).toEqual(['沈青', '陆九'])
+    expect(BlueprintRepository.getAll(f.db)[0]!.povCharacter).toBe('陆九')
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2])
+
+    const f2 = createFixture()
+    f2.db.exec('DELETE FROM blueprints;')
+    const rev2 = f2.db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number
+    commitCharacterIdentities(f2.db, {
+      approval: {
+        operationId: 'hist-conflict-unused',
+        expectedRevision: rev2,
+        action: 'author-edit',
+        source: { kind: 'author', source: { projectId: scope.projectId, epoch: scope.epoch, sourceId: 'hist-unused', revision: rev2, contentHash: 'f'.repeat(64) } },
+      },
+      changes: [
+        { characterId: 'c-lujiu', fields: { name: '陆九郎' } },
+        { characterId: 'c-shenqing', fields: {}, aliases: ['陆九'] },
+      ],
+      creations: [],
+      retireIds: [],
+      relationships: [],
+      resolutions: [],
+    }, () => true)
+    f2.db.transaction(() => refreshCharacterIdentityProjection(f2.db))()
+    const request2 = f2.buildRequest('rename-with-hist-conflict-unused')
+    request2.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+    const receipt2 = f2.save(request2)
+    expect(receipt2.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([])
+  })
+
+  it('残余扫描只读覆盖 summary_snapshots 连续性记录并过滤已删除章节与已被新定稿替代的旧快照', () => {
+    const f = createFixture()
+    f.db.prepare('INSERT INTO contents(id, body) VALUES(4, ?), (5, ?), (6, ?)').run(
+      '第四章定稿正文。',
+      '第五章已删定稿。',
+      '第六章旧版定稿。',
+    )
+    f.db.prepare(`
+      INSERT INTO drafts_all(id, chapter_number, version, status, source, content_id, word_count, deletion_id, deleted_from_status, deleted_at)
+      VALUES
+        (4, 4, 1, 'finalized', 'write', 4, 10, '', '', ''),
+        (5, 5, 1, 'deleted', 'write', 5, 10, 'del-5', 'finalized', '2026-12-01T00:00:00.000Z'),
+        (6, 3, 0, 'superseded', 'write', 6, 10, '', '', '')
+    `).run()
+    f.db.prepare(`
+      INSERT INTO summary_snapshots_all(
+        draft_id, chapter_number, character_states, chapter_notes, continuity_facts, character_state_candidates
+      ) VALUES
+        (1, 1, '{"陆九":"旧港"}', '', '[]', '[]'),
+        (4, 4, '', '本章要点提及陆九', '[{"fact":"陆九持怀表"}]', '[]'),
+        (NULL, 6, '', '', '[]', '[{"characterName":"陆九","value":"受伤"}]'),
+        (5, 5, '{"陆九":"已删章"}', '已删章陆九', '[]', '[]'),
+        (6, 3, '{"陆九":"被新定稿覆盖的旧快照"}', '旧快照陆九', '[]', '[]'),
+        (3, 3, '{"沈青":"灯塔"}', '第三章只有沈青', '[]', '[]')
+    `).run()
+    const beforeSnapshots = f.db.prepare('SELECT id, chapter_number, character_states, chapter_notes, continuity_facts, character_state_candidates FROM summary_snapshots_all ORDER BY id ASC').all()
+
+    const request = f.buildRequest('continuity-remnants')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+    const receipt = f.save(request)
+
+    expect(receipt.renameImpact?.remnants.continuityChapters).toEqual([1, 4, 6])
+    expect(f.db.prepare('SELECT id, chapter_number, character_states, chapter_notes, continuity_facts, character_state_candidates FROM summary_snapshots_all ORDER BY id ASC').all()).toEqual(beforeSnapshots)
   })
 })
