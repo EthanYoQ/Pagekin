@@ -6,7 +6,6 @@ import { pathToFileURL } from 'node:url'
 const DEFAULT_POLICY_PATH = path.resolve(import.meta.dirname, 'change-policy.json')
 const CONTRACT_PROTECTED_PREFIXES = ['contracts/product/', 'test/product-contracts/']
 const MAX_CLEANUP_DELETION_ADDED_LINES = 100
-const MIN_CLEANUP_DELETION_RATIO = 5
 const isNonEmptyString = value => typeof value === 'string' && value.trim().length > 0
 const matchesPrefix = (filePath, prefixes) => prefixes.some(prefix => filePath === prefix || filePath.startsWith(prefix))
 const normalizePosix = filePath => filePath.replace(/\\/gu, '/').replace(/\/+/gu, '/').replace(/^\.\//u, '').replace(/^\//u, '')
@@ -197,7 +196,7 @@ export function evaluateChangeScope({
   const affectedDomains = new Set()
   const touchedProtectedPaths = new Set()
   const touchedProductImplPaths = new Set()
-  let touchesContractPaths = false
+  let touchesCleanupExcludedPath = false
   const handwrittenFiles = []
   const exceptionMarkerFile = policy.mechanicalExceptionMarker.file
   const migrationMarkerFile = policy.contractMigrationMarker.file
@@ -220,8 +219,14 @@ export function evaluateChangeScope({
     }
 
     for (const filePath of entry.paths) {
+      if (
+        matchesPrefix(filePath, policy.productImplPaths) ||
+        matchesPrefix(filePath, policy.protectedPaths) ||
+        matchesPrefix(filePath, CONTRACT_PROTECTED_PREFIXES)
+      ) {
+        touchesCleanupExcludedPath = true
+      }
       if (filePath === migrationMarkerFile || filePath === exceptionMarkerFile) continue
-      if (matchesPrefix(filePath, CONTRACT_PROTECTED_PREFIXES)) touchesContractPaths = true
       if (matchesPrefix(filePath, policy.protectedPaths)) touchedProtectedPaths.add(filePath)
       if (matchesPrefix(filePath, policy.productImplPaths) && !isTestPath(filePath) && !isGeneratedPath(filePath)) {
         touchedProductImplPaths.add(filePath)
@@ -243,11 +248,10 @@ export function evaluateChangeScope({
   const hasValidMigration = allowMigration || Boolean(migrationResult?.valid)
   const hasValidException = Boolean(exceptionResult?.valid)
   const isPureNonProductCleanup =
-    touchedProductImplPaths.size === 0 &&
-    !touchesContractPaths &&
+    !touchesCleanupExcludedPath &&
+    binaryFiles.length === 0 &&
     handwrittenDeleted > 0 &&
-    handwrittenAdded <= MAX_CLEANUP_DELETION_ADDED_LINES &&
-    handwrittenDeleted >= handwrittenAdded * MIN_CLEANUP_DELETION_RATIO
+    handwrittenAdded <= MAX_CLEANUP_DELETION_ADDED_LINES
 
   if (unexpectedBinaryImplFiles.length > 0 && !hasValidException) {
     reasons.push(`Unexpected binary-classified product implementation file(s): ${unexpectedBinaryImplFiles.sort().join(', ')}. Binary files under src/ or electron/ cannot bypass handwritten line limits.`)
@@ -259,7 +263,7 @@ export function evaluateChangeScope({
     } else if (isPureNonProductCleanup) {
       highRiskWarning = true
       cleanupDeletionDowngraded = true
-      warnings.push(`Pure non-product cleanup deletion (+${handwrittenAdded}/-${handwrittenDeleted}, ${handwrittenLines} lines) exceeds ${policy.maxHandwrittenLines} lines; downgraded to high-risk WARN and requires independent review before merge.`)
+      warnings.push(`Pure non-product cleanup deletion (+${handwrittenAdded}/-${handwrittenDeleted}, ${handwrittenLines} lines) exceeds ${policy.maxHandwrittenLines} lines; marked as high-risk WARN and must complete independent review before merge.`)
     } else {
       const detail = exceptionResult && !exceptionResult.valid ? ` Invalid mechanical exception: ${exceptionResult.errors.join(' ')}` : ''
       reasons.push(`Handwritten diff has ${handwrittenLines} changed lines (limit: ${policy.maxHandwrittenLines}). Split this PR into smaller independently verifiable PRs under ${policy.maxHandwrittenLines} handwritten lines each, or supply a verified commit-bound ${exceptionMarkerFile} for pure mechanical changes.${detail}`)

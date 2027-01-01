@@ -4,7 +4,7 @@
 
 | 历史踩坑 / 治理规则 | 结构化执行机制 | 对应文件 / 门禁入口 | 拦截效果 |
 |---|---|---|---|
-| 9,000 行巨型 PR 或跨多业务域混改 | 改动规模与领域计数门禁 | `scripts/quality/check-change-scope.mjs`、`scripts/quality/change-policy.json`、CI `quality-policy` | 超过 800 行手写代码 `WARN`；超过 1,500 行或超 3 个业务域 `BLOCK`（退出码 `1`）；不含产品实现与行为契约的纯清理大删除降级为高风险 `WARN` 并触发独立审查 |
+| 9,000 行巨型 PR 或跨多业务域混改 | 改动规模与领域计数门禁 | `scripts/quality/check-change-scope.mjs`、`scripts/quality/change-policy.json`、CI `quality-policy` | 超过 800 行手写代码 `WARN`；超过 1,500 行或超 3 个业务域 `BLOCK`（退出码 `1`）；不含产品目录、受保护路径与二进制文件的纯清理大删除（手写新增不超过 100 行）标记为高风险 `WARN`，合并前须完成独立审查 |
 | 业务 PR 顺带修改或放宽受保护测试、契约或门禁 | 受信任基线提取 + 契约防弱化门禁 | `scripts/quality/check-contract-changes.mjs`、CI `quality-policy`（`git archive "$BASE_SHA"`） | 混改实现与受保护路径、删减 `testId`、加 `.skip`/`.only` 或删断言一律 `BLOCK` |
 | #1539 / #1618 / #1535 / #1620 四类核心产品能力退化 | 产品行为契约 + 全量 `testId` 强绑定执行 | `contracts/product/*.json`、`test/product-contracts/*.test.ts`、`scripts/quality/run-product-contracts.mjs`、CI `quality-gates` | 17 个受保护 `testId` 逐一真实执行并通过，缺测/跳过/失败直接阻断 |
 | 旧构建产物、替换渲染端文件或脏工作树冒充终版实机 | 构建清单哈希绑定 + 启动前预检 | `scripts/evidence/build-manifest.mjs`、`scripts/redesign/drive.mjs` | 过期产物报 `STALE_BUILD_OUTPUTS`；篡改/偏移/脏树报 `BUILD_MISMATCH` 且不启动 Electron |
