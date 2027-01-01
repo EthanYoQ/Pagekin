@@ -19,6 +19,7 @@ import { currentInterfaceLocale, useLocaleStore } from '../../stores/locale-stor
 import type { FinalizeOutcome } from '../../shared/finalization-gap'
 import type { RegenerableFinalizationStepKey } from '../../shared/finalization-step-error'
 import { FINALIZE_POST_PROCESS_KEY } from './stage-notice'
+import { assertNoActiveCharacterRepair } from './character-repair-diagnostics'
 import { postProcessStepName } from '../../shared/run-step-names'
 import type { BlueprintBridge } from '../../shared/blueprint-bridge-fields'
 
@@ -389,6 +390,7 @@ export function createFinalizeWorkflow(
       {
         name: { key: 'chapter.finalize' },
         executor: async (step, context, callbacks) => {
+          assertNoActiveCharacterRepair(context.projectSession, context.interfaceLocale)
           const { FinalizeChapterCommand } = await import('./commands/finalize-chapter.command')
           const cmd = new FinalizeChapterCommand({
             draftPath: params.draftPath,
@@ -436,6 +438,7 @@ export function createRepairFinalizeWorkflow(
       {
         name: { key: 'chapter.rebuild-post-process' },
         executor: async (_step, context, callbacks) => {
+          assertNoActiveCharacterRepair(context.projectSession, context.interfaceLocale)
           const { useProjectStore } = await import('../../stores/project-store')
           const { ipc } = await import('../ipc-client')
           const { projectSessionContextFromProject, sameProjectSessionContext } = await import('../../shared/project-session-context')
@@ -571,6 +574,7 @@ export function createRegeneratePostProcessWorkflow(
       {
         name: { key: notesStep ? 'chapter.regenerate-chapter-notes' : 'chapter.regenerate-character-state' },
         executor: async (_step, context, callbacks) => {
+          assertNoActiveCharacterRepair(context.projectSession, context.interfaceLocale)
           const { useProjectStore } = await import('../../stores/project-store')
           const { useLLMStore } = await import('../../stores/llm-store')
           const { useWorkflowStore } = await import('../../stores/workflow-store')

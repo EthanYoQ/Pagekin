@@ -1,4 +1,5 @@
 import type { FinalizedCharacterArtifact } from '../../../shared/finalized-character-generation'
+import type { FinalizedCharacterPartialRepairSummary } from '../../../shared/finalization-character-repair'
 import { BATCH_STATE_CHECK_FINALIZATION_ID_KEY, triggerBlueprintStateCheck } from '../../blueprint-state-check'
 import { runFinalizationGeneration } from '../../finalization-generation'
 import { routeModelId } from '../../model-routing'
@@ -273,7 +274,15 @@ export function buildFinalizePostProcessSteps(
         const effect = await generation.finalizedStage('character_cards', context)
         if (effect.stepKey !== 'character_cards') throw new Error('FINALIZATION_GENERATION_EFFECT_MISMATCH')
         if (effect.proposalBatchId) context.data.characterProposalBatchId = effect.proposalBatchId
-        callbacks.log(text('角色状态主进程回执已确认', 'The main-process character-state receipt was confirmed.'))
+        if (effect.partialRepair) {
+          const failedCount = effect.partialRepair.failedCount
+          callbacks.log(text(
+            `第 ${chapterNumber} 章角色状态部分完成：已保留有效更新，另有 ${failedCount} 项记入待修清单`,
+            `Chapter ${chapterNumber} character states partially completed: valid updates kept, ${failedCount} ${pluralEn(failedCount, 'item')} added to the repair list.`,
+          ))
+        } else {
+          callbacks.log(text('角色状态主进程回执已确认', 'The main-process character-state receipt was confirmed.'))
+        }
         return
       }
       if (finalizedDraftId === undefined || !finalizedSource || !generation.characterStates) throw new Error('FINALIZED_CHARACTER_MAIN_REQUIRED')
@@ -349,11 +358,14 @@ export interface RunFinalizePostProcessParams {
   finalizedSource: FinalizedSourceIdentity
   stopOnFailure?: boolean
   skipBlueprintStateCheck?: boolean
-  onStepStart?: (label: string) => void
+  onStepStart?: (label: string, stepKey?: string) => void
   onlyFailed?: boolean
   retryInvalidResult?: boolean
   stepKeys?: readonly string[]
+  skipStepReasons?: Readonly<Record<string, string>>
   chapterEntities?: readonly string[]
+  allowPartialCommit?: boolean
+  onCharacterPartialRepair?: (partialRepair: FinalizedCharacterPartialRepairSummary) => void
 }
 
 export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProcessStatus> {
@@ -418,12 +430,15 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
         try {
           const retryOptions = await resolveExplicitRetryOptions(stepKey)
           attemptedSteps.add(stepKey)
-          return await runFinalizationGeneration({
+          const effect = await runFinalizationGeneration({
             session: projectSession,
             slot: { source: this.params.finalizedSource, stepKey },
             modelId: () => {
+              const models = useLLMStore.getState().models
               const resolved = generationContext.generationModelId
-                ?? availableGenerationModelId(useLLMStore.getState().models, generationContext.data.finalizationModelId as string | undefined)
+                ?? (generationContext.data.generationBatchId
+                  ? availableGenerationModelId(models, generationContext.data.finalizationModelId as string | undefined)
+                  : null)
                 ?? routeModelId(stepKey === 'character_cards' ? 'finalized-character-state' : 'finalized-chapter-notes')
               if (!resolved) throw new Error('GENERATION_MODEL_REQUIRED')
               return resolved
@@ -431,13 +446,20 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
             ...(!retryOptions.refreshMode && generationContext.data.generationBatchId && generationContext.mainGenerationRootHandle
               ? { parentRootActionId: generationContext.mainGenerationRootHandle.rootActionId } : {}),
             ...retryOptions,
+            ...(stepKey === 'character_cards' && this.params.allowPartialCommit ? { allowPartialCommit: true } : {}),
             cancelled: () => generationContext.cancelled,
             onHandle: (handle, modelId) => {
               generationContext.mainGenerationRunHandle = Object.freeze({ ...handle })
-              generationContext.data.finalizationModelId ??= modelId
+              if (generationContext.data.generationBatchId) {
+                generationContext.data.finalizationModelId ??= modelId
+              }
               useWorkflowStore.getState().recordRunGenerationModel(generationContext.runId, modelId)
             },
           })
+          if (effect.stepKey === 'character_cards' && effect.partialRepair) {
+            this.params.onCharacterPartialRepair?.(effect.partialRepair)
+          }
+          return effect
         } catch (error) {
           throw finalizationGenerationError(error)
         }
@@ -469,7 +491,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
     const steps = onStepStart ? selected.map(step => ({
       ...step,
       executor: (...args: Parameters<PostProcessStep['executor']>) => {
-        onStepStart(step.label)
+        onStepStart(step.label, step.key)
         return step.executor(...args)
       },
     })) : selected
@@ -487,6 +509,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
         stopOnFailure: this.params.stopOnFailure,
         onlyFailed: this.params.onlyFailed,
         rerun: stepKeys,
+        skipStepReasons: this.params.skipStepReasons,
         finalizedSource: this.params.finalizedSource,
         cancellation: context,
         projectSession,

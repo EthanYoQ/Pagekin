@@ -6,6 +6,11 @@
   container-type: inline-size;
 }
 
+.cast-repairs-notice {
+  flex: none;
+  padding: var(--s-4) var(--s-5) var(--s-3);
+}
+
 .cast-suggestions {
   flex: none;
   display: flex;

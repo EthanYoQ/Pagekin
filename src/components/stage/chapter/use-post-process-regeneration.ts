@@ -5,6 +5,7 @@ import { globalEventBus } from '../../../shared/event-bus'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import { sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { ipc } from '../../../services/ipc-client'
+import { getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
@@ -106,11 +107,19 @@ export function usePostProcessRegenerationState(options: {
     const offWorkflow = globalEventBus.on('WORKFLOW_COMPLETE', ({ projectSession }) => {
       if (matches(projectSession)) void load()
     })
+    const offPostProcess = globalEventBus.on('POST_PROCESS_UPDATED', ({ projectSession, scope }) => {
+      if (matches(projectSession) && scope === getChapterFinalizeScope(chapterNumber)) void load()
+    })
+    const offRefresh = globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
+      if (matches(projectSession) && (resources.includes('characterCards') || resources.includes('all'))) void load()
+    })
     return () => {
       offFinalize()
       offWorkflow()
+      offPostProcess()
+      offRefresh()
     }
-  }, [draftId, load, project])
+  }, [chapterNumber, draftId, load, project])
 
   const current = snapshot.key === scopeKey
     ? snapshot

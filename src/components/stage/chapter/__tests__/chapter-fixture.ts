@@ -287,6 +287,7 @@ export function createChapterBackend() {
         return { handle, status: 'cancelled', operation: 'finalized-character-state', nonReplayable: true, ledger: {}, artifacts: [] }
       }
       case 'db:continuity-list-before': return []
+      case 'finalization:character-repairs-list': return []
       case 'fs:read-json': return { success: false }
       case 'fs:write-json': return { success: true }
       default: throw new Error(`unexpected IPC ${channel}`)

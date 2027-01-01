@@ -53,6 +53,19 @@ import { blueprintChapterOversizedNote } from '../../shared/finalized-blueprint-
 import { routeModelId } from '../model-routing'
 import { getBuiltinPromptTemplate, resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
 import { planImportBlueprintBatches, resolveBlueprintModelBatchProfile } from './blueprint-inference-task'
+import {
+  assertNoActiveCharacterRepair,
+  CIRCUIT_BREAKER_FALLBACK_CODE,
+  recordCharacterFailedRepair,
+  whitelistedCharacterValidationCode,
+} from './character-repair-diagnostics'
+import type {
+  FinalizedCharacterValidationErrorCode,
+  FinalizedSourceIdentity,
+} from '../../shared/finalized-continuity'
+import { globalEventBus } from '../../shared/event-bus'
+
+const AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD = 3
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -387,6 +400,49 @@ function productionDependencies(
     }
     return [...merged.values()]
   }
+  let consecutiveCharacterFailures = 0
+  let lastCharacterFailureCode: FinalizedCharacterValidationErrorCode | null = null
+  let characterCircuitBroken = false
+  let circuitStateInitialized = false
+  const restoreAuthorCircuitState = async (run: ImportRunSnapshot): Promise<void> => {
+    if (circuitStateInitialized) return
+    const completedChapters = (run.completedBatches['author-postprocess'] ?? [])
+      .map(id => Number(/^chapter:(\d+)$/u.exec(id)?.[1]))
+      .filter(n => Number.isSafeInteger(n) && n > 0)
+      .sort((a, b) => a - b)
+    if (completedChapters.length === 0) { circuitStateInitialized = true; return }
+    const list = await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-list')
+    if (!Array.isArray(list)) throw authorError(context.interfaceLocale, { note: note('读取角色待修清单失败，未能恢复导入进度，请重试。', 'Failed to read character repairs; could not resume import. Please try again.', '人物状態の未補修リストを読み込めなかったため、取り込みを再開できませんでした。再試行してください。') })
+    if (list.length === 0) { circuitStateInitialized = true; return }
+    const receipt = await ipc.invokeWithProjectSession(session, 'db:import-run-effect-receipt-get', run.id, 'author-commit', 'done', projectPath)
+    const drafts = receipt?.state === 'committed' && receipt.kind === 'author-finalized-batch' ? (receipt.effectReceipt as FinalizedDraftImportReceipt).drafts : []
+    const draftByChapter = new Map(drafts.map(draft => [draft.chapterNumber, draft]))
+    const byFinalization = new Map(list.map(item => [item.finalizationId, item]))
+    const completedDrafts = completedChapters.map(n => draftByChapter.get(n)).filter((d): d is NonNullable<typeof d> => d !== undefined)
+    const broken = completedDrafts.map(d => byFinalization.get(d.finalizationId)).find(item => item?.kind === 'circuit-broken')
+    if (broken) {
+      characterCircuitBroken = true
+      lastCharacterFailureCode = whitelistedCharacterValidationCode(broken.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+      circuitStateInitialized = true
+      return
+    }
+    let trailingFailed = 0
+    for (let i = completedDrafts.length - 1; i >= 0; i -= 1) {
+      const draft = completedDrafts[i]!
+      const repair = byFinalization.get(draft.finalizationId)
+      if (repair?.kind === 'chapter-failed') {
+        trailingFailed += 1
+        lastCharacterFailureCode ??= whitelistedCharacterValidationCode(repair.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+        continue
+      }
+      const meta = await ipc.invokeWithProjectSession(session, 'db:draft-get-meta', draft.draftId, projectPath)
+      if (!meta || meta.status !== 'finalized') continue
+      break
+    }
+    consecutiveCharacterFailures = trailingFailed
+    if (trailingFailed >= AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD) characterCircuitBroken = true
+    circuitStateInitialized = true
+  }
   return {
     interfaceLocale: context.interfaceLocale,
     getRun: runId => ipc.invokeWithProjectSession(session, 'db:import-run-get', runId, projectPath),
@@ -689,33 +745,79 @@ function productionDependencies(
       if (!current || !sameProjectSessionContext(session, projectSessionContextFromProject(current))) {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.importProjectChangedBeforeContinuity') })
       }
+      await restoreAuthorCircuitState(run)
       const { RunFinalizePostProcessCommand } = await import('./commands/finalize-chapter.command')
-      const status = await new RunFinalizePostProcessCommand({
+      const finalizedSource: FinalizedSourceIdentity = {
+        draftId: draft.draftId,
+        finalizationId: draft.finalizationId,
+        chapterNumber: chapter.number,
+        contentHash: draft.contentHash,
+      }
+      let currentStepKey: string | null = null
+      const baseParams = {
         project: current,
         chapterNumber: chapter.number,
         chapterTitle: chapter.title,
         draftId: draft.draftId,
-        finalizedSource: {
-          draftId: draft.draftId,
-          finalizationId: draft.finalizationId,
-          chapterNumber: chapter.number,
-          contentHash: draft.contentHash,
-        },
-        sourceLabel: textForLocale(
-          run.locale,
-          `第${chapter.number}章作者原稿定稿`,
-          `Author manuscript Chapter ${chapter.number} finalization`,
-        ),
+        finalizedSource,
+        sourceLabel: textForLocale(run.locale, `第${chapter.number}章作者原稿定稿`, `Author manuscript Chapter ${chapter.number} finalization`),
         stopOnFailure: true,
         onlyFailed: true,
         retryInvalidResult: true,
         skipBlueprintStateCheck: true,
-        onStepStart: label => callbacks.setActivityText?.(textForLocale(
-          run.locale, `第 ${chapter.number} 章 · ${label}`, `Chapter ${chapter.number} · ${label}`,
-        )),
-      }).execute({ step: {} as never, context, callbacks })
-      if (!status.allCriticalPassed) {
-        throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
+        onStepStart: (label: string, stepKey?: string) => {
+          currentStepKey = stepKey ?? null
+          callbacks.setActivityText?.(textForLocale(run.locale, `第 ${chapter.number} 章 · ${label}`, `Chapter ${chapter.number} · ${label}`))
+        },
+      }
+      if (characterCircuitBroken) {
+        const failureCode = lastCharacterFailureCode ?? CIRCUIT_BREAKER_FALLBACK_CODE
+        const status = await new RunFinalizePostProcessCommand({ ...baseParams, skipStepReasons: { character_cards: failureCode } }).execute({ step: {} as never, context, callbacks })
+        if (!status.allCriticalPassed) throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
+        await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-record', {
+          finalizationId: draft.finalizationId, draftId: draft.draftId, chapterNumber: chapter.number, chapterTitle: chapter.title,
+          kind: 'circuit-broken', failureCode,
+          summary: textForLocale(run.locale, '已连续 3 章角色状态提取失败，本章已自动跳过角色提取以节省调用，结束后可在待修清单切换模型补修', 'Skipped character extraction after 3 consecutive failures to save calls; switch models in the repair list afterward.'),
+          failedItems: [],
+        })
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
+        callbacks.log(textForLocale(run.locale, `第 ${chapter.number} 章已完成知识库与剧情要点，角色状态按熔断跳过并记入待修清单`, `Chapter ${chapter.number} finished knowledge base and plot notes; character extraction was skipped under circuit breaker and recorded for repair.`))
+        return
+      }
+      try {
+        const status = await new RunFinalizePostProcessCommand({
+          ...baseParams,
+          allowPartialCommit: true,
+          onCharacterPartialRepair: () => {
+            globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
+          },
+        }).execute({ step: {} as never, context, callbacks })
+        if (!status.allCriticalPassed) throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
+        consecutiveCharacterFailures = 0
+        lastCharacterFailureCode = null
+      } catch (error) {
+        if (context.cancelled || currentStepKey !== 'character_cards') throw error
+        const failureCode = whitelistedCharacterValidationCode(error)
+        if (!failureCode) throw error
+        const details = await recordCharacterFailedRepair(
+          session,
+          finalizedSource,
+          chapter.title,
+          failureCode,
+          (zhCNText, enUSText) => textForLocale(run.locale, zhCNText, enUSText),
+        )
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
+        consecutiveCharacterFailures += 1
+        lastCharacterFailureCode = failureCode
+        callbacks.log(textForLocale(run.locale, `第 ${chapter.number} 章角色状态提取失败（${details.summary}），已记入待修清单，继续处理后续章节`, `Chapter ${chapter.number} character extraction failed (${details.summary}). Added to the repair list; continuing with remaining chapters.`))
+        if (consecutiveCharacterFailures >= AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD) {
+          characterCircuitBroken = true
+          callbacks.log(textForLocale(
+            run.locale,
+            '已连续 3 章角色状态提取失败，已自动暂停后续章节的角色卡提取以节省调用；其余章节的正文、知识库与要点会继续完成，结束后可在待修清单切换模型统一补修',
+            'Character extraction failed for 3 consecutive chapters. Paused character extraction for the remaining chapters to save calls; manuscript, knowledge base, and plot notes will continue, and you can switch models in the repair list afterward.',
+          ))
+        }
       }
     },
     refresh: async run => {
@@ -777,6 +879,7 @@ function importStep(
   return {
     name: { key: `import.${stage}` } as const,
     executor: async (_step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
+      assertNoActiveCharacterRepair(context.projectSession, context.interfaceLocale)
       await new ImportRunOrchestrator(productionDependencies(context, callbacks))
         .executeStage(run.id, stage, executionOwner, context, callbacks)
     },

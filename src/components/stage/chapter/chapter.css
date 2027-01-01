@@ -484,6 +484,14 @@
   background: var(--ok);
 }
 
+.stage-ch-post-step[data-state="warn"] .stage-ch-post-dot {
+  background: var(--warn);
+}
+
+.stage-ch-post-step[data-state="warn"] .stage-ch-post-detail {
+  color: var(--warn);
+}
+
 .stage-ch-post-step[data-state="failed"] .stage-ch-post-dot,
 .stage-ch-post-step[data-refresh="failed"] .stage-ch-post-dot {
   background: var(--danger);
@@ -563,6 +571,11 @@
 
 .stage-ch-post-reason-body > .pi-btn {
   margin-left: calc(-1 * var(--s-3));
+}
+
+.stage-ch-post-reason-body .run-raw-pre {
+  width: 100%;
+  background: var(--sunken);
 }
 
 @keyframes stage-ch-post-spin {

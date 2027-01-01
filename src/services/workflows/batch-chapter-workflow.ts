@@ -23,6 +23,7 @@ import { requireWorkflowProjectSession, workflowMainProcessError } from './workf
 import { FINALIZE_POST_PROCESS_KEY } from './stage-notice'
 import { BATCH_STATE_CHECK_FINALIZATION_ID_KEY } from '../blueprint-state-check'
 import { getChapterFinalizeScope, readPostProcessStatus } from './workflow-utils'
+import { assertNoActiveCharacterRepair } from './character-repair-diagnostics'
 import type { FinalizeOutcome } from '../../shared/finalization-gap'
 import { normalizeChapterWordsTarget } from './chapter-creation-parameters'
 import { countDraftUnits, draftTargetUnitRange } from '../../shared/draft-units'
@@ -511,6 +512,7 @@ export function createBatchChapterWorkflow(params: BatchChapterWorkflowParams): 
   if (!sameProjectPathKey(params.projectSession.projectPath, params.projectPath)) {
     throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note('批量创作项目会话与目标路径不匹配', 'The batch-writing project session does not match the target path.', '一括執筆のプロジェクトのセッションと対象のパスが一致しません。') })
   }
+  assertNoActiveCharacterRepair(params.projectSession, errorLocaleForRun(uiLocale, currentInterfaceLocale()))
   const projectPath = params.projectPath
   const startChapterNumber = Math.max(1, Math.trunc(Number(params.startChapterNumber) || 1))
   const chapterCount = normalizeBatchChapterCount(params.chapterCount)

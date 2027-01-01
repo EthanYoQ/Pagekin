@@ -59,6 +59,7 @@ import {
 import {
   clearFinalizedCharacterRepair,
   hasOpenFinalizedCharacterRepair,
+  hasRecordedFinalizedCharacterRepair,
   upsertFinalizedCharacterRepair,
 } from './finalized-character-repair-store'
 import type { CharacterProposalService } from './character-proposal-service'
@@ -380,6 +381,7 @@ export class FinalizationGeneration {
     const siblingState = this.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
     const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
     const hasOpenRepair = slot.stepKey === 'character_cards' && hasOpenFinalizedCharacterRepair(this.db, slot.source.finalizationId)
+    const hasRecordedRepair = hasOpenRepair || (slot.stepKey === 'character_cards' && hasRecordedFinalizedCharacterRepair(this.db, slot.source.finalizationId))
 
     if (refreshMode) {
       if (!request.modelId) throw new Error('GENERATION_MODEL_REQUIRED')
@@ -392,7 +394,7 @@ export class FinalizationGeneration {
         if (notesStatus.kind !== 'current') throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
         if (
           slot.stepKey === 'character_cards'
-          && !hasOpenRepair
+          && !hasRecordedRepair
           && (siblingState.latestNonRefresh !== undefined || !legacyPostProcessStepSucceeded(this.db, slot.source, 'character_cards'))
         ) {
           throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
@@ -408,7 +410,7 @@ export class FinalizationGeneration {
       ) {
         const priorInFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
         const priorFailed = this.retryable(prior) || helpers.finalizationRetriesWithNewRun(prior)
-        if (priorInFlight || (!hasOpenRepair && !priorFailed)) {
+        if (priorInFlight || !hasRecordedRepair || (!hasOpenRepair && !priorFailed)) {
           throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
         }
         if (hasOpenRepair && !explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {

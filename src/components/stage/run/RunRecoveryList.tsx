@@ -75,8 +75,10 @@ function AbandonButton({ disabled, onClick, text }: { disabled: boolean; onClick
   return <Button variant="text" size="sm" className="run-card-abandon" disabled={disabled} onClick={onClick}><X aria-hidden />{text('不再恢复', 'Dismiss', '復元を見送る')}</Button>
 }
 
-function RecoveryShell({ title, meta, text, abandon, saved = false, notes = [], budget, actions, children, after }: {
+export function RecoveryShell({ title, meta, kicker, state = 'recoverable', text, abandon, saved = false, notes = [], budget, actions, children, after }: {
   title: string
+  kicker?: string
+  state?: string
   abandon?: ReactNode
   meta?: string
   text: LocalizedText
@@ -89,10 +91,10 @@ function RecoveryShell({ title, meta, text, abandon, saved = false, notes = [], 
 }) {
   const titleId = useId()
   return (
-    <article className="run-card" data-state="recoverable" aria-labelledby={titleId}>
+    <article className="run-card" data-state={state} aria-labelledby={titleId}>
       <header className="run-card-head">
         <div className="run-card-heading">
-          <p className="run-card-kicker">{saved ? text('已保存', 'Saved', '保存済み') : text('可恢复', 'Recoverable', '復元可能')}</p>
+          <p className="run-card-kicker">{kicker ?? (saved ? text('已保存', 'Saved', '保存済み') : text('可恢复', 'Recoverable', '復元可能'))}</p>
           <h3 id={titleId} className="run-card-title">{title}</h3>
           {meta && <p className="run-card-meta">{meta}</p>}
         </div>

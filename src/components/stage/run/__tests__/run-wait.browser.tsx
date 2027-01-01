@@ -65,6 +65,7 @@ beforeEach(() => {
   finishers = []
   Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { on: () => () => {}, invoke: vi.fn(async (channel: string) => {
     if (channel === 'db:recovery-candidate-list') return []
+    if (channel === 'finalization:character-repairs-list') return []
     if (channel === 'generation:list-recovery') return { planning: [], editors: [], reviews: [], drafts: [], batches: [], partial: false }
     if (channel === 'skills:list-user' || channel === 'skills:list-project') return []
     if (channel === 'fs:check-exists') return false
