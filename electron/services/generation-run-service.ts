@@ -71,6 +71,7 @@ export interface GenerationRunServiceDependencies {
         onReasoning?: (text: string) => void;
         onFinalStart?: (offset: number) => void;
         onDiagnostics?: (diagnostics: GenerationTransportDiagnostics) => void;
+        onUsage?: (usage: GenerationProviderUsage) => void;
     }) => Promise<GenerationDispatchResult>;
     onReasoning?: (event: { runId: string; rootActionId: string; attemptId: string; text: string }) => void;
     onSnapshot?: (event: {
@@ -274,7 +275,10 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 if (request.trackPreAnswerTime) preAnswerStarted = performance.now();
                 dispatched = true;
                 dispatchStartedAt = Date.now();
-                const provider = deps.dispatch(request.providerRequest, { signal: controller.signal, onDiagnostics: value => {
+                const provider = deps.dispatch(request.providerRequest, { signal: controller.signal, onUsage: value => {
+                        if (terminal || attemptSettledReported) return;
+                        dispatchUsage = value;
+                    }, onDiagnostics: value => {
                         if (terminal || storageFailed || expireIfOverdue()) return;
                         diagnostics = { ...value };
                         diagnosticsAt = performance.now();
@@ -321,9 +325,14 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         if (Buffer.byteLength(text) - Buffer.byteLength(durable) >= 4096)
                             flush();
                     } });
-                void provider.catch(() => undefined);
+                void provider.then(
+                    resolved => {
+                        if (!terminal && !attemptSettledReported && resolved.usage) dispatchUsage = resolved.usage;
+                    },
+                    () => undefined,
+                );
                 const result = await Promise.race([provider, cancelled]);
-                dispatchUsage = result.usage;
+                if (result.usage) dispatchUsage = result.usage;
                 removeAbortListener();
                 expireIfOverdue();
                 recordPreAnswerTime();

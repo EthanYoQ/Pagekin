@@ -100,18 +100,22 @@ const SCRYPT_SALT_BYTES = 16
 const SCRYPT_KEY_BYTES = 32
 const SCRYPT_HASH = /^scrypt:([0-9a-f]{32}):([0-9a-f]{64})$/u
 
-function hashApiKey(apiKey: string): string {
+function normalizeApiKey(apiKey: unknown): string {
+  return typeof apiKey === 'string' ? apiKey : ''
+}
+
+function hashApiKey(apiKey: unknown): string {
   const salt = randomBytes(SCRYPT_SALT_BYTES)
-  const derived = scryptSync(apiKey, salt, SCRYPT_KEY_BYTES)
+  const derived = scryptSync(normalizeApiKey(apiKey), salt, SCRYPT_KEY_BYTES)
   return `scrypt:${salt.toString('hex')}:${derived.toString('hex')}`
 }
 
-function verifyApiKeyHash(apiKey: string, encoded: string): boolean {
+function verifyApiKeyHash(apiKey: unknown, encoded: string): boolean {
   const match = SCRYPT_HASH.exec(encoded)
   if (!match) return false
   const salt = Buffer.from(match[1], 'hex')
   const expected = Buffer.from(match[2], 'hex')
-  const actual = scryptSync(apiKey, salt, SCRYPT_KEY_BYTES)
+  const actual = scryptSync(normalizeApiKey(apiKey), salt, SCRYPT_KEY_BYTES)
   return actual.length === expected.length && timingSafeEqual(actual, expected)
 }
 
@@ -210,7 +214,7 @@ function probeTerminalFailureCode(result: ReasoningProbeResult): ReadinessFailur
 }
 
 function sameConfig(a: ModelProfile, b: ModelProfile) {
-  return a.apiKey === b.apiKey && sameModelIdentity(a, b)
+  return normalizeApiKey(a.apiKey) === normalizeApiKey(b.apiKey) && sameModelIdentity(a, b)
 }
 
 function sanitizeErrorSummary(error: unknown, model?: ModelProfile): string {
@@ -320,22 +324,32 @@ export function createAutoReasoningProbeCoordinator(
 
   const recordTimeoutMarker = (model: ModelProfile, fingerprint: ReasoningMappingFingerprint) => {
     if (!saveTimeoutMarkers) return
-    const markers = ensureTimeoutMarkers()
-    markers.set(model.id, {
-      fingerprint,
-      apiKeyHash: hashApiKey(model.apiKey),
-      timedOutAt: new Date(clock()).toISOString(),
-    })
-    flushTimeoutMarkers()
+    try {
+      const markers = ensureTimeoutMarkers()
+      markers.set(model.id, {
+        fingerprint,
+        apiKeyHash: hashApiKey(model.apiKey),
+        timedOutAt: new Date(clock()).toISOString(),
+      })
+      flushTimeoutMarkers()
+    } catch (error) {
+      logError(error, model)
+    }
   }
 
   const hasFreshTimeoutMarker = (model: ModelProfile, fingerprint: ReasoningMappingFingerprint): boolean => {
     const markers = ensureTimeoutMarkers()
     const marker = markers.get(model.id)
     if (!marker) return false
-    if (!isFreshTimeoutTimestamp(Date.parse(marker.timedOutAt))
-      || !sameReasoningFingerprint(marker.fingerprint, fingerprint)
-      || !verifyApiKeyHash(model.apiKey, marker.apiKeyHash)) {
+    let matched = false
+    try {
+      matched = isFreshTimeoutTimestamp(Date.parse(marker.timedOutAt))
+        && sameReasoningFingerprint(marker.fingerprint, fingerprint)
+        && verifyApiKeyHash(model.apiKey, marker.apiKeyHash)
+    } catch (error) {
+      logError(error, model)
+    }
+    if (!matched) {
       markers.delete(model.id)
       flushTimeoutMarkers()
       return false
@@ -551,7 +565,7 @@ export function createAutoReasoningProbeCoordinator(
     if (signal.aborted) return { kind: 'cancelled' }
     const model = loadModelsForUpdate().find(item => item.id === leased.id)
     if (!model || !sameModelIdentity(model, leased)) return { kind: 'cancelled' }
-    if (model.apiKey !== leased.apiKey) return { kind: 'uncontrolled', reason: 'credentials-changed' }
+    if (normalizeApiKey(model.apiKey) !== normalizeApiKey(leased.apiKey)) return { kind: 'uncontrolled', reason: 'credentials-changed' }
     const mapping = resolveModelProfileReasoningMapping(model)
     const record = isMatchingAutoProbeRecord(model) ? model.reasoningAutoProbe : undefined
     const fresh = record && isAutoProbeRecordFresh(record, clock())
@@ -610,7 +624,7 @@ export function createAutoReasoningProbeCoordinator(
         run.suppressedProvisional.some(value => sameProviderDirective(value, directive))
       const onTimeout = () => {
         const waitReached = callerDeadline >= waitUntil || performance.now() >= waitUntil
-        if (waitReached && current(run)) recordTimeoutMarker(run.model, run.fingerprint)
+        if (waitReached && current(run) && !run.waitExhausted) recordTimeoutMarker(run.model, run.fingerprint)
         const { directive, mapping: low } = standardLowCandidate(model)
         if (!denied(model.id, directive) && !suppressed(directive)) {
           if (waitReached) run.waitExhausted = true
@@ -675,7 +689,7 @@ export function createAutoReasoningProbeCoordinator(
       const models = loadModelsForUpdate()
       const index = models.findIndex(item => item.id === id)
       const model = models[index]
-      if (!model || model.apiKey !== apiKey) return
+      if (!model || normalizeApiKey(model.apiKey) !== normalizeApiKey(apiKey)) return
       const currentFp = resolveAutoProbeFingerprint(model)
       if (!currentFp || !sameReasoningFingerprint(currentFp, fingerprint)) return
       if (!directive && model.reasoningAutoProbe?.status !== 'non-reasoning') return

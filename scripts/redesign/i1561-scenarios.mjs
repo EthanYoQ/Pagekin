@@ -239,6 +239,7 @@ export const I1561_SCENARIOS = {
       await runSheet.waitForRunDone(page)
       const afterRetry = await waitForLlmCallCount(samplePath, reasoningBefore + 2)
       const retryAdded = afterRetry.slice(reasoningBefore)
+      assert.ok(retryAdded.length >= 2, `思考参数被拒兼容重试应至少写入 2 条 llm_calls，实际 ${JSON.stringify(retryAdded)}`)
       assert.equal(retryAdded[0].success, 0)
       assert.equal(retryAdded[0].errorMessage, 'GENERATION_REASONING_REJECTED')
       assert.ok(retryAdded.slice(1).every(row => row.success === 1 && row.errorMessage === ''), `兼容重试应成功落库：${JSON.stringify(retryAdded)}`)
@@ -420,14 +421,28 @@ export const I1561_SCENARIOS = {
         assert.equal((await context.invoke(context.page, 'db:draft-delete', draft.id, context.samplePath, session)).success, true)
       }
       const requestsBeforeHigh = (await readChatRequests(context.app)).length
+      const manualHighMapping = protocol === 'gemini'
+        ? {
+            adapter: 'gemini-thinking-level',
+            supportedEfforts: ['low', 'medium', 'high'],
+            providerValues: { low: 'low', medium: 'medium', high: 'high' },
+          }
+        : provider === 'deepseek'
+          ? {
+              adapter: 'deepseek-v4-thinking',
+              supportedEfforts: ['off', 'low', 'high', 'max'],
+              providerValues: { off: 'disabled', low: 'low', high: 'high', max: 'max' },
+              requestAliases: { medium: 'high' },
+            }
+          : undefined
       const highModel = {
         ...storedAfterRestart,
         id: highModelId,
         name: '真实测试手动高档模型',
         reasoningOverride: 'high',
         reasoningAutoProbe: undefined,
-        reasoningMapping: undefined,
-        reasoningMappingProvenance: undefined,
+        reasoningMapping: manualHighMapping,
+        reasoningMappingProvenance: manualHighMapping ? { source: 'manual' } : undefined,
       }
       assert.equal((await context.invoke(context.page, 'llm:save-model', highModel)).success, true)
       assert.equal((await context.invoke(context.page, 'llm:set-default-model', highModelId)).success, true)

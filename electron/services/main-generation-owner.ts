@@ -24,7 +24,7 @@ import { candidateRunIds, runIndexOf } from '../repositories/generation-run-inde
 import { isLedgerUnreadable } from '../repositories/generation-ledger-admission'
 import { getCurrentProjectPath } from '../database'
 import { ModelExecutionLeaseRegistry, createModelExecutionLeaseReceipt } from './model-execution-lease'
-import { createGenerationRunService, REASONING_REJECTED, type GenerationAttemptSettledEvent, type GenerationRunServiceDependencies } from './generation-run-service'
+import { createGenerationRunService, REASONING_REJECTED, type GenerationAttemptSettledEvent, type GenerationProviderUsage, type GenerationRunServiceDependencies } from './generation-run-service'
 import { LLMHistoryRepository } from '../repositories/llm-repository'
 import { REVIEW_REVISION_OPERATIONS } from './review-revision-context'
 import { decodeCharacterIdentityManifest } from '../../src/shared/character-proposal-parser'
@@ -161,6 +161,20 @@ export function providerStreamFailureCode(error: string): GenerationFailureCode 
     || /fetch failed|failed to fetch|network|ECONNRESET|ETIMEDOUT/iu.test(error)
     ? 'NETWORK_ERROR' : 'GENERATION_PROVIDER_FAILED'
 }
+function toProviderUsage(
+  evidence: ProviderUsageEvidence,
+  model: ModelProfile,
+  plan: MainGenerationPlan,
+): GenerationProviderUsage {
+  return {
+    ...evidence.usage,
+    reasoningTokens: evidence.reasoningTokens,
+    accounting: evidence.accounting,
+    totalIncludesReasoning: evidence.totalIncludesReasoning,
+    trusted: plan.trustedUsage && evidence.protocol === model.protocol,
+  }
+}
+
 async function dispatchProvider(value: unknown, options: Parameters<GenerationRunServiceDependencies['dispatch']>[1]) {
   const { model, task, plan, conversationId } = value as ProviderRequest
   let evidence: ProviderUsageEvidence | null = null
@@ -187,6 +201,7 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
     onDiagnostics: options.onDiagnostics,
     onUsageEvidence: value => {
       evidence = value
+      options.onUsage?.(toProviderUsage(value, model, plan))
       if (value.reasoningTokens) options.onReasoningUsage?.()
     },
     onReasoningRejected: () => { rejected = true },
@@ -205,9 +220,7 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
   if (failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED' && windowTokens !== null) throw new ProviderContextLengthError(windowTokens)
   if (failureCode || finishReason === null) throw new Error(failureCode ?? 'GENERATION_PROVIDER_FAILED')
   const usageEvidence = evidence as ProviderUsageEvidence | null
-  return { finishReason, usage: usageEvidence ? { ...usageEvidence.usage, reasoningTokens: usageEvidence.reasoningTokens,
-    accounting: usageEvidence.accounting, totalIncludesReasoning: usageEvidence.totalIncludesReasoning,
-    trusted: plan.trustedUsage && usageEvidence.protocol === model.protocol } : null }
+  return { finishReason, usage: usageEvidence ? toProviderUsage(usageEvidence, model, plan) : null }
 }
 
 export function parsePendingRunKey(key: unknown): string | undefined {
@@ -458,6 +471,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (text.trim()) observe()
         options.onReasoning?.(text)
       } })
+      if (result.usage) options.onUsage?.(result.usage)
       if (result.usage?.reasoningTokens) observe()
       return result
     } catch (error) {
