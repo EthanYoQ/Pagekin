@@ -337,12 +337,13 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
     expect(details.textContent).toContain('第 1、3、5、7、9、11 章')
   })
 
-  it('同章部分同步且存在多段不连续同名跳过章时：文案精准区分同名引用并在折叠详情展示全部跳过章号', async () => {
+  it('同章部分同步且存在多段不连续同名跳过章时：只报已批准改名与实际同步字段、不承诺新草稿直接用新名，并在折叠详情展示全部跳过章号', async () => {
     const partialImpact: CharacterRenameImpact = {
       renames: [
         { characterId: 'c-shenqing', previousName: '沈青', newName: '沈砚' },
         { characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' },
       ],
+      approvedBlueprintReplacements: { 沈青: '沈砚' },
       syncedBlueprintChapters: [1],
       syncedCharactersFieldCount: 1,
       syncedPovFieldCount: 0,
@@ -364,12 +365,43 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
 
     const notice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
     expect(notice.dataset.tone).toBe('warn')
-    expect(notice.textContent).toContain('同步更新第 1 章蓝图')
+    expect(notice.querySelector('.pi-notice-title')?.textContent).toBe('已同步 1 章蓝图的出场人物')
+    expect(notice.textContent).toContain('已按 「沈青」→「沈砚」 同步更新第 1 章蓝图的「出场人物」。')
+    expect(notice.textContent).not.toContain('「陆九」→「陆沉」')
+    expect(notice.textContent).not.toContain('视角人物')
+    expect(notice.textContent).not.toContain('新建草稿将直接使用新名')
     expect(notice.textContent).toContain('对应的同名引用未自动改写')
     expect(notice.textContent).not.toContain('未自动改写「出场人物」或「视角人物」')
     const details = notice.querySelector<HTMLDetailsElement>('.cast-rename-details')!
     expect(details).not.toBeNull()
     expect(details.textContent).toContain('同名未自动更新：第 1、3、5、7、9、11 章')
+
+    const povOnlyImpact: CharacterRenameImpact = {
+      ...partialImpact,
+      syncedCharactersFieldCount: 0,
+      syncedPovFieldCount: 1,
+      skippedAmbiguousBlueprintChapters: [],
+    }
+    await act(async () => {
+      useCharacterStore.setState({ renameImpact: { projectSession: session, impact: povOnlyImpact } } as never)
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+    const povNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(povNotice.dataset.tone).toBe('ok')
+    expect(povNotice.querySelector('.pi-notice-title')?.textContent).toBe('已同步 1 章蓝图的视角人物')
+    expect(povNotice.textContent).toContain('同步更新第 1 章蓝图的「视角人物」，新建草稿将直接使用新名。')
+    expect(povNotice.textContent).not.toContain('出场人物')
+
+    await act(async () => {
+      useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+      useCharacterStore.setState({ renameImpact: { projectSession: session, impact: partialImpact } } as never)
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+    const enNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(enNotice.querySelector('.pi-notice-title')?.textContent).toBe('Updated Characters in 1 blueprint chapter')
+    expect(enNotice.textContent).toContain('Updated Characters in Chapter 1 ("沈青" to "沈砚").')
+    expect(enNotice.textContent).not.toContain('Point of view')
+    expect(enNotice.textContent).not.toContain('New drafts will use the updated name.')
   })
 
   it('蓝图存在未保存标题编辑时：角色改名保存后蓝图页保留未保存标题并即时更新出场与视角人物', async () => {
@@ -516,8 +548,18 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
     })
 
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·再改标题')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·过期修改')
       titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港·未保存')
+    const ledgerAfterBlockedEdit = getChapterCardProjectDraft(
+      parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID]),
+      session.projectPath,
+    )
+    expect(ledgerAfterBlockedEdit?.blueprints[0]).toMatchObject({
+      title: '夜访盐港·未保存',
+      characters: ['沈青', '陆沉'],
+      povCharacter: '陆沉',
     })
     await act(async () => saveChapterButton.click())
     expect(upsertCalls).toBe(0)
@@ -530,12 +572,17 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
 
     await vi.waitFor(() => {
       expect(host!.querySelector('.stage-bp .pi-notice')).toBeNull()
-      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港·再改标题')
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港·未保存')
       expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
       expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
       expect(host!.querySelector<HTMLSelectElement>('.stage-bp-pov')?.value).toBe('陆沉')
     })
 
+    const freshTitleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(freshTitleInput, '夜访盐港·再改标题')
+      freshTitleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
     await act(async () => saveChapterButton.click())
     await vi.waitFor(() => {
       expect(upsertCalls).toBe(1)
@@ -941,5 +988,272 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
 
     expect(host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')?.textContent)
       .toContain('existing content still keeps the previous name')
+  })
+
+  it('刷新失败后尝试改字段、删另一章且再次重载失败：全部拦截、账本保留已协调新名、保存拦截与警告条持续生效，直至重载成功采纳', async () => {
+    blueprintRows = [
+      {
+        ...blueprintRows[0]!,
+        chapterNumber: 1,
+        characters: ['陆九'],
+        povCharacter: '陆九',
+      },
+      {
+        ...blueprintRows[0]!,
+        chapterNumber: 2,
+        title: '北堤听潮',
+        characters: ['沈青'],
+        povCharacter: '沈青',
+      },
+    ]
+
+    const baseInvoke = invoke.getMockImplementation()!
+    let failBlueprintRefresh = false
+    let getAllAfterCommit = 0
+    let upsertCalls = 0
+    let deleteCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:character-roster-commit') {
+        const res = await baseInvoke(channel, ...args)
+        failBlueprintRefresh = true
+        return res
+      }
+      if (channel === 'db:blueprint-get-all' && failBlueprintRefresh) {
+        getAllAfterCommit += 1
+        if (getAllAfterCommit === 1) return baseInvoke(channel, ...args)
+        throw new Error('IPC_BLUEPRINT_REFRESH_FAILED')
+      }
+      if (channel === 'db:blueprint-upsert') upsertCalls += 1
+      if (channel === 'db:blueprint-delete') {
+        deleteCalls += 1
+        blueprintRows = blueprintRows.filter(row => row.chapterNumber !== args[0])
+        return { success: true }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const personInput = host!.querySelector<HTMLInputElement>('.stage-bp-person-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(personInput, '路人')
+      personInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      personInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('路人')
+    })
+
+    const nameInput = [...host!.querySelectorAll<HTMLElement>('.cast-field')]
+      .find(field => field.querySelector('label')?.textContent === '姓名')!
+      .querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '陆沉')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveCharacterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存角色'))!
+    await act(async () => saveCharacterButton.click())
+
+    await vi.waitFor(() => {
+      const bpNotice = host!.querySelector<HTMLElement>('.stage-bp .pi-notice')
+      expect(bpNotice).not.toBeNull()
+      expect(bpNotice!.textContent).toContain('已暂停编辑与保存')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '过期编辑器改标题')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港')
+
+    const ch2Button = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp-plan button')]
+      .find(btn => btn.textContent?.includes('北堤听潮'))!
+    await act(async () => ch2Button.click())
+    const ch2More = host!.querySelector<HTMLButtonElement>('button[aria-label="第 2 章更多操作"]')!
+    await act(async () => ch2More.click())
+    const deleteMenuItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find(item => item.textContent?.includes('删除此章'))!
+    await act(async () => deleteMenuItem.click())
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(deleteCalls).toBe(0)
+
+    const retryReloadButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice button')]
+      .find(btn => btn.textContent === '重新加载蓝图')!
+    await act(async () => retryReloadButton.click())
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+    })
+
+    expect(hasPendingBlueprintRenameRefresh(session)).toBe(true)
+    expect(host!.querySelector<HTMLElement>('.stage-bp .pi-notice')?.textContent).toContain('重新加载蓝图')
+    const ch1Button = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp-plan button')]
+      .find(btn => btn.textContent?.includes('夜访盐港'))!
+    await act(async () => ch1Button.click())
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    expect(upsertCalls).toBe(0)
+
+    const ledgerWhileStale = getChapterCardProjectDraft(
+      parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID]),
+      session.projectPath,
+    )
+    expect(ledgerWhileStale?.blueprints[0]?.characters).toEqual(['陆沉', '路人'])
+    expect(ledgerWhileStale?.savedBlueprints?.[0]?.characters).toEqual(['陆沉'])
+
+    failBlueprintRefresh = false
+    await act(async () => retryReloadButton.click())
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp .pi-notice')).toBeNull()
+      expect(hasPendingBlueprintRenameRefresh(session)).toBe(false)
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('路人')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+      expect(host!.querySelector<HTMLSelectElement>('.stage-bp-pov')?.value).toBe('陆沉')
+    })
+
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+      expect(blueprintRows[0]).toMatchObject({
+        chapterNumber: 1,
+        characters: ['陆沉', '路人'],
+        povCharacter: '陆沉',
+      })
+    })
+  })
+
+  it('刷新失败后尝试改标题再卸载重开：草稿账本未被过期编辑器覆写旧名，重开后完整保留未保存标题与新名', async () => {
+    const baseInvoke = invoke.getMockImplementation()!
+    let failBlueprintRefresh = false
+    let getAllAfterCommit = 0
+    let upsertCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:character-roster-commit') {
+        const res = await baseInvoke(channel, ...args)
+        failBlueprintRefresh = true
+        return res
+      }
+      if (channel === 'db:blueprint-get-all' && failBlueprintRefresh) {
+        getAllAfterCommit += 1
+        if (getAllAfterCommit === 1) return baseInvoke(channel, ...args)
+        throw new Error('IPC_BLUEPRINT_REFRESH_FAILED')
+      }
+      if (channel === 'db:blueprint-upsert') upsertCalls += 1
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·未保存')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const nameInput = [...host!.querySelectorAll<HTMLElement>('.cast-field')]
+      .find(field => field.querySelector('label')?.textContent === '姓名')!
+      .querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '陆沉')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveCharacterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存角色'))!
+    await act(async () => saveCharacterButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector<HTMLElement>('.stage-bp .pi-notice')?.textContent).toContain('重新加载蓝图')
+    })
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·过期覆盖尝试')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港·未保存')
+
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    const ledgerAfterUnmount = getChapterCardProjectDraft(
+      parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID]),
+      session.projectPath,
+    )
+    expect(ledgerAfterUnmount?.blueprints[0]).toMatchObject({
+      title: '夜访盐港·未保存',
+      characters: ['沈青', '陆沉'],
+      povCharacter: '陆沉',
+    })
+
+    failBlueprintRefresh = false
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港·未保存')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+      expect(host!.querySelector<HTMLSelectElement>('.stage-bp-pov')?.value).toBe('陆沉')
+    })
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+      expect(blueprintRows[0]).toMatchObject({
+        chapterNumber: 1,
+        title: '夜访盐港·未保存',
+        characters: ['沈青', '陆沉'],
+        povCharacter: '陆沉',
+      })
+    })
   })
 })

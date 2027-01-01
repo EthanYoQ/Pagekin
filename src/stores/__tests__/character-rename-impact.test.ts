@@ -21,6 +21,7 @@ import {
   clearPendingBlueprintRenameSync,
   getPendingBlueprintRenameRefreshSnapshot,
   hasPendingBlueprintRenameRefresh,
+  isBlueprintEditorLockedForRename,
   markBlueprintEditorRefreshFailed,
   onDirectoryBlueprintsLoaded,
   recordBlueprintRenameRefreshRequired,
@@ -1215,5 +1216,40 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
     await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
 
     expect(useCharacterStore.getState().renameImpact).toBeNull()
+  })
+
+  it('isBlueprintEditorLockedForRename 覆盖异步同步窗口与单编辑器过期集合并触发订阅通知', () => {
+    const editorA = registerMountedBlueprintEditor(sessionA)
+    const editorB = registerMountedBlueprintEditor(sessionA)
+    const listener = vi.fn()
+    const unsubscribe = subscribeBlueprintRenameRefresh(listener)
+    try {
+      expect(isBlueprintEditorLockedForRename(sessionA, editorA.editorId)).toBe(false)
+      const release = beginBlueprintRenameSync(sessionA)
+      expect(listener).toHaveBeenCalledTimes(1)
+      expect(isBlueprintEditorLockedForRename(sessionA, editorA.editorId)).toBe(true)
+      expect(isBlueprintEditorLockedForRename(sessionB, editorA.editorId)).toBe(false)
+
+      recordBlueprintRenameRefreshRequired(sessionA)
+      const revision = getPendingBlueprintRenameRefreshSnapshot()!.revision
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.staleEditorIds.has(editorA.editorId)).toBe(true)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.staleEditorIds.has(editorB.editorId)).toBe(true)
+
+      release()
+      expect(isBlueprintEditorLockedForRename(sessionA, editorA.editorId)).toBe(true)
+      expect(isBlueprintEditorLockedForRename(sessionA, editorB.editorId)).toBe(true)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editorA.editorId, revision)
+      expect(isBlueprintEditorLockedForRename(sessionA, editorA.editorId)).toBe(false)
+      expect(isBlueprintEditorLockedForRename(sessionA, editorB.editorId)).toBe(true)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editorB.editorId, revision)
+      expect(isBlueprintEditorLockedForRename(sessionA, editorB.editorId)).toBe(false)
+    } finally {
+      unsubscribe()
+      editorA.unregister()
+      editorB.unregister()
+      clearPendingBlueprintRenameSync()
+    }
   })
 })

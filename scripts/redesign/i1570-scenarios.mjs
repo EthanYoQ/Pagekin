@@ -117,7 +117,9 @@ export const I1570_SCENARIOS = {
         ],
       )
       assert.equal(dbProof.blueprints[0].keyEvents, SEEDED_BLUEPRINTS[0].keyEvents)
-      assert.ok(dbProof.blueprints.slice(4).every(bp => bp.characters.length === 0 && bp.povCharacter === ''))
+      const remaining = dbProof.blueprints.slice(4)
+      assert.deepEqual(remaining.map(item => item.chapterNumber), [5, 6, 7, 8, 9, 10, 11, 12], '未触及的第 5–12 章蓝图记录应完整保留')
+      assert.ok(remaining.every(bp => bp.characters.length === 0 && bp.povCharacter === ''))
       const expectedFinalized = Object.entries(STAGE_SAMPLE.finalized)
         .map(([chapterNumber, body]) => ({ chapterNumber: Number(chapterNumber), body }))
         .sort((a, b) => a.chapterNumber - b.chapterNumber)

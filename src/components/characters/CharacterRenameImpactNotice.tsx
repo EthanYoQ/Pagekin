@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react'
 import type { LocalizedText } from '../../i18n/core'
-import { hasCharacterRenameImpact, type CharacterRenameCoreField, type CharacterRenameImpact } from '../../shared/character-roster'
+import { characterRosterIdentityKey, hasCharacterRenameImpact, type CharacterRenameCoreField, type CharacterRenameImpact } from '../../shared/character-roster'
 import { pluralEn } from '../../shared/plural-en'
 import { sameProjectPathKey, sameProjectSessionContext } from '../../shared/project-session-context'
 import { useCharacterStore } from '../../stores/character-store'
@@ -57,13 +57,19 @@ function formatChapterList(chapters: readonly number[], text: LocalizedText) {
 }
 
 function formatRenamePairs(impact: CharacterRenameImpact, text: LocalizedText): string {
-  const pairs = impact.renames.slice(0, MAX_INLINE_RENAMES).map(item => text(
-    `「${item.previousName}」→「${item.newName}」`,
-    `"${item.previousName}" to "${item.newName}"`,
-    `「${item.previousName}」→「${item.newName}」`,
-  )).join(text('、', ', ', '、'))
-  if (impact.renames.length <= MAX_INLINE_RENAMES) return pairs
-  return text(`${pairs}等 ${impact.renames.length} 位角色`, `${pairs}, and ${impact.renames.length - MAX_INLINE_RENAMES} more`, `${pairs}ほか計${impact.renames.length}人`)
+  const approved = impact.approvedBlueprintReplacements
+  const matched = approved ? impact.renames.filter(item => Object.prototype.hasOwnProperty.call(approved, characterRosterIdentityKey(item.previousName))) : impact.renames
+  const source = matched.length > 0 ? matched : impact.renames
+  const pairs = source.slice(0, MAX_INLINE_RENAMES).map(item => text(`「${item.previousName}」→「${item.newName}」`, `"${item.previousName}" to "${item.newName}"`, `「${item.previousName}」→「${item.newName}」`)).join(text('、', ', ', '、'))
+  if (source.length <= MAX_INLINE_RENAMES) return pairs
+  return text(`${pairs}等 ${source.length} 位角色`, `${pairs}, and ${source.length - MAX_INLINE_RENAMES} more`, `${pairs}ほか計${source.length}人`)
+}
+
+function syncedFieldsLabel(charsCount: number, povCount: number, text: LocalizedText, quoted: boolean): string {
+  const hasChars = charsCount > 0 || povCount === 0, hasPov = povCount > 0 || charsCount === 0
+  if (hasChars && hasPov) return quoted ? text('「出场人物」与「视角人物」', 'Characters and Point of view', '「登場人物」と「視点人物」') : text('出场与视角人物', 'Characters and Point of view', '登場人物・視点人物')
+  if (hasChars) return quoted ? text('「出场人物」', 'Characters', '「登場人物」') : text('出场人物', 'Characters', '登場人物')
+  return quoted ? text('「视角人物」', 'Point of view', '「視点人物」') : text('视角人物', 'Point of view', '視点人物')
 }
 
 function resolveNoticeTone(ambiguousCount: number, hasRemnants: boolean): NoticeTone {
@@ -72,12 +78,12 @@ function resolveNoticeTone(ambiguousCount: number, hasRemnants: boolean): Notice
   return 'ok'
 }
 
-function resolveNoticeTitle(syncedCount: number, ambiguousCount: number, text: LocalizedText): string {
+function resolveNoticeTitle(syncedCount: number, ambiguousCount: number, fieldsLabel: string, text: LocalizedText): string {
   if (syncedCount > 0) {
     return text(
-      `已同步 ${syncedCount} 章蓝图的出场与视角人物`,
-      `Updated Characters and Point of view in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`,
-      `${syncedCount}章のブループリントの登場人物・視点人物を同期しました`,
+      `已同步 ${syncedCount} 章蓝图的${fieldsLabel}`,
+      `Updated ${fieldsLabel} in ${syncedCount} ${pluralEn(syncedCount, 'blueprint chapter')}`,
+      `${syncedCount}章のブループリントの${fieldsLabel}を同期しました`,
     )
   }
   if (ambiguousCount > 0) {
@@ -115,7 +121,9 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
     || remnants.draftChapters.length > 0 || remnants.continuityChapters.length > 0
 
   const tone = resolveNoticeTone(ambiguousCount, hasRemnants)
-  const title = resolveNoticeTitle(syncedCount, ambiguousCount, text)
+  const titleFields = syncedFieldsLabel(impact.syncedCharactersFieldCount, impact.syncedPovFieldCount, text, false)
+  const bodyFields = syncedFieldsLabel(impact.syncedCharactersFieldCount, impact.syncedPovFieldCount, text, true)
+  const title = resolveNoticeTitle(syncedCount, ambiguousCount, titleFields, text)
 
   const pairs = formatRenamePairs(impact, text)
   const syncedChapters = syncedCount > 0 ? formatChapterList(impact.syncedBlueprintChapters, text) : null
@@ -167,15 +175,21 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
       {syncedChapters && (
         <p>{hasPromptRemnants
           ? text(
-              `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的「出场人物」与「视角人物」；下方仍有剧情描述或大纲保留旧名，写新章前建议一并核对。`,
-              `Updated Characters and Point of view in ${syncedChapters.inline} (${pairs}). Descriptions or outlines below still keep the previous name; review them before drafting new chapters.`,
-              `${pairs} に合わせて${syncedChapters.inline}のブループリントの「登場人物」と「視点人物」を更新しました。下のあらすじやアウトラインには旧名が残っているため、新しい章を書く前にあわせてご確認ください。`,
+              `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的${bodyFields}；下方仍有剧情描述或大纲保留旧名，写新章前建议一并核对。`,
+              `Updated ${bodyFields} in ${syncedChapters.inline} (${pairs}). Descriptions or outlines below still keep the previous name; review them before drafting new chapters.`,
+              `${pairs} に合わせて${syncedChapters.inline}のブループリントの${bodyFields}を更新しました。下のあらすじやアウトラインには旧名が残っているため、新しい章を書く前にあわせてご確認ください。`,
             )
-          : text(
-              `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的「出场人物」与「视角人物」，新建草稿将直接使用新名。`,
-              `Updated Characters and Point of view in ${syncedChapters.inline} (${pairs}). New drafts will use the updated name.`,
-              `${pairs} に合わせて${syncedChapters.inline}のブループリントの「登場人物」と「視点人物」を更新しました。今後の新規草稿では新しい名前が使われます。`,
-            )}</p>
+          : ambiguousCount > 0
+            ? text(
+                `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的${bodyFields}。`,
+                `Updated ${bodyFields} in ${syncedChapters.inline} (${pairs}).`,
+                `${pairs} に合わせて${syncedChapters.inline}のブループリントの${bodyFields}を更新しました。`,
+              )
+            : text(
+                `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的${bodyFields}，新建草稿将直接使用新名。`,
+                `Updated ${bodyFields} in ${syncedChapters.inline} (${pairs}). New drafts will use the updated name.`,
+                `${pairs} に合わせて${syncedChapters.inline}のブループリントの${bodyFields}を更新しました。今後の新規草稿では新しい名前が使われます。`,
+              )}</p>
       )}
       {ambiguousChapters && (
         <p>{text(
