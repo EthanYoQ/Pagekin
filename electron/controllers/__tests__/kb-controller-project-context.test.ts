@@ -535,6 +535,43 @@ describe('knowledge-base controller project context guard', () => {
     expect(mocks.run).not.toHaveBeenCalled()
   })
 
+  it('rechecks the initiating session lease inside kb:resolve-protected-final-copy assertActive when reopened at the same path', async () => {
+    let activeLeaseId = 'lease-1'
+    mocks.assertCurrentProjectContext.mockImplementation((context: { leaseId?: string; projectPath?: string } | undefined, currentProjectPath: string) => {
+      if (!context?.projectPath || !context.leaseId) throw new Error('PROJECT_SESSION_REQUIRED')
+      if (context.leaseId !== activeLeaseId) throw new Error('PROJECT_SESSION_STALE')
+      if (context.projectPath !== currentProjectPath) throw new Error('PROJECT_SESSION_DATABASE_MISMATCH')
+      return { rootPath: currentProjectPath }
+    })
+    let assertActiveCallback: (() => void) | undefined
+    mocks.run.mockImplementation(async (operation: (kb: {
+      resolveProtectedFinalCopy: (
+        projectPath: string,
+        draftId: number,
+        expectedOldContent: string,
+        model: unknown,
+        assertActive: () => void,
+      ) => Promise<unknown>
+    }) => unknown) => operation({
+      resolveProtectedFinalCopy: async (_projectPath, _draftId, _expectedOldContent, _model, assertActive) => {
+        assertActiveCallback = assertActive
+        assertActive()
+        activeLeaseId = 'lease-2'
+        assertActive()
+        return { success: true }
+      },
+    }))
+
+    await expect(rawHandler('kb:resolve-protected-final-copy')(
+      {},
+      'C:/projects/A',
+      3,
+      '旧副本内容',
+      { projectId: 'project-A', leaseId: 'lease-1', projectPath: 'C:/projects/A' },
+    )).rejects.toThrow('PROJECT_SESSION_STALE')
+    expect(assertActiveCallback).toBeTypeOf('function')
+  })
+
 })
 describe('reference import failures', () => {
   it.each([

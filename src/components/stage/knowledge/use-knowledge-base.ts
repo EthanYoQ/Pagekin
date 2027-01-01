@@ -438,7 +438,14 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     ? restoreFailuresState.items.filter(item => recoverableIds.has(item.draftId))
     : []
   const blocked = missingFinals.filter(item => item.status !== 'recoverable')
-  const [protectedCopy, setProtectedCopy] = useState<{ draftId: number; chapterNumber: number; content: string; session: ProjectSessionContext } | null>(null)
+  const [protectedCopy, setProtectedCopy] = useState<{
+    draftId: number
+    chapterNumber: number
+    content: string
+    session: ProjectSessionContext
+    reloadFailed?: boolean
+    reloadError?: string
+  } | null>(null)
   const [importing, setImporting] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [localDraft, setLocalDraft] = useState<KnowledgeDraft>(EMPTY_DRAFT)
@@ -722,7 +729,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
 
   const resolveProtectedCopy = async () => {
     const current = protectedCopy && protectedCopy.session.leaseId === sessionLease ? protectedCopy : null
-    if (!current || !isProjectSessionCurrent(current.session) || isFinalMutationBusy()) return
+    if (!current || current.reloadFailed || !isProjectSessionCurrent(current.session) || isFinalMutationBusy()) return
     const { draftId, chapterNumber, content: expectedOldContent, session } = current
     const expectedProjectPath = session.projectPath
     const token = Symbol()
@@ -767,23 +774,62 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         return
       }
       if (result.error === 'KNOWLEDGE_BASE_COPY_CHANGED') {
-        toast.warning(text(
-          `第 ${chapterNumber} 章旧副本已变化，已重新读取，请核对后再操作。`,
-          `The old copy of chapter ${chapterNumber} changed. Reloaded it. Review before continuing.`,
-          `第${chapterNumber}章の旧コピーが変更されました。再読み込みした内容を確認してください。`,
-        ))
-        const latestContent = await ignoreFailure('未读到最新旧副本内容', async () =>
-          unwrapKnowledgeValue(await ipc.invokeWithProjectSession(session, 'kb:read-protected-final-copy', draftId, expectedProjectPath)),
-        )
+        let latestContent: string | null | undefined
+        let reloadFailure: unknown
+        try {
+          latestContent = unwrapKnowledgeValue(
+            await ipc.invokeWithProjectSession(session, 'kb:read-protected-final-copy', draftId, expectedProjectPath),
+          )
+        } catch (error) {
+          reloadFailure = error
+        }
         if (!isProjectSessionCurrent(session)) return
-        if (mountedRef.current) {
-          if (typeof latestContent === 'string') {
-            setProtectedCopy(previous => (previous === current ? { ...current, content: latestContent } : previous))
-          } else if (latestContent === null) {
+        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession: session })
+        if (typeof latestContent === 'string') {
+          if (mountedRef.current) {
+            setProtectedCopy(previous => (
+              previous === current ? { ...current, content: latestContent, reloadFailed: false, reloadError: undefined } : previous
+            ))
+          }
+          toast.warning(text(
+            `第 ${chapterNumber} 章旧副本已变化，已重新读取，请核对后再操作。`,
+            `The old copy of chapter ${chapterNumber} changed. Reloaded it. Review before continuing.`,
+            `第${chapterNumber}章の旧コピーが変更されました。再読み込みした内容を確認してください。`,
+          ))
+          return
+        }
+        if (latestContent === null) {
+          if (mountedRef.current) {
             setProtectedCopy(previous => (previous === current ? null : previous))
           }
+          toast.info(text(
+            `第 ${chapterNumber} 章旧副本状态已变，请回到列表查看。`,
+            `Chapter ${chapterNumber} is no longer in conflict. Check the list for its latest state.`,
+            `第${chapterNumber}章の旧コピーの状態が変わりました。一覧で最新状態を確認してください。`,
+          ))
+          return
         }
-        globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession: session })
+        const errorMessage = reloadFailure !== undefined
+          ? failureText(currentInterfaceLocale(), titledFailure(
+              note(
+                '第 {chapter} 章旧副本已变化，未能重读最新内容',
+                'The old copy of chapter {chapter} changed and could not be reloaded.',
+                '第{chapter}章の旧コピーが変更されましたが、最新内容を読み込めませんでした。',
+                { chapter: chapterNumber },
+              ),
+              reasonOf(reloadFailure),
+            ))
+          : text(
+              `第 ${chapterNumber} 章旧副本已变化，未能重读最新内容。`,
+              `The old copy of chapter ${chapterNumber} changed and could not be reloaded.`,
+              `第${chapterNumber}章の旧コピーが変更されましたが、最新内容を読み込めませんでした。`,
+            )
+        if (mountedRef.current) {
+          setProtectedCopy(previous => (
+            previous === current ? { ...current, reloadFailed: true, reloadError: errorMessage } : previous
+          ))
+        }
+        toast.error(errorMessage)
         return
       }
       if (result.backupDocId) {

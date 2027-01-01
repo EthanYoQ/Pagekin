@@ -179,6 +179,12 @@ export function writeKnowledgeCopy(projectStorageRoot: string, docId: string, co
   }
 }
 
+export function removeKnowledgeCopy(projectStorageRoot: string, docId: string): void {
+  const file = knowledgeCopyPath(projectStorageRoot, docId)
+  copyVerdicts.delete(file)
+  fs.rmSync(file, { force: true })
+}
+
 export function knowledgeCopyIndexed(copy: KnowledgeCopy): boolean {
   return !copy.indexDirty && contentHash(copy.content) === copy.indexedHash
 }
@@ -1079,14 +1085,17 @@ async function writeDocumentInfo(
   db: lancedb.Connection,
   tableNames: readonly string[],
   docInfo: DocumentInfo,
+  onWriteAttempt?: () => void,
 ): Promise<void> {
   if (!tableNames.includes(DOCS_TABLE_NAME)) {
+    onWriteAttempt?.()
     await db.createTable(DOCS_TABLE_NAME, [docInfo])
     return
   }
   const docsTable = await db.openTable(DOCS_TABLE_NAME)
   await ensureCorpusKindColumn(docsTable)
   if (docInfo.materialRole) await ensureMaterialRoleColumn(docsTable)
+  onWriteAttempt?.()
   await docsTable.add([docInfo])
 }
 
@@ -1125,7 +1134,8 @@ async function rollbackCurrentWrite(
   db: lancedb.Connection,
   chunkIds: readonly string[],
   docId: string,
-): Promise<void> {
+): Promise<{ documentStillPresent: boolean }> {
+  let documentStillPresent = false
   try {
     const tableNames = await db.tableNames()
     const escapedDocId = docId.replace(/'/g, "''")
@@ -1134,18 +1144,24 @@ async function rollbackCurrentWrite(
         const table = await db.openTable(tableName)
         if (tableName === DOCS_TABLE_NAME) {
           await table.delete(`id = '${escapedDocId}'`)
+          if (await table.countRows(`id = '${escapedDocId}'`) > 0) {
+            documentStillPresent = true
+          }
         } else if (tableName === TABLE_NAME || tableName.startsWith(EMBEDDING_TABLE_PREFIX)) {
           for (const chunkId of chunkIds) {
             await table.delete(`id = '${chunkId.replace(/'/g, "''")}'`)
           }
         }
       } catch (error) {
+        if (tableName === DOCS_TABLE_NAME) documentStillPresent = true
         console.warn(`[AI Novel VectorStore] 回滚 ${tableName} 的本次写入失败:`, error)
       }
     }
   } catch (error) {
+    documentStillPresent = true
     console.warn('[AI Novel VectorStore] 读取回滚目标失败:', error)
   }
+  return { documentStillPresent }
 }
 
 export async function addChunks(
@@ -1161,6 +1177,8 @@ export async function addChunks(
     corpusKind?: KnowledgeCorpusKind
     materialRole?: KnowledgeMaterialRole
     supersedes?: (document: DocumentInfo) => boolean
+    assertActive?: () => void
+    onPublished?: () => void
   },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
   return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => addChunksInternal(projectPath, docId, fileName, chunks, embedding, filePath, metadata))
@@ -1191,6 +1209,8 @@ async function addChunksInternal(
     corpusKind?: KnowledgeCorpusKind
     materialRole?: KnowledgeMaterialRole
     supersedes?: (document: DocumentInfo) => boolean
+    assertActive?: () => void
+    onPublished?: () => void
   },
   options?: { tidy?: boolean },
 ): Promise<{ success: boolean; chunkCount: number; removed?: string[]; error?: string }> {
@@ -1204,6 +1224,7 @@ async function addChunksInternal(
 
   let db: lancedb.Connection | undefined
   let rollbackRequired = false
+  let documentWriteAttempted = false
   let chunkIds: string[] = []
   let embeddingWrite: EmbeddingWrite | undefined
   try {
@@ -1266,8 +1287,9 @@ async function addChunksInternal(
       corpusKind,
       ...(metadata?.materialRole ? { materialRole: metadata.materialRole } : {}),
     }
+    metadata?.assertActive?.()
     rollbackRequired = true
-    await writeDocumentInfo(db, tableNames, docInfo)
+    await writeDocumentInfo(db, tableNames, docInfo, () => { documentWriteAttempted = true })
 
     await appendCanonicalRecords(db, await db.tableNames(), canonicalRecords)
 
@@ -1276,6 +1298,7 @@ async function addChunksInternal(
     }
 
     rollbackRequired = false
+    metadata?.onPublished?.()
 
     let removed: string[] | undefined
     if (metadata?.supersedes) {
@@ -1290,7 +1313,10 @@ async function addChunksInternal(
     return { success: true, chunkCount: chunks.length, ...(removed ? { removed } : {}) }
   } catch (error) {
     if (rollbackRequired && db) {
-      await rollbackCurrentWrite(db, chunkIds, docId)
+      const { documentStillPresent } = await rollbackCurrentWrite(db, chunkIds, docId)
+      if (documentWriteAttempted && documentStillPresent) {
+        metadata?.onPublished?.()
+      }
     }
     if (rollbackRequired && db && embeddingWrite) {
       await compensateEmbeddingWrite(db, embeddingWrite, chunkIds)
@@ -1464,7 +1490,7 @@ async function removeDocumentsInternal(projectPath: string, ids: string[]): Prom
     return false
   }
   for (const id of ids) {
-    try { fs.rmSync(knowledgeCopyPath(getProjectDataRoot(projectPath), id), { force: true }) }
+    try { removeKnowledgeCopy(getProjectDataRoot(projectPath), id) }
     catch (error) { console.warn('[AI Novel VectorStore] 资料已删除，副本文件没删掉:', error) }
   }
   return true

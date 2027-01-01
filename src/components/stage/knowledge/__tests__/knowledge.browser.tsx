@@ -2333,6 +2333,91 @@ describe('知识库', () => {
     expect(successSpy).not.toHaveBeenCalled()
     expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false)
   })
+
+  it.each([
+    ['reject', async (): Promise<unknown> => { throw new Error('KNOWLEDGE_BASE_UNWRITABLE') }],
+    ['undefined', async (): Promise<unknown> => undefined],
+  ] as const)('冲突旧副本返回 KNOWLEDGE_BASE_COPY_CHANGED 且重读失败（%s）时，不谎称已重读、给出错误提示并保持覆写按钮禁用', async (_kind, failRead) => {
+    const base = invoke.getMockImplementation()!
+    const missing = [{ chapterNumber: 3, draftId: 17, status: 'conflict' as const }]
+    let readCount = 0
+    let resolveCalls = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') {
+        readCount += 1
+        if (readCount === 1) return '初次打开看到的旧副本'
+        return failRead()
+      }
+      if (channel === 'kb:resolve-protected-final-copy') {
+        resolveCalls += 1
+        return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+      }
+      return base(channel, ...args)
+    })
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => undefined)
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('查看第 3 章旧副本')).toBeTruthy())
+    await click('查看第 3 章旧副本')
+
+    const syncButton = () => button('另存为创作资料并覆盖同步')!
+    expect(syncButton().disabled).toBe(false)
+    await click('另存为创作资料并覆盖同步')
+
+    await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1))
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(errorSpy.mock.calls[0]?.[0]).toContain('第 3 章旧副本已变化')
+    expect(errorSpy.mock.calls[0]?.[0]).not.toMatch(IMPLEMENTATION_TERMS)
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog).toBeTruthy()
+    expect(dialog.querySelector('.pi-notice[data-tone="danger"]')?.textContent).toContain('旧副本已变化，未能重新读取')
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('初次打开看到的旧副本')
+    expect(syncButton().disabled).toBe(true)
+    expect(button('关闭')?.disabled).toBe(false)
+
+    await act(async () => syncButton().click())
+    expect(resolveCalls).toBe(1)
+
+    await click('关闭')
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull())
+  })
+
+  it('英文界面下冲突旧副本重读失败显示英文错误且不启用覆写按钮', async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    const base = invoke.getMockImplementation()!
+    const missing = [{ chapterNumber: 3, draftId: 17, status: 'conflict' as const }]
+    let readCount = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:read-protected-final-copy') {
+        readCount += 1
+        if (readCount === 1) return 'Initial edited old copy'
+        throw new Error('KNOWLEDGE_BASE_UNWRITABLE')
+      }
+      if (channel === 'kb:resolve-protected-final-copy') {
+        return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+      }
+      return base(channel, ...args)
+    })
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => undefined)
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+
+    await act(async () => root!.render(<StageKnowledge tabId={KB_TAB} />))
+    await vi.waitFor(() => expect(button('View old copy of chapter 3')).toBeTruthy())
+    await click('View old copy of chapter 3')
+    await click('Save to planning material and sync')
+
+    await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledTimes(1))
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(errorSpy.mock.calls[0]?.[0]).toContain('could not be reloaded')
+    expect(errorSpy.mock.calls[0]?.[0]).not.toMatch(/[A-Z]{3,}_|\p{Script=Han}/u)
+    expect(errorSpy.mock.calls[0]?.[0]).not.toMatch(IMPLEMENTATION_TERMS)
+    expect(button('Save to planning material and sync')?.disabled).toBe(true)
+    expect(button('Close')?.disabled).toBe(false)
+  })
 })
 
 describe('导入同名资料', () => {

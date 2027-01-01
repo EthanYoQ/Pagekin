@@ -1,4 +1,4 @@
-import { ignoreFailure } from '../src/shared/ignore-failure'
+import { ignoreFailure, ignoreFailureSync } from '../src/shared/ignore-failure'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -48,6 +48,7 @@ import {
   readDocuments,
   knowledgeCopyIndexed,
   readKnowledgeCopy,
+  removeKnowledgeCopy,
   staleCopyDocuments,
   storeRebuiltVectors,
   tidyRebuiltVectors,
@@ -425,16 +426,35 @@ async function writeImportedText(
   embedding: EmbeddingVectors | undefined,
   materialRole: KnowledgeMaterialRole,
   supersedes?: (document: DocumentInfo) => boolean,
+  assertActive?: () => void,
 ): Promise<KnowledgeImportResult> {
+  assertActive?.()
   const docId = randomUUID()
-  writeKnowledgeCopy(getProjectDataRoot(projectPath), docId, {
+  const projectStorageRoot = getProjectDataRoot(projectPath)
+  writeKnowledgeCopy(projectStorageRoot, docId, {
     content: text, indexedHash: createHash('sha256').update(text).digest('hex'), edited: false, indexDirty: false,
   })
-  const result = await addImportedChunks(projectPath, docId, fileName, chunks, embedding, `${KNOWLEDGE_COPY_MARKER}${docId}`,
-    { ...parseChapterMetaFromFileName(fileName), corpusKind: 'project-knowledge', materialRole, supersedes })
-  return result.success
-    ? { success: true, docId, chunkCount: chunks.length, replaced: result.removed }
-    : { success: false, error: result.error }
+  let published = false
+  try {
+    const result = await addImportedChunks(projectPath, docId, fileName, chunks, embedding, `${KNOWLEDGE_COPY_MARKER}${docId}`,
+      {
+        ...parseChapterMetaFromFileName(fileName),
+        corpusKind: 'project-knowledge',
+        materialRole,
+        supersedes,
+        assertActive,
+        onPublished: () => { published = true },
+      })
+    if (result.success) {
+      published = true
+      return { success: true, docId, chunkCount: chunks.length, replaced: result.removed }
+    }
+    return { success: false, error: result.error }
+  } finally {
+    if (!published) {
+      ignoreFailureSync(`清理未发布资料副本失败 ${docId}`, () => removeKnowledgeCopy(projectStorageRoot, docId))
+    }
+  }
 }
 
 async function missingFinalLinks(projectPath: string, assertActive: () => void) {
@@ -527,6 +547,7 @@ export async function resolveProtectedFinalCopy(
           if (existing.copy && !knowledgeCopyIndexed(existing.copy)) {
             const indexed = await indexDocumentCopy(existing.document.id, existing.copy, projectPath, model)
             if (!indexed.success) {
+              assertActive()
               return { success: false, error: indexed.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED' }
             }
           }
@@ -543,8 +564,11 @@ export async function resolveProtectedFinalCopy(
             importedChunks(oldContent, model),
             undefined,
             'author-material',
+            undefined,
+            assertActive,
           )
           if (!written.success || !written.docId) {
+            assertActive()
             return { success: false, error: written.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED' }
           }
           backupDocId = written.docId
@@ -556,6 +580,7 @@ export async function resolveProtectedFinalCopy(
       }
     }
 
+    assertActive()
     const { contentSnapshot, targetFileName, chapterTitle } = source
     try {
       await restoreFinalChapterChunks(

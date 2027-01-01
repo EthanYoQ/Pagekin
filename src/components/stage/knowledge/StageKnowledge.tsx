@@ -741,7 +741,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                   </Button>
                   <Button
                     variant="primary"
-                    disabled={kb.resolvingProtectedCopy || kb.restoring || kb.clearing}
+                    disabled={kb.resolvingProtectedCopy || kb.restoring || kb.clearing || Boolean(kb.protectedCopy.reloadFailed)}
                     aria-busy={kb.resolvingProtectedCopy || undefined}
                     onClick={() => void kb.resolveProtectedCopy()}
                   >
@@ -754,6 +754,11 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 </>
               )}
             >
+              {kb.protectedCopy.reloadError && (
+                <Notice tone="danger" title={text('旧副本已变化，未能重新读取', 'Could not reload the latest old copy', '旧コピーを再読み込みできませんでした')}>
+                  {kb.protectedCopy.reloadError}
+                </Notice>
+              )}
               <textarea className="stage-kb-editor" readOnly rows={10} aria-label={text('旧副本全文', 'Old copy text', '旧コピーの全文')} value={kb.protectedCopy.content} />
             </InkDialog>
           )

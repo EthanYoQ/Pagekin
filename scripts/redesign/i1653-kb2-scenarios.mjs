@@ -19,6 +19,7 @@ const EMBEDDING_MODEL = Object.freeze({
 })
 
 const OLD_COPY_CONTENT = '旧版手改批注：三号灯塔下藏着祖父留下的铜钥匙。'
+const CONFLICT_DOC_ID = 'conflict-final-3'
 
 async function assertNoticeFrameless(page) {
   const styles = await page.locator('.stage-kb .pi-notice').evaluateAll(nodes => nodes.map(node => {
@@ -110,11 +111,10 @@ export const I1653_KB2_SCENARIOS = {
         assert.equal((await invoke(page, 'db:finalization-link-knowledge-document', ch4Draft.id, ch4Imported.docId, projectPath, session)).success, true)
 
         const ch3Draft = await invoke(page, 'db:draft-get-finalized', 3, projectPath, session)
-        const conflictDocId = 'conflict-final-3'
-        assert.equal((await invoke(page, 'db:finalization-link-knowledge-document', ch3Draft.id, conflictDocId, projectPath, session)).success, true)
+        assert.equal((await invoke(page, 'db:finalization-link-knowledge-document', ch3Draft.id, CONFLICT_DOC_ID, projectPath, session)).success, true)
         const copiesDir = path.join(projectPath, '.ai-novel', 'knowledge-copies')
         fs.mkdirSync(copiesDir, { recursive: true })
-        const copyPath = path.join(copiesDir, `${createHash('sha256').update(conflictDocId, 'utf8').digest('hex')}.json`)
+        const copyPath = path.join(copiesDir, `${createHash('sha256').update(CONFLICT_DOC_ID, 'utf8').digest('hex')}.json`)
         fs.writeFileSync(copyPath, JSON.stringify({
           content: OLD_COPY_CONTENT,
           edited: true,
@@ -186,14 +186,20 @@ export const I1653_KB2_SCENARIOS = {
       const missingAfter = await invoke(page, 'kb:missing-final-chapters', session.projectPath, session)
       assert.deepEqual(missingAfter, [], `同步后冲突告警应清零：${JSON.stringify(missingAfter)}`)
 
-      const backupHits = await invoke(page, 'kb:search', '铜钥匙', 5, session.projectPath, session)
-      assert.ok(backupHits.some(hit => hit.role === 'author-material' && hit.fileName === '第3章旧副本备份.txt'),
-        `创作资料书架应可检索到备份旧副本：${JSON.stringify(backupHits)}`)
-
       const chapterKeyword = STAGE_SAMPLE.drafts[3].text.replace(/\s+/g, '').slice(0, 6)
-      const chapterHits = await invoke(page, 'kb:search', chapterKeyword, 5, session.projectPath, session)
-      assert.ok(chapterHits.some(hit => hit.role === 'finalized-chapter'),
-        `定稿章节检索应已恢复：${JSON.stringify(chapterHits)}`)
+      let backupHits
+      let chapterHits
+      assert.equal((await invoke(page, 'llm:set-default-embedding-model', null)).success, true)
+      try {
+        backupHits = await invoke(page, 'kb:search', '铜钥匙', 5, session.projectPath, session)
+        chapterHits = await invoke(page, 'kb:search', chapterKeyword, 5, session.projectPath, session)
+      } finally {
+        assert.equal((await invoke(page, 'llm:set-default-embedding-model', EMBEDDING_MODEL.id)).success, true)
+      }
+      assert.ok(backupHits.some(hit => hit.role === 'author-material' && hit.fileName === '第3章旧副本备份.txt' && hit.text.includes('铜钥匙')),
+        `创作资料书架应可按字词检索到备份旧副本：${JSON.stringify(backupHits)}`)
+      assert.ok(chapterHits.some(hit => hit.role === 'finalized-chapter' && hit.docId === CONFLICT_DOC_ID && hit.text.includes(chapterKeyword)),
+        `定稿章节字词检索应命中已恢复的第 3 章文档（docId=${CONFLICT_DOC_ID}，关键词=${chapterKeyword}）：${JSON.stringify(chapterHits)}`)
 
       const overflowResolved1440 = await measureOverflow(page)
       assert.equal(overflowResolved1440.page, 0)

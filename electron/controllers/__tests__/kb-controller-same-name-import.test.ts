@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -9,6 +10,7 @@ interface ListedDocument { id: string; fileName: string; role: string; protected
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, IpcHandler>(),
   projectPath: '',
+  activeLeaseId: 'lease',
   chapters: new Map<string, number>(),
   current: new Map<string, number>(),
   source: vi.fn((draftId: number, id: string): { contentSnapshot: string; targetFileName: string } | null => mocks.current.get(id) === draftId
@@ -25,7 +27,14 @@ vi.mock('../../database', async importOriginal => ({
   getCurrentProjectPath: () => mocks.projectPath,
 }))
 vi.mock('../../services/project-access', () => ({
-  projectAccess: { assertCurrentProjectContext: vi.fn(() => ({ rootPath: mocks.projectPath })) },
+  projectAccess: {
+    assertCurrentProjectContext: vi.fn((context: { leaseId?: string; projectPath?: string } | undefined, currentProjectPath: string | null) => {
+      if (!context?.leaseId || !context.projectPath) throw new Error('PROJECT_SESSION_REQUIRED')
+      if (context.leaseId !== mocks.activeLeaseId) throw new Error('PROJECT_SESSION_STALE')
+      if (!currentProjectPath || context.projectPath !== currentProjectPath) throw new Error('PROJECT_SESSION_DATABASE_MISMATCH')
+      return { rootPath: mocks.projectPath }
+    }),
+  },
 }))
 vi.mock('../../utils/config-utils', async importOriginal => ({
   ...await importOriginal<typeof import('../../utils/config-utils')>(),
@@ -40,6 +49,7 @@ vi.mock('../../repositories/finalization-repository', () => ({
 }))
 
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
+import { listTemporaryDirectory } from '../../../test/helpers/temporary-directory'
 import { importText, readDocumentCopy } from '../../knowledge-base'
 import { stopKnowledgeTidy } from '../../services/knowledge-tidy'
 import { leaveCopyUnindexed } from '../../../test/helpers/unindexed-knowledge-copy'
@@ -109,6 +119,7 @@ beforeEach(() => {
   mocks.handlers.clear()
   mocks.chapters.clear()
   mocks.current.clear()
+  mocks.activeLeaseId = 'lease'
   mocks.source.mockReset()
   mocks.projectPath = workspace()
   registerKBController()
@@ -829,6 +840,8 @@ it('冲突旧副本遇到已有不同内容同名备份时自动编号，阶段 
     error: 'KNOWLEDGE_BASE_UNWRITABLE',
   })
   expect(firstAttempt.backupDocId).toBeTruthy()
+  expect(fs.existsSync(copyFileOf(firstAttempt.backupDocId!))).toBe(true)
+  expect(readKnowledgeCopy(root, firstAttempt.backupDocId!)).toMatchObject({ content: oldText })
   expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
   expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([
     { chapterNumber: 3, draftId: 3, status: 'conflict' },
@@ -971,4 +984,152 @@ it.each(['', '   \n\t  '])('空内容或纯空白冲突旧副本跳过建创作�
   expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([
     expect.objectContaining({ docId: 'conflict-empty', role: 'finalized-chapter' }),
   ])
+})
+
+function tempWorkspace(): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-'))
+  roots.push(root)
+  prepareCanonicalStorageFixture(root)
+  return root
+}
+
+it('冲突解决在备份写入前或定稿覆写提交前遭遇同路径重开（会话租约替换），拒绝提交且不覆写目标文件', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const copiesDir = path.join(root, 'knowledge-copies')
+  const seeded = await importMaterial('已有创作资料', '已有资料.txt')
+  const oldText = '同路径重开期间不得误覆盖的手改旧副本。'
+  const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+  const db = await getConnection(mocks.projectPath)
+  const openTable = db.openTable
+  let documentsReads = 0
+  let pausedBeforeBackup!: () => void
+  const beforeBackupReached = new Promise<void>(resolve => { pausedBeforeBackup = resolve })
+  let resumeBeforeBackup!: () => void
+  const beforeBackupGate = new Promise<void>(resolve => { resumeBeforeBackup = resolve })
+
+  const openSpy1 = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+    if (args[0] === 'documents') {
+      documentsReads += 1
+      if (documentsReads === 2) {
+        pausedBeforeBackup()
+        await beforeBackupGate
+      }
+    }
+    return Reflect.apply(openTable, db, args)
+  })
+
+  const staleBeforeBackup = call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  await beforeBackupReached
+  mocks.activeLeaseId = 'lease-reopened-1'
+  resumeBeforeBackup()
+  await expect(staleBeforeBackup).rejects.toThrow('PROJECT_SESSION_STALE')
+  openSpy1.mockRestore()
+
+  mocks.activeLeaseId = 'lease'
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(listTemporaryDirectory(copiesDir).map(entry => entry.name).sort()).toEqual([
+    path.basename(copyFileOf(seeded.docId)),
+    path.basename(copyFileOf('conflict-3')),
+  ].sort())
+  expect(await library()).toEqual([['author-material', '已有资料.txt', '已有创作资料']])
+
+  let pausedBeforeCommit!: () => void
+  const beforeCommitReached = new Promise<void>(resolve => { pausedBeforeCommit = resolve })
+  let resumeBeforeCommit!: () => void
+  const beforeCommitGate = new Promise<void>(resolve => { resumeBeforeCommit = resolve })
+  let hookedCommit = false
+
+  const openSpy2 = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+    const table = await Reflect.apply(openTable, db, args)
+    if (args[0] === 'documents' && !hookedCommit) {
+      const add = table.add
+      vi.spyOn(table, 'add').mockImplementation(async (...values) => {
+        const result = await Reflect.apply(add, table, values)
+        if (!hookedCommit && JSON.stringify(values).includes('conflict-3')) {
+          hookedCommit = true
+          pausedBeforeCommit()
+          await beforeCommitGate
+        }
+        return result
+      })
+    }
+    return table
+  })
+
+  const staleBeforeCommit = call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  await beforeCommitReached
+  mocks.activeLeaseId = 'lease-reopened-2'
+  resumeBeforeCommit()
+  await expect(staleBeforeCommit).rejects.toThrow('PROJECT_SESSION_STALE')
+  openSpy2.mockRestore()
+  expect(hookedCommit).toBe(true)
+
+  mocks.activeLeaseId = 'lease'
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([
+    { chapterNumber: 3, draftId: 3, status: 'conflict' },
+  ])
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([])
+})
+
+it('阶段 1 备份索引发布失败时清理未发布备份 JSON，不留孤立文件；备份已发布但阶段 2 同步失败时保留已发布备份 JSON', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const copiesDir = path.join(root, 'knowledge-copies')
+  const oldText = '索引发布失败时不得留孤立副本的旧稿。'
+  const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+  const db = await getConnection(mocks.projectPath)
+  const createTable = db.createTable
+  const failBackupPublish = vi.spyOn(db, 'createTable').mockImplementation(async (...args) => {
+    if (args[0] === 'chunks') throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    return Reflect.apply(createTable, db, args)
+  })
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    expect(await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)).toEqual({
+      success: false,
+      error: 'KNOWLEDGE_BASE_DISK_FULL',
+    })
+  } finally {
+    failBackupPublish.mockRestore()
+    errorSpy.mockRestore()
+  }
+
+  expect(listTemporaryDirectory(copiesDir).map(entry => entry.name)).toEqual([path.basename(copyFileOf('conflict-3'))])
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(await library()).toEqual([])
+
+  const rename = fs.renameSync
+  const failStage2 = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === copyFileOf('conflict-3')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    rename(from, to)
+  })
+  let stage2Failed!: { success: boolean; backupDocId?: string; backupFileName?: string; error?: string }
+  try {
+    stage2Failed = await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  } finally {
+    failStage2.mockRestore()
+  }
+
+  expect(stage2Failed).toMatchObject({
+    success: false,
+    backupFileName: '第3章旧副本备份.txt',
+    error: 'KNOWLEDGE_BASE_UNWRITABLE',
+  })
+  expect(stage2Failed.backupDocId).toBeTruthy()
+  expect(fs.existsSync(copyFileOf(stage2Failed.backupDocId!))).toBe(true)
+  expect(readKnowledgeCopy(root, stage2Failed.backupDocId!)).toMatchObject({ content: oldText })
+  expect(listTemporaryDirectory(copiesDir).map(entry => entry.name).sort()).toEqual([
+    path.basename(copyFileOf('conflict-3')),
+    path.basename(copyFileOf(stage2Failed.backupDocId!)),
+  ].sort())
 })

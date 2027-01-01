@@ -4,7 +4,7 @@ import { showOpenDialogInLastDirectory } from '../utils/remembered-dialog'
 import type { IpcMainInvokeEvent } from 'electron'
 import { readJsonFile, GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG, MODELS_CONFIG_PATH } from '../utils/config-utils'
 import { normalizeModelProfiles, type StoredModelProfile } from '../utils/model-profiles'
-import { GlobalConfig, type KnowledgeRebuildUpdate, type KnowledgeTidyUpdate } from '../../src/shared/ipc-channels'
+import { GlobalConfig, type KnowledgeRebuildUpdate, type KnowledgeTidyUpdate, type ProjectSessionContext } from '../../src/shared/ipc-channels'
 import { isProjectSessionContext } from '../../src/shared/project-session-context'
 import { hasRequiredApiKey } from '../../src/shared/provider-presets'
 import { modelProtocolTraits, type EmbeddingProtocol } from '../../src/shared/model-protocols'
@@ -188,19 +188,20 @@ type KnowledgeBaseHandler<Args extends unknown[] = unknown[]> = (
 
 const KNOWLEDGE_BASE_GRANT_TTL_MS = 10 * 60 * 1000
 
-function registerKnowledgeBaseHandler<Args extends unknown[]>(
-  channel: string,
-  handler: KnowledgeBaseHandler<Args>,
+function registerKnowledgeBaseIpc<Args extends unknown[]>(
+  channel: `kb:${string}`,
+  invoke: (event: IpcMainInvokeEvent, initiatingSession: ProjectSessionContext, args: Args) => unknown,
 ): void {
   handle(channel, async (event, ...args: unknown[]) => {
-    if (!channel.startsWith('kb:')) return handler(event, ...(args as Args))
     const candidate = args.at(-1)
     const context = isProjectSessionContext(candidate) ? candidate : undefined
     if (context) args.pop()
     const projectSession = projectAccess.assertCurrentProjectContext(context, getCurrentProjectPath())
+    if (!context) throw new Error('PROJECT_SESSION_REQUIRED')
+    const initiatingSession = Object.freeze({ ...context })
     try {
       assertKnowledgeBaseStoragePathSupported(projectSession.rootPath)
-      const result = await handler(event, ...(args as Args))
+      const result = await invoke(event, initiatingSession, args as Args)
       return isLegacyMigrationBlockedResult(result) ? legacyMigrationBlockedFailure() : result
     } catch (error) {
       if (isLegacyMigrationBlockedError(error)) return legacyMigrationBlockedFailure()
@@ -209,6 +210,17 @@ function registerKnowledgeBaseHandler<Args extends unknown[]>(
       throw new Error(knowledgeFailureCode(error), { cause: error })
     }
   })
+}
+
+function registerKnowledgeBaseHandler<Args extends unknown[]>(
+  channel: string,
+  handler: KnowledgeBaseHandler<Args>,
+): void {
+  if (!channel.startsWith('kb:')) {
+    handle(channel, (event, ...args: unknown[]) => handler(event, ...(args as Args)))
+    return
+  }
+  registerKnowledgeBaseIpc<Args>(channel as `kb:${string}`, (event, _initiatingSession, args) => handler(event, ...args))
 }
 
 function sendToWindows(channel: 'kb:tidy-progress' | 'kb:rebuild-progress', update: KnowledgeTidyUpdate | KnowledgeRebuildUpdate): void {
@@ -384,23 +396,26 @@ export function registerKBController() {
     return knowledgeBaseLoader.run(kb => kb.readProtectedFinalCopy(projectPath, draftId, () => requireProjectPath(projectPath)))
   })
 
-  registerKnowledgeBaseHandler('kb:resolve-protected-final-copy', async (
-    _event,
-    expectedProjectPath: string,
-    draftId: number,
-    expectedOldContent: string,
-  ) => {
-    const projectPath = requireProjectPath(expectedProjectPath)
-    const model = getEmbeddingConfig()?.model ?? UNCONFIGURED_EMBEDDING_MODEL
-    return knowledgeBaseLoader.run(kb => kb.resolveProtectedFinalCopy(
-      projectPath,
-      draftId,
-      expectedOldContent,
-      model,
-      () => requireProjectPath(projectPath),
-      protectedFinalCopyBackupName,
-    ))
-  })
+  registerKnowledgeBaseIpc<[expectedProjectPath: string, draftId: number, expectedOldContent: string]>(
+    'kb:resolve-protected-final-copy',
+    async (_event, initiatingSession, [expectedProjectPath, draftId, expectedOldContent]) => {
+      const assertSessionActive = () => {
+        projectAccess.assertCurrentProjectContext(initiatingSession, getCurrentProjectPath())
+        requireProjectPath(expectedProjectPath)
+      }
+      assertSessionActive()
+      const projectPath = expectedProjectPath
+      const model = getEmbeddingConfig()?.model ?? UNCONFIGURED_EMBEDDING_MODEL
+      return knowledgeBaseLoader.run(kb => kb.resolveProtectedFinalCopy(
+        projectPath,
+        draftId,
+        expectedOldContent,
+        model,
+        assertSessionActive,
+        protectedFinalCopyBackupName,
+      ))
+    },
+  )
 
   registerKnowledgeBaseHandler('kb:restore-final-chapters', async (_event, expectedProjectPath: string, draftIds: number[]) => {
     const projectPath = requireProjectPath(expectedProjectPath)
