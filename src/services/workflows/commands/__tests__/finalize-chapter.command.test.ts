@@ -382,8 +382,8 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
   }
 
   it('批量定稿无打开标签时通过 createBatchSnapshot 透传 expectedDraftContentHash，手动定稿不传该字段', async () => {
-    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation(async (_session, channel, ..._args) => {
-      if (channel === 'db:draft-get-meta') return { id: 33, version: 1, status: 'draft', source: 'write' } as never
+    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation(async (_session, channel, ...args) => {
+      if (channel === 'db:draft-get-meta' && args[0] === 33) return { id: 33, version: 1, status: 'draft', source: 'write' } as never
       throw new Error(`Unexpected channel: ${String(channel)}`)
     })
     mocks.commitFinalizationSnapshot.mockResolvedValue({
