@@ -139,6 +139,10 @@ function excerpt(text: string) {
   return text.length <= 220 ? text : text.slice(0, 160) + '…' + text.slice(-55)
 }
 
+function matchesPagekinBannerRule(equals: string, bookTitle: string, rawTitle: string): boolean {
+  return equals.length === bookTitle.length * 2 || equals.length === rawTitle.length * 2
+}
+
 function inspectPagekinTxtExport(page: ManuscriptPage): { isExport: boolean; outlineEnd?: number } {
   if (page.page !== undefined || page.headings?.length) return { isExport: false }
   const txtBanner = PAGEKIN_TXT_BANNER.exec(page.content)
@@ -147,7 +151,7 @@ function inspectPagekinTxtExport(page: ManuscriptPage): { isExport: boolean; out
   const bookTitle = rawTitle.trim()
   const equals = txtBanner[2]!
   if (!bookTitle || /^=+$/u.test(bookTitle)) return { isExport: false }
-  if (equals.length !== bookTitle.length * 2 && equals.length !== rawTitle.length * 2) {
+  if (!matchesPagekinBannerRule(equals, bookTitle, rawTitle)) {
     return { isExport: false }
   }
   const afterBanner = page.content.slice(txtBanner[0].length)
@@ -157,8 +161,7 @@ function inspectPagekinTxtExport(page: ManuscriptPage): { isExport: boolean; out
     return { isExport: true, outlineEnd: page.content.length - afterOutline.length }
   }
   const direct = inspectPlainChapterStart(afterBanner)
-  const allowedHeader = headerHeading === undefined || direct.secondLine === ''
-  return { isExport: direct.valid && allowedHeader }
+  return { isExport: direct.valid && direct.secondLine === '' }
 }
 
 export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Section[] {
@@ -184,7 +187,7 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
       if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
       headings.push(entry)
     }
-    return { page, headings, isPagekinTxtExport: pagekinTxt.isExport }
+    return { page, headings, isPagekinTxtExport: pagekinTxt.outlineEnd === undefined && pagekinTxt.isExport }
   })
   const numbered = scanned.some(({ headings, page }) => headings.some(h => h.number > 0) || (page.number ?? 0) > 0)
   let chapterCount = 0
@@ -356,26 +359,30 @@ export function composeManuscript(
     title: string
     parts: string[]
     choice: AuthorImportChoice
-    keepSeparator: boolean
+    preserveSeparatorEnd: boolean
     gap?: string
     restored?: boolean
-    trimEnd?: boolean
+    shouldTrimExportTail?: boolean
   } | undefined
-  let pageSplits = 0
-  let pageKey: { sourceIndex: number; page?: number } | undefined
+  const pagesWithChapter = new Set<string>()
+  const pageTag = (choice: Pick<AuthorImportChoice, 'sourceIndex' | 'page'>) => `${choice.sourceIndex}:${choice.page ?? ''}`
+  const trackPageChapterSplit = (choice: Pick<AuthorImportChoice, 'sourceIndex' | 'page'>) => {
+    pagesWithChapter.add(pageTag(choice))
+  }
   const finish = (beforeHeading: boolean) => {
     if (!current) return
-    const { choice, parts, title, keepSeparator: currentSeparator, trimEnd } = current
+    const { choice, parts, title, preserveSeparatorEnd, shouldTrimExportTail } = current
     current = undefined
     const { sourceIndex, number } = choice
     let content = parts.join('')
-    if ((beforeHeading || trimEnd) && !currentSeparator) content = content.replace(/(?:\r\n|\r|\n){1,2}$/u, '')
+    if ((beforeHeading || shouldTrimExportTail) && !preserveSeparatorEnd) content = content.replace(/(?:\r\n|\r|\n){1,2}$/u, '')
     if (!number || !Number.isSafeInteger(number) || title.length > 500) choice.problem ??= 'limit'
     else if (!content.trim()) choice.problem = 'empty'
     else if (seen.has(number)) choice.problem = 'duplicate'
     else if (chapters.length >= maxChapters) choice.problem = 'limit'
     else {
       seen.add(number)
+      trackPageChapterSplit(choice)
       chapters.push({
         sourceIndex, sourceChapterNumber: number, number, title, content,
         contentFingerprint: '', contentSize: 0, wordCount: 0,
@@ -404,7 +411,7 @@ export function composeManuscript(
         if (appendPrevious && current) {
           if (current.parts.some(Boolean) && !/[\r\n]$/u.test(current.parts.at(-1) ?? '')) current.parts.push('\n')
           current.parts.push(source.replace(/(?:\r\n|\r|\n){1,2}$/u, ''))
-          current.keepSeparator = false
+          current.preserveSeparatorEnd = false
           current.gap = undefined
         } else if (choice.attachTo) {
           nextPrefixes.push(source, /[\r\n]$/u.test(source) ? '' : '\n')
@@ -415,11 +422,6 @@ export function composeManuscript(
       continue
     }
     if (start && choice.id < start) {
-      if (choice.selected !== 'keep') {
-        const samePage = pageKey?.sourceIndex === choice.sourceIndex && pageKey.page === choice.page
-        pageSplits = samePage ? pageSplits + 1 : 1
-        pageKey = { sourceIndex: choice.sourceIndex, page: choice.page }
-      }
       choice.problem = undefined
       continue
     }
@@ -427,28 +429,30 @@ export function composeManuscript(
     const skipped = separator?.selected === 'skip' ? separator.excerpt : ''
     const raw = skipped ? source.slice(0, -skipped.length) : source
     const gap = skipped.split('---', 1)[0]
-    const keepSeparator = separator?.selected === 'keep'
+    const preserveSeparatorEnd = Boolean(separator?.selected === 'keep' || skipped)
     if (kept) {
       choice.problem = undefined
       if (!current && fallback) {
         choice.number = fallback.number
-        current = { choice, title: fallback.title, parts: [...nextPrefixes.splice(0), prefix ?? ''], keepSeparator, restored: true }
+        current = {
+          choice, title: fallback.title,
+          parts: [...nextPrefixes.splice(0), prefix ?? ''],
+          preserveSeparatorEnd, restored: true, shouldTrimExportTail: false,
+        }
       }
       if (current) {
         current.parts.push(current.gap ?? '', raw)
-        current.keepSeparator = keepSeparator
+        current.preserveSeparatorEnd = preserveSeparatorEnd
         current.gap = gap
+        if (restored.has(choice.id) || preserveSeparatorEnd) current.shouldTrimExportTail = false
       }
     } else {
-      const samePage = pageKey?.sourceIndex === choice.sourceIndex && pageKey.page === choice.page
-      pageSplits = samePage ? pageSplits + 1 : 1
-      pageKey = { sourceIndex: choice.sourceIndex, page: choice.page }
       const parts = current?.restored ? [...current.parts, current.gap ?? ''] : []
       if (!current?.restored) finish(true)
       parts.push(...nextPrefixes.splice(0), prefix ?? '', raw.slice(body))
       current = {
-        choice, title, parts, keepSeparator, gap,
-        trimEnd: Boolean(pagekinTxtExport || pageSplits > 1),
+        choice, title, parts, preserveSeparatorEnd, gap,
+        shouldTrimExportTail: !preserveSeparatorEnd && Boolean(pagekinTxtExport || pagesWithChapter.has(pageTag(choice))),
       }
     }
   }
@@ -781,7 +785,7 @@ function stripPagekinTxtOutline(
   rawTitle: string,
   headerHeading: ReferenceHeadingLine | undefined,
 ): string | undefined {
-  if (equals.length !== bookTitle.length * 2 && equals.length !== rawTitle.length * 2) {
+  if (!matchesPagekinBannerRule(equals, bookTitle, rawTitle)) {
     return undefined
   }
   const firstBreak = afterBanner.search(/\r|\n/u)
@@ -839,7 +843,7 @@ function stripPagekinExportFrontMatter(
     if (bookTitle && !/^=+$/u.test(bookTitle)) {
       const direct = inspectPlainChapterStart(afterBanner)
       const allowedHeader = headerHeading === undefined
-        || (equals.length === bookTitle.length * 2 && direct.secondLine === '')
+        || (matchesPagekinBannerRule(equals, bookTitle, rawTitle) && direct.secondLine === '')
       if (direct.valid && allowedHeader) {
         return { content: afterBanner, matchedMergedMdExport: false }
       }

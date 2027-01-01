@@ -586,10 +586,13 @@ describe('authoritative finalized export integration', () => {
       INSERT INTO drafts_all (chapter_number, version, status, content_id, word_count)
       VALUES (?, ?, 'draft', ?, 0)
     `)
-    const seedChapters = (items: ReadonlyArray<{ chapterNumber: number; title: string; content: string }>) => {
+    const seedChapters = (
+      items: ReadonlyArray<{ chapterNumber: number; title: string; content: string }>,
+      version = 1,
+    ) => {
       for (const ch of items) {
         const contentId = Number(insertContent.run('draft').lastInsertRowid)
-        const draftId = Number(insertDraft.run(ch.chapterNumber, 1, contentId).lastInsertRowid)
+        const draftId = Number(insertDraft.run(ch.chapterNumber, version, contentId).lastInsertRowid)
         FinalizationRepository.commit({
           finalizationId: `fin-1673-${ch.chapterNumber}-${randomSuffix()}`,
           draftId,
@@ -760,6 +763,36 @@ describe('authoritative finalized export integration', () => {
         conflictChapterNumbers: [1],
       })
     }
+
+    db.prepare("UPDATE drafts_all SET status = 'archived'").run()
+    const trailingNewlineChapters = [
+      { chapterNumber: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。\n' },
+      { chapterNumber: 2, title: '水下三下板', content: '水底浑浊不堪。\n' },
+    ]
+    seedChapters(trailingNewlineChapters, 2)
+    const mdTrailingExport = await exportNovel(
+      { format: 'merged-md', grantId: grant.grantId, includeOutline: false },
+      snapshot,
+      projectSession,
+    )
+    expect(mdTrailingExport.success).toBe(true)
+    const mdTrailingContent = fs.readFileSync(path.join(exportPath, mdTrailingExport.path!), 'utf8')
+    const mdTrailingSections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: mdTrailingContent }])
+    const mdTrailingComposed = composeManuscript(mdTrailingSections, skipFrontAndSeparators(mdTrailingSections, false))
+    expect(mdTrailingComposed.chapters.map(ch => ch.content)).toEqual([
+      '雨点砸在青石瓦片上。\n',
+      '水底浑浊不堪。\n',
+    ])
+    expect(FinalizedDraftImportRepository.preview(mdTrailingComposed.chapters.map(ch => ({
+      chapterNumber: ch.number,
+      title: ch.title,
+      content: ch.content,
+      wordCount: ch.wordCount,
+    })))).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+    })
   })
 })
 

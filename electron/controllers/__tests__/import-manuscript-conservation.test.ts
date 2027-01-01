@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { AuthorImportDecision } from '../../../src/shared/author-manuscript-import'
 import type { DatabaseChannels, ImportChannels } from '../../../src/shared/ipc-channels'
 import { MAX_IMPORT_CHAPTERS } from '../../../src/shared/import-limits'
-import { manuscriptSections } from '../../services/manuscript-sections'
+import { composeManuscript, manuscriptSections } from '../../services/manuscript-sections'
 import { receivedIpcResult } from '../../../src/i18n/app-errors'
 import { openCanonicalProjectFixture } from '../../../test/helpers/canonical-project-fixture'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
@@ -1321,5 +1321,87 @@ describe('导出原稿导回当前作品判重与末章尾换行边界（#1673�
       duplicateChapterNumbers: [1, 2, 3, 4],
       conflictChapterNumbers: [],
     })
+  })
+
+  it('无大纲书童横幅仅在章标题后紧跟空行时生效，普通等号下划线草稿不误拆前文且保留原末尾空白', async () => {
+    const embeddedWeak = '前记\n====\n\n第1章 真的写完了吗？\n她合上笔记本。'
+    choose('叙事草稿.txt', embeddedWeak)
+    const embeddedPreview = await inspectAuthor('non-export-weak')
+    expect(embeddedPreview.preview.choices?.some(choice => choice.kind === 'front')).toBe(false)
+    expect(embeddedPreview.preview.requiresDecision).toBeFalsy()
+    await commitAuthor(embeddedPreview, 'non-export-weak')
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(embeddedWeak) }])
+  })
+
+  it.each([
+    ['草稿.txt', true, '　　雾。\r\n\r\n　　归来。  \r\n\r\n'],
+    ['第1章 归来.txt', false, '第一卷\r\n======\r\n\r\n第1章 归来\r\n　　雾。\r\n\r\n　　归来。  \r\n\r\n'],
+  ] as const)('等号下划线后章标题无空行的单章草稿（%s）保持末尾 CRLF 与原稿守恒', async (name, expectsFront, expectedBody) => {
+    const source = '第一卷\r\n======\r\n\r\n第1章 归来\r\n　　雾。\r\n\r\n　　归来。  \r\n\r\n'
+    choose(name, source)
+    const initial = await inspectAuthor(`tight-heading-${name}`)
+    const front = initial.preview.choices?.find(choice => choice.kind === 'front')
+    expect(Boolean(front)).toBe(expectsFront)
+    const checked = front
+      ? await revise(initial.inspectionId, [{ id: front.id, action: 'skip' }], `tight-heading-${name}`)
+      : initial
+    await commitAuthor(checked, `tight-heading-${name}`)
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(expectedBody) }])
+  })
+
+  it('大纲偏移扫描无标题回退整页扫描时重置书童导出标记，不误裁单章末尾换行', () => {
+    const fallbackTxt = '断碑录\n======\n\n故事大纲\n\n第1章 梗概\n大纲内容。\n\n======\n\n第1章 ，测试\n\n正文。\n\n'
+    const sections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: fallbackTxt }])
+    const front = sections.find(section => section.choice.kind === 'front')
+    expect(front).toBeDefined()
+    const composed = composeManuscript(sections, [{ id: front!.choice.id, action: 'skip' }])
+    expect(composed.chapters).toHaveLength(1)
+    expect(composed.chapters[0]?.content.endsWith('\n\n')).toBe(true)
+  })
+
+  it('多章稿显式手动将末尾疑似标题改回正文时保留尾部换行，而系统自动保留弱标题继续对称裁剪', async () => {
+    const source = '第1章 初见\n\n正文一。\n\n第2章 别离\n\n正文二。\n\n第3章 真的？\n尾段。\n'
+    choose('多章疑句.txt', source)
+    const initial = await inspectAuthor('explicit-vs-auto-keep')
+    expect(importInspectionStore.peek(initial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([
+      '正文一。',
+      '正文二。\n\n第3章 真的？\n尾段。',
+    ])
+
+    const weakHeading = initial.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === 3)!
+    const manualKeep = await revise(initial.inspectionId, [{ id: weakHeading.id, action: 'keep' }], 'explicit-vs-auto-keep')
+    expect(importInspectionStore.peek(initial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([
+      '正文一。',
+      '正文二。\n\n第3章 真的？\n尾段。\n',
+    ])
+    await commitAuthor(manualKeep, 'explicit-vs-auto-keep')
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('正文一。') },
+      { n: 2, status: 'finalized', body: Buffer.from('正文二。\n\n第3章 真的？\n尾段。\n') },
+    ])
+  })
+
+  it('单章页含非分章跳过、转存或正文起点前置跳过条目时仍保持单章末尾换行守恒', async () => {
+    const body = '　　归来。  \r\n\r\n'
+    const withFrontMaterial = `序言说明\r\n\r\n# 第1章 正文\r\n\r\n${body}`
+    choose('单章转存.md', withFrontMaterial)
+    const materialInitial = await inspectAuthor('single-material-keep-tail')
+    const materialFront = materialInitial.preview.choices!.find(choice => choice.kind === 'front')!
+    await revise(materialInitial.inspectionId, [{ id: materialFront.id, action: 'material' }], 'single-material-keep-tail')
+    expect(importInspectionStore.peek(materialInitial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([body])
+
+    const withOutlineAndStart = `# 书名\r\n\r\n# 第1章 梗概\r\n大纲。\r\n\r\n# 第1章 正文\r\n\r\n${body}`
+    choose('单章大纲.md', withOutlineAndStart)
+    const initial = await inspectAuthor('single-start-keep-tail')
+    const front = initial.preview.choices!.find(choice => choice.kind === 'front')!
+    const start = initial.preview.choices!.find(choice => choice.kind === 'start' && choice.excerpt.includes('归来。'))!
+    const selected = await revise(
+      initial.inspectionId,
+      [{ id: front.id, action: 'skip' }, { id: start.id, action: 'start' }],
+      'single-start-keep-tail',
+    )
+    expect(importInspectionStore.peek(initial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([body])
+    await commitAuthor(selected, 'single-start-keep-tail')
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(body) }])
   })
 })

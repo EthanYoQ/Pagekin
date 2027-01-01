@@ -1773,5 +1773,21 @@ describe('拆解参考书无损往返书童带大纲纯文本 TXT（#1636）', (
         '水底浑浊不堪，锈蚀的铜环在暗流里发出闷响。',
         '火折子亮起，照出青铜兽腹上深浅不一的刻痕。',
       ])
+
+    const paddedNumberedBannerTxt = ' 第1章 失踪 \n================\n\n第1章 序幕\n\n正文一。\n\n'
+    expect(splitReferenceText(paddedNumberedBannerTxt, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '序幕', content: '正文一。' },
+    ])
+    const paddedSingleExportTxt = ' 断碑录 \n==========\n\n第1章 序幕\n\n正文一。\n\n'
+    expect(splitReferenceText(paddedSingleExportTxt, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '序幕', content: '正文一。' },
+    ])
+    const paddedSections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: paddedSingleExportTxt }])
+    const paddedFront = paddedSections.find(section => section.choice.kind === 'front')
+    expect(paddedFront).toBeDefined()
+    const paddedComposed = composeManuscript(paddedSections, [{ id: paddedFront!.choice.id, action: 'skip' }])
+    expect(paddedComposed.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '序幕', content: '正文一。' },
+    ])
   })
 })
