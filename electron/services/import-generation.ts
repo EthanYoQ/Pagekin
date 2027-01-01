@@ -54,6 +54,7 @@ function parseJson(raw: string | null | undefined): unknown {
 
 const SILICONFLOW_EFFORTS: ReadonlySet<unknown> = new Set(['off', 'high', 'max'])
 const DEEPSEEK_EFFORTS: ReadonlySet<unknown> = new Set(['low', 'high', 'max'])
+const OPENAI_EFFORT_WIRE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
 
 function isNonNegativeSafeInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -67,7 +68,7 @@ const DIRECTIVE_VALIDATORS: Readonly<Record<ProviderReasoningDirective['adapter'
   'openai-reasoning-effort': record =>
     hasOnlyKeys(record, ['adapter', 'reasoningEffort'])
     && typeof record.reasoningEffort === 'string'
-    && record.reasoningEffort.trim().length > 0,
+    && OPENAI_EFFORT_WIRE.test(record.reasoningEffort),
   'siliconflow-v4-thinking': record =>
     hasOnlyKeys(record, ['adapter', 'reasoningEffort'])
     && SILICONFLOW_EFFORTS.has(record.reasoningEffort),

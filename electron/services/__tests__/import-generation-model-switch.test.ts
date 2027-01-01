@@ -3219,6 +3219,12 @@ it('#1651 R7 P2-2 持久化账本中损坏的 reasoning 或 omittedReasoning 指
   const corruptReasoningCases: unknown[] = [
     { adapter: 'openai-reasoning-effort' },
     { adapter: 'openai-reasoning-effort', reasoningEffort: '   ' },
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'high!' },
+    { adapter: 'openai-reasoning-effort', reasoningEffort: ' high' },
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'high ' },
+    { adapter: 'openai-reasoning-effort', reasoningEffort: ' high ' },
+    { adapter: 'openai-reasoning-effort', reasoningEffort: '1high' },
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'a'.repeat(65) },
     { adapter: 'unknown-adapter', reasoningEffort: 'high' },
     { adapter: 'openai-thinking-budget', thinkingBudget: -1 },
     { adapter: 'gemini-thinking-level', thinkingLevel: 'ultra' },
@@ -3235,6 +3241,8 @@ it('#1651 R7 P2-2 持久化账本中损坏的 reasoning 或 omittedReasoning 指
 
   const corruptOmittedCases: unknown[] = [
     [{ adapter: 'openai-reasoning-effort' }],
+    [{ adapter: 'openai-reasoning-effort', reasoningEffort: 'high!' }],
+    [{ adapter: 'openai-reasoning-effort', reasoningEffort: ' high ' }],
     [{ adapter: 'unknown-adapter' }],
     'not-an-array',
     null,
@@ -3252,4 +3260,109 @@ it('#1651 R7 P2-2 持久化账本中损坏的 reasoning 或 omittedReasoning 指
     modelId: thinker.id,
     reason: 'reasoning-reduced',
   })
+}, 60_000)
+
+it('#1651 R8 P1 deepseek-v4-thinking 未指定 reasoningEffort 按映射/有效档解析且未知时失败封闭，同时保留 enabled->disabled 降档', async () => {
+  const highDirective = { adapter: 'deepseek-v4-thinking' as const, thinking: 'enabled' as const, reasoningEffort: 'high' as const }
+  const unspecifiedEnabled = { adapter: 'deepseek-v4-thinking' as const, thinking: 'enabled' as const }
+  const disabledDirective = { adapter: 'deepseek-v4-thinking' as const, thinking: 'disabled' as const }
+  const lowDirective = { adapter: 'deepseek-v4-thinking' as const, thinking: 'enabled' as const, reasoningEffort: 'low' as const }
+  const highEnabledMapping = {
+    adapter: 'deepseek-v4-thinking' as const,
+    supportedEfforts: ['off', 'high'] as const,
+    providerValues: { off: 'disabled', high: 'enabled' },
+  }
+  const maxEnabledMapping = {
+    adapter: 'deepseek-v4-thinking' as const,
+    supportedEfforts: ['off', 'max'] as const,
+    providerValues: { off: 'disabled', max: 'enabled' },
+  }
+  const ambiguousEnabledMapping = {
+    adapter: 'deepseek-v4-thinking' as const,
+    supportedEfforts: ['off', 'low', 'high'] as const,
+    providerValues: { off: 'disabled', low: 'enabled', high: 'enabled' },
+  }
+  const lowEnabledMapping = {
+    adapter: 'deepseek-v4-thinking' as const,
+    supportedEfforts: ['off', 'low', 'high'] as const,
+    providerValues: { off: 'disabled', low: 'enabled', high: 'high' },
+  }
+
+  expect(isReasoningBudgetReduced(highDirective, true, unspecifiedEnabled)).toBe(false)
+  expect(isReasoningBudgetReduced(highDirective, true, unspecifiedEnabled, {
+    mapping: highEnabledMapping,
+    currentEffective: 'high',
+  })).toBe(false)
+  expect(isReasoningBudgetReduced(highDirective, true, unspecifiedEnabled, {
+    mapping: maxEnabledMapping,
+    currentEffective: 'max',
+  })).toBe(false)
+  expect(isReasoningBudgetReduced(highDirective, true, unspecifiedEnabled, {
+    mapping: ambiguousEnabledMapping,
+    currentEffective: 'low',
+  })).toBe(false)
+  expect(isReasoningBudgetReduced(highDirective, true, unspecifiedEnabled, {
+    mapping: lowEnabledMapping,
+    currentEffective: 'low',
+  })).toBe(true)
+  expect(isReasoningBudgetReduced(unspecifiedEnabled, true, disabledDirective)).toBe(true)
+  expect(isReasoningBudgetReduced(unspecifiedEnabled, true, disabledDirective, {
+    mapping: highEnabledMapping,
+    currentEffective: 'off',
+  })).toBe(true)
+  expect(isReasoningBudgetReduced(unspecifiedEnabled, true, lowDirective)).toBe(false)
+  expect(isReasoningBudgetReduced(unspecifiedEnabled, true, lowDirective, {
+    mapping: {
+      adapter: 'deepseek-v4-thinking',
+      supportedEfforts: ['off', 'low', 'high'],
+      providerValues: { off: 'disabled', low: 'low', high: 'enabled' },
+    },
+  })).toBe(true)
+
+  const f = importGenerationFixture(cleanup, 1)
+  const deepseek: ModelProfile = {
+    ...model,
+    id: 'ds-v4-r8-unspecified',
+    name: 'DeepSeek V4 R8',
+    provider: 'deepseek',
+    protocol: 'openai',
+    modelName: 'deepseek-v4-flash',
+    baseUrl: 'https://api.deepseek.com',
+    maxTokens: 16_384,
+    reasoningOverride: 'high',
+    capabilities: undefined,
+  }
+  const owner = f.openOwner('epoch-r8-deepseek-unspecified', only(deepseek))
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, 'ds-r8-执行器').execution
+  const firstRun = beginImport(owner, singleSlot, exec1, deepseek.id)
+  await owner.executeImportGeneration({ execution: exec1, handle: firstRun.handle, ordinal: 0, task: blueprintTask })
+  const compactRun = beginImport(owner, singleSlot, exec1, deepseek.id, {
+    parentRootActionId: firstRun.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner.executeImportGeneration({ execution: exec1, handle: compactRun.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  deepseek.reasoningMapping = { ...highEnabledMapping, supportedEfforts: [...highEnabledMapping.supportedEfforts] }
+  deepseek.reasoningOverride = 'high'
+  const exec2 = ImportRunRepository.startOrResume(RUN, 'ds-r8-切未指定enabled仍不解锁').execution
+  const stillLocked = beginImport(owner, singleSlot, exec2, deepseek.id)
+  expect(stillLocked.handle.rootActionId).toBe(firstRun.handle.rootActionId)
+  expect(owner.readImportGeneration(singleSlot, stillLocked.handle.runId)?.blueprintRetryMode).toBe('compact-single')
+  await owner.executeImportGeneration({ execution: exec2, handle: stillLocked.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec2)
+
+  deepseek.reasoningOverride = 'off'
+  f.spy.mockClear()
+  f.current.dispatch = stop
+  const exec3 = ImportRunRepository.startOrResume(RUN, 'ds-r8-切disabled解锁').execution
+  const unlocked = beginImport(owner, singleSlot, exec3, deepseek.id)
+  expect(unlocked.handle.rootActionId).not.toBe(firstRun.handle.rootActionId)
+  expect(owner.readImportGeneration(singleSlot, unlocked.handle.runId)?.blueprintRetryMode).toBeUndefined()
+  await owner.executeImportGeneration({ execution: exec3, handle: unlocked.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f)[0]!.plan.options.reasoning).toEqual(disabledDirective)
 }, 60_000)

@@ -101,6 +101,27 @@ function mappingRanksForDirective(
   return ranks
 }
 
+function mappedDirectiveWeight(
+  directive: ProviderReasoningDirective,
+  options?: {
+    mapping?: VerifiedReasoningMapping
+    effective?: EffectiveReasoningEffort | null
+    bound?: 'min' | 'max'
+  },
+): ReasoningWeight {
+  const mappedRanks = mappingRanksForDirective(directive, options?.mapping)
+  if (mappedRanks.length > 0) {
+    const rank = options?.bound === 'max' ? Math.max(...mappedRanks) : Math.min(...mappedRanks)
+    return rank === 0 ? { kind: 'off' } : { kind: 'rank', rank }
+  }
+  if (options?.effective !== undefined && options.effective !== null) {
+    return options.effective === 'off'
+      ? { kind: 'off' }
+      : { kind: 'rank', rank: EFFORT_WEIGHT_RANK[options.effective] }
+  }
+  return { kind: 'unknown' }
+}
+
 function reasoningDirectiveWeight(
   directive: ProviderReasoningDirective,
   options?: {
@@ -119,17 +140,7 @@ function reasoningDirectiveWeight(
       if (Object.hasOwn(OPENAI_EFFORT_RANK, normalized)) {
         return { kind: 'rank', rank: OPENAI_EFFORT_RANK[normalized]! }
       }
-      if (options?.effective !== undefined && options.effective !== null) {
-        return options.effective === 'off'
-          ? { kind: 'off' }
-          : { kind: 'rank', rank: EFFORT_WEIGHT_RANK[options.effective] }
-      }
-      const mappedRanks = mappingRanksForDirective(directive, options?.mapping)
-      if (mappedRanks.length > 0) {
-        const rank = options?.bound === 'max' ? Math.max(...mappedRanks) : Math.min(...mappedRanks)
-        return rank === 0 ? { kind: 'off' } : { kind: 'rank', rank }
-      }
-      return { kind: 'unknown' }
+      return mappedDirectiveWeight(directive, options)
     }
     case 'siliconflow-v4-thinking':
       return directive.reasoningEffort === 'off'
@@ -137,7 +148,10 @@ function reasoningDirectiveWeight(
         : { kind: 'rank', rank: directive.reasoningEffort === 'max' ? 6 : 4 }
     case 'deepseek-v4-thinking':
       if (directive.thinking === 'disabled') return { kind: 'off' }
-      return { kind: 'rank', rank: directive.reasoningEffort ? (OPENAI_EFFORT_RANK[directive.reasoningEffort] ?? 3) : 3 }
+      if (directive.reasoningEffort !== undefined && Object.hasOwn(OPENAI_EFFORT_RANK, directive.reasoningEffort)) {
+        return { kind: 'rank', rank: OPENAI_EFFORT_RANK[directive.reasoningEffort]! }
+      }
+      return mappedDirectiveWeight(directive, options)
     case 'gemini-thinking-level':
       return directive.thinkingLevel === 'minimal'
         ? { kind: 'off' }
