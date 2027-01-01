@@ -53,6 +53,7 @@ export function mergePriorBlueprints(
 
 export interface ImportBlueprintBatchBudgetInput extends BlueprintInferenceBudgetEstimatorInput {
   priorPlannedChapterNumbers?: readonly number[]
+  contextWindowTokens?: number
 }
 
 export function planImportBlueprintBatches<T extends { number: number; content: string }>(
@@ -67,6 +68,11 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
   const plannedNumbers = budget?.priorPlannedChapterNumbers?.length
     ? [...budget.priorPlannedChapterNumbers, ...chapters.map(chapter => chapter.number)]
     : chapters.map(chapter => chapter.number)
+  const contextWindowTokens = typeof budget?.contextWindowTokens === 'number'
+    && Number.isFinite(budget.contextWindowTokens)
+    && budget.contextWindowTokens > 0
+    ? budget.contextWindowTokens
+    : resolveOperationContextWindowTokens('import-blueprints', generationModelId)
   const plan = planBlueprintInferenceBatches(
     chapters.map(chapter => ({
       chapter,
@@ -74,7 +80,7 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
       contentBytes: utf8ByteLength(chapter.content),
     })),
     {
-      contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', generationModelId),
+      contextWindowTokens,
       maxBatchSize: IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
       ...(estimator
         ? {

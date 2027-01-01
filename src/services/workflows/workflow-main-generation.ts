@@ -108,7 +108,6 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
     const previousModelId = context.generationModelId, previousImportContext = context.data.importGenerationContext
     const previousImportRetryMode = context.data.importBlueprintRetryMode
     const previousImportRecoveryModelId = context.data.importRecoveryModelId
-    const previousImportRecoveryView = context.data.importRecoveryView
     const previousImportRecoveryRemovedModel = context.data.importRecoveryRemovedModel
     const previousLocalModelId = modelId
     const previousImportOrdinal = importOrdinal, previousImportStage = importStage
@@ -121,7 +120,6 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         ? routeModelId(selection.operation) ?? availableGenerationModelId(useLLMStore.getState().models, modelId)
         : null
       context.data.importRecoveryModelId = undefined
-      context.data.importRecoveryView = undefined
       context.data.importRecoveryRemovedModel = undefined
       const importRecovery = intent.importSlot
         ? await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', {
@@ -135,7 +133,6 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         view = importRecovery.view
         context.data.importGenerationContext = importRecovery.frozenContext
         context.data.importBlueprintRetryMode = importRecovery.blueprintRetryMode
-        context.data.importRecoveryView = importRecovery.view
         context.data.importRecoveryRemovedModel = !availableGenerationModelId(useLLMStore.getState().models, importRecovery.modelId)
         if (preferredImportModelId && importRecovery.modelId !== preferredImportModelId) {
           context.data.importRecoveryModelId = importRecovery.modelId
@@ -217,7 +214,6 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
       context.data.importGenerationContext = previousImportContext
       context.data.importBlueprintRetryMode = previousImportRetryMode
       context.data.importRecoveryModelId = previousImportRecoveryModelId
-      context.data.importRecoveryView = previousImportRecoveryView
       context.data.importRecoveryRemovedModel = previousImportRecoveryRemovedModel
       modelId = previousLocalModelId
       importOrdinal = previousImportOrdinal
@@ -235,7 +231,6 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
     if (closed) return
     closed = true; clearInterval(cancellationTimer)
     context.data.importRecoveryModelId = undefined
-    context.data.importRecoveryView = undefined
     context.data.importRecoveryRemovedModel = undefined
     unsubscribeReasoning?.(); unsubscribeProject(); clearReasoning()
     await cancelPromise

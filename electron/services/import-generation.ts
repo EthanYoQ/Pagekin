@@ -509,7 +509,13 @@ export class ImportGeneration {
   context(run: DurableGenerationRun): ImportGenerationContext {
     const context = run.binding.sourceManifest.importContext as ImportGenerationContext | undefined
     if (!context || importGenerationSlotKey(context.slot) !== run.binding.sourceManifest.importSlotKey) throw new Error('GENERATION_IMPORT_CONTEXT_REQUIRED')
-    return structuredClone(context)
+    const cloned = structuredClone(context)
+    const modelReceipt = run.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt | undefined
+    const contextWindowTokens = modelReceipt?.capabilityEvidence?.contextWindowTokens
+    if (typeof contextWindowTokens === 'number' && Number.isFinite(contextWindowTokens) && contextWindowTokens > 0) {
+      cloned.modelContextWindowTokens = contextWindowTokens
+    }
+    return cloned
   }
   assertMutable(run: DurableGenerationRun): void {
     if (!run.binding.sourceManifest.importSlot) return

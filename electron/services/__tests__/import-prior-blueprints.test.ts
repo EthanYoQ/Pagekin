@@ -11,6 +11,7 @@ import { BlueprintRepository, type BlueprintData } from '../../repositories/blue
 import { ProjectCoreRepository } from '../../repositories/project-core-repository'
 import { FinalizedDraftImportRepository } from '../../repositories/finalized-draft-import-repository'
 import { captureImportGenerationContext } from '../import-generation-source'
+import { ImportGeneration } from '../import-generation'
 import { buildGenerationSourceBinding, compareGenerationSourceBindings } from '../generation-source-binding'
 import {
   createImportRunChapterBatchCheckpointId,
@@ -485,8 +486,135 @@ describe('#1651 PR-2 captureImportGenerationContext priorBlueprints', () => {
     expect(context.priorBlueprints?.map(item => item.chapterNumber)).toEqual([2, 3, 4, 5, 6])
     expect(getAllSpy).not.toHaveBeenCalled()
     const sqlStatements = prepareSpy.mock.calls.map(([sql]) => String(sql))
-    expect(sqlStatements.some(sql => sql.includes('FROM blueprints WHERE chapter_number < ? ORDER BY chapter_number DESC LIMIT ?'))).toBe(true)
+    expect(sqlStatements.some(sql => sql.includes('FROM blueprints WHERE chapter_number < ? ORDER BY chapter_number DESC'))).toBe(true)
     expect(sqlStatements.some(sql => sql.includes('FROM import_run_receipts'))).toBe(false)
+  })
+
+  it('applies summary eligibility before the 5-chapter limit and preserves edited book precedence when chapter 6 has blank summary fields', () => {
+    const db = getProjectDb()!
+    const chapters = Array.from({ length: 8 }, (_, index) => makeChapter(index + 1, `空摘要测试第${index + 1}章正文`))
+    prepareAuthorRun('author-blank-ch6', chapters)
+    const execution = ImportRunRepository.startOrResume('author-blank-ch6', 'runner-blank').execution
+    db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run('author-blank-ch6')
+
+    commitBlueprintRangeReceipt(
+      'author-blank-ch6',
+      chapters.slice(0, 3),
+      [1, 2, 3].map(number => makeBlueprint(number, { keyEvents: `旧回执第${number}章事件` })),
+      { execution },
+    )
+    commitBlueprintRangeReceipt(
+      'author-blank-ch6',
+      chapters.slice(3, 6),
+      [4, 5, 6].map(number => makeBlueprint(number, { keyEvents: `旧回执第${number}章事件` })),
+      { execution },
+    )
+    for (const number of [1, 2, 3, 4, 5]) {
+      db.prepare('UPDATE blueprints SET key_events=? WHERE chapter_number=?').run(`本书编辑第${number}章事件`, number)
+    }
+    db.prepare("UPDATE blueprints SET key_events='', purpose='', end_state='' WHERE chapter_number=6").run()
+
+    const prepareSpy = vi.spyOn(db, 'prepare')
+    const context = captureImportGenerationContext(db, {
+      runId: 'author-blank-ch6',
+      stage: 'blueprints',
+      batchId: createImportRunChapterBatchCheckpointId(chapters.slice(6, 8)),
+    })
+
+    expect(context.priorBlueprints?.map(item => item.chapterNumber)).toEqual([1, 2, 3, 4, 5])
+    expect(context.priorBlueprints?.map(item => item.keyEvents)).toEqual([
+      '本书编辑第1章事件',
+      '本书编辑第2章事件',
+      '本书编辑第3章事件',
+      '本书编辑第4章事件',
+      '本书编辑第5章事件',
+    ])
+    const sqlStatements = prepareSpy.mock.calls.map(([sql]) => String(sql))
+    expect(sqlStatements.some(sql => sql.includes('FROM import_run_receipts'))).toBe(false)
+
+    db.prepare('DELETE FROM blueprints WHERE chapter_number = 5').run()
+    const withGap = captureImportGenerationContext(db, {
+      runId: 'author-blank-ch6',
+      stage: 'blueprints',
+      batchId: createImportRunChapterBatchCheckpointId(chapters.slice(6, 8)),
+    })
+    expect(withGap.priorBlueprints?.map(item => item.chapterNumber)).toEqual([1, 2, 3, 4, 5])
+    expect(withGap.priorBlueprints?.map(item => item.keyEvents)).toEqual([
+      '本书编辑第1章事件',
+      '本书编辑第2章事件',
+      '本书编辑第3章事件',
+      '本书编辑第4章事件',
+      '旧回执第5章事件',
+    ])
+  })
+
+  it('exposes persisted modelContextWindowTokens from frozen modelReceipt when reading import generation context', () => {
+    const db = getProjectDb()!
+    const chapters = [makeChapter(1, '第一章正文'), makeChapter(2, '第二章正文')]
+    prepareReferenceIsolatedRun('ref-window', chapters)
+    const slot = {
+      runId: 'ref-window',
+      stage: 'blueprints' as const,
+      batchId: createImportRunChapterBatchCheckpointId(chapters),
+    }
+    const deps = {
+      db,
+      projectStorageRoot: root,
+      globalDataRoot: root,
+      readBuiltinPrompt: () => JSON.stringify({
+        key: 'infer_single_chapter_blueprint',
+        writingLanguage: 'zh-CN',
+        name: '单章蓝图',
+        description: '',
+        variables: {},
+        content: '{{novel_config_summary}}\n{{chapter_content}}',
+        systemRole: '结构分析师',
+      }),
+    }
+    const built = buildGenerationSourceBinding(deps, {
+      projectId: 'proj-window',
+      epoch: 'epoch-1',
+      operation: 'import-blueprints',
+      selectedDraftIds: [],
+      selectedFinalizedDraftIds: [],
+      promptKeys: ['infer_single_chapter_blueprint'],
+      skillStages: [],
+      importSlot: slot,
+      modelReceipt: {
+        modelId: 'deleted-128k',
+        provider: 'openai',
+        protocol: 'openai',
+        modelName: 'gpt-128k',
+        modelRevision: 'rev-128k',
+        endpointFingerprint: 'ep-128k',
+        capabilityEvidence: {
+          subjectFingerprint: 'subj-128k',
+          contextWindowTokens: 131_072,
+          maxOutputTokens: 8192,
+          reasoning: false,
+          structuredOutput: true,
+          usage: true,
+          source: {
+            contextWindowTokens: 'user-operational-cap',
+            maxOutputTokens: 'user-operational-cap',
+            featureFlags: 'unknown',
+          },
+        },
+      },
+      policy: { maxAttempts: 4 },
+      outputContract: 'structured-data',
+    })
+    const coordinator = new ImportGeneration(db, {} as never, 'proj-window')
+    const frozen = coordinator.context({
+      runId: 'run-window',
+      rootActionId: 'root-window',
+      binding: built.binding,
+      status: 'completed',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    } as never)
+    expect(frozen.modelContextWindowTokens).toBe(131_072)
+    expect((built.binding.sourceManifest.importContext as { modelContextWindowTokens?: number }).modelContextWindowTokens).toBeUndefined()
   })
 
   it('backfills a missing adjacent chapter from receipts when author blueprints hold chapters 1-5 but miss chapter 6', () => {

@@ -172,10 +172,11 @@ function collectReceiptPriorBlueprints(
   byChapter: Map<number, PriorImportBlueprintSummary>,
   authoritativeChapters: ReadonlySet<number>,
   initialTightWindowCount: number,
+  minCandidateChapter: number,
 ): void {
   const windowStart = Math.max(1, startChapter - IMPORT_PRIOR_BLUEPRINT_WINDOW)
   const expectedWindowCount = startChapter - windowStart
-  if (initialTightWindowCount >= expectedWindowCount) return
+  if (initialTightWindowCount >= expectedWindowCount || minCandidateChapter >= startChapter) return
   let tightWindowCount = initialTightWindowCount
   const seenChapters = new Set<number>(authoritativeChapters)
   forEachCommittedReceiptBlueprint(db, runChainIds, candidate => {
@@ -183,7 +184,7 @@ function collectReceiptPriorBlueprints(
     if (
       typeof chapterNumber !== 'number'
       || !Number.isSafeInteger(chapterNumber)
-      || chapterNumber < 1
+      || chapterNumber < minCandidateChapter
       || chapterNumber >= startChapter
       || candidate.retainedByFillEmpty !== undefined
       || seenChapters.has(chapterNumber)
@@ -211,11 +212,15 @@ function capturePriorBlueprints(
   const byChapter = new Map<number, PriorImportBlueprintSummary>()
   const authoritativeChapters = new Set<number>()
   let tightWindowCount = 0
+  let minCandidateChapter = 1
   if (!referenceIsolated && purpose !== 'reference' && relationExists(db, 'blueprints')) {
-    const rows = db.prepare(
-      'SELECT chapter_number, title, key_events, purpose, end_state FROM blueprints WHERE chapter_number < ? ORDER BY chapter_number DESC LIMIT ?',
-    ).all(startChapter, IMPORT_PRIOR_BLUEPRINT_WINDOW) as PriorBlueprintRow[]
-    for (const row of rows) {
+    const readBookPrior = db.prepare(
+      'SELECT chapter_number, title, key_events, purpose, end_state FROM blueprints WHERE chapter_number < ? ORDER BY chapter_number DESC',
+    )
+    let lowestScannedChapter = startChapter
+    for (const row of readBookPrior.iterate(startChapter) as IterableIterator<PriorBlueprintRow>) {
+      if (row.chapter_number < 1) break
+      lowestScannedChapter = row.chapter_number
       authoritativeChapters.add(row.chapter_number)
       const summary = toPriorImportBlueprintSummary({
         chapterNumber: row.chapter_number,
@@ -229,6 +234,11 @@ function capturePriorBlueprints(
       if (summary.chapterNumber >= windowStart) {
         tightWindowCount += 1
       }
+      if (byChapter.size >= IMPORT_PRIOR_BLUEPRINT_WINDOW) break
+    }
+    if (byChapter.size >= IMPORT_PRIOR_BLUEPRINT_WINDOW) {
+      const hasUnscannedGapAboveLowest = authoritativeChapters.size < startChapter - lowestScannedChapter
+      minCandidateChapter = hasUnscannedGapAboveLowest ? lowestScannedChapter + 1 : startChapter
     }
   }
   collectReceiptPriorBlueprints(
@@ -238,6 +248,7 @@ function capturePriorBlueprints(
     byChapter,
     authoritativeChapters,
     tightWindowCount,
+    minCandidateChapter,
   )
   const windowed = [...byChapter.values()]
     .sort((left, right) => left.chapterNumber - right.chapterNumber)

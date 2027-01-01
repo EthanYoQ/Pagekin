@@ -63,6 +63,7 @@ function makeFrozenContext(
     priorBlueprints?: PriorImportBlueprintSummary[]
     coreOutline?: string
     templateContent?: string
+    modelContextWindowTokens?: number
   },
 ): ImportGenerationContext {
   return {
@@ -112,6 +113,9 @@ function makeFrozenContext(
       contentFingerprint: String(chapter.number).repeat(64).slice(0, 64),
     })),
     ...(options?.priorBlueprints ? { priorBlueprints: options.priorBlueprints } : {}),
+    ...(options?.modelContextWindowTokens !== undefined
+      ? { modelContextWindowTokens: options.modelContextWindowTokens }
+      : {}),
   }
 }
 
@@ -451,18 +455,20 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
     }
     expect(observedPrompts[0]).not.toContain('第7章新生成事件')
 
-    for (const number of [2, 3, 4, 5, 6]) {
+    for (const number of [3, 4, 5, 6]) {
       expect(observedPrompts[1]).toContain(`冻结前导第${number}章事件`)
     }
+    expect(observedPrompts[1]).not.toContain('冻结前导第2章事件')
     expect(observedPrompts[1]).toContain('第7章新生成事件')
     expect(observedPrompts[1]!.indexOf('冻结前导第6章事件')).toBeLessThan(
       observedPrompts[1]!.indexOf('第7章新生成事件'),
     )
 
     expect(observedPrompts[2]).toContain('精简输出要求')
-    for (const number of [2, 3, 4, 5, 6]) {
+    for (const number of [3, 4, 5, 6]) {
       expect(observedPrompts[2]).toContain(`冻结前导第${number}章事件`)
     }
+    expect(observedPrompts[2]).not.toContain('冻结前导第2章事件')
     expect(observedPrompts[2]).toContain('第7章新生成事件')
     expect(commit).toHaveBeenCalledTimes(1)
   })
@@ -790,13 +796,35 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       },
     )
 
-    const cases: Array<{ label: string; batches: number[][]; includeCandidates: boolean }> = [
-      { label: 'single-call full slot with candidates', batches: [[6, 7, 8]], includeCandidates: true },
-      { label: 'multi-call slot with candidates', batches: [[6, 7], [8]], includeCandidates: true },
-      { label: 'removed model with empty artifacts view', batches: [[6, 7, 8]], includeCandidates: false },
+    const cases: Array<{
+      label: string
+      batches: number[][]
+      includeCandidates: boolean
+      modelContextWindowTokens?: number
+    }> = [
+      {
+        label: 'single-call full slot with persisted 128K window',
+        batches: [[6, 7, 8]],
+        includeCandidates: true,
+        modelContextWindowTokens: 131_072,
+      },
+      {
+        label: 'multi-call slot with persisted 40K window',
+        batches: [[6, 7], [8]],
+        includeCandidates: true,
+        modelContextWindowTokens: 40_960,
+      },
+      {
+        label: 'removed model without persisted window falls back to full slot',
+        batches: [[6, 7, 8]],
+        includeCandidates: false,
+      },
     ]
 
     for (const scenario of cases) {
+      const scenarioFrozen = scenario.modelContextWindowTokens !== undefined
+        ? { ...frozen, modelContextWindowTokens: scenario.modelContextWindowTokens }
+        : frozen
       const handle = {
         projectId: SESSION.projectId,
         epoch: SESSION.leaseId,
@@ -833,7 +861,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
           on: () => () => {},
           invoke: vi.fn(async (channel: string, request: unknown) => {
             if (channel === 'import-generation:read') {
-              return { view, modelId: 'deleted-128k-model', frozenContext: frozen }
+              return { view, modelId: 'deleted-128k-model', frozenContext: scenarioFrozen }
             }
             if (channel === 'generation:read') return view
             if (channel === 'generation:begin') {
@@ -911,9 +939,695 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
         scenario.batches.map((chapters, ordinal) => ({ ordinal, chapters })),
       )
       expect(commit, scenario.label).toHaveBeenCalledOnce()
-      expect(context.data.importRecoveryView).toBeUndefined()
       expect(context.data.importRecoveryRemovedModel).toBeUndefined()
     }
+  })
+
+  it('replays a missing_item split ([6,7,8] -> [6] triggers [6] + [7,8]) cleanly without ordinal drift on both same-model and deleted-model recovery', async () => {
+    const model128k = makeModel({
+      id: 'model-128k',
+      name: 'Model 128K',
+      capabilities: {
+        contextWindowTokens: 131_072,
+        maxOutputTokens: 4096,
+        reasoning: false,
+        structuredOutput: true,
+        usage: true,
+      },
+    })
+    const model16k = makeModel({ id: 'model-16k-live', name: 'Model 16K' })
+    const slot: ImportGenerationSlot = {
+      runId: 'run-missing-item-split',
+      stage: 'blueprints',
+      batchId: '6-8-66666666.77777777.88888888',
+    }
+    const body = '缺章重放测试正文。'.repeat(120)
+    const storedReplies = [
+      makeBlueprintJson([6]),
+      makeBlueprintJson([6]),
+      makeBlueprintJson([7, 8]),
+    ]
+
+    const scenarios: Array<{
+      label: string
+      models: ModelProfile[]
+      defaultModelId: string
+      recoveryModelId: string
+      modelContextWindowTokens?: number
+    }> = [
+      {
+        label: 'same model present',
+        models: [model128k],
+        defaultModelId: model128k.id,
+        recoveryModelId: model128k.id,
+        modelContextWindowTokens: 131_072,
+      },
+      {
+        label: 'deleted model with persisted window',
+        models: [model16k],
+        defaultModelId: model16k.id,
+        recoveryModelId: 'deleted-128k',
+        modelContextWindowTokens: 131_072,
+      },
+      {
+        label: 'deleted model without persisted window',
+        models: [model16k],
+        defaultModelId: model16k.id,
+        recoveryModelId: 'deleted-128k',
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      useLLMStore.setState({
+        models: scenario.models,
+        defaultModelId: scenario.defaultModelId,
+        stageModelIds: { planning: scenario.defaultModelId },
+      })
+      const frozen = makeFrozenContext(
+        slot,
+        [6, 7, 8].map(number => ({ number, title: `第${number}章`, content: body })),
+        {
+          coreOutline: '全书大纲。'.repeat(200),
+          ...(scenario.modelContextWindowTokens !== undefined
+            ? { modelContextWindowTokens: scenario.modelContextWindowTokens }
+            : {}),
+        },
+      )
+      const handle = {
+        projectId: SESSION.projectId,
+        epoch: SESSION.leaseId,
+        rootActionId: 'root-missing-item',
+        runId: `run-${scenario.label}`,
+      }
+      const view: MainGenerationRunView = {
+        handle,
+        status: 'completed',
+        nonReplayable: true,
+        artifacts: [],
+        candidates: storedReplies.map((text, index) => ({
+          ...handle,
+          artifactId: `art-${index}`,
+          attemptId: `att-${index}`,
+          revision: 1,
+          durableRevision: 1,
+          text,
+          textHash: '0'.repeat(64),
+          status: 'completed' as const,
+          fingerprint: {} as never,
+          nonReplayable: true as const,
+        })),
+      }
+      const executed: Array<{ ordinal: number; chapters: number[] }> = []
+      const discardCalls: unknown[] = []
+      vi.stubGlobal('window', {
+        aiNovelAPI: {
+          on: () => () => {},
+          invoke: vi.fn(async (channel: string, request: unknown) => {
+            if (channel === 'import-generation:read') {
+              return { view, modelId: scenario.recoveryModelId, frozenContext: frozen }
+            }
+            if (channel === 'generation:read') return view
+            if (channel === 'generation:discard-candidate') {
+              discardCalls.push(request)
+              return view
+            }
+            if (channel === 'import-generation:execute') {
+              const req = request as { ordinal: number; task: GenerationTask }
+              if (req.ordinal >= storedReplies.length) {
+                throw new Error(`unexpected extra request ordinal=${req.ordinal}`)
+              }
+              const userText = req.task.messages.find(message => message.role === 'user')?.content ?? ''
+              const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(userText)
+              const requested = match ? match[1]!.split('、').map(Number) : []
+              executed.push({ ordinal: req.ordinal, chapters: requested })
+              const content = storedReplies[req.ordinal]!
+              return {
+                run: view,
+                outcome: {
+                  status: 'completed',
+                  content,
+                  finishReason: 'stop',
+                  receipt: makeAttemptReceipt(req.ordinal, content, 'stop'),
+                },
+              }
+            }
+            if (channel === 'db:blueprint-character-sync-get') {
+              return {
+                operationId: 'sync-pr2',
+                status: 'completed',
+                completionReceipt: {
+                  blueprintCommitOperationId: 'op-pr2',
+                  operationId: 'sync-pr2',
+                  status: 'already-satisfied',
+                },
+              }
+            }
+            throw new Error(`unexpected channel: ${channel}`)
+          }),
+        },
+      })
+
+      const commit = makeCommitMock()
+      const context: WorkflowContext = {
+        runId: `wf-missing-${scenario.label}`,
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        writingLanguage: 'zh-CN',
+        uiLocale: 'zh-CN',
+        interfaceLocale: shown('zh-CN'),
+        writingSkills: {},
+        cancelled: false,
+        data: {
+          importRunPurpose: 'author-manuscript',
+          importGenerationSlot: slot,
+          importRunExecution: { owner: 'importer-missing', epoch: 1 },
+        },
+      }
+
+      await new InferBlueprintsPerChapterCommand(undefined, commit, false, true).execute({
+        step: {},
+        context,
+        callbacks,
+      })
+
+      expect(executed, scenario.label).toEqual([
+        { ordinal: 0, chapters: [6, 7, 8] },
+        { ordinal: 1, chapters: [6] },
+        { ordinal: 2, chapters: [7, 8] },
+      ])
+      expect(discardCalls, scenario.label).toHaveLength(0)
+      expect(commit, scenario.label).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('replays same-model [[6],[7],[8]] after ordinal 0 broken JSON syntax repair without errors or discarding paid output', async () => {
+    const slot: ImportGenerationSlot = {
+      runId: 'run-same-model-repair',
+      stage: 'blueprints',
+      batchId: '6-8-66666666.77777777.88888888',
+    }
+    const chapterBody = '章节正文内容。'.repeat(320)
+    const frozen = makeFrozenContext(
+      slot,
+      [6, 7, 8].map(number => ({ number, title: `第${number}章`, content: chapterBody })),
+      {
+        coreOutline: '全书主线设定与核心冲突。'.repeat(320),
+        priorBlueprints: [1, 2, 3, 4, 5].map(number => ({
+          chapterNumber: number,
+          title: `前章${number}`,
+          keyEvents: '历史蓝图核心剧情脉络与伏笔。'.repeat(25),
+        })),
+        modelContextWindowTokens: 16_384,
+      },
+    )
+    const validCh6 = makeBlueprintJson([6])
+    const brokenCh6 = validCh6.slice(0, -2)
+    const storedReplies = [
+      brokenCh6,
+      validCh6,
+      makeBlueprintJson([7]),
+      makeBlueprintJson([8]),
+    ]
+    const handle = {
+      projectId: SESSION.projectId,
+      epoch: SESSION.leaseId,
+      rootActionId: 'root-same-model-repair',
+      runId: 'run-same-model-repair-1',
+    }
+    const view: MainGenerationRunView = {
+      handle,
+      status: 'completed',
+      nonReplayable: true,
+      artifacts: [],
+      candidates: storedReplies.map((text, index) => ({
+        ...handle,
+        artifactId: `art-${index}`,
+        attemptId: `att-${index}`,
+        revision: 1,
+        durableRevision: 1,
+        text,
+        textHash: '0'.repeat(64),
+        status: 'completed' as const,
+        fingerprint: {} as never,
+        nonReplayable: true as const,
+      })),
+    }
+    const executedOrdinals: number[] = []
+    const discardCalls: unknown[] = []
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        on: () => () => {},
+        invoke: vi.fn(async (channel: string, request: unknown) => {
+          if (channel === 'import-generation:read') {
+            return { view, modelId: 'model-16k', frozenContext: frozen }
+          }
+          if (channel === 'generation:read') return view
+          if (channel === 'generation:discard-candidate') {
+            discardCalls.push(request)
+            return view
+          }
+          if (channel === 'import-generation:execute') {
+            const req = request as { ordinal: number }
+            if (req.ordinal >= storedReplies.length) {
+              throw new Error(`unexpected extra request ordinal=${req.ordinal}`)
+            }
+            executedOrdinals.push(req.ordinal)
+            const content = storedReplies[req.ordinal]!
+            return {
+              run: view,
+              outcome: {
+                status: 'completed',
+                content,
+                finishReason: 'stop',
+                receipt: makeAttemptReceipt(req.ordinal, content, 'stop'),
+              },
+            }
+          }
+          if (channel === 'db:blueprint-character-sync-get') {
+            return {
+              operationId: 'sync-pr2',
+              status: 'completed',
+              completionReceipt: {
+                blueprintCommitOperationId: 'op-pr2',
+                operationId: 'sync-pr2',
+                status: 'already-satisfied',
+              },
+            }
+          }
+          throw new Error(`unexpected channel: ${channel}`)
+        }),
+      },
+    })
+
+    const commit = makeCommitMock()
+    const planningSkill = '规划技巧细则。'.repeat(320)
+    const context: WorkflowContext = {
+      runId: 'wf-same-model-repair',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      writingSkills: {
+        planning: {
+          skillId: 'project:plan-skill',
+          name: '规划技能',
+          stage: 'planning',
+          source: 'project',
+          writingLanguage: 'zh-CN',
+          content: planningSkill,
+          utf8Bytes: Buffer.byteLength(planningSkill, 'utf8'),
+        },
+      },
+      cancelled: false,
+      data: {
+        importRunPurpose: 'author-manuscript',
+        importGenerationSlot: slot,
+        importRunExecution: { owner: 'importer-repair', epoch: 1 },
+      },
+    }
+
+    await new InferBlueprintsPerChapterCommand(undefined, commit, false, true).execute({
+      step: {},
+      context,
+      callbacks,
+    })
+
+    expect(executedOrdinals).toEqual([0, 1, 2, 3])
+    expect(discardCalls).toHaveLength(0)
+    expect(commit).toHaveBeenCalledOnce()
+    expect(commit.mock.calls[0]![0].blueprints.map(item => item.chapterNumber)).toEqual([6, 7, 8])
+  })
+
+  it('replays deleted-model [[6,7],[8]] with chapter_number alias and first-batch syntax repair via persisted contextWindowTokens', async () => {
+    const model16k = makeModel({ id: 'model-16k-live', name: 'Live 16K' })
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const heavyBody = '大窗口已完成章节正文内容。'.repeat(700)
+    const slot: ImportGenerationSlot = {
+      runId: 'run-deleted-alias-repair',
+      stage: 'blueprints',
+      batchId: '6-8-66666666.77777777.88888888',
+    }
+    const frozen = makeFrozenContext(
+      slot,
+      [6, 7, 8].map(number => ({ number, title: `第${number}章`, content: heavyBody })),
+      {
+        coreOutline: '超长全书设定大纲。'.repeat(1200),
+        priorBlueprints: [1, 2, 3, 4, 5].map(number => ({
+          chapterNumber: number,
+          title: `前章${number}`,
+          keyEvents: '历史剧情摘要。'.repeat(25),
+        })),
+        modelContextWindowTokens: 40_960,
+      },
+    )
+    const aliasBatch67 = JSON.stringify({
+      blueprints: [6, 7].map(chapterNumber => ({
+        chapter_number: chapterNumber,
+        title: `第${chapterNumber}章`,
+        role: 'setup',
+        purpose: `推进第${chapterNumber}章`,
+        keyEvents: `别名第${chapterNumber}章事件`,
+        characters: ['林岚'],
+        relationships: [],
+        suspenseHook: '悬念延续',
+      })),
+    })
+    const brokenBatch67 = aliasBatch67.slice(0, -2)
+    const storedReplies = [brokenBatch67, aliasBatch67, makeBlueprintJson([8])]
+    const handle = {
+      projectId: SESSION.projectId,
+      epoch: SESSION.leaseId,
+      rootActionId: 'root-deleted-alias',
+      runId: 'run-deleted-alias-1',
+    }
+    const view: MainGenerationRunView = {
+      handle,
+      status: 'completed',
+      nonReplayable: true,
+      artifacts: [],
+      candidates: storedReplies.map((text, index) => ({
+        ...handle,
+        artifactId: `art-${index}`,
+        attemptId: `att-${index}`,
+        revision: 1,
+        durableRevision: 1,
+        text,
+        textHash: '0'.repeat(64),
+        status: 'completed' as const,
+        fingerprint: {} as never,
+        nonReplayable: true as const,
+      })),
+    }
+    const executed: Array<{ ordinal: number; chapters: number[]; isRepair: boolean }> = []
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        on: () => () => {},
+        invoke: vi.fn(async (channel: string, request: unknown) => {
+          if (channel === 'import-generation:read') {
+            return { view, modelId: 'deleted-40k-model', frozenContext: frozen }
+          }
+          if (channel === 'generation:read') return view
+          if (channel === 'import-generation:execute') {
+            const req = request as { ordinal: number; task: GenerationTask }
+            if (req.ordinal >= storedReplies.length) {
+              throw new Error(`unexpected extra request ordinal=${req.ordinal}`)
+            }
+            const userText = req.task.messages.find(message => message.role === 'user')?.content ?? ''
+            const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(userText)
+            const requested = match ? match[1]!.split('、').map(Number) : []
+            executed.push({
+              ordinal: req.ordinal,
+              chapters: requested,
+              isRepair: req.task.purpose.endsWith(':structured-syntax-repair'),
+            })
+            const content = storedReplies[req.ordinal]!
+            return {
+              run: view,
+              outcome: {
+                status: 'completed',
+                content,
+                finishReason: 'stop',
+                receipt: makeAttemptReceipt(req.ordinal, content, 'stop'),
+              },
+            }
+          }
+          if (channel === 'db:blueprint-character-sync-get') {
+            return {
+              operationId: 'sync-pr2',
+              status: 'completed',
+              completionReceipt: {
+                blueprintCommitOperationId: 'op-pr2',
+                operationId: 'sync-pr2',
+                status: 'already-satisfied',
+              },
+            }
+          }
+          throw new Error(`unexpected channel: ${channel}`)
+        }),
+      },
+    })
+
+    const commit = makeCommitMock()
+    const context: WorkflowContext = {
+      runId: 'wf-deleted-alias',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      writingSkills: {
+        planning: {
+          skillId: 'project:plan-skill',
+          name: '规划技能',
+          stage: 'planning',
+          source: 'project',
+          writingLanguage: 'zh-CN',
+          content: '规划技巧细则。'.repeat(400),
+          utf8Bytes: 8400,
+        },
+      },
+      cancelled: false,
+      data: {
+        importRunPurpose: 'author-manuscript',
+        importGenerationSlot: slot,
+        importRunExecution: { owner: 'importer-alias', epoch: 1 },
+      },
+    }
+
+    await new InferBlueprintsPerChapterCommand(undefined, commit, false, true).execute({
+      step: {},
+      context,
+      callbacks,
+    })
+
+    expect(executed).toEqual([
+      { ordinal: 0, chapters: [6, 7], isRepair: false },
+      { ordinal: 1, chapters: [6, 7], isRepair: true },
+      { ordinal: 2, chapters: [8], isRepair: false },
+    ])
+    expect(commit).toHaveBeenCalledOnce()
+    expect(commit.mock.calls[0]![0].blueprints.map(item => item.chapterNumber)).toEqual([6, 7, 8])
+  })
+
+  it('replays a blank completed snapshot on same-model [[6,7]] via normal split without consuming compactFallback', async () => {
+    const slot: ImportGenerationSlot = {
+      runId: 'run-blank-completed',
+      stage: 'blueprints',
+      batchId: '6-7-66666666.77777777',
+    }
+    const frozen = makeFrozenContext(
+      slot,
+      [6, 7].map(number => ({ number, title: `第${number}章`, content: '短章正文。'.repeat(40) })),
+      { modelContextWindowTokens: 16_384 },
+    )
+    const storedReplies = ['   ', makeBlueprintJson([6]), makeBlueprintJson([7])]
+    const handle = {
+      projectId: SESSION.projectId,
+      epoch: SESSION.leaseId,
+      rootActionId: 'root-blank-completed',
+      runId: 'run-blank-completed-1',
+    }
+    const view: MainGenerationRunView = {
+      handle,
+      status: 'completed',
+      nonReplayable: true,
+      artifacts: [],
+      candidates: storedReplies.map((text, index) => ({
+        ...handle,
+        artifactId: `art-${index}`,
+        attemptId: `att-${index}`,
+        revision: 1,
+        durableRevision: 1,
+        text,
+        textHash: '0'.repeat(64),
+        status: 'completed' as const,
+        fingerprint: {} as never,
+        nonReplayable: true as const,
+      })),
+    }
+    const executed: Array<{ ordinal: number; chapters: number[]; compact: boolean }> = []
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        on: () => () => {},
+        invoke: vi.fn(async (channel: string, request: unknown) => {
+          if (channel === 'import-generation:read') {
+            return { view, modelId: 'model-16k', frozenContext: frozen }
+          }
+          if (channel === 'generation:read') return view
+          if (channel === 'import-generation:execute') {
+            const req = request as { ordinal: number; task: GenerationTask }
+            const userText = req.task.messages.find(message => message.role === 'user')?.content ?? ''
+            const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(userText)
+            const requested = match ? match[1]!.split('、').map(Number) : []
+            executed.push({
+              ordinal: req.ordinal,
+              chapters: requested,
+              compact: userText.includes('【精简输出要求】'),
+            })
+            const content = storedReplies[req.ordinal]!
+            return {
+              run: view,
+              outcome: {
+                status: 'completed',
+                content,
+                finishReason: 'stop',
+                receipt: makeAttemptReceipt(req.ordinal, content, 'stop'),
+              },
+            }
+          }
+          if (channel === 'db:blueprint-character-sync-get') {
+            return {
+              operationId: 'sync-pr2',
+              status: 'completed',
+              completionReceipt: {
+                blueprintCommitOperationId: 'op-pr2',
+                operationId: 'sync-pr2',
+                status: 'already-satisfied',
+              },
+            }
+          }
+          throw new Error(`unexpected channel: ${channel}`)
+        }),
+      },
+    })
+
+    const commit = makeCommitMock()
+    const context: WorkflowContext = {
+      runId: 'wf-blank-completed',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      writingSkills: {},
+      cancelled: false,
+      data: {
+        importRunPurpose: 'author-manuscript',
+        importGenerationSlot: slot,
+        importRunExecution: { owner: 'importer-blank', epoch: 1 },
+      },
+    }
+
+    await new InferBlueprintsPerChapterCommand(undefined, commit, false, true).execute({
+      step: {},
+      context,
+      callbacks,
+    })
+
+    expect(executed).toEqual([
+      { ordinal: 0, chapters: [6, 7], compact: false },
+      { ordinal: 1, chapters: [6], compact: false },
+      { ordinal: 2, chapters: [7], compact: false },
+    ])
+    expect(commit).toHaveBeenCalledOnce()
+  })
+
+  it('aligns inner InferBlueprintsPerChapterCommand maxPriorBlueprints with IMPORT_PRIOR_BLUEPRINT_WINDOW under multi-placeholder templates', async () => {
+    stubPromptIpc()
+    const multiPlaceholderTemplate = '{{novel_config_summary}}\n---\n{{novel_config_summary}}\n---\n{{novel_config_summary}}\n{{chapter_content}}'
+    const slot: ImportGenerationSlot = {
+      runId: 'run-multi-placeholder',
+      stage: 'blueprints',
+      batchId: '11-11-11111111',
+    }
+    const tenPriors: PriorImportBlueprintSummary[] = Array.from({ length: 10 }, (_, index) => ({
+      chapterNumber: index + 1,
+      title: `前章${index + 1}`,
+      keyEvents: '重复占位符窗口对齐测试事件内容。'.repeat(18),
+    }))
+    const chapter11Body = '第十一章正文内容。'.repeat(620)
+    const frozen = makeFrozenContext(
+      slot,
+      [{ number: 11, title: '第十一章', content: chapter11Body }],
+      {
+        priorBlueprints: tenPriors,
+        templateContent: multiPlaceholderTemplate,
+      },
+    )
+    const configJson = JSON.stringify(frozen.core)
+    const withWindow5 = planImportBlueprintBatches(
+      [{ number: 11, content: chapter11Body }],
+      'model-16k',
+      {
+        configSummary: configJson,
+        savedBlueprints: tenPriors,
+        maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+        templateContent: multiPlaceholderTemplate,
+        systemRole: '结构分析师',
+        writingLanguage: 'zh-CN',
+      },
+    )
+    const withDefault10 = planImportBlueprintBatches(
+      [{ number: 11, content: chapter11Body }],
+      'model-16k',
+      {
+        configSummary: configJson,
+        savedBlueprints: tenPriors,
+        templateContent: multiPlaceholderTemplate,
+        systemRole: '结构分析师',
+        writingLanguage: 'zh-CN',
+      },
+    )
+    expect(withWindow5.oversizedChapters).toEqual([])
+    expect(withDefault10.oversizedChapters.map(item => item.number)).toEqual([11])
+
+    const observedPrompts: string[] = []
+    const runtimeDeps = {
+      createRuntime: vi.fn(async (_options, main) => {
+        main!.context.data.importGenerationContext = frozen
+        main!.context.generationModelId = 'model-16k'
+        return {
+          mainOwned: false,
+          close: vi.fn(async () => {}),
+          execute: async <T>(operation: (input: { session: { complete: (task: GenerationTask) => Promise<unknown> } }) => Promise<T>) => operation({
+            session: {
+              complete: async (task: GenerationTask) => {
+                const userPrompt = task.messages.find(message => message.role === 'user')?.content ?? ''
+                observedPrompts.push(userPrompt)
+                const content = makeBlueprintJson([11])
+                return { status: 'completed' as const, content, finishReason: 'stop' as const, receipt: makeAttemptReceipt(0, content, 'stop') }
+              },
+            },
+          }),
+        }
+      }),
+    }
+    const commit = makeCommitMock()
+    const context: WorkflowContext = {
+      runId: 'wf-multi-placeholder',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      writingSkills: {},
+      generationModelId: 'model-16k',
+      cancelled: false,
+      data: {
+        importRunPurpose: 'author-manuscript',
+        importGenerationSlot: slot,
+        importRunExecution: { owner: 'importer-multi', epoch: 1 },
+      },
+    }
+
+    await new InferBlueprintsPerChapterCommand(runtimeDeps as never, commit).execute({
+      step: {},
+      context,
+      callbacks,
+    })
+
+    expect(observedPrompts).toHaveLength(1)
+    for (const number of [6, 7, 8, 9, 10]) {
+      expect(observedPrompts[0]).toContain(`前章${number}`)
+    }
+    expect(observedPrompts[0]).not.toContain('前章5')
+    expect(commit).toHaveBeenCalledOnce()
   })
 
   it('ignores non-main context.data.priorBlueprints and rejects genuinely oversized chapters during non-main precheck', async () => {

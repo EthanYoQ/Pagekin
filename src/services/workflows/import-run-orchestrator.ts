@@ -122,7 +122,14 @@ export interface ImportRunOrchestratorDependencies {
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
   ) => Promise<void>
-  planBlueprintBatches?: (chapters: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
+  prepareBlueprintPlanning?: (
+    run: ImportRunSnapshot,
+    firstPendingChapter?: number,
+  ) => Promise<void>
+  planBlueprintBatches?: (
+    chapters: ImportRunChapterSnapshot[],
+    priorPlannedChapterNumbers?: readonly number[],
+  ) => ImportRunChapterSnapshot[][]
   commitAuthorManuscript?: (
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
@@ -226,7 +233,11 @@ function planPendingBlueprintBatches(
   options: {
     splitBatches: ReadonlyMap<string, number>
     activeBatchId?: string
-    planSegment: (segment: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
+    planSegment: (
+      segment: ImportRunChapterSnapshot[],
+      priorPlannedChapterNumbers: readonly number[],
+    ) => ImportRunChapterSnapshot[][]
+    priorPlannedChapterNumbers?: readonly number[]
   },
 ): ImportRunChapterSnapshot[][] {
   const cuts = new Set<number>()
@@ -258,13 +269,16 @@ function planPendingBlueprintBatches(
   }
   if (current.length > 0) segments.push(current)
 
+  const priorPlanned = [...(options.priorPlannedChapterNumbers ?? [])]
   const batches: ImportRunChapterSnapshot[][] = []
   for (const segment of segments) {
     if (options.activeBatchId && createImportRunChapterBatchCheckpointId(segment) === options.activeBatchId) {
       batches.push(segment)
+      for (const chapter of segment) priorPlanned.push(chapter.number)
       continue
     }
-    batches.push(...options.planSegment(segment))
+    batches.push(...options.planSegment(segment, priorPlanned))
+    for (const chapter of segment) priorPlanned.push(chapter.number)
   }
   return batches
 }
@@ -686,26 +700,42 @@ export class ImportRunOrchestrator {
     let activeBatchId = candidateActiveBatch && !checkpointedSet.has(candidateActiveBatch)
       ? candidateActiveBatch
       : undefined
-    const planSegment = (segment: ImportRunChapterSnapshot[]) => (
+    const planSegment = (
+      segment: ImportRunChapterSnapshot[],
+      priorPlannedChapterNumbers: readonly number[],
+    ) => (
       this.dependencies.planBlueprintBatches
-        ? this.dependencies.planBlueprintBatches(segment)
+        ? this.dependencies.planBlueprintBatches(segment, priorPlannedChapterNumbers)
         : splitContiguousBatches(segment, IMPORT_BLUEPRINT_BATCH_SIZE)
     )
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
-    if (this.dependencies.planBlueprintBatches && page.length > 0) {
-      planPendingBlueprintBatches(
-        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
-        { splitBatches, activeBatchId, planSegment },
+    const firstPagePending = page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter))
+    if (page.length > 0 && (firstPagePending.length > 0 || page.length === IMPORT_CHAPTER_PAGE_SIZE)) {
+      const contiguousFirstPagePending = firstPagePending.length > 0
+        && firstPagePending.at(-1)!.number - firstPagePending[0]!.number + 1 === firstPagePending.length
+      await this.dependencies.prepareBlueprintPlanning?.(
+        run,
+        contiguousFirstPagePending ? firstPagePending[0]!.number : undefined,
       )
+    }
+    if (this.dependencies.planBlueprintBatches && page.length > 0) {
+      const preflightPriorPlanned: number[] = []
+      planPendingBlueprintBatches(
+        firstPagePending,
+        { splitBatches, activeBatchId, planSegment, priorPlannedChapterNumbers: preflightPriorPlanned },
+      )
+      for (const chapter of firstPagePending) preflightPriorPlanned.push(chapter.number)
       if (page.length === IMPORT_CHAPTER_PAGE_SIZE) {
         let preflightAfter = page.at(-1)!.number
         let preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
         while (preflightPage.length > 0) {
+          const pendingPreflight = preflightPage.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter))
           planPendingBlueprintBatches(
-            preflightPage.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
-            { splitBatches, activeBatchId, planSegment },
+            pendingPreflight,
+            { splitBatches, activeBatchId, planSegment, priorPlannedChapterNumbers: preflightPriorPlanned },
           )
+          for (const chapter of pendingPreflight) preflightPriorPlanned.push(chapter.number)
           preflightAfter = preflightPage.at(-1)!.number
           preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
         }

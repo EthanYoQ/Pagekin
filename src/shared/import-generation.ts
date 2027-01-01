@@ -71,6 +71,7 @@ export interface ImportGenerationContext {
   referenceIsolated?: boolean
   castIndex?: ManuscriptCastIndex
   priorBlueprints?: PriorImportBlueprintSummary[]
+  modelContextWindowTokens?: number
 }
 export interface ImportGenerationRecovery {
   view: MainGenerationRunView

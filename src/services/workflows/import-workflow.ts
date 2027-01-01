@@ -7,6 +7,7 @@ import {
   isReferenceIsolatedEffectReceipt,
   isReferenceIsolatedGlobalFactsReceipt,
   type ImportRunChapterSnapshot,
+  type ImportRunEffectReceipt,
   type ImportRunModuleOptions,
   type ImportRunSnapshot,
   type ImportRunStage,
@@ -199,22 +200,27 @@ async function resolveImportBlueprintTemplateSafely(
   }
 }
 
+const MAX_IMPORT_RUN_CHAIN_DEPTH = 64
+
 function recordPriorBlueprintItems(
   target: Map<number, PriorImportBlueprintSummary>,
   items: readonly Partial<BlueprintData>[],
-  skipRetained = false,
+  options?: { skipRetained?: boolean; preserveExisting?: boolean },
 ): void {
+  const skipRetained = options?.skipRetained === true
+  const preserveExisting = options?.preserveExisting === true
   for (const item of items) {
     if (skipRetained && item.retainedByFillEmpty !== undefined) continue
     const summary = toPriorImportBlueprintSummary(item)
-    if (summary) target.set(summary.chapterNumber, summary)
+    if (!summary) continue
+    if (preserveExisting && target.has(summary.chapterNumber)) continue
+    target.set(summary.chapterNumber, summary)
   }
 }
 
 function productionDependencies(
   context: WorkflowContext,
   callbacks: StepCallbacks,
-  stage?: Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed'>,
 ): ImportRunOrchestratorDependencies {
   const session = context.projectSession
   const projectPath = context.projectPath
@@ -223,7 +229,6 @@ function productionDependencies(
   let planningTemplate: PromptTemplate | undefined
   let planningRunPurpose: ImportRunSnapshot['purpose'] = 'reference'
   let planningReferenceIsolated = false
-  const knownChapterNumbers = new Set<number>()
   const bookChapterNumbers = new Set<number>()
   const bookPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
   const receiptPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
@@ -231,44 +236,121 @@ function productionDependencies(
     if (!result.success) throw authorError(context.interfaceLocale, titledFallback(fallback, resultFailure(result)))
     return result
   }
-  const listChapters: ImportRunOrchestratorDependencies['listChapters'] = async (runId, after, limit) => {
-    const chapters = await ipc.invokeWithProjectSession(
-      session, 'db:import-run-list-chapters', runId, after, limit, projectPath,
-    )
-    for (const chapter of chapters) knownChapterNumbers.add(chapter.number)
-    return chapters
-  }
+  const listChapters: ImportRunOrchestratorDependencies['listChapters'] = (runId, after, limit) => ipc.invokeWithProjectSession(
+    session, 'db:import-run-list-chapters', runId, after, limit, projectPath,
+  )
   const rememberRepeatedTitles = async (runId: string) => {
     context.data.importTitlesRepeat ??= await importedTitlesRepeat(after => listChapters(runId, after, IMPORT_CHAPTER_PAGE_SIZE))
   }
-  const loadBlueprintPlanningBudget = async (run: ImportRunSnapshot) => {
+  const hasTightPriorWindow = (targetChapter: number | undefined): boolean => {
+    if (targetChapter === undefined) return false
+    if (targetChapter <= 1) return true
+    const windowStart = Math.max(1, targetChapter - IMPORT_PRIOR_BLUEPRINT_WINDOW)
+    for (let chapterNumber = windowStart; chapterNumber < targetChapter; chapterNumber += 1) {
+      if (!receiptPriorBlueprints.has(chapterNumber)) return false
+    }
+    return true
+  }
+  const recordCommittedAncestorBlueprintReceipt = (receipt: ImportRunEffectReceipt): void => {
+    if (receipt.state !== 'committed' || receipt.stage !== 'blueprints') return
+    if (isReferenceIsolatedBlueprintReceipt(receipt.effectReceipt)) {
+      recordPriorBlueprintItems(receiptPriorBlueprints, receipt.effectReceipt.blueprints, {
+        skipRetained: true,
+        preserveExisting: true,
+      })
+      return
+    }
+    if (receipt.kind === 'chapter-blueprint-range') {
+      const committed = receipt.effectReceipt as BlueprintRangeCommitReceipt | undefined
+      if (Array.isArray(committed?.characterSyncInput)) {
+        recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, {
+          skipRetained: true,
+          preserveExisting: true,
+        })
+      }
+    }
+  }
+  const loadBlueprintPlanningBudget = async (
+    run: ImportRunSnapshot,
+    firstPendingChapter?: number,
+  ) => {
     planningRunPurpose = run.purpose
     planningReferenceIsolated = run.referenceIsolated === true
+    let globalReceiptEffect: unknown
+    if (planningReferenceIsolated && run.completedBatches.global?.includes('done')) {
+      const receipt = await ipc.invokeWithProjectSession(
+        session,
+        'db:import-run-effect-receipt-get',
+        run.id,
+        'global',
+        'done',
+        projectPath,
+      )
+      if (receipt?.state === 'committed' && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)) {
+        globalReceiptEffect = receipt.effectReceipt
+      }
+    }
+    const loadAncestorBlueprints = planningReferenceIsolated || planningRunPurpose === 'reference'
+    const hasLaterBookGap = !planningReferenceIsolated
+      && firstPendingChapter !== undefined
+      && [...bookChapterNumbers].some(chapterNumber => chapterNumber > firstPendingChapter)
+    const earlyStopTargetChapter = hasLaterBookGap ? undefined : firstPendingChapter
+    let needGlobal = planningReferenceIsolated && !globalReceiptEffect
+    let needPriorBlueprints = loadAncestorBlueprints && !hasTightPriorWindow(earlyStopTargetChapter)
+    if (run.baseRunId && (needGlobal || needPriorBlueprints)) {
+      const visited = new Set<string>([run.id])
+      let nextRunId: string | undefined = run.baseRunId
+      let depth = 0
+      while (
+        nextRunId
+        && !visited.has(nextRunId)
+        && depth < MAX_IMPORT_RUN_CHAIN_DEPTH
+        && (needGlobal || needPriorBlueprints)
+      ) {
+        visited.add(nextRunId)
+        depth += 1
+        const ancestor: ImportRunSnapshot | null = await ipc.invokeWithProjectSession(session, 'db:import-run-get', nextRunId, projectPath)
+        if (!ancestor) break
+        if (needPriorBlueprints) {
+          const receipts = await ipc.invokeWithProjectSession(
+            session,
+            'db:import-run-list-effect-receipts',
+            ancestor.id,
+            projectPath,
+          )
+          for (const receipt of receipts) {
+            if (
+              needGlobal
+              && receipt.state === 'committed'
+              && receipt.stage === 'global'
+              && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)
+            ) {
+              globalReceiptEffect = receipt.effectReceipt
+              needGlobal = false
+            }
+            recordCommittedAncestorBlueprintReceipt(receipt)
+          }
+          if (hasTightPriorWindow(earlyStopTargetChapter)) {
+            needPriorBlueprints = false
+          }
+        } else if (needGlobal && ancestor.completedBatches.global?.includes('done')) {
+          const receipt = await ipc.invokeWithProjectSession(
+            session,
+            'db:import-run-effect-receipt-get',
+            ancestor.id,
+            'global',
+            'done',
+            projectPath,
+          )
+          if (receipt?.state === 'committed' && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)) {
+            globalReceiptEffect = receipt.effectReceipt
+            needGlobal = false
+          }
+        }
+        nextRunId = ancestor.baseRunId
+      }
+    }
     if (planningReferenceIsolated) {
-      let globalReceiptEffect: unknown
-      const candidateRunIds: string[] = []
-      if (run.completedBatches.global?.includes('done')) {
-        candidateRunIds.push(run.id)
-      } else if (run.baseRunId) {
-        candidateRunIds.push(run.baseRunId)
-        if (run.rootRunId && run.rootRunId !== run.id && run.rootRunId !== run.baseRunId) {
-          candidateRunIds.push(run.rootRunId)
-        }
-      }
-      for (const candidateRunId of candidateRunIds) {
-        const receipt = await ipc.invokeWithProjectSession(
-          session,
-          'db:import-run-effect-receipt-get',
-          candidateRunId,
-          'global',
-          'done',
-          projectPath,
-        )
-        if (receipt?.state === 'committed' && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)) {
-          globalReceiptEffect = receipt.effectReceipt
-          break
-        }
-      }
       planningWritingLanguage = context.writingLanguage
       planningConfigSummary = JSON.stringify(buildIsolatedReferenceCore(planningWritingLanguage, globalReceiptEffect))
     } else {
@@ -301,11 +383,9 @@ function productionDependencies(
         note('无法开始或继续这次导入。', 'Could not start or resume the import run.', '今回のインポートを開始または再開できませんでした。'),
       ).start!
       context.data.importRunExecution = start.execution
-      if (stage === 'blueprints') {
-        await loadBlueprintPlanningBudget(start.run)
-      }
       return start
     },
+    prepareBlueprintPlanning: loadBlueprintPlanningBudget,
     renewExecution: async (runId, execution) => {
       const renewed = required(
         await ipc.invokeWithProjectSession(
@@ -367,7 +447,7 @@ function productionDependencies(
       }
       if (isReferenceIsolatedEffectReceipt(durableReceipt.effectReceipt)) {
         if (isReferenceIsolatedBlueprintReceipt(durableReceipt.effectReceipt)) {
-          recordPriorBlueprintItems(receiptPriorBlueprints, durableReceipt.effectReceipt.blueprints)
+          recordPriorBlueprintItems(receiptPriorBlueprints, durableReceipt.effectReceipt.blueprints, { skipRetained: true })
         }
         return
       }
@@ -377,7 +457,7 @@ function productionDependencies(
           throw importRecordError(context.interfaceLocale, 'error.importRecordBlueprintIncomplete')
         }
         if (Array.isArray(committed.characterSyncInput)) {
-          recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, true)
+          recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, { skipRetained: true })
         }
         await retryDirectoryCharacterSync(
           committed.characterSyncOperation.operationId,
@@ -476,14 +556,14 @@ function productionDependencies(
         async request => {
           const committed = (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt
           if (isReferenceIsolatedBlueprintReceipt(committed)) {
-            recordPriorBlueprintItems(receiptPriorBlueprints, committed.blueprints)
+            recordPriorBlueprintItems(receiptPriorBlueprints, committed.blueprints, { skipRetained: true })
           } else if (Array.isArray(committed?.characterSyncInput)) {
-            recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, true)
+            recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, { skipRetained: true })
             if (run.purpose !== 'reference') {
               for (const item of committed.characterSyncInput) {
                 if (typeof item.chapterNumber === 'number') bookChapterNumbers.add(item.chapterNumber)
               }
-              recordPriorBlueprintItems(bookPriorBlueprints, committed.characterSyncInput, true)
+              recordPriorBlueprintItems(bookPriorBlueprints, committed.characterSyncInput, { skipRetained: true })
             }
           }
           return committed
@@ -492,13 +572,13 @@ function productionDependencies(
         true,
       ).execute({ step: {} as never, context, callbacks })
     },
-    planBlueprintBatches: chapters => {
+    planBlueprintBatches: (chapters, priorPlannedChapterNumbers) => {
       const planningModelId = routeModelId('import-blueprints') ?? context.generationModelId
       const planned = planImportBlueprintBatches(chapters, planningModelId, {
         configSummary: planningConfigSummary,
         savedBlueprints: savedPriorBlueprintsForPlanning(),
         maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
-        priorPlannedChapterNumbers: [...knownChapterNumbers],
+        ...(priorPlannedChapterNumbers?.length ? { priorPlannedChapterNumbers } : {}),
         planningSkillContent: context.writingSkills?.planning?.content,
         templateContent: planningTemplate?.content,
         taskGuidance: planningTemplate?.taskGuidance,
@@ -660,7 +740,7 @@ function importStep(
   return {
     name: { key: `import.${stage}` } as const,
     executor: async (_step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
-      await new ImportRunOrchestrator(productionDependencies(context, callbacks, stage))
+      await new ImportRunOrchestrator(productionDependencies(context, callbacks))
         .executeStage(run.id, stage, executionOwner, context, callbacks)
     },
   }
