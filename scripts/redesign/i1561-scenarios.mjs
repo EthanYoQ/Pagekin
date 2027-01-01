@@ -11,7 +11,7 @@ import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
 import { deleteChapter3Drafts } from './auth401-scenarios.mjs'
 import { FAKE_MODEL, isReasoningProbePrompt } from './fake-model.mjs'
-import { trackOpenedSession } from './opened-session.mjs'
+import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import { assertAutomaticAcceptanceProfile, resolveRealProviderConfig } from './real-model.mjs'
 import { seedBook, writeChapter } from './real-scenarios.mjs'
 import { seedStageSample } from './scenarios.mjs'
@@ -108,7 +108,10 @@ const readChatRequests = app => app.evaluate(() => globalThis.__driveModelReques
 export const I1561_SCENARIOS = {
   'i1561-llm-call-errors': {
     model: true,
-    setup: context => seedStageSample(context, { landOnChapter3: false, beforeReload: deleteChapter3Drafts }),
+    setup: async context => {
+      await trackOpenedSession(context.app)
+      await seedStageSample(context, { landOnChapter3: false, beforeReload: deleteChapter3Drafts })
+    },
     run: async context => {
       const { page, fake, invoke, samplePath, shoot } = context
       const openSockets = new Set()
@@ -187,7 +190,8 @@ export const I1561_SCENARIOS = {
       const cancelAdded = afterCancel.slice(cancelBefore)
       assert.equal(cancelAdded.length, 1, `用户取消应只写入 1 条 llm_calls，实际 ${JSON.stringify(cancelAdded)}`)
       assert.equal(cancelAdded[0].errorMessage, 'GENERATION_CANCELLED')
-      const historyAfterCancel = await invoke(page, 'db:get-llm-history', 5, samplePath)
+      const session = await uiSession(context.app)
+      const historyAfterCancel = await invoke(page, 'db:get-llm-history', 5, samplePath, session)
       assert.equal(historyAfterCancel[0]?.finishReason, 'cancelled', `LLMHistoryRepository 应识别 GENERATION_CANCELLED 为 cancelled：${JSON.stringify(historyAfterCancel[0])}`)
       verifiedCases['user-cancel'] = { row: cancelAdded[0], historyFinishReason: historyAfterCancel[0]?.finishReason }
 
