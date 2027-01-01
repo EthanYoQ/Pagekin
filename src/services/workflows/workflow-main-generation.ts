@@ -180,6 +180,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         if (!stored || stored.view.handle.runId !== view.handle.runId) throw new Error('GENERATION_IMPORT_CONTEXT_REQUIRED')
         context.data.importGenerationContext = stored.frozenContext
         modelId = stored.modelId
+        if (begunModelId) begunModelId = stored.modelId || begunModelId
         context.generationModelId = stored.modelId
         context.data.importBlueprintRetryMode = stored.blueprintRetryMode
       } else if (!intent.importSlot) {
@@ -193,7 +194,10 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         useWorkflowReasoningStore.getState().append(context.runId, event.attemptId, event.text)
       })
       inner = await createMainOwnedGenerationRuntime({ runHandle: view.handle, onSnapshot }, transport)
-      if (begunModelId) pinWorkflowModel(context, begunModelId)
+      if (begunModelId) {
+        if (importStage) context.generationModelId = begunModelId
+        pinWorkflowModel(context, begunModelId)
+      }
       else if (importRecovery) useWorkflowStore.getState().recordRunGenerationModel(context.runId, importRecovery.modelId)
     } catch (error) {
       unsubscribeReasoning?.(); unsubscribeReasoning = undefined; clearReasoning()

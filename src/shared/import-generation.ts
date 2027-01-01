@@ -6,6 +6,15 @@ import type { ManuscriptCastIndex } from './import-cast-index'
 import type { ImportRunExecutionAuthority } from './import-run'
 
 export const IMPORT_SLOT_MAX_REQUESTS = 32
+export const IMPORT_PRIOR_BLUEPRINT_WINDOW = 5
+
+export interface PriorImportBlueprintSummary {
+  chapterNumber: number
+  title: string
+  keyEvents: string
+  purpose?: string
+  endState?: string
+}
 
 export interface ImportGenerationSlot {
   runId: string
@@ -23,6 +32,7 @@ export interface ImportGenerationContext {
   quantileChapters?: { number: number; title: string; content: string; contentFingerprint: string; wordCount: number }[]
   referenceIsolated?: boolean
   castIndex?: ManuscriptCastIndex
+  priorBlueprints?: PriorImportBlueprintSummary[]
 }
 export interface ImportGenerationRecovery {
   view: MainGenerationRunView

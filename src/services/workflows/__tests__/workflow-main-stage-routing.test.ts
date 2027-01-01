@@ -252,6 +252,29 @@ describe('#1293 与 #1651 导入槽回放与换模型防毒化', () => {
     expect(readRequests[0]?.preferredModelId).toBe('writer')
     expect(main.begin.mock.calls.map(([, request]) => request.modelId)).toEqual(['writer'])
   })
+
+  it('导入途中切换设置路由后直接新开 run，立即同步更新 context 与工作流展示模型', async () => {
+    useLLMStore.setState({ stageModelIds: { review: 'reviewer', planning: 'writer' }, defaultModelId: 'writer' })
+    mocks.invoke.mockImplementation(async (_session: unknown, channel: string, request: { slot: { batchId: string }; runId?: string }) => {
+      if (channel !== 'import-generation:read') return undefined
+      if (request.slot.batchId === 'batch-1') return request.runId ? stored('writer') : null
+      return request.runId ? stored('reviewer') : null
+    })
+    const main = transport()
+    const workflowContext = context()
+    const runtime = await createWorkflowMainGenerationRuntime({ context: workflowContext, callbacks, selection: importSelection('batch-1') }, main.value)
+    expect(workflowContext.generationModelId).toBe('writer')
+    expect(run()?.generationModelId).toBe('writer')
+
+    useLLMStore.setState({ stageModelIds: { review: 'reviewer', planning: 'reviewer' } })
+    await runtime.advance(importSelection('batch-2'))
+    await runtime.close()
+
+    expect(main.begin.mock.calls.map(([, request]) => request.modelId)).toEqual(['writer', 'reviewer'])
+    expect(workflowContext.generationModelId).toBe('reviewer')
+    expect(run()?.generationModelId).toBe('reviewer')
+    expect(run()?.generationModelIds).toEqual(['writer', 'reviewer'])
+  })
 })
 
 describe('recording the pinned model on the run', () => {

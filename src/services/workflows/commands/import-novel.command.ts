@@ -79,7 +79,12 @@ import {
   preservesStructuredJsonEvidence,
   recoverStructuredJsonPunctuation,
 } from '../structured-syntax-repair'
-import { buildBlueprintInferenceTask, planImportBlueprintBatches } from '../blueprint-inference-task'
+import {
+  buildBlueprintInferenceTask,
+  mergePriorBlueprints,
+  planImportBlueprintBatches,
+  type PriorBlueprintSummary,
+} from '../blueprint-inference-task'
 import { ImportBlueprintBatchSplitRequestedError } from '../import-run-orchestrator'
 import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
 
@@ -936,6 +941,27 @@ function describeBlueprintOutputLimitFailure(
   }
 }
 
+function isPriorBlueprintSummary(value: unknown): value is PriorBlueprintSummary {
+  if (!isRecord(value)) return false
+  return typeof value.chapterNumber === 'number'
+    && Number.isSafeInteger(value.chapterNumber)
+    && value.chapterNumber >= 1
+    && typeof value.title === 'string'
+    && typeof value.keyEvents === 'string'
+    && (value.purpose === undefined || typeof value.purpose === 'string')
+    && (value.endState === undefined || typeof value.endState === 'string')
+}
+
+function resolveImportPriorBlueprints(
+  frozen: ImportGenerationContext | undefined,
+  context: WorkflowContext,
+): readonly PriorBlueprintSummary[] {
+  if (frozen) return frozen.priorBlueprints ?? []
+  const fallback = context.data.priorBlueprints
+  if (!Array.isArray(fallback)) return []
+  return fallback.filter(isPriorBlueprintSummary)
+}
+
 export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> {
   private static readonly MAX_CHAPTERS_PER_OPERATION = 50
   private static readonly MAX_ITEMS_PER_BATCH = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
@@ -953,9 +979,19 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
 
   async execute(params: CommandExecuteParams): Promise<void> {
     if (!params.context.data.importGenerationSlot && Array.isArray(params.context.data.chapters)) {
+      const writingLanguage = workflowWritingLanguage(params.context)
+      const fallbackConfigSummary = this.referenceIsolated
+        ? promptLanguageText(writingLanguage, '（参考书独立拆解，不引用本书设定）', '(isolated reference analysis without current book setup)')
+        : (typeof params.context.data.novelConfigSummary === 'string' ? params.context.data.novelConfigSummary : undefined)
       const precheck = planImportBlueprintBatches(
         params.context.data.chapters as ImportedChapter[],
         params.context.generationModelId,
+        {
+          configSummary: fallbackConfigSummary,
+          savedBlueprints: resolveImportPriorBlueprints(undefined, params.context),
+          planningSkillContent: params.context.writingSkills?.planning?.content,
+          writingLanguage,
+        },
       )
       if (precheck.oversizedChapters.length > 0) {
         throw authorError(params.context.interfaceLocale, {
@@ -1010,8 +1046,17 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
+    const priorBlueprints = resolveImportPriorBlueprints(frozen, context)
     const planningModelId = trimmedImportRecoveryModelId(context) ?? context.generationModelId
-    const planned = planImportBlueprintBatches(orderedChapters, planningModelId)
+    const planned = planImportBlueprintBatches(orderedChapters, planningModelId, {
+      configSummary,
+      savedBlueprints: priorBlueprints,
+      planningSkillContent: context.writingSkills?.planning?.content,
+      templateContent: template.content,
+      taskGuidance: template.taskGuidance,
+      systemRole: template.systemRole,
+      writingLanguage,
+    })
     if (planned.oversizedChapters.length > 0) {
       throw authorError(context.interfaceLocale, {
         note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
@@ -1029,6 +1074,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     const contract: StructuredBatchContract<ImportedChapter, ChapterBlueprint> = {
       buildTask: ({ items, validatedPrefix }) => {
         const activeChapterNumbers = items.map(item => item.number)
+        const previous = mergePriorBlueprints(priorBlueprints, validatedPrefix, items[0]?.number)
         callbacks.log(text(
           `  正在推演第 ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)} 章...`,
           `  Inferring Chapters ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)}...`,
@@ -1038,7 +1084,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
           template,
           writingLanguage,
           items,
-          previous: validatedPrefix,
+          previous,
           configSummary,
           chapterHeading: chapter => importedChapterHeading(writingLanguage, chapter, context),
           chapterTitle: chapter => importedPromptTitle(chapter, context),
@@ -1048,6 +1094,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         })
       },
       buildCompactSingleTask: ({ item, validatedPrefix, diagnostic }) => {
+        const previous = mergePriorBlueprints(priorBlueprints, validatedPrefix, item.number)
         callbacks.log(diagnostic
           ? text(
               `  正在按校验诊断重试第 ${item.number} 章...`,
@@ -1061,7 +1108,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
           template,
           writingLanguage,
           items: [item],
-          previous: validatedPrefix,
+          previous,
           configSummary,
           chapterHeading: chapter => importedChapterHeading(writingLanguage, chapter, context),
           chapterTitle: chapter => importedPromptTitle(chapter, context),
