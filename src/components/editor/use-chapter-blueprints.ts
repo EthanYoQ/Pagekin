@@ -728,7 +728,10 @@ export function useChapterBlueprints({
     await launchCreativeWorkflow(
       { workflow: 'generate_blueprint', params },
       projectSession,
-      { assertActive: assertRecoveryChecked },
+      {
+        assertActive: assertRecoveryChecked,
+        ...(params.generationModelId ? { generationModelId: params.generationModelId } : {}),
+      },
     )
     addLog('info', text('已启动章节蓝图生成', 'Chapter blueprint generation started', '章のブループリントの生成を開始しました。'))
     return true

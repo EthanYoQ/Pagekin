@@ -6,10 +6,12 @@ import {
 import { Button } from '../ui/Button'
 import { Textarea } from '../ui/Textarea'
 import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store'
+import { navigate } from '../../stores/navigation/navigation-intents'
 import { draftUnitsText } from '../../shared/draft-units'
 import { AUDIENCE_EN, AUDIENCE_JA, GENRE_EN, GENRE_JA } from '../editor/novel-config-labels'
 import { resolveWritingLanguage } from '../../shared/writing-language'
 import { PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../shared/plot-outline-contract'
+import { RunModelField } from './RunModelField'
 import { useArchitectureConfirmForm, type ArchitectureConfirmFormOptions } from './use-architecture-confirm-form'
 import { pluralEn } from '../../shared/plural-en'
 
@@ -207,6 +209,19 @@ export default function ArchitectureConfirmDialog(props: ArchitectureConfirmForm
             </div>
           )}
 
+          <RunModelField
+            generationModels={form.generationModels}
+            defaultModelId={form.defaultModelId}
+            selectedModelId={form.selectedModelId}
+            error={form.modelSelectionError}
+            disabled={isConfirming}
+            onSelect={form.setModelId}
+            onOpenSettings={() => {
+              onClose()
+              navigate({ kind: 'settings', section: 'llm', addModel: true })
+            }}
+          />
+
           {selectedSteps.length > 0 && (
             <div
               className="rounded-lg overflow-hidden"
@@ -257,7 +272,7 @@ export default function ArchitectureConfirmDialog(props: ArchitectureConfirmForm
 
         <DialogFooter style={{ justifyContent: 'space-between' }}>
           <Button variant="secondary" size="sm" onClick={onClose} disabled={isConfirming}>{text('取消', 'Cancel', 'キャンセル')}</Button>
-          <Button variant="primary" size="sm" onClick={handleConfirm} disabled={noneSelected || isConfirming || form.synopsisRangeIssue !== null || (checked.synopsis && preferenceLoading)}>
+          <Button variant="primary" size="sm" onClick={handleConfirm} disabled={noneSelected || isConfirming || form.synopsisRangeIssue !== null || (checked.synopsis && preferenceLoading) || Boolean(form.modelSelectionError)}>
             <Wand2 size={13} />
             {isConfirming ? text('校验中...', 'Validating...', '確認中…') : text(`确认生成（${selectedSteps.length}/4）`, `Generate (${selectedSteps.length}/4)`, `生成を確定（${selectedSteps.length}/4）`)}
           </Button>

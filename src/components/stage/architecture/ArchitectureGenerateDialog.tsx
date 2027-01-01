@@ -3,7 +3,9 @@ import { ARCH_STEP_NAMES } from '../../../services/architecture-step-selection'
 import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../../shared/plot-outline-contract'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
+import { navigate } from '../../../stores/navigation/navigation-intents'
 import { draftUnitName } from '../../../shared/draft-units'
+import { RunModelField } from '../../dialogs/RunModelField'
 import { useArchitectureConfirmForm, type ArchitectureConfirmFormOptions } from '../../dialogs/use-architecture-confirm-form'
 import { Button } from '../../ui/Button'
 import { Check } from '../../ui/Check'
@@ -35,7 +37,7 @@ export default function ArchitectureGenerateDialog(props: ArchitectureConfirmFor
           <Button
             variant="primary"
             onClick={() => { void form.handleConfirm() }}
-            disabled={form.noneSelected || form.isConfirming || form.synopsisRangeIssue !== null || (checked.synopsis && form.preferenceLoading)}
+            disabled={form.noneSelected || form.isConfirming || form.synopsisRangeIssue !== null || (checked.synopsis && form.preferenceLoading) || Boolean(form.modelSelectionError)}
           >
             <Sparkles size={14} aria-hidden />
             {form.isConfirming ? text('校验中…', 'Checking…', '確認中…') : text(`开始生成 ${selectedSteps.length} 项`, `Generate ${selectedSteps.length}`, `${selectedSteps.length}項目の生成を開始`)}
@@ -93,6 +95,19 @@ export default function ArchitectureGenerateDialog(props: ArchitectureConfirmFor
             )
           })}
         </div>
+
+        <RunModelField
+          generationModels={form.generationModels}
+          defaultModelId={form.defaultModelId}
+          selectedModelId={form.selectedModelId}
+          error={form.modelSelectionError}
+          disabled={form.isConfirming}
+          onSelect={form.setModelId}
+          onOpenSettings={() => {
+            props.onClose()
+            navigate({ kind: 'settings', section: 'llm', addModel: true })
+          }}
+        />
 
         {selectedSteps.length > 0 && (
           <div className="arch-guidance">

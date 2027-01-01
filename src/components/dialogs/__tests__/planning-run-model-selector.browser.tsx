@@ -1,0 +1,469 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { page } from 'vitest/browser'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+
+import '../../../index.css'
+import '../../../styles/paper-ink/index.css'
+import '../../stage/stage.css'
+import type { ModelProfile, ProjectData } from '../../../shared/ipc-channels'
+import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
+import { useCharacterStore } from '../../../stores/character-store'
+import { useLayoutStore } from '../../../stores/layout-store'
+import { useLLMStore } from '../../../stores/llm-store'
+import { useLocaleStore } from '../../../stores/locale-store'
+import { useProjectStore } from '../../../stores/project-store'
+import { useStageStore } from '../../../stores/navigation/stage-store'
+import { useWorkflowStore, type WorkflowDefinition } from '../../../stores/workflow-store'
+import ArchitectureConfirmDialog from '../ArchitectureConfirmDialog'
+import ArchitectureGenerateDialog from '../../stage/architecture/ArchitectureGenerateDialog'
+import StageArchitecture from '../../stage/architecture/StageArchitecture'
+import GenerateBlueprintsDialog from '../../stage/blueprint/GenerateBlueprintsDialog'
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const NO_OUTLINE = { synopsis: '', totalChapters: 12, writingLanguage: 'zh-CN' as const }
+const SESSION = { projectId: 'model-pick', leaseId: 'lease-model-pick', projectPath: 'C:\\novels\\model-pick' }
+
+const DEFAULT_MODEL: ModelProfile = {
+  id: 'default-model',
+  name: '默认模型',
+  provider: 'openai',
+  protocol: 'openai',
+  apiKey: 'sk-default',
+  baseUrl: 'https://example.invalid/v1',
+  modelName: 'gpt-default',
+  purposes: ['generation'],
+  temperature: 0.7,
+  maxTokens: 4096,
+}
+
+const PLANNER_MODEL: ModelProfile = {
+  id: 'planner-model',
+  name: '规划专用模型',
+  provider: 'openai',
+  protocol: 'openai',
+  apiKey: 'sk-planner',
+  baseUrl: 'https://example.invalid/v1',
+  modelName: 'gpt-planner',
+  purposes: ['generation'],
+  temperature: 0.7,
+  maxTokens: 4096,
+}
+
+const BACKUP_MODEL: ModelProfile = {
+  id: 'backup-model',
+  name: '备用强模型',
+  provider: 'openai',
+  protocol: 'openai',
+  apiKey: 'sk-backup',
+  baseUrl: 'https://example.invalid/v1',
+  modelName: 'gpt-backup',
+  purposes: ['generation'],
+  temperature: 0.7,
+  maxTokens: 4096,
+}
+
+const EMBEDDER_MODEL: ModelProfile = {
+  id: 'embedder-model',
+  name: '向量检索模型',
+  provider: 'openai',
+  protocol: 'openai',
+  apiKey: 'sk-embed',
+  baseUrl: 'https://example.invalid/v1',
+  modelName: 'text-embedding-3',
+  purposes: ['embedding'],
+  temperature: 0,
+  maxTokens: 1024,
+}
+
+const PROJECT: ProjectData = {
+  id: SESSION.projectId,
+  sessionLease: SESSION.leaseId,
+  name: '灯塔长夜',
+  path: SESSION.projectPath,
+  novelConfig: {
+    genre: '悬疑',
+    subGenre: '',
+    targetAudience: '全龄',
+    totalChapters: 12,
+    wordsPerChapter: 3000,
+    plotStructure: 'three_act',
+    narrativePOV: 'third_limited',
+    coreOutline: '旧港灯塔的守塔人在风暴前夕收到三十年前的值班日志。',
+    worldSetting: '',
+    goldenFinger: '',
+    protagonistProfile: '',
+    globalGuidance: '',
+  },
+  characterStates: '',
+  createdAt: '2026-01-01',
+  updatedAt: '2026-01-01',
+}
+
+const originalLLM = useLLMStore.getState()
+const originalLocale = useLocaleStore.getState()
+const originalLayout = useLayoutStore.getState()
+const originalProject = useProjectStore.getState()
+const originalStage = useStageStore.getState()
+const originalWorkflow = useWorkflowStore.getState()
+const originalCharacter = useCharacterStore.getState()
+
+let root: Root
+let container: HTMLDivElement
+let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
+let directoryProgress: unknown[]
+
+function seedModels(overrides: Partial<ReturnType<typeof useLLMStore.getState>> = {}) {
+  useLLMStore.setState({
+    loaded: true,
+    models: [DEFAULT_MODEL, PLANNER_MODEL, BACKUP_MODEL, EMBEDDER_MODEL],
+    defaultModelId: DEFAULT_MODEL.id,
+    stageModelIds: { planning: PLANNER_MODEL.id },
+    ...overrides,
+  })
+}
+
+beforeEach(() => {
+  directoryProgress = []
+  useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+  useProjectStore.setState({ currentProject: PROJECT })
+  setActiveProjectSessionContext(SESSION)
+  useLayoutStore.setState({ settingsOpen: false, settingsSection: 'llm', addModelRequested: false })
+  useWorkflowStore.setState({ activeRuns: [], history: [], globalLogs: [], waitingRuns: {} })
+  seedModels()
+
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+
+  invoke = vi.fn(async (channel: string) => {
+    if (channel === 'config:get') return { outlineTargetUnits: 600, blueprintTargetUnits: 600 }
+    if (channel === 'config:set') return { success: true }
+    if (channel === 'generation:list-directory-progress') return { progress: directoryProgress, diagnostics: [] }
+    if (channel === 'db:blueprint-character-sync-list-pending') return []
+    if (channel === 'db:blueprint-get-all') return []
+    if (channel === 'db:project-core-get') return { premise: '', worldbuilding: '', synopsis: '', totalChapters: 12, writingLanguage: 'zh-CN' }
+    if (channel === 'fs:read-json') return { success: false, error: 'not found' }
+    if (channel === 'db:character-roster-read') return { schemaVersion: 1, revision: 1, migrationState: 'ready', status: 'empty', entries: [], renderedMarkdown: '', projectionHash: 'p', factHash: 'f' }
+    if (channel === 'generation:list') return []
+    if (channel === 'generation:read-context') return null
+    if (channel === 'generation:read-visible-composition') return null
+    if (channel === 'db:draft-authority-sequence') {
+      return {
+        status: 'empty',
+        lastChapterNumber: 0,
+        nextChapterNumber: 1,
+        gaps: [],
+        duplicateChapterNumbers: [],
+        authorityFingerprint: 'a'.repeat(64),
+      }
+    }
+    return { success: true }
+  })
+
+  Object.defineProperty(window, 'aiNovelAPI', {
+    configurable: true,
+    value: {
+      invoke,
+      on: vi.fn(() => () => {}),
+      once: vi.fn(),
+      send: vi.fn(),
+      setZoomLevel: vi.fn(),
+      setZoomFactor: vi.fn(),
+      getZoomLevel: vi.fn(() => 0),
+    },
+  })
+})
+
+afterEach(async () => {
+  for (const close of document.querySelectorAll<HTMLButtonElement>('.pi-toast button[aria-label="关闭通知"]')) {
+    await act(async () => close.click())
+  }
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)) })
+  await act(async () => root.unmount())
+  container.remove()
+  setActiveProjectSessionContext(null)
+  useLLMStore.setState(originalLLM, true)
+  useLocaleStore.setState(originalLocale, true)
+  useLayoutStore.setState(originalLayout, true)
+  useProjectStore.setState(originalProject, true)
+  useStageStore.setState(originalStage, true)
+  useWorkflowStore.setState(originalWorkflow, true)
+  useCharacterStore.setState(originalCharacter, true)
+  Reflect.deleteProperty(window, 'aiNovelAPI')
+})
+
+const ONLY_PREMISE_PENDING = { premise: false, characters: true, worldbuilding: true, synopsis: true }
+
+describe('生成故事架构与 AI 生成蓝图弹窗的单次临时换模型（#1635）', () => {
+  it('ArchitectureGenerateDialog 默认选中 planning 分工模型，临时换备用模型仅作用于本次运行且不改全局配置', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(undefined)
+    const onClose = vi.fn()
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen
+        onClose={onClose}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={onConfirm}
+      />,
+    ))
+
+    const select = page.getByLabelText(/本次模型/)
+    await expect.element(select).toBeVisible()
+    await expect.element(select).toHaveValue(PLANNER_MODEL.id)
+    const options = [...(select.element() as HTMLSelectElement).options].map(option => option.textContent)
+    expect(options).toEqual(['请选择 AI 模型', '默认模型（默认）', '规划专用模型', '备用强模型'])
+
+    await act(async () => select.selectOptions(BACKUP_MODEL.id))
+    await expect.element(select).toHaveValue(BACKUP_MODEL.id)
+    expect(useLLMStore.getState().defaultModelId).toBe(DEFAULT_MODEL.id)
+    expect(useLLMStore.getState().stageModelIds).toEqual({ planning: PLANNER_MODEL.id })
+
+    await act(async () => page.getByRole('button', { name: '开始生成 1 项' }).click())
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
+    expect(onConfirm).toHaveBeenCalledWith(['premise'], {}, undefined, undefined, BACKUP_MODEL.id)
+    expect(useLLMStore.getState().defaultModelId).toBe(DEFAULT_MODEL.id)
+    expect(useLLMStore.getState().stageModelIds).toEqual({ planning: PLANNER_MODEL.id })
+    expect(invoke.mock.calls.some(([channel]) => channel.startsWith('llm:set-'))).toBe(false)
+
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen={false}
+        onClose={onClose}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={onConfirm}
+      />,
+    ))
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen
+        onClose={onClose}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={onConfirm}
+      />,
+    ))
+    await expect.element(page.getByLabelText(/本次模型/)).toHaveValue(PLANNER_MODEL.id)
+  })
+
+  it('planning 分工未配置时回退全局默认生成模型，无生成模型时阻止启动并提供去设置入口', async () => {
+    seedModels({ stageModelIds: {} })
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen
+        onClose={vi.fn()}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={vi.fn().mockResolvedValue(undefined)}
+      />,
+    ))
+    await expect.element(page.getByLabelText(/本次模型/)).toHaveValue(DEFAULT_MODEL.id)
+
+    const onClose = vi.fn()
+    seedModels({ models: [EMBEDDER_MODEL], defaultModelId: null, stageModelIds: {} })
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen
+        onClose={onClose}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={vi.fn().mockResolvedValue(undefined)}
+      />,
+    ))
+    await expect.element(page.getByRole('button', { name: '开始生成 1 项' })).toBeDisabled()
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    await act(async () => page.getByRole('button', { name: '去设置' }).click())
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(useLayoutStore.getState().settingsOpen).toBe(true)
+    expect(useLayoutStore.getState().settingsSection).toBe('llm')
+    expect(useLayoutStore.getState().addModelRequested).toBe(true)
+  })
+
+  it('弹窗打开期间所选备用模型被删除时立即提示不可用并禁止启动，改选其他模型后恢复', async () => {
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen
+        onClose={vi.fn()}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={vi.fn().mockResolvedValue(undefined)}
+      />,
+    ))
+    await act(async () => page.getByLabelText(/本次模型/).selectOptions(BACKUP_MODEL.id))
+    await act(async () => {
+      useLLMStore.setState({ models: [DEFAULT_MODEL, PLANNER_MODEL] })
+    })
+    await expect.element(page.getByRole('button', { name: '开始生成 1 项' })).toBeDisabled()
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    await act(async () => page.getByLabelText(/本次模型/).selectOptions(DEFAULT_MODEL.id))
+    await expect.element(page.getByRole('button', { name: '开始生成 1 项' })).toBeEnabled()
+  })
+
+  it('StageArchitecture 端到端：从生成架构弹窗临时切备用模型后，工作流拿到备用模型且全局分工不变', async () => {
+    const launched: WorkflowDefinition[] = []
+    useWorkflowStore.setState({
+      startWorkflow: vi.fn(async (definition: WorkflowDefinition) => {
+        launched.push(definition)
+        useWorkflowStore.setState({
+          activeRuns: [{
+            id: definition.runId!,
+            type: definition.type,
+            title: definition.title,
+            projectPath: definition.projectPath,
+            projectSession: definition.projectSession,
+            status: 'running',
+            currentStepIndex: 0,
+            createdAt: new Date().toISOString(),
+            writingLanguage: 'zh-CN',
+            uiLocale: 'zh-CN',
+            generationModelId: definition.generationModelId,
+            steps: [],
+          }],
+        })
+        return definition.runId!
+      }),
+    })
+    useCharacterStore.setState({ dataProjectKey: PROJECT.path, loadingProjectKey: null, characters: [], lastError: null })
+
+    await act(async () => root.render(<StageArchitecture projectKey={PROJECT.path} />))
+    await vi.waitFor(() => expect(container.querySelector('.arch-page[data-loading]')).toBeNull())
+    await act(async () => page.getByRole('button', { name: 'AI 生成架构' }).click())
+
+    const select = page.getByLabelText(/本次模型/)
+    await expect.element(select).toHaveValue(PLANNER_MODEL.id)
+    await act(async () => select.selectOptions(BACKUP_MODEL.id))
+    await act(async () => page.getByRole('button', { name: /开始生成/ }).click())
+
+    await vi.waitFor(() => expect(launched).toHaveLength(1))
+    expect(launched[0]?.generationModelId).toBe(BACKUP_MODEL.id)
+    expect(useLLMStore.getState().stageModelIds).toEqual({ planning: PLANNER_MODEL.id })
+    expect(useLLMStore.getState().defaultModelId).toBe(DEFAULT_MODEL.id)
+  })
+
+  it('ArchitectureConfirmDialog 也默认选中 planning 分工模型并支持临时切模型', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(undefined)
+    await act(async () => root.render(
+      <ArchitectureConfirmDialog
+        isOpen
+        onClose={vi.fn()}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={onConfirm}
+      />,
+    ))
+
+    const select = page.getByLabelText(/本次模型/)
+    await expect.element(select).toHaveValue(PLANNER_MODEL.id)
+    await act(async () => select.selectOptions(BACKUP_MODEL.id))
+    await act(async () => page.getByRole('button', { name: /确认生成/ }).click())
+
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
+    expect(onConfirm).toHaveBeenCalledWith(['premise'], {}, undefined, undefined, BACKUP_MODEL.id)
+    expect(useLLMStore.getState().stageModelIds).toEqual({ planning: PLANNER_MODEL.id })
+  })
+
+  it('GenerateBlueprintsDialog 默认选中 planning 分工模型，临时切备用模型仅用于本次，重开恢复且不改全局配置', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(true)
+    const onClose = vi.fn()
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={onClose} existingCount={0} onConfirm={onConfirm} />,
+    ))
+
+    const select = page.getByLabelText(/本次模型/)
+    await expect.element(select).toBeVisible()
+    await expect.element(select).toHaveValue(PLANNER_MODEL.id)
+    const options = [...(select.element() as HTMLSelectElement).options].map(option => option.textContent)
+    expect(options).toEqual(['请选择 AI 模型', '默认模型（默认）', '规划专用模型', '备用强模型'])
+
+    await act(async () => select.selectOptions(BACKUP_MODEL.id))
+    await act(async () => page.getByRole('button', { name: '开始生成' }).click())
+
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'full',
+      startChapter: 1,
+      count: 5,
+      generationModelId: BACKUP_MODEL.id,
+    }))
+    expect(useLLMStore.getState().defaultModelId).toBe(DEFAULT_MODEL.id)
+    expect(useLLMStore.getState().stageModelIds).toEqual({ planning: PLANNER_MODEL.id })
+    expect(invoke.mock.calls.some(([channel]) => channel.startsWith('llm:set-'))).toBe(false)
+
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen={false} onClose={onClose} existingCount={0} onConfirm={onConfirm} />,
+    ))
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={onClose} existingCount={0} onConfirm={onConfirm} />,
+    ))
+    await expect.element(page.getByLabelText(/本次模型/)).toHaveValue(PLANNER_MODEL.id)
+  })
+
+  it('GenerateBlueprintsDialog 续接未完成蓝图进度时携带当前所选模型，且无可用模型时阻止启动', async () => {
+    const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-bp', runId: 'run-bp' }
+    directoryProgress = [{
+      operationId: 'terminal-bp',
+      payloadHash: 'a'.repeat(64),
+      sourceHandle: handle,
+      requestedRange: { startChapter: 1, endChapter: 10 },
+      committedRange: { startChapter: 1, endChapter: 6 },
+      remainingRange: { startChapter: 7, endChapter: 10 },
+    }]
+    const onConfirm = vi.fn().mockResolvedValue(true)
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={6} onConfirm={onConfirm} />,
+    ))
+    await expect.element(page.getByRole('button', { name: '继续第 7～10 章' })).toBeVisible()
+    await act(async () => page.getByLabelText(/本次模型/).selectOptions(BACKUP_MODEL.id))
+    await act(async () => page.getByRole('button', { name: '继续第 7～10 章' }).click())
+
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
+    expect(onConfirm).toHaveBeenCalledWith({
+      mode: 'append',
+      continueDirectoryOperationId: 'terminal-bp',
+      generationModelId: BACKUP_MODEL.id,
+    })
+
+    seedModels({ models: [], defaultModelId: null, stageModelIds: {} })
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={6} onConfirm={onConfirm} />,
+    ))
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeDisabled()
+    await expect.element(page.getByRole('alert')).toBeVisible()
+  })
+
+  it.each([
+    ['en-US', 'Model for this run This run only'],
+    ['ja-JP', '今回使うモデル 今回のみ'],
+  ] as const)('%s 界面下架构与蓝图弹窗模型标签本地化正确', async (interfaceLocale, labelText) => {
+    useLocaleStore.setState({ interfaceLocale, locale: 'en-US' })
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen
+        onClose={vi.fn()}
+        archStatus={{}}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={vi.fn().mockResolvedValue(undefined)}
+      />,
+    ))
+    const archLabel = document.querySelector('[role="dialog"] .pi-field label')?.textContent?.replace(/\s+/g, ' ').trim()
+    expect(archLabel).toBe(labelText)
+
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={0} onConfirm={vi.fn().mockResolvedValue(true)} />,
+    ))
+    const bpLabel = [...document.querySelectorAll('[role="dialog"] .pi-field label')]
+      .map(node => node.textContent?.replace(/\s+/g, ' ').trim())
+    expect(bpLabel).toContain(labelText)
+  })
+})

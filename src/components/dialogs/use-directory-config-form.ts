@@ -19,7 +19,9 @@ import { readWritableChapters } from '../../services/authoritative-chapter-seque
 import { ipc } from '../../services/ipc-client'
 import { assertPlanningActionRange, DEFAULT_PLANNING_ACTION_CHAPTERS, DEFAULT_PLANNING_TARGET_UNITS, parsePlanningTargetUnits, PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../shared/plot-outline-contract'
 import { displayedErrorMessage } from '../../i18n/app-errors'
+import { translate } from '../../i18n/core'
 import { pluralEn } from '../../shared/plural-en'
+import { usePlanningRunModel } from './use-planning-run-model'
 
 export interface DirectoryConfigProps {
   isOpen: boolean
@@ -171,6 +173,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
   const existingCountRef = useRef(existingCount)
   const confirmingLaunchRef = useRef(false)
   const activeProjectKey = currentProject ? `${currentProject.id}:${currentProject.sessionLease}` : ''
+  const runModel = usePlanningRunModel(isOpen, activeProjectKey)
 
   useEffect(() => {
     overwriteModeRef.current = overwriteMode
@@ -421,6 +424,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       ))
       return
     }
+    const frozenSelectedModelId = runModel.selectedModelId
     const submitRangeMode = effectiveRangeMode
     if (rangeMode === 'full' && fullOption === null) {
       setRangeMode('front')
@@ -490,11 +494,17 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       setLaunchError(text(`每章蓝图目标须为 1–${PLANNING_TARGET_UNITS_LIMIT} 的整数。`, `The blueprint target must be an integer from 1 to ${PLANNING_TARGET_UNITS_LIMIT}.`, `1章あたりのブループリントの目標は1–${PLANNING_TARGET_UNITS_LIMIT}の整数にしてください。`))
       return
     }
+    const resolvedModel = runModel.resolveForSubmit(frozenSelectedModelId)
+    if (!resolvedModel.ok) {
+      setLaunchError(translate(currentInterfaceLocale(), resolvedModel.errorKey))
+      return
+    }
     const params: DirectoryWorkflowParams = {
       mode: submitRangeMode === 'range' || frozenAppendByDefault ? 'append' : 'full',
       startChapter: start,
       count: end - start + 1,
       targetUnits: target,
+      ...(resolvedModel.modelId ? { generationModelId: resolvedModel.modelId } : {}),
     }
 
     if (!isProjectSessionCurrent(projectSession)) return
@@ -524,10 +534,19 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
   const continueOperation = async (operationId: string) => {
     const session = captureProjectSession(currentProject)
     if (!session || !isProjectSessionCurrent(session)) return
+    const resolvedModel = runModel.resolveForSubmit(runModel.selectedModelId)
+    if (!resolvedModel.ok) {
+      setLaunchError(translate(currentInterfaceLocale(), resolvedModel.errorKey))
+      return
+    }
     setIsConfirming(true)
     try {
       confirmingLaunchRef.current = true
-      const started = await onConfirm({ mode: 'append', continueDirectoryOperationId: operationId })
+      const started = await onConfirm({
+        mode: 'append',
+        continueDirectoryOperationId: operationId,
+        ...(resolvedModel.modelId ? { generationModelId: resolvedModel.modelId } : {}),
+      })
       setLaunchError(null)
       if (started) {
         setRangeMode('front')
@@ -553,6 +572,14 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     progressError: progressShown ? progressError : null,
     diagnostics: progressShown ? directoryCatalog.diagnostics : [],
     progress: progressShown ? directoryCatalog.progress : [],
+    generationModels: runModel.generationModels,
+    defaultModelId: runModel.defaultModelId,
+    selectedModelId: runModel.selectedModelId,
+    setModelId: (next: string | null) => {
+      runModel.setModelId(next)
+      setLaunchError(null)
+    },
+    modelSelectionError: runModel.modelSelectionError,
     handleCharacterSyncRecovery, handleConfirm, continueOperation,
   }
 }

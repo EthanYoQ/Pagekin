@@ -312,6 +312,7 @@ export function useArchitectureOverview(projectKey: string) {
     stepGuidance: Record<string, string>,
     synopsisRange?: { from: number; to: number },
     targetUnits?: number,
+    generationModelId?: string,
   ) => {
     const projectSession = captureProjectSession(currentProject)
     if (!projectMatches || !projectSession || !isProjectSessionPath(projectSession, projectKey)) throw authorError(currentInterfaceLocale(), { note: note('项目会话已切换，未启动架构生成', 'The project session changed, so architecture generation was not started.', 'プロジェクトのセッションが切り替わったため、構成の生成を開始しませんでした。') })
@@ -322,7 +323,7 @@ export function useArchitectureOverview(projectKey: string) {
       stepGuidance,
       synopsisRange,
       targetUnits,
-    }, projectSession)
+    }, projectSession, generationModelId ? { generationModelId } : undefined)
   }
 
   const handleResumeSynopsis = async () => {

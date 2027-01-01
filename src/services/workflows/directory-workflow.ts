@@ -30,7 +30,7 @@ import type {
   BlueprintRangeCommitReceipt,
 } from '../../../electron/repositories/blueprint-repository'
 import { stripThinkingTags } from './workflow-utils'
-import { readContinuationAuthorInputs } from './planning-continuation-inputs'
+import { continuationModelId, readContinuationContext } from './planning-continuation-inputs'
 import { requireWorkflowProjectSession } from './workflow-project-session'
 import { specificWriteFailure } from '../specific-write-failure'
 import { authorError, authorErrorOr, catalogNote, caughtFailure, errorCodeOf, failureText, resultFailure, titledFallback } from '../../i18n/app-errors'
@@ -43,6 +43,7 @@ export type ChapterBlueprint = BlueprintData
 export interface DirectoryWorkflowParams {
   restartFrom?: MainGenerationRunHandle
   targetUnits?: number
+  generationModelId?: string
   continueDirectoryOperationId?: string
   mode: 'full' | 'append'
   startChapter?: number
@@ -75,8 +76,14 @@ const frozenCharacterStates = (authorInputs: DirectoryGenerationProgress['author
 export async function resolveDirectoryContinuation(params: DirectoryWorkflowParams, session: ProjectSessionContext, uiLocale: Locale): Promise<DirectoryWorkflowParams & { resumeHandle?: MainGenerationRunHandle; authorConfig?: DirectoryWorkflowProjectSnapshot['novelConfig']; characterStates?: string }> {
   if (!params.continueDirectoryOperationId) {
     if (!params.restartFrom) return params
-    const authorInputs = await readContinuationAuthorInputs(session, params.restartFrom)
-    return { ...params, pacingGuidance: params.pacingGuidance ?? frozenPacingGuidance(authorInputs), characterStates: frozenCharacterStates(authorInputs) }
+    const continuation = await readContinuationContext(session, params.restartFrom)
+    const inheritedModelId = params.generationModelId?.trim() || continuationModelId(continuation)
+    return {
+      ...params,
+      ...(inheritedModelId ? { generationModelId: inheritedModelId } : {}),
+      pacingGuidance: params.pacingGuidance ?? frozenPacingGuidance(continuation.authorInputs),
+      characterStates: frozenCharacterStates(continuation.authorInputs),
+    }
   }
   const { progress: all } = await ipc.invokeWithProjectSession(session, 'generation:list-directory-progress')
   const selected = all.find(item => item.operationId === params.continueDirectoryOperationId)
@@ -286,6 +293,7 @@ export function createDirectoryWorkflow(
     throw authorError(errorLocaleForRun(frozenUiLocale, currentInterfaceLocale()), { note: note('项目已切换，无法启动章节蓝图生成', 'The project changed, so chapter-blueprint generation could not start.', 'プロジェクトが切り替わったため、章のブループリントの生成を開始できませんでした。') })
   }
   const projectSession = Object.freeze({ ...sourceProjectSession })
+  const generationModelId = params.generationModelId?.trim() || undefined
   const projectSnapshot: DirectoryWorkflowProjectSnapshot = {
     expectedProjectPath,
     novelConfig: {
@@ -307,6 +315,7 @@ export function createDirectoryWorkflow(
       : text('生成章节蓝图（全量）', 'Generate chapter blueprints (all)'),
     projectPath: expectedProjectPath,
     projectSession,
+    ...(generationModelId ? { generationModelId } : {}),
     resourceKeys: [
       workflowResourceKey('blueprints'),
       workflowResourceKey('character-roster'),
@@ -358,6 +367,9 @@ export function createDirectoryWorkflow(
         executor: async (_step, context, callbacks) => {
           const directoryCommand = await import('./commands/directory.command')
           const resolvedParams = await resolveDirectoryContinuation(params, projectSession, frozenUiLocale)
+          if (!context.generationModelId && resolvedParams.generationModelId) {
+            context.generationModelId = resolvedParams.generationModelId
+          }
           context.data.directoryResumeHandle = resolvedParams.resumeHandle
           if (resolvedParams.pacingGuidance !== undefined) context.data.pacingGuidance = resolvedParams.pacingGuidance
           if (resolvedParams.characterStates !== undefined) context.data.directoryCharacterStates = resolvedParams.characterStates

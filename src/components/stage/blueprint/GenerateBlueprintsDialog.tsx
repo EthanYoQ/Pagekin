@@ -2,6 +2,8 @@ import { useId } from 'react'
 import { RotateCcw, Sparkles } from 'lucide-react'
 import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../../shared/plot-outline-contract'
+import { navigate } from '../../../stores/navigation/navigation-intents'
+import { RunModelField } from '../../dialogs/RunModelField'
 import { useDirectoryConfigForm, type DirectoryConfigProps } from '../../dialogs/use-directory-config-form'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
@@ -77,7 +79,7 @@ export default function GenerateBlueprintsDialog(props: DirectoryConfigProps) {
           <Button variant="secondary" disabled={busy} onClick={props.onClose}>{text('取消', 'Cancel', 'キャンセル')}</Button>
           <Button
             variant="primary"
-            disabled={busy || form.preferenceLoading || form.authorityLoading || Boolean(form.authorityError)}
+            disabled={busy || form.preferenceLoading || form.authorityLoading || Boolean(form.authorityError) || Boolean(form.modelSelectionError)}
             aria-busy={form.isConfirming || undefined}
             onClick={() => void form.handleConfirm()}
           >
@@ -108,7 +110,7 @@ export default function GenerateBlueprintsDialog(props: DirectoryConfigProps) {
               `Blueprints for chapters ${progress.committedRange.startChapter}–${progress.committedRange.endChapter} are saved`,
               `第${progress.committedRange.startChapter}–${progress.committedRange.endChapter}章のブループリントを保存済み`)}
             actions={progress.remainingRange && (
-              <Button variant="secondary" size="sm" disabled={busy} onClick={() => void form.continueOperation(progress.operationId)}>
+              <Button variant="secondary" size="sm" disabled={busy || Boolean(form.modelSelectionError)} onClick={() => void form.continueOperation(progress.operationId)}>
                 {text(`继续第 ${progress.remainingRange.startChapter}～${progress.remainingRange.endChapter} 章`,
                   `Continue chapters ${progress.remainingRange.startChapter}–${progress.remainingRange.endChapter}`,
                   `第${progress.remainingRange.startChapter}–${progress.remainingRange.endChapter}章の生成を再開`)}
@@ -188,6 +190,19 @@ export default function GenerateBlueprintsDialog(props: DirectoryConfigProps) {
             </div>
           )}
         </div>
+
+        <RunModelField
+          generationModels={form.generationModels}
+          defaultModelId={form.defaultModelId}
+          selectedModelId={form.selectedModelId}
+          error={form.modelSelectionError}
+          disabled={busy}
+          onSelect={form.setModelId}
+          onOpenSettings={() => {
+            props.onClose()
+            navigate({ kind: 'settings', section: 'llm', addModel: true })
+          }}
+        />
 
         <div className="pi-field">
           <label htmlFor={ids.pacing}>{text('节奏与风格指导', 'Pacing and style guidance', 'テンポと文体の指示')} <em>{text('可选', 'Optional', '任意')}</em></label>
