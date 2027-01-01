@@ -167,6 +167,10 @@
   color: var(--ok);
 }
 
+.run-badge[data-tone='warn'] {
+  color: var(--warn);
+}
+
 .run-badge[data-tone='danger'] {
   color: var(--danger);
 }
@@ -257,6 +261,10 @@ button.run-step-row:hover {
 
 .run-step[data-status='running'] .run-step-meta {
   color: var(--accent);
+}
+
+.run-step[data-status='awaiting_confirmation'] .run-step-meta {
+  color: var(--warn);
 }
 
 .run-step-chevron {

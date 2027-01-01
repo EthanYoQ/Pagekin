@@ -219,7 +219,7 @@ it('服务商流不合规被中止：调用记录仍是失败，不误记成已�
   expect(historyRows()).toMatchObject([{ purpose: 'plot-outline:chapter:1:normal', success: 0, finishReason: null }])
 })
 
-it('请求输出后持续静默至预算耗尽才中止：调用记录记为已取消，不记成服务商失败', async () => {
+it('请求输出后持续静默至预算耗尽才中止：调用记录记为 ROOT_BUDGET_EXHAUSTED，不误记成已取消', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
   cleanups.push(() => vi.useRealTimers())
   let signal: AbortSignal | undefined
@@ -240,5 +240,6 @@ it('请求输出后持续静默至预算耗尽才中止：调用记录记为已�
   vi.useRealTimers()
   await vi.waitFor(() => expect(historyRows()).toHaveLength(1))
 
-  expect(historyRows()).toMatchObject([{ purpose: 'plot-outline:chapter:1:normal', success: 0, finishReason: 'cancelled' }])
+  expect(historyRows()).toMatchObject([{ purpose: 'plot-outline:chapter:1:normal', success: 0, finishReason: null }])
+  expect(f.db.prepare('SELECT error_message FROM llm_calls').all()).toEqual([{ error_message: 'ROOT_BUDGET_EXHAUSTED' }])
 })

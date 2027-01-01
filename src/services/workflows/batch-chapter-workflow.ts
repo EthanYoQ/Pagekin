@@ -26,6 +26,7 @@ import type { FinalizeOutcome } from '../../shared/finalization-gap'
 import { normalizeChapterWordsTarget } from './chapter-creation-parameters'
 import { countDraftUnits, draftTargetUnitRange } from '../../shared/draft-units'
 import { WorkflowCancelledError } from './workflow-cancellation'
+import { isWorkflowConfirmationPause, WorkflowConfirmationPauseError } from './workflow-confirmation-pause'
 import { authorError, errorCodeOf, titledFallback } from '../../i18n/app-errors'
 import { AuthorError, note, type AuthorNote } from '../../shared/failure'
 import { errorLocaleForRun } from '../../i18n/core'
@@ -413,9 +414,23 @@ async function runOneBatchChapter(
 
   const existingFinalizationId = saved?.pendingFinalizationId ?? saved?.finalizationId
   if (!saved && countDraftUnits(draftContent) < draftTargetUnitRange(chapterWordsTarget).minimum) {
-    context.cancelled = true
-    const message = note('本章偏短，已保存草稿。请先核对，再继续自动定稿。', 'Short draft saved. Check this chapter before resuming auto-finalization.', '短めの草稿を保存しました。この章を確認してから自動確定を再開してください。')
-    throw new WorkflowCancelledError(localeText(uiLocale, '本章偏短，已保存草稿', 'Short draft saved.'), message)
+    const draftId = Number(context.data.draftId)
+    const pauseNotice = note(
+      '第 {chapterNumber} 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+      'Chapter {chapterNumber} draft is short and saved. Confirm before resuming auto-finalization.',
+      '第{chapterNumber}章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+      { chapterNumber },
+    )
+    throw new WorkflowConfirmationPauseError(
+      localeText(uiLocale, `第 ${chapterNumber} 章草稿偏短，已保存，待确认`, `Chapter ${chapterNumber} short draft saved; awaiting confirmation.`),
+      {
+        kind: 'short_draft',
+        chapterNumber,
+        batchId: progress.batchId,
+        ...(Number.isSafeInteger(draftId) ? { draftId } : {}),
+        notice: pauseNotice,
+      },
+    )
   }
   if (
     saved
@@ -544,7 +559,7 @@ export function createBatchChapterWorkflow(params: BatchChapterWorkflowParams): 
           callbacks,
           batchState,
         ).catch(async (error: unknown) => {
-          if (chapterNumber === endChapterNumber) await recordFinishedChapter(chapterNumber, projectPath, context)
+          if (chapterNumber === endChapterNumber && !isWorkflowConfirmationPause(error)) await recordFinishedChapter(chapterNumber, projectPath, context)
           else if (error instanceof AuthorError && error.cause === 'FINALIZED_CHARACTER_ID_RETIRED')
             throw authorError(errorLocaleForRun(uiLocale, currentInterfaceLocale()), { note: note('有角色被删了，这章的角色没更新。请再点「继续此批次」。', 'A character was deleted, so this chapter’s character states were not updated. Choose Continue this batch again.', '登場人物が削除されたため、この章の人物の状態は未更新です。もう一度「この一括執筆を続行」を選んでください。') })
           throw error

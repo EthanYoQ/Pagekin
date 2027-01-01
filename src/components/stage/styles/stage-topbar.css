@@ -172,12 +172,19 @@
   stroke: var(--warn);
 }
 
-.stage-capsule[data-kind='gap'] {
+.stage-capsule[data-kind='gap'],
+.stage-capsule[data-kind='confirmation'] {
   padding-left: 10px;
   color: var(--warn);
 }
 
-.stage-capsule[data-kind='gap'] > svg {
+.stage-capsule[data-kind='gap'][aria-expanded='true'],
+.stage-capsule[data-kind='confirmation'][aria-expanded='true'] {
+  color: color-mix(in srgb, var(--warn) 80%, var(--ink));
+}
+
+.stage-capsule[data-kind='gap'] > svg,
+.stage-capsule[data-kind='confirmation'] > svg {
   flex: none;
 }
 

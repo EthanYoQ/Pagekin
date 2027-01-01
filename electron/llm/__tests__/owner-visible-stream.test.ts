@@ -136,7 +136,7 @@ describe('durable owner visible-only provider boundary', () => {
     options.onChunk.mockImplementation(() => { throw new Error('synthetic disk full') })
     await new GeminiProvider().generateStream({ ...model, protocol: 'gemini' }, [], options)
     expect(options.onDone).not.toHaveBeenCalled()
-    expect(options.onError).toHaveBeenCalledExactlyOnceWith('Error: synthetic disk full', '甲', undefined)
+    expect(options.onError).toHaveBeenCalledExactlyOnceWith('LLM_STREAM_FAILED', '甲', undefined)
   })
 })
 

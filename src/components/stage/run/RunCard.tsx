@@ -3,6 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'rea
 import { ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, Pause, Play, TriangleAlert } from 'lucide-react'
 import { finalizationGap, finalizationGapAction, finalizationGapLabel, finalizationGapTitle, stoppedBatchGap, type FinalizationGap } from '../../../shared/finalization-gap'
 import { failureText } from '../../../i18n/app-errors'
+import type { ConfirmationPauseDetail } from '../../../services/workflows/workflow-confirmation-pause'
 import { formatPromptBudgetFailure, PROMPT_BUDGET_FAILURE_CODE } from '../../../services/generation/prompt-budget-failure'
 import { copyLocale, errorLocaleForRun, localize } from '../../../i18n/core'
 import { pluralEn } from '../../../shared/plural-en'
@@ -40,6 +41,7 @@ const STATUS_TEXT: Record<WorkflowRun['status'], [string, string, string]> = {
   completed: ['已完成', 'Complete', '完了'],
   failed: ['失败', 'Failed', '失敗'],
   cancelled: ['已取消', 'Cancelled', 'キャンセル済み'],
+  awaiting_confirmation: ['待确认', 'Needs confirmation', '確認待ち'],
 }
 
 function runMeta(run: WorkflowRun, model: string | undefined, text: LocalizedText, locale: Parameters<typeof clockTime>[1]): string {
@@ -53,7 +55,13 @@ function runMeta(run: WorkflowRun, model: string | undefined, text: LocalizedTex
   return [started, model, status].filter(Boolean).join(' · ')
 }
 
-export function RunCard({ run, caption, focused, primary = false }: { run: WorkflowRun; caption?: string; focused?: boolean; primary?: boolean }) {
+export function RunCard({ run, caption, focused, primary = false, confirmationActive = true }: {
+  run: WorkflowRun
+  caption?: string
+  focused?: boolean
+  primary?: boolean
+  confirmationActive?: boolean
+}) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
   const titleId = useId()
@@ -75,6 +83,9 @@ export function RunCard({ run, caption, focused, primary = false }: { run: Workf
           {caption && <p className="run-card-kicker">{caption}</p>}
           <div className="run-card-titleline">
             {confirmation && <span className="run-badge" data-tone="accent">{text('等你确认', 'Needs you', '確認待ち')}</span>}
+            {!confirmation && run.status === 'awaiting_confirmation' && confirmationActive && (
+              <span className="run-badge" data-tone="warn">{text('待确认', 'Needs confirmation', '確認待ち')}</span>
+            )}
             <h3 id={titleId} className="run-card-title">{run.title}</h3>
           </div>
           <p className="run-card-meta">{runMeta(run, model, text, locale)}</p>
@@ -101,20 +112,21 @@ export function RunCard({ run, caption, focused, primary = false }: { run: Workf
         )}
       </header>
       {confirmation && <RunConfirmation confirmation={confirmation} primary={primary} text={text} />}
-      <RunDetails run={run} primary={primary} />
+      <RunDetails run={run} primary={primary} confirmationActive={confirmationActive} />
     </article>
   )
 }
 
-export function RunDetails({ run, primary = true }: { run: WorkflowRun; primary?: boolean }) {
+export function RunDetails({ run, primary = true, confirmationActive = true }: { run: WorkflowRun; primary?: boolean; confirmationActive?: boolean }) {
   const text = useLocaleStore(s => s.text)
   const gap = finalizationGap(run)
   const showImportOutcome = run.type === 'novel_import'
     && (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled')
   return (
     <>
-      <RunSteps run={run} live={ACTIVE_RUN_STATUSES.has(run.status)} text={text} />
+      <RunSteps run={run} live={ACTIVE_RUN_STATUSES.has(run.status)} confirmationActive={confirmationActive} text={text} />
       {run.status === 'failed' && <RunFailureNotice run={run} primary={primary} />}
+      {run.status === 'awaiting_confirmation' && confirmationActive && run.confirmationPause && <RunConfirmationPauseNotice pause={run.confirmationPause} />}
       {run.type === 'novel_import' && run.status === 'cancelled' && <RunCancelledImportNotice run={run} primary={primary} />}
       {showImportOutcome && <ImportSuggestions run={run} />}
       {gap && <FinalizationGapNotice gap={gap} text={text} />}
@@ -149,7 +161,7 @@ function RunConfirmation({ confirmation, primary, text }: { confirmation: Workfl
   )
 }
 
-function RunSteps({ run, live, text }: { run: WorkflowRun; live: boolean; text: LocalizedText }) {
+function RunSteps({ run, live, confirmationActive, text }: { run: WorkflowRun; live: boolean; confirmationActive: boolean; text: LocalizedText }) {
   const reasoning = useWorkflowReasoningStore(s => live ? s.entries[run.id]?.text ?? '' : '')
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const gap = finalizationGap(run) !== null
@@ -163,6 +175,7 @@ function RunSteps({ run, live, text }: { run: WorkflowRun; live: boolean; text: 
             key={step.id}
             step={step}
             gap={gap}
+            confirmationActive={confirmationActive}
             runStatus={run.status}
             runLocale={run.uiLocale}
             live={live && step.status === 'running'}
@@ -181,6 +194,7 @@ function StepIcon({ step, gap }: { step: WorkflowStep; gap: boolean }) {
   if (gap) return <TriangleAlert className="run-step-icon" data-tone="warn" size={16} aria-hidden />
   switch (step.status) {
     case 'completed': return <CircleCheck className="run-step-icon" data-tone="ok" size={16} aria-hidden />
+    case 'awaiting_confirmation': return <TriangleAlert className="run-step-icon" data-tone="warn" size={16} aria-hidden />
     case 'failed': return <CircleX className="run-step-icon" data-tone="danger" size={16} aria-hidden />
     case 'cancelled': return <CircleMinus className="run-step-icon" data-tone="todo" size={16} aria-hidden />
     case 'running': return <ProgressRing className="run-step-icon" size={16} stroke={2} ratio={Math.max(0.08, (step.progress ?? 0) / 100)} />
@@ -190,6 +204,7 @@ function StepIcon({ step, gap }: { step: WorkflowStep; gap: boolean }) {
 
 function stepMeta(step: WorkflowStep, text: LocalizedText): string {
   if (step.status === 'completed') return stepDuration(step.startedAt, step.completedAt, text)
+  if (step.status === 'awaiting_confirmation') return text('待确认', 'Needs confirmation', '確認待ち')
   if (step.status === 'skipped') return text('已跳过', 'Skipped', 'スキップ済み')
   if (step.status === 'failed') return text('失败', 'Failed', '失敗')
   if (step.status === 'cancelled') return text('已取消', 'Cancelled', 'キャンセル済み')
@@ -307,9 +322,10 @@ function isBlueprintStepFailure(step: WorkflowStep | undefined): boolean {
     || step.failure?.code === 'AUTHOR_BLUEPRINT_NOT_INFERRED'
 }
 
-function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onToggle, text }: {
+function RunStep({ step, gap, confirmationActive, runStatus, runLocale, live, reasoning, open, onToggle, text }: {
   step: WorkflowStep
   gap: boolean
+  confirmationActive: boolean
   runStatus: WorkflowRun['status']
   runLocale: WorkflowRun['uiLocale']
   live: boolean
@@ -335,7 +351,10 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
     : undefined
   const hideLiveStructured = live && step.generationActivity?.operation === 'refine-from-review'
   const visibleContent = hideLiveStructured ? '' : output.content
-  const hasDetail = Boolean((hideLiveStructured ? false : output.raw) || thinking || failed || failedDetail)
+  const confirmationText = confirmationActive && step.confirmationNote
+    ? failureText(interfaceLocale, { note: step.confirmationNote })
+    : undefined
+  const hasDetail = Boolean((hideLiveStructured ? false : output.raw) || thinking || failed || failedDetail || confirmationText)
   const expanded = hasDetail && open
   const reviewing = runStatus === 'running' && step.generationActivity?.operation === 'review-chapter'
   const row = (
@@ -365,6 +384,7 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
             </details>
           )}
           {visibleContent && <StepOutput content={visibleContent} live={live} stepKey={step.name.key} stepStatus={step.status} text={text} />}
+          {confirmationText && <p className="run-step-note">{confirmationText}</p>}
           {failed && <p className="run-step-error">{failed}</p>}
           {failedDetail && <p className="run-step-error">{failedDetail}</p>}
         </div>
@@ -464,6 +484,24 @@ function StepOutput({ content, live, stepKey, stepStatus, text }: { content: str
 }
 
 const openFinalizedChapter = ({ chapterNumber }: FinalizationGap) => navigate({ kind: 'chapter', chapterNumber, postProcess: true })
+
+function RunConfirmationPauseNotice({ pause }: { pause: ConfirmationPauseDetail }) {
+  const text = useLocaleStore(s => s.text)
+  const interfaceLocale = useLocaleStore(activeInterfaceLocale)
+  const { chapterNumber, notice } = pause
+  return (
+    <Notice
+      tone="warn"
+      title={text(
+        `第 ${chapterNumber} 章草稿偏短，待确认`,
+        `Chapter ${chapterNumber} short draft needs confirmation`,
+        `第${chapterNumber}章の草稿は短めのため確認待ち`,
+      )}
+    >
+      <p>{failureText(interfaceLocale, { note: notice })}</p>
+    </Notice>
+  )
+}
 
 function FinalizationGapNotice({ gap, text }: { gap: FinalizationGap; text: LocalizedText }) {
   const locale = useLocaleStore(activeInterfaceLocale)
