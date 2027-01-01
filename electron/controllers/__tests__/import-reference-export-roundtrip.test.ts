@@ -712,6 +712,103 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     ])
   })
 
+  it('带故事大纲与横线的第三方 Markdown 仅在终章或分卷前带 --- 时保留全部前序章节', async () => {
+    const thirtyUnruledThenFinalRuled = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 故事大纲', '', '十年前的旧案。', '', '---', '',
+      ...Array.from({ length: 30 }, (_, index) => `# 第${index + 1}章 标题${index + 1}\n\n正文${index + 1}。`),
+      '---', '',
+      '# 第31章 终章', '', '终章正文。', '', '---', '',
+    ].join('\n')
+    choose('第三方三十章仅终章横线.md', thirtyUnruledThenFinalRuled)
+    expect((await selectReference('md-3p-outline-30-unruled-then-final-rule'))?.success).toBe(true)
+    const chapters = persistedReferenceChapters('md-3p-outline-30-unruled-then-final-rule')
+    expect(chapters).toHaveLength(31)
+    expect(chapters.map(ch => ch.src)).toEqual(Array.from({ length: 31 }, (_, index) => index + 1))
+    expect(chapters[0]).toMatchObject({ src: 1, title: '标题1', content: '正文1。' })
+    expect(chapters[29]).toMatchObject({ src: 30, title: '标题30', content: '正文30。' })
+    expect(chapters[30]).toMatchObject({ src: 31, title: '终章', content: '终章正文。' })
+  })
+
+  it('标准 H2 大纲合并 Markdown 第一章正文含更大章号一级引文时完整保留第一章', async () => {
+    const inlineQuoteCh2InCh1 = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '## 第1章：雨夜残拓', '大纲一。', '', '## 第2章：水下三响', '大纲二。', '', '---', '',
+      '# 第1章 雨夜叩门声', '', '第一章正文。', '# 第2章 失踪者手记', '手记内容。', '', '---', '',
+      '# 第2章 水下三下板', '', '第二章正文。', '', '---', '',
+      '# 第3章 兽腹下的三响', '', '第三章正文。', '', '---', '',
+    ].join('\n')
+    choose('标准H2大纲首章含第2章引文.md', inlineQuoteCh2InCh1)
+    expect((await selectReference('md-h2-outline-ch1-quote-ch2'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-h2-outline-ch1-quote-ch2').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '雨夜叩门声', content: '第一章正文。' },
+      { src: 2, title: '失踪者手记', content: '手记内容。' },
+      { src: 2, title: '水下三下板', content: '第二章正文。' },
+      { src: 3, title: '兽腹下的三响', content: '第三章正文。' },
+    ])
+
+    const inlineQuoteCh5InCh1 = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '## 第1章：雨夜残拓', '大纲一。', '', '## 第2章：水下三响', '大纲二。', '', '---', '',
+      '# 第1章 雨夜叩门声', '', '第一章正文。', '# 第5章 残页', '残页内容。', '', '---', '',
+      '# 第2章 水下三下板', '', '第二章正文。', '', '---', '',
+    ].join('\n')
+    choose('标准H2大纲首章含第5章引文.md', inlineQuoteCh5InCh1)
+    expect((await selectReference('md-h2-outline-ch1-quote-ch5'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-h2-outline-ch1-quote-ch5').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '雨夜叩门声', content: '第一章正文。' },
+      { src: 5, title: '残页', content: '残页内容。' },
+      { src: 2, title: '水下三下板', content: '第二章正文。' },
+    ])
+  })
+
+  it('一级标题大纲条目以横线分隔且后仅跟单章真实正文时精准落到真实首章', async () => {
+    const ruledH1OutlineSingleRealCompact = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章：梗概一', '大纲一。', '', '---', '',
+      '# 第2章：梗概二', '大纲二。', '', '---', '',
+      '# 第1章 正文一', '', '正文一。', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(ruledH1OutlineSingleRealCompact, 1, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '正文一', content: '正文一。' },
+    ])
+    choose('一级大纲横线分隔单章紧凑.md', ruledH1OutlineSingleRealCompact)
+    expect((await selectReference('md-ruled-h1-outline-single-compact'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-ruled-h1-outline-single-compact').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '正文一', content: '正文一。' },
+    ])
+
+    const ruledH1OutlineSingleRealSpaced = [
+      '# Dark Harbor', '', '> Mystery · General', '', '---', '',
+      '# Plot Outline', '',
+      '# Chapter 1 Plan one', '', 'Summary one.', '', '---', '',
+      '# Chapter 2 Plan two', '', 'Summary two.', '', '---', '',
+      '# Chapter 1 Real', '', 'Real body.', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(ruledH1OutlineSingleRealSpaced, 1, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Real', content: 'Real body.' },
+    ])
+    choose('一级大纲横线分隔单章空行.md', ruledH1OutlineSingleRealSpaced)
+    expect((await selectReference('md-ruled-h1-outline-single-spaced'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-ruled-h1-outline-single-spaced').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'Real', content: 'Real body.' },
+    ])
+
+    const ruleAfterHeaderRuledH1SingleReal = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '', '---', '',
+      '# 第1章 梗概一', '大纲一。', '', '---', '',
+      '# 第2章 梗概二', '大纲二。', '', '---', '',
+      '# 第1章 正文一', '', '正文一。', '', '---', '',
+    ].join('\n')
+    choose('大纲标题横线分隔单章.md', ruleAfterHeaderRuledH1SingleReal)
+    expect((await selectReference('md-rule-header-ruled-h1-single'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-rule-header-ruled-h1-single').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '正文一', content: '正文一。' },
+    ])
+  })
+
   it.each([
     [
       '英文大纲后接 Prologue',
