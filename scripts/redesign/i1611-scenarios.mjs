@@ -49,6 +49,39 @@ export const I1611_SCENARIOS = {
       await capsule.waitFor({ state: 'visible' })
       const capsuleText = (await capsule.innerText()).replace(/\s+/g, ' ').trim()
       assert.equal(capsuleText, '第 3 章草稿偏短 · 待确认')
+      assert.equal(await capsule.getAttribute('aria-expanded'), 'true')
+
+      const expandedCapsuleContrast = await page.evaluate(() => {
+        const parseColor = raw => {
+          const srgb = raw.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)/)
+          if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])]
+          const rgba = raw.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/)
+          if (!rgba) throw new Error(`Unable to parse color: ${raw}`)
+          return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3]), rgba[4] === undefined ? 1 : Number(rgba[4])]
+        }
+        const composite = (fg, bg) => [
+          fg[0] * fg[3] + bg[0] * (1 - fg[3]),
+          fg[1] * fg[3] + bg[1] * (1 - fg[3]),
+          fg[2] * fg[3] + bg[2] * (1 - fg[3]),
+        ]
+        const luminance = rgb => {
+          const [r, g, b] = rgb.map(channel => {
+            const s = channel / 255
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+          })
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        }
+        const root = document.querySelector('.paper-ink')
+        const button = document.querySelector('.stage-capsule[data-kind="confirmation"]')
+        const frame = parseColor(getComputedStyle(root).backgroundColor).slice(0, 3)
+        const style = getComputedStyle(button)
+        const bg = composite(parseColor(style.backgroundColor), frame)
+        const fg = composite(parseColor(style.color), bg)
+        const l1 = luminance(fg)
+        const l2 = luminance(bg)
+        return Number(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2))
+      })
+      assert.ok(expandedCapsuleContrast >= 4.5, `展开态确认胶囊对比度不足 4.5:1：实际 ${expandedCapsuleContrast}:1`)
 
       const badgeText = await pausedCard.locator('.run-badge[data-tone="warn"]').innerText()
       const metaText = await pausedCard.locator('.run-card-meta').innerText()
@@ -95,9 +128,32 @@ export const I1611_SCENARIOS = {
       await page.waitForTimeout(250)
       await shoot('i1611-short-draft-1280')
       await page.setViewportSize({ width: 1440, height: 900 })
+      await page.waitForTimeout(150)
+
+      const recoveryTitle = await recoveryCard.locator('.run-card-title').innerText()
+      await recoveryCard.getByRole('button', { name: '不再恢复' }).click()
+      await recoveryCard.waitFor({ state: 'hidden', timeout: 10_000 })
+      await capsule.waitFor({ state: 'hidden', timeout: 10_000 })
+      assert.equal(await pausedCard.locator('.pi-notice').count(), 0, '点不再恢复后上一次运行卡应隐藏待确认指引')
+      assert.equal(await pausedCard.locator('.run-badge[data-tone="warn"]').count(), 0, '点不再恢复后上一次运行卡应隐藏待确认徽标')
+      await page.waitForTimeout(200)
+      await shoot('i1611-short-draft-dismissed')
+
+      await runSheet.tab(page, '历史').click()
+      const dismissedHistoryMeta = await runSheet.sheet(page).locator('.run-history-row').first().locator('.run-history-meta').innerText()
+      assert.match(dismissedHistoryMeta, /待确认/u, '点不再恢复后历史分页仍应保留待确认状态')
+
+      await runSheet.tab(page, '进行中').click()
+      const undoButton = page.locator('.pi-toast:not([data-exiting])').getByRole('button', { name: '撤销' }).first()
+      await undoButton.waitFor({ state: 'visible', timeout: 5_000 })
+      await undoButton.click()
+      await recoveryCard.waitFor({ state: 'visible', timeout: 10_000 })
+      await capsule.waitFor({ state: 'visible', timeout: 10_000 })
+      assert.equal(await pausedCard.locator('.pi-notice[data-tone="warn"]').count(), 1, '撤销不再恢复后上一次运行卡应同步恢复待确认指引')
 
       return {
         capsuleText,
+        expandedCapsuleContrast,
         badgeText,
         metaText,
         stepTone,
@@ -105,7 +161,10 @@ export const I1611_SCENARIOS = {
         noticeTitle,
         historyTone,
         historyMeta,
-        recoveryTitle: await recoveryCard.locator('.run-card-title').innerText(),
+        recoveryTitle,
+        dismissedCapsuleCount: 0,
+        dismissedHistoryMeta,
+        restoredCapsuleVisible: true,
       }
     },
     after: async ({ page, fake }) => {
