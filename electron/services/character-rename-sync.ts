@@ -113,10 +113,41 @@ export function buildBlueprintRenamePlan(context: CharacterRenameSyncContext): B
   const postActiveOwners = collectActiveOwners(context.postActiveCharacters)
   const allAliasOwners = new Map<string, Set<string>>()
   for (const row of context.preAllAliases) addOwner(allAliasOwners, characterRosterIdentityKey(row.name), row.characterId)
+  const preAliasesByCharacter = new Map<string, Set<string>>()
+  for (const entry of context.preActiveCharacters) {
+    const keys = preAliasesByCharacter.get(entry.characterId) ?? new Set<string>()
+    for (const alias of entry.aliases ?? []) {
+      const aliasKey = characterRosterIdentityKey(alias)
+      if (aliasKey) keys.add(aliasKey)
+    }
+    preAliasesByCharacter.set(entry.characterId, keys)
+  }
 
   const exactReplacements = new Map<string, string>()
   const keyReplacements = new Map<string, string>()
   const ambiguousKeys = new Set<string>()
+  const blockedRetainedOwners = new Map<string, Set<string>>()
+  const seenCandidateKeys = new Set<string>()
+  const activeCandidates: Array<{
+    characterId: string
+    oldTrimmed: string
+    oldKey: string
+    newTrimmed: string
+    newKey: string
+    kind: 'primary' | 'historical'
+  }> = []
+
+  const markBlocked = (key: string, characterId: string): void => {
+    ambiguousKeys.add(key)
+    addOwner(blockedRetainedOwners, key, characterId)
+  }
+
+  const markCharacterBlocked = (characterId: string, oldKey: string): void => {
+    markBlocked(oldKey, characterId)
+    for (const aliasKey of preAliasesByCharacter.get(characterId) ?? []) {
+      addOwner(blockedRetainedOwners, aliasKey, characterId)
+    }
+  }
 
   for (const rename of context.renames) {
     const oldTrimmed = rename.previousName.trim(), newTrimmed = rename.newName.trim()
@@ -126,11 +157,18 @@ export function buildBlueprintRenamePlan(context: CharacterRenameSyncContext): B
     const owners = preActiveOwners.get(oldKey)
     if (!owners || owners.size !== 1 || !owners.has(rename.characterId)
       || hasOtherOwner(postActiveOwners.get(newKey), rename.characterId)) {
-      ambiguousKeys.add(oldKey)
+      markCharacterBlocked(rename.characterId, oldKey)
       continue
     }
-    exactReplacements.set(oldTrimmed, newTrimmed)
-    keyReplacements.set(oldKey, newTrimmed)
+    seenCandidateKeys.add(oldKey)
+    activeCandidates.push({
+      characterId: rename.characterId,
+      oldTrimmed,
+      oldKey,
+      newTrimmed,
+      newKey,
+      kind: 'primary',
+    })
   }
 
   for (const rename of context.renames) {
@@ -142,24 +180,50 @@ export function buildBlueprintRenamePlan(context: CharacterRenameSyncContext): B
     for (const row of context.preAllAliases) {
       if (row.characterId !== rename.characterId || row.validThrough === null || row.sourceKey.startsWith('alias:')) continue
       const histTrimmed = row.name.trim(), histKey = characterRosterIdentityKey(histTrimmed)
-      if (!histTrimmed || histKey === oldKey || histKey === newKey || keyReplacements.has(histKey)) continue
+      if (!histTrimmed || histKey === oldKey || histKey === newKey || seenCandidateKeys.has(histKey)) continue
       const ownedByOther = hasOtherOwner(preActiveOwners.get(histKey), rename.characterId)
         || hasOtherOwner(postActiveOwners.get(histKey), rename.characterId)
         || hasOtherOwner(allAliasOwners.get(histKey), rename.characterId)
       if (ownedByOther) {
-        ambiguousKeys.add(histKey)
+        markBlocked(histKey, rename.characterId)
         continue
       }
       const owners = allAliasOwners.get(histKey)
       if ((preActiveOwners.get(histKey)?.size ?? 0) > 0 || (postActiveOwners.get(histKey)?.size ?? 0) > 0
         || !owners || owners.size !== 1 || !owners.has(rename.characterId)) continue
       if (targetConflict) {
-        ambiguousKeys.add(histKey)
+        markBlocked(histKey, rename.characterId)
         continue
       }
-      exactReplacements.set(histTrimmed, newTrimmed)
-      keyReplacements.set(histKey, newTrimmed)
+      seenCandidateKeys.add(histKey)
+      activeCandidates.push({
+        characterId: rename.characterId,
+        oldTrimmed: histTrimmed,
+        oldKey: histKey,
+        newTrimmed,
+        newKey,
+        kind: 'historical',
+      })
     }
+  }
+
+  let changed = true
+  while (changed) {
+    changed = false
+    for (let i = activeCandidates.length - 1; i >= 0; i -= 1) {
+      const candidate = activeCandidates[i]!
+      if (hasOtherOwner(blockedRetainedOwners.get(candidate.newKey), candidate.characterId)) {
+        activeCandidates.splice(i, 1)
+        if (candidate.kind === 'primary') markCharacterBlocked(candidate.characterId, candidate.oldKey)
+        else markBlocked(candidate.oldKey, candidate.characterId)
+        changed = true
+      }
+    }
+  }
+
+  for (const candidate of activeCandidates) {
+    exactReplacements.set(candidate.oldTrimmed, candidate.newTrimmed)
+    keyReplacements.set(candidate.oldKey, candidate.newTrimmed)
   }
 
   return { exactReplacements, keyReplacements, ambiguousKeys }
@@ -331,8 +395,13 @@ export function syncRenamedCharactersInBlueprintsAndScanImpact(
     }
   }
 
+  const approvedBlueprintReplacements = Object.fromEntries(
+    [...plan.keyReplacements.entries()].sort(([left], [right]) => left.localeCompare(right)),
+  )
+
   return {
     renames,
+    approvedBlueprintReplacements,
     syncedBlueprintChapters,
     syncedCharactersFieldCount,
     syncedPovFieldCount,

@@ -12,12 +12,13 @@ import type {
   CharacterStateData,
 } from '../../electron/repositories/character-repository'
 import {
+  clearPendingBlueprintRenameSync,
   hasCharacterRenameImpact,
   normalizeCharacterAliases,
   reconcileBlueprintDraftForCharacterRename,
+  recordBlueprintRenameRefreshRequired,
   storedCharacterContextInclusion,
   type CharacterRenameImpact,
-  type CharacterRosterEntry,
   type CharacterStateTextField,
 } from '../shared/character-roster'
 import {
@@ -212,61 +213,101 @@ interface SessionOperation<T> {
   kind: 'save' | 'rename' | 'delete' | 'adopt'
 }
 
-async function reconcileDirtyBlueprintDraftsAfterRename(
+function applyRenameReconciliationToBlueprintLedger(
   projectKey: string,
-  projectSession: ProjectSessionContext,
-  renameImpact: CharacterRenameImpact,
-  postActiveEntries: readonly CharacterRosterEntry[],
-): Promise<void> {
-  const syncedSet = new Set(renameImpact.syncedBlueprintChapters)
-  if (syncedSet.size === 0) return
-  const readDraft = () => {
-    const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
-    const draft = getChapterCardProjectDraft(ledger, projectKey)
-      ?? ledger.projects.find(project => sameProjectPathKey(project.projectKey, projectKey))
-    return { ledger, draft }
-  }
-  const initial = readDraft()
-  if (!initial.draft?.dirtyChapterNumbers.some(chapter => syncedSet.has(chapter))) return
-
-  let remoteBlueprints: ChapterBlueprint[] | null = null
-  try {
-    const loaded = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', projectKey)
-    if (Array.isArray(loaded)) remoteBlueprints = loaded
-  } catch {
-    remoteBlueprints = null
-  }
-  if (!isCharacterProjectSessionCurrent(projectSession)) return
-
-  const { ledger, draft } = readDraft()
-  if (!draft || !draft.dirtyChapterNumbers.some(chapter => syncedSet.has(chapter))) return
+  syncedSet: ReadonlySet<number>,
+  approvedReplacements: Readonly<Record<string, string>> | undefined,
+  remoteBlueprints: readonly ChapterBlueprint[] | null,
+): boolean {
+  const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+  const draft = getChapterCardProjectDraft(ledger, projectKey)
+    ?? ledger.projects.find(project => sameProjectPathKey(project.projectKey, projectKey))
+  if (!draft || draft.dirtyChapterNumbers.length === 0) return false
 
   const dirtySet = new Set(draft.dirtyChapterNumbers)
   const savedByChapter = new Map((draft.savedBlueprints ?? []).map(item => [item.chapterNumber, item]))
   const remoteByChapter = new Map((remoteBlueprints ?? []).map(item => [item.chapterNumber, item]))
-  const skippedAmbiguousSet = new Set(renameImpact.skippedAmbiguousBlueprintChapters)
+  let changed = false
+
   const nextBlueprints = draft.blueprints.map(local => {
-    if (!syncedSet.has(local.chapterNumber)) return local
-    const remote = remoteByChapter.get(local.chapterNumber)
-    if (!dirtySet.has(local.chapterNumber)) return remote ?? local
-    return reconcileBlueprintDraftForCharacterRename({
+    const isSynced = syncedSet.has(local.chapterNumber)
+    if (!dirtySet.has(local.chapterNumber)) {
+      if (!isSynced) return local
+      const next = remoteByChapter.get(local.chapterNumber)
+        ?? reconcileBlueprintDraftForCharacterRename({ local, approvedReplacements })
+      if (!valuesMatch(next, local)) changed = true
+      return next
+    }
+    const next = reconcileBlueprintDraftForCharacterRename({
       local,
       saved: savedByChapter.get(local.chapterNumber),
-      remote,
-      renames: renameImpact.renames,
-      skippedAmbiguous: skippedAmbiguousSet.has(local.chapterNumber),
-      postActiveEntries,
+      remote: isSynced ? remoteByChapter.get(local.chapterNumber) : undefined,
+      approvedReplacements,
     })
+    if (next !== local) changed = true
+    return next
   })
+
   const nextSaved = new Map(savedByChapter)
   for (const chapter of draft.dirtyChapterNumbers) {
     if (!syncedSet.has(chapter)) continue
     const remote = remoteByChapter.get(chapter)
-    if (remote) nextSaved.set(chapter, remote)
+    if (remote) {
+      if (!valuesMatch(savedByChapter.get(chapter), remote)) changed = true
+      nextSaved.set(chapter, remote)
+      continue
+    }
+    const existingSaved = savedByChapter.get(chapter)
+    if (!existingSaved) continue
+    const reconciledSaved = reconcileBlueprintDraftForCharacterRename({
+      local: existingSaved,
+      approvedReplacements,
+    })
+    if (reconciledSaved !== existingSaved) {
+      changed = true
+      nextSaved.set(chapter, reconciledSaved)
+    }
   }
+
+  if (!changed) return false
   persistChapterCardDraftLedger(
     useEditorStore.getState(),
     updateChapterCardProjectDraft(ledger, draft.projectKey, nextBlueprints, dirtySet, nextSaved),
+  )
+  return true
+}
+
+async function reconcileDirtyBlueprintDraftsAfterRename(
+  projectKey: string,
+  projectSession: ProjectSessionContext,
+  renameImpact: CharacterRenameImpact,
+): Promise<boolean> {
+  const syncedSet = new Set(renameImpact.syncedBlueprintChapters)
+  const approvedReplacements = renameImpact.approvedBlueprintReplacements
+  const hasApproved = Boolean(approvedReplacements && Object.keys(approvedReplacements).length > 0)
+  if (syncedSet.size === 0 && !hasApproved) return false
+
+  const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+  const initialDraft = getChapterCardProjectDraft(ledger, projectKey)
+    ?? ledger.projects.find(project => sameProjectPathKey(project.projectKey, projectKey))
+  if (!initialDraft || initialDraft.dirtyChapterNumbers.length === 0) return false
+
+  let remoteBlueprints: ChapterBlueprint[] | null = null
+  if (syncedSet.size > 0 && initialDraft.dirtyChapterNumbers.some(chapter => syncedSet.has(chapter))) {
+    try {
+      const loaded = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', projectKey)
+      if (Array.isArray(loaded)) remoteBlueprints = loaded
+    } catch {
+      remoteBlueprints = null
+    }
+    if (!isCharacterProjectSessionCurrent(projectSession)) return false
+  }
+
+  return applyRenameReconciliationToBlueprintLedger(
+    projectKey,
+    syncedSet,
+    approvedReplacements,
+    remoteBlueprints,
   )
 }
 
@@ -382,6 +423,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
     const requestedProjectKey = projectSession.projectPath
     const requestSequence = characterReads.begin()
     if (!sameProjectSessionContext(get().dataProjectSession, projectSession)) {
+      clearPendingBlueprintRenameSync()
       set({
         avatarDrafts: {},
         characters: [],
@@ -488,6 +530,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
 
   beginProjectLoad: (projectPath) => {
     characterReads.begin()
+    clearPendingBlueprintRenameSync()
     set({
       avatarDrafts: {},
       characters: [],
@@ -509,6 +552,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
 
   reset: () => {
     characterReads.begin()
+    clearPendingBlueprintRenameSync()
     set({
       avatarDrafts: {},
       characters: [],
@@ -862,19 +906,34 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
             : null,
         })
       }
-      if (renameImpact && renameImpact.syncedBlueprintChapters.length > 0) {
-        await reconcileDirtyBlueprintDraftsAfterRename(
+      const hasApprovedReplacements = Boolean(
+        renameImpact?.approvedBlueprintReplacements
+        && Object.keys(renameImpact.approvedBlueprintReplacements).length > 0,
+      )
+      if (renameImpact && (renameImpact.syncedBlueprintChapters.length > 0 || hasApprovedReplacements)) {
+        const reconciledDraft = await reconcileDirtyBlueprintDraftsAfterRename(
           projectKey,
           projectSession,
           renameImpact,
-          result.receipt.snapshot.entries,
         )
         if (!isCharacterProjectSessionCurrent(projectSession)) return
-        globalEventBus.emit('REFRESH_RESOURCE', {
-          resources: ['blueprints'],
-          projectPath: projectKey,
-          projectSession,
-        })
+        if (renameImpact.syncedBlueprintChapters.length > 0 || reconciledDraft) {
+          const syncedSet = new Set(renameImpact.syncedBlueprintChapters)
+          const approvedReplacements = renameImpact.approvedBlueprintReplacements
+          recordBlueprintRenameRefreshRequired(projectSession, remoteBlueprints => {
+            applyRenameReconciliationToBlueprintLedger(
+              projectKey,
+              syncedSet,
+              approvedReplacements,
+              remoteBlueprints as readonly ChapterBlueprint[],
+            )
+          })
+          globalEventBus.emit('REFRESH_RESOURCE', {
+            resources: ['blueprints'],
+            projectPath: projectKey,
+            projectSession,
+          })
+        }
       }
       await get().commitAvatarDrafts(projectSession)
     }

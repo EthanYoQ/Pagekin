@@ -168,6 +168,7 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
 
     expect(receipt.renameImpact).toEqual({
       renames: [{ characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' }],
+      approvedBlueprintReplacements: { 陆九: '陆沉' },
       syncedBlueprintChapters: [1, 2],
       syncedCharactersFieldCount: 2,
       syncedPovFieldCount: 1,
@@ -207,6 +208,7 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
     expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([1, 2, 3])
     expect(receipt.renameImpact?.syncedPovFieldCount).toBe(3)
     expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.approvedBlueprintReplacements).toEqual({ 沈青: '陆九', 陆九: '沈青' })
   })
 
   it('链式改名（A->B, B->C）按单轮映射同步，不把原 A 误改为 C', () => {
@@ -227,6 +229,7 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
       { chapter: 3, characters: ['沈砚'], pov: '沈砚' },
     ])
     expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.approvedBlueprintReplacements).toEqual({ 沈青: '沈砚', 陆九: '沈青' })
   })
 
   it('两个同名活跃角色只改其中一位时，不盲目改写蓝图中的同名引用并标记同名跳过章号', () => {
@@ -579,5 +582,152 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
 
     expect(receipt.renameImpact?.remnants.continuityChapters).toEqual([1, 4, 6])
     expect(f.db.prepare('SELECT id, chapter_number, character_states, chapter_notes, continuity_facts, character_state_candidates FROM summary_snapshots_all ORDER BY id ASC').all()).toEqual(beforeSnapshots)
+  })
+
+  it('受阻链式改名（A->B, B->C 且 C 已被他角占用）向上游传播阻塞，避免 [A, B] 被静默合并成 [B]', () => {
+    const f = createFixture()
+    f.db.prepare("INSERT INTO characters(character_id, name, role) VALUES('c-shenyan', '沈砚', 'minor')").run()
+    f.db.prepare("INSERT INTO character_aliases VALUES('c-shenyan', '沈砚', 'seed-shenyan', 0, NULL)").run()
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    const request = f.buildRequest('blocked-chain-2hop')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '沈青'
+    request.entries.find(entry => entry.characterId === 'c-shenqing')!.name = '沈砚'
+
+    const receipt = f.save(request)
+
+    expect(BlueprintRepository.getAll(f.db).map(bp => ({
+      chapter: bp.chapterNumber,
+      characters: bp.characters,
+      pov: bp.povCharacter,
+    }))).toEqual([
+      { chapter: 1, characters: ['沈青', '陆九'], pov: '陆九' },
+      { chapter: 2, characters: ['陆九', '陆沉', '沈青'], pov: '沈青' },
+      { chapter: 3, characters: ['沈青'], pov: '沈青' },
+    ])
+    expect(receipt.renameImpact?.approvedBlueprintReplacements).toEqual({})
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2, 3])
+  })
+
+  it('多跳受阻链（X->A, A->B, B->C 且他角持有别名 C，含历史主名）按不动点完全阻断，防止任意上游合并', () => {
+    const f = createFixture()
+    f.db.prepare("INSERT INTO characters(character_id, name, role) VALUES('c-x', '甲', 'minor'), ('c-d', '丁', 'minor')").run()
+    f.db.prepare(`
+      INSERT INTO character_aliases(character_id, name, source_key, valid_from, valid_through)
+      VALUES
+        ('c-x', '甲', 'seed-x', 0, NULL),
+        ('c-d', '丁', 'seed-d', 0, NULL),
+        ('c-d', '丙', 'alias:seed-d-c', 0, NULL),
+        ('c-lujiu', '旧陆九', 'seed-hist-lujiu', 0, 1)
+    `).run()
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    BlueprintRepository.upsert({
+      chapterNumber: 4,
+      title: '多跳链路',
+      role: 'rising',
+      purpose: '',
+      keyEvents: '',
+      characters: ['甲', '陆九', '旧陆九', '沈青'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '甲',
+      notes: '',
+      notesUpdatedAt: '',
+    }, f.db)
+
+    const request = f.buildRequest('blocked-chain-3hop')
+    request.entries.find(entry => entry.characterId === 'c-x')!.name = '陆九'
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '沈青'
+    request.entries.find(entry => entry.characterId === 'c-shenqing')!.name = '丙'
+
+    const receipt = f.save(request)
+    const ch4 = BlueprintRepository.getAll(f.db).find(bp => bp.chapterNumber === 4)!
+
+    expect(ch4.characters).toEqual(['甲', '陆九', '旧陆九', '沈青'])
+    expect(ch4.povCharacter).toBe('甲')
+    expect(receipt.renameImpact?.approvedBlueprintReplacements).toEqual({})
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2, 3, 4])
+  })
+
+  it('源别名冲突叠加链式接管（A:X->Y, B(别名X):Z->X）双向阻断，避免 [X, Z] 折叠成 [X]', () => {
+    const f = createFixture()
+    const rev = f.db.prepare("SELECT revision FROM character_identity_meta WHERE id='main'").pluck().get() as number
+    commitCharacterIdentities(f.db, {
+      approval: {
+        operationId: 'setup-overlap-alias',
+        expectedRevision: rev,
+        action: 'author-edit',
+        source: { kind: 'author', source: { projectId: scope.projectId, epoch: scope.epoch, sourceId: 'overlap', revision: rev, contentHash: '9'.repeat(64) } },
+      },
+      changes: [{ characterId: 'c-shenqing', fields: {}, aliases: ['陆九'] }],
+      creations: [],
+      retireIds: [],
+      relationships: [],
+      resolutions: [],
+    }, () => true)
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    const request = f.buildRequest('overlap-alias-chain')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+    const shen = request.entries.find(entry => entry.characterId === 'c-shenqing')!
+    shen.name = '陆九'
+    shen.aliases = undefined
+
+    const receipt = f.save(request)
+
+    expect(BlueprintRepository.getAll(f.db)[0]!.characters).toEqual(['沈青', '陆九'])
+    expect(BlueprintRepository.getAll(f.db)[0]!.povCharacter).toBe('陆九')
+    expect(receipt.renameImpact?.approvedBlueprintReplacements).toEqual({})
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2, 3])
+  })
+
+  it('部分歧义且含历史主名时：approvedBlueprintReplacements 仅包含安全改名与唯一历史主名，严格排除冲突键', () => {
+    const f = createFixture()
+    f.db.prepare("INSERT INTO characters(character_id, name, role) VALUES('c-extra', '丙', 'minor')").run()
+    f.db.prepare(`
+      INSERT INTO character_aliases(character_id, name, source_key, valid_from, valid_through)
+      VALUES
+        ('c-extra', '丙', 'seed-extra', 0, NULL),
+        ('c-extra', '陆九', 'alias:seed-extra-lujiu', 0, NULL),
+        ('c-shenqing', '旧沈青', 'seed-hist-shen', 0, 1)
+    `).run()
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    BlueprintRepository.upsert({
+      chapterNumber: 4,
+      title: '部分歧义',
+      role: 'rising',
+      purpose: '',
+      keyEvents: '',
+      characters: ['陆九', '旧沈青', '沈青'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '旧沈青',
+      notes: '',
+      notesUpdatedAt: '',
+    }, f.db)
+
+    const request = f.buildRequest('partial-ambiguity-with-history')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+    request.entries.find(entry => entry.characterId === 'c-shenqing')!.name = '沈砚'
+
+    const receipt = f.save(request)
+    const ch4 = BlueprintRepository.getAll(f.db).find(bp => bp.chapterNumber === 4)!
+
+    expect(ch4.characters).toEqual(['陆九', '沈砚'])
+    expect(ch4.povCharacter).toBe('沈砚')
+    expect(receipt.renameImpact?.approvedBlueprintReplacements).toEqual({ 旧沈青: '沈砚', 沈青: '沈砚' })
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([1, 2, 3, 4])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2, 4])
   })
 })

@@ -1,5 +1,7 @@
 import { CHARACTER_ROLES, type CharacterRole } from './character-role'
 import type { FinalizedSourceIdentity } from './finalized-continuity'
+import type { ProjectSessionContext } from './ipc-channels'
+import { sameProjectSessionContext } from './project-session-context'
 
 export const CHARACTER_ROSTER_SCHEMA_VERSION = 1 as const
 
@@ -185,6 +187,7 @@ export interface CharacterRenameRemnants {
 
 export interface CharacterRenameImpact {
   renames: CharacterRenameRecord[]
+  approvedBlueprintReplacements?: Record<string, string>
   syncedBlueprintChapters: number[]
   syncedCharactersFieldCount: number
   syncedPovFieldCount: number
@@ -214,113 +217,34 @@ export interface BlueprintRenameReconcileInput<T extends BlueprintStructuredChar
   local: T
   saved?: T
   remote?: T
-  renames: readonly CharacterRenameRecord[]
-  skippedAmbiguous?: boolean
-  postActiveEntries?: readonly { characterId?: string; name: string; aliases?: readonly string[] }[]
-}
-
-function collectBlueprintCharacterKeys(item: BlueprintStructuredCharacterFields | undefined): Set<string> {
-  const keys = new Set<string>()
-  if (!item) return keys
-  for (const name of item.characters) {
-    const key = characterRosterIdentityKey(name)
-    if (key) keys.add(key)
-  }
-  const povKey = characterRosterIdentityKey(item.povCharacter ?? '')
-  if (povKey) keys.add(povKey)
-  return keys
+  approvedReplacements?: Readonly<Record<string, string>>
 }
 
 export function reconcileBlueprintDraftForCharacterRename<T extends BlueprintStructuredCharacterFields>({
   local,
   saved,
   remote,
-  renames,
-  skippedAmbiguous = false,
-  postActiveEntries,
+  approvedReplacements,
 }: BlueprintRenameReconcileInput<T>): T {
-  const validRenames = renames.flatMap(item => {
-    const oldTrimmed = item.previousName.trim()
-    const newTrimmed = item.newName.trim()
-    if (!oldTrimmed || !newTrimmed || oldTrimmed === newTrimmed) return []
-    return [{
-      characterId: item.characterId,
-      oldTrimmed,
-      newTrimmed,
-      oldKey: characterRosterIdentityKey(oldTrimmed),
-      newKey: characterRosterIdentityKey(newTrimmed),
-    }]
-  })
-  const oldKeyCounts = new Map<string, number>()
-  const newKeyCounts = new Map<string, number>()
-  const renameTargetByNewKey = new Map<string, Set<string>>()
-  for (const item of validRenames) {
-    oldKeyCounts.set(item.oldKey, (oldKeyCounts.get(item.oldKey) ?? 0) + 1)
-    newKeyCounts.set(item.newKey, (newKeyCounts.get(item.newKey) ?? 0) + 1)
-    const targets = renameTargetByNewKey.get(item.newKey)
-    if (targets) targets.add(item.characterId)
-    else renameTargetByNewKey.set(item.newKey, new Set([item.characterId]))
-  }
-  const postOwners = postActiveEntries ? new Map<string, Set<string>>() : null
-  if (postOwners && postActiveEntries) {
-    const addOwner = (key: string, id: string) => {
-      if (!key) return
-      const owners = postOwners.get(key)
-      if (owners) owners.add(id)
-      else postOwners.set(key, new Set([id]))
-    }
-    postActiveEntries.forEach((entry, index) => {
-      const id = entry.characterId || `__entry:${index}`
-      addOwner(characterRosterIdentityKey(entry.name), id)
-      for (const alias of entry.aliases ?? []) addOwner(characterRosterIdentityKey(alias), id)
-    })
-  }
-  const savedKeys = collectBlueprintCharacterKeys(saved)
-  const remoteKeys = collectBlueprintCharacterKeys(remote)
-  const exact = new Map<string, string>()
   const byKey = new Map<string, string>()
-  for (const item of validRenames) {
-    if ((oldKeyCounts.get(item.oldKey) ?? 0) > 1 || (newKeyCounts.get(item.newKey) ?? 0) > 1) continue
-    if (postOwners) {
-      const targetOwners = postOwners.get(item.newKey)
-      if (targetOwners && [...targetOwners].some(id => id !== item.characterId)) continue
-      if (item.oldKey !== item.newKey) {
-        const oldOwners = postOwners.get(item.oldKey)
-        const incoming = renameTargetByNewKey.get(item.oldKey)
-        if (oldOwners && [...oldOwners].some(id => id !== item.characterId && !incoming?.has(id))) continue
-      }
+  if (approvedReplacements) {
+    for (const [rawKey, target] of Object.entries(approvedReplacements)) {
+      const key = characterRosterIdentityKey(rawKey)
+      const nextName = target.trim()
+      if (key && nextName) byKey.set(key, nextName)
     }
-    if (remote && item.oldKey !== item.newKey && !renameTargetByNewKey.has(item.oldKey)) {
-      if ((saved ? savedKeys.has(item.oldKey) : skippedAmbiguous) && remoteKeys.has(item.oldKey)) continue
-    }
-    exact.set(item.oldTrimmed, item.newTrimmed)
-    byKey.set(item.oldKey, item.newTrimmed)
-  }
-  if (saved && remote) {
-    const learnDiff = (before: string | undefined, after: string | undefined) => {
-      const from = (before ?? '').trim(), to = (after ?? '').trim()
-      const fromKey = characterRosterIdentityKey(from), toKey = characterRosterIdentityKey(to)
-      if (!from || !to || from === to || !renameTargetByNewKey.has(toKey)
-        || exact.has(from) || byKey.has(fromKey) || remoteKeys.has(fromKey)) return
-      exact.set(from, to)
-      byKey.set(fromKey, to)
-    }
-    if (saved.characters.length === remote.characters.length) {
-      saved.characters.forEach((name, index) => learnDiff(name, remote.characters[index]))
-    }
-    learnDiff(saved.povCharacter, remote.povCharacter)
   }
   const mapName = (raw: string): string => {
     const trimmed = raw.trim()
     if (!trimmed) return raw
-    return exact.get(trimmed) ?? byKey.get(characterRosterIdentityKey(trimmed)) ?? raw
+    return byKey.get(characterRosterIdentityKey(trimmed)) ?? raw
   }
   const sameCharacters = (a: readonly string[], b: readonly string[]) =>
     a.length === b.length && a.every((name, index) => name === b[index])
   let nextCharacters = local.characters
   if (remote && saved && sameCharacters(local.characters, saved.characters)) {
     nextCharacters = [...remote.characters]
-  } else {
+  } else if (byKey.size > 0) {
     let changed = false
     const mapped = local.characters.map(name => {
       const resolved = mapName(name)
@@ -333,7 +257,7 @@ export function reconcileBlueprintDraftForCharacterRename<T extends BlueprintStr
   let nextPov = local.povCharacter
   if (remote && saved && povOf(local) === povOf(saved)) {
     nextPov = remote.povCharacter
-  } else if (typeof local.povCharacter === 'string' && local.povCharacter.trim()) {
+  } else if (byKey.size > 0 && typeof local.povCharacter === 'string' && local.povCharacter.trim()) {
     nextPov = mapName(local.povCharacter)
   }
   if (nextCharacters === local.characters && nextPov === local.povCharacter) return local
@@ -342,6 +266,155 @@ export function reconcileBlueprintDraftForCharacterRename<T extends BlueprintStr
     characters: nextCharacters,
     ...(nextPov === local.povCharacter ? {} : { povCharacter: nextPov }),
   }
+}
+
+export interface PendingBlueprintRenameRefreshState {
+  readonly projectSession: ProjectSessionContext
+  readonly revision: number
+  readonly refreshFailed: boolean
+  readonly hasStaleMountedEditor: boolean
+}
+
+type BlueprintRemoteReconciler = (remoteBlueprints: readonly BlueprintStructuredCharacterFields[]) => void
+
+interface InternalPendingBlueprintRenameSync {
+  projectSession: ProjectSessionContext
+  revision: number
+  staleEditorIds: Set<symbol>
+  refreshFailed: boolean
+  reconcileWithRemote?: BlueprintRemoteReconciler
+}
+
+const mountedBlueprintEditors = new Map<symbol, ProjectSessionContext>()
+let pendingBlueprintRenameSync: InternalPendingBlueprintRenameSync | null = null
+let pendingBlueprintRenameSnapshot: PendingBlueprintRenameRefreshState | null = null
+let blueprintRenameSyncRevision = 0
+let blueprintLoadToken = 0
+const blueprintRenameSyncListeners = new Set<() => void>()
+
+function publishBlueprintRenameSyncSnapshot(): void {
+  pendingBlueprintRenameSnapshot = pendingBlueprintRenameSync
+    ? Object.freeze({
+        projectSession: pendingBlueprintRenameSync.projectSession,
+        revision: pendingBlueprintRenameSync.revision,
+        refreshFailed: pendingBlueprintRenameSync.refreshFailed,
+        hasStaleMountedEditor: pendingBlueprintRenameSync.staleEditorIds.size > 0,
+      })
+    : null
+  for (const listener of [...blueprintRenameSyncListeners]) listener()
+}
+
+export function registerMountedBlueprintEditor(projectSession: ProjectSessionContext): { editorId: symbol; unregister: () => void } {
+  const editorId = Symbol('blueprint-editor')
+  mountedBlueprintEditors.set(editorId, projectSession)
+  return {
+    editorId,
+    unregister: () => {
+      mountedBlueprintEditors.delete(editorId)
+      if (!pendingBlueprintRenameSync?.staleEditorIds.delete(editorId)) return
+      if (pendingBlueprintRenameSync.staleEditorIds.size === 0 && !pendingBlueprintRenameSync.reconcileWithRemote) {
+        pendingBlueprintRenameSync = null
+      }
+      publishBlueprintRenameSyncSnapshot()
+    },
+  }
+}
+
+export function recordBlueprintRenameRefreshRequired(
+  projectSession: ProjectSessionContext,
+  reconcileWithRemote: BlueprintRemoteReconciler,
+): void {
+  const matchingEditors = [...mountedBlueprintEditors.entries()]
+    .filter(([, session]) => sameProjectSessionContext(session, projectSession))
+    .map(([editorId]) => editorId)
+  blueprintRenameSyncRevision += 1
+  if (pendingBlueprintRenameSync && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)) {
+    const previous = pendingBlueprintRenameSync.reconcileWithRemote
+    for (const editorId of matchingEditors) pendingBlueprintRenameSync.staleEditorIds.add(editorId)
+    pendingBlueprintRenameSync.revision = blueprintRenameSyncRevision
+    pendingBlueprintRenameSync.refreshFailed = false
+    pendingBlueprintRenameSync.reconcileWithRemote = previous
+      ? remote => { previous(remote); reconcileWithRemote(remote) }
+      : reconcileWithRemote
+  } else {
+    pendingBlueprintRenameSync = {
+      projectSession,
+      revision: blueprintRenameSyncRevision,
+      staleEditorIds: new Set(matchingEditors),
+      refreshFailed: false,
+      reconcileWithRemote,
+    }
+  }
+  publishBlueprintRenameSyncSnapshot()
+}
+
+export function onDirectoryBlueprintsLoaded(
+  projectSession: ProjectSessionContext,
+  remoteBlueprints: readonly BlueprintStructuredCharacterFields[],
+): number {
+  blueprintLoadToken += 1
+  if (pendingBlueprintRenameSync && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)) {
+    pendingBlueprintRenameSync.reconcileWithRemote?.(remoteBlueprints)
+    if (pendingBlueprintRenameSync.staleEditorIds.size === 0) {
+      pendingBlueprintRenameSync = null
+      publishBlueprintRenameSyncSnapshot()
+    }
+  }
+  return blueprintLoadToken
+}
+
+export function onDirectoryBlueprintsLoadFailed(projectSession: ProjectSessionContext): void {
+  if (
+    !pendingBlueprintRenameSync
+    || !sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
+    || pendingBlueprintRenameSync.staleEditorIds.size === 0
+    || pendingBlueprintRenameSync.refreshFailed
+  ) return
+  pendingBlueprintRenameSync.refreshFailed = true
+  publishBlueprintRenameSyncSnapshot()
+}
+
+export function acknowledgeBlueprintRenameRefresh(
+  projectSession: ProjectSessionContext,
+  editorId: symbol,
+  revision: number,
+): void {
+  if (
+    !pendingBlueprintRenameSync
+    || !sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
+    || pendingBlueprintRenameSync.revision !== revision
+  ) return
+  if (!pendingBlueprintRenameSync.staleEditorIds.delete(editorId)) return
+  if (pendingBlueprintRenameSync.staleEditorIds.size === 0) pendingBlueprintRenameSync = null
+  publishBlueprintRenameSyncSnapshot()
+}
+
+export function hasPendingBlueprintRenameRefresh(projectSession: ProjectSessionContext): boolean {
+  return Boolean(
+    pendingBlueprintRenameSync
+    && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)
+    && pendingBlueprintRenameSync.staleEditorIds.size > 0,
+  )
+}
+
+export function clearPendingBlueprintRenameSync(projectSession?: ProjectSessionContext): void {
+  if (!pendingBlueprintRenameSync) return
+  if (projectSession && !sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)) return
+  pendingBlueprintRenameSync = null
+  publishBlueprintRenameSyncSnapshot()
+}
+
+export function getBlueprintLoadToken(): number {
+  return blueprintLoadToken
+}
+
+export function subscribeBlueprintRenameRefresh(listener: () => void): () => void {
+  blueprintRenameSyncListeners.add(listener)
+  return () => { blueprintRenameSyncListeners.delete(listener) }
+}
+
+export function getPendingBlueprintRenameRefreshSnapshot(): PendingBlueprintRenameRefreshState | null {
+  return pendingBlueprintRenameSnapshot
 }
 
 export interface CharacterRosterCommitReceipt {
