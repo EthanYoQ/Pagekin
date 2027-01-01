@@ -2288,3 +2288,274 @@ it('#1651 R3 P2-2 openai-reasoning-effort 优先匹配标准线值 OPENAI_EFFORT
     },
   )).toBe(true)
 })
+
+it('#1651 R4 P1-1a 同根跨更弱克隆 2048 -> 1024 -> 2048 不得绕过 ROOT_BUDGET_EXHAUSTED，真升至 8192 仍解锁', async () => {
+  const f = importGenerationFixture(cleanup, 3)
+  const smallOld: ModelProfile = structuredClone(model)
+  const weakerClone: ModelProfile = {
+    ...smallOld,
+    id: 'weaker-clone-r4',
+    name: '更弱克隆 R4',
+    maxTokens: 1024,
+    capabilities: { ...smallOld.capabilities!, maxOutputTokens: 1024 },
+  }
+  const upgradedClone: ModelProfile = {
+    ...smallOld,
+    id: 'upgraded-clone-r4',
+    name: '升级克隆 R4',
+    maxTokens: 8192,
+    capabilities: { ...smallOld.capabilities!, maxOutputTokens: 8192 },
+  }
+  const available = only(smallOld, weakerClone, upgradedClone)
+  const owner = f.openOwner('epoch-r4-p1-1a-clone', available)
+  await runGlobal(f)
+  await runStyle(f)
+  const exec1 = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+  const handle123 = openSlot(f, slot123, exec1, owner)
+  await owner.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(owner.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  const exec2 = ImportRunRepository.startOrResume(RUN, '切更弱克隆耗尽同根').execution
+  const child1Slot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  const weakerRun = beginImport(owner, child1Slot, exec2, weakerClone.id)
+  expect(weakerRun.handle.rootActionId).toBe(handle123.rootActionId)
+  await owner.executeImportGeneration({ execution: exec2, handle: weakerRun.handle, ordinal: 0, task: blueprintTask })
+  const exhausted = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec2)
+
+  const exec3 = ImportRunRepository.startOrResume(RUN, '切回原模型不得绕过').execution
+  expect(() => beginImport(owner, child1Slot, exec3, smallOld.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  const unlocked = beginImport(owner, child1Slot, exec3, upgradedClone.id)
+  expect(unlocked.handle.rootActionId).not.toBe(handle123.rootActionId)
+  expect(rootBudget(f, unlocked.handle.rootActionId).maxOutputPerRequest).toBe(8192)
+}, 60_000)
+
+it('#1651 R4 P1-1a 同模型 2048 -> 1024(0-attempt) -> 2048 不得清零 compact-single 或换新根，真升至 8192 仍清零解锁', async () => {
+  const f = importGenerationFixture(cleanup, 1)
+  const smallOld: ModelProfile = structuredClone(model)
+  const owner = f.openOwner('epoch-r4-p1-1a-zero', only(smallOld))
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, '单章进入compact').execution
+  const firstRun = beginImport(owner, singleSlot, exec1, smallOld.id)
+  await owner.executeImportGeneration({ execution: exec1, handle: firstRun.handle, ordinal: 0, task: blueprintTask })
+  const compactRun = beginImport(owner, singleSlot, exec1, smallOld.id, {
+    parentRootActionId: firstRun.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner.executeImportGeneration({ execution: exec1, handle: compactRun.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  smallOld.maxTokens = 1024
+  smallOld.capabilities = { ...smallOld.capabilities!, maxOutputTokens: 1024 }
+  const exec2 = ImportRunRepository.startOrResume(RUN, '降配开0-attempt').execution
+  const downRun = beginImport(owner, singleSlot, exec2, smallOld.id)
+  expect(downRun.handle.rootActionId).toBe(firstRun.handle.rootActionId)
+  expect(owner.readImportGeneration(singleSlot, downRun.handle.runId)?.blueprintRetryMode).toBe('compact-single')
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'IMPORT_RUN_FAILED' }, exec2)
+
+  smallOld.maxTokens = 2048
+  smallOld.capabilities = { ...smallOld.capabilities!, maxOutputTokens: 2048 }
+  const exec3 = ImportRunRepository.startOrResume(RUN, '恢复原上限不得清compact').execution
+  const restoredRun = beginImport(owner, singleSlot, exec3, smallOld.id)
+  expect(restoredRun.handle.rootActionId).toBe(firstRun.handle.rootActionId)
+  expect(owner.readImportGeneration(singleSlot, restoredRun.handle.runId)?.blueprintRetryMode).toBe('compact-single')
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'IMPORT_RUN_FAILED' }, exec3)
+
+  smallOld.maxTokens = 8192
+  smallOld.capabilities = { ...smallOld.capabilities!, maxOutputTokens: 8192 }
+  const exec4 = ImportRunRepository.startOrResume(RUN, '真升上限解锁并清compact').execution
+  const upgradedRun = beginImport(owner, singleSlot, exec4, smallOld.id)
+  expect(upgradedRun.handle.rootActionId).not.toBe(firstRun.handle.rootActionId)
+  expect(owner.readImportGeneration(singleSlot, upgradedRun.handle.runId)?.blueprintRetryMode).toBeUndefined()
+  expect(rootBudget(f, upgradedRun.handle.rootActionId).maxOutputPerRequest).toBe(8192)
+}, 60_000)
+
+it('#1651 R4 P1-1b 同根同阶段思考档位 low -> high -> low 不得绕过 ROOT_BUDGET_EXHAUSTED，low -> high -> off 正常解锁', async () => {
+  const f = importGenerationFixture(cleanup, 3)
+  const thinker: ModelProfile = {
+    ...model,
+    id: 'thinker-oscillate-r4',
+    name: '思考折返模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-oscillate',
+    baseUrl: 'https://relay-oscillate.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'low',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'medium', 'high'],
+      providerValues: { off: 'off', low: 'low', medium: 'medium', high: 'high' },
+    },
+    capabilities: undefined,
+  }
+  const owner = f.openOwner('epoch-r4-p1-1b', only(thinker))
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot123 = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, 'low档拆批').execution
+  const handle123 = beginImport(owner, slot123, exec1, thinker.id).handle
+  await owner.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(owner.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  thinker.reasoningOverride = 'high'
+  const exec2 = ImportRunRepository.startOrResume(RUN, '升档high耗尽同根').execution
+  const child1Slot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  const highRun = beginImport(owner, child1Slot, exec2, thinker.id)
+  expect(highRun.handle.rootActionId).toBe(handle123.rootActionId)
+  await owner.executeImportGeneration({ execution: exec2, handle: highRun.handle, ordinal: 0, task: blueprintTask })
+  const exhausted = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec2)
+
+  thinker.reasoningOverride = 'low'
+  const exec3 = ImportRunRepository.startOrResume(RUN, '回落low不得绕过').execution
+  expect(() => beginImport(owner, child1Slot, exec3, thinker.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  thinker.reasoningOverride = 'off'
+  f.spy.mockClear()
+  f.current.dispatch = stop
+  const unlocked = beginImport(owner, child1Slot, exec3, thinker.id)
+  expect(unlocked.handle.rootActionId).not.toBe(handle123.rootActionId)
+  await owner.executeImportGeneration({ execution: exec3, handle: unlocked.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-reasoning-effort', reasoningEffort: 'off' })
+}, 60_000)
+
+it('#1651 R4 P1-2 删除旧模型后重加同底层无升级克隆不得清零 compact-single，换更强或不同底层条目仍清零', async () => {
+  const f1 = importGenerationFixture(cleanup, 1)
+  const smallOld: ModelProfile = structuredClone(model)
+  const readdedSame: ModelProfile = {
+    ...smallOld,
+    id: 'readded-same-compact-r4',
+    name: '重加同款 R4',
+  }
+  let available1 = only(smallOld)
+  const owner1 = f1.openOwner('epoch-r4-p1-2-same', id => available1(id))
+  f1.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot1 = blueprintSlot(RUN, f1.chapters)
+  f1.current.dispatch = lengthTruncated
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, '旧模型进compact').execution
+  const first1 = beginImport(owner1, singleSlot1, exec1, smallOld.id)
+  await owner1.executeImportGeneration({ execution: exec1, handle: first1.handle, ordinal: 0, task: blueprintTask })
+  const compact1 = beginImport(owner1, singleSlot1, exec1, smallOld.id, {
+    parentRootActionId: first1.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner1.executeImportGeneration({ execution: exec1, handle: compact1.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  available1 = only(readdedSame)
+  const exec2 = ImportRunRepository.startOrResume(RUN, '删旧重加同款保留compact').execution
+  const retriedSame = beginImport(owner1, singleSlot1, exec2, readdedSame.id)
+  expect(owner1.readImportGeneration(singleSlot1, retriedSame.handle.runId)?.modelId).toBe(readdedSame.id)
+  expect(owner1.readImportGeneration(singleSlot1, retriedSame.handle.runId)?.blueprintRetryMode).toBe('compact-single')
+
+  const f2 = importGenerationFixture(cleanup, 1)
+  const readdedUpgraded: ModelProfile = {
+    ...smallOld,
+    id: 'readded-upgraded-compact-r4',
+    maxTokens: 8192,
+    capabilities: { ...smallOld.capabilities!, maxOutputTokens: 8192 },
+  }
+  let available2 = only(smallOld)
+  const owner2 = f2.openOwner('epoch-r4-p1-2-upgraded', id => available2(id))
+  f2.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot2 = blueprintSlot(RUN, f2.chapters)
+  f2.current.dispatch = lengthTruncated
+
+  const execU1 = ImportRunRepository.startOrResume(RUN, '旧模型进compact待升级').execution
+  const first2 = beginImport(owner2, singleSlot2, execU1, smallOld.id)
+  await owner2.executeImportGeneration({ execution: execU1, handle: first2.handle, ordinal: 0, task: blueprintTask })
+  const compact2 = beginImport(owner2, singleSlot2, execU1, smallOld.id, {
+    parentRootActionId: first2.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner2.executeImportGeneration({ execution: execU1, handle: compact2.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, execU1)
+
+  available2 = only(readdedUpgraded)
+  const execU2 = ImportRunRepository.startOrResume(RUN, '删旧重加高上限清compact').execution
+  const retriedUpgraded = beginImport(owner2, singleSlot2, execU2, readdedUpgraded.id)
+  expect(retriedUpgraded.handle.rootActionId).not.toBe(first2.handle.rootActionId)
+  expect(owner2.readImportGeneration(singleSlot2, retriedUpgraded.handle.runId)?.blueprintRetryMode).toBeUndefined()
+}, 60_000)
+
+it('#1651 R4 Codex P2 + r5115234209 候选同底层克隆模型已被内存隔离的低思考指令不得解锁新根，换未隔离映射仍解锁', async () => {
+  const quarantinedDirective = { adapter: 'openai-reasoning-effort' as const, reasoningEffort: 'off' }
+  const modelABase: ModelProfile = {
+    ...model,
+    id: 'clone-a-quarantine-r4',
+    name: '原模型 A',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-clone-r4',
+    baseUrl: 'https://relay-clone-r4.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'high',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'high'],
+      providerValues: { off: 'off', low: 'low', high: 'high' },
+    },
+    capabilities: undefined,
+  }
+  const cloneB: ModelProfile = {
+    ...modelABase,
+    id: 'clone-b-quarantine-r4',
+    name: '已隔离克隆 B',
+    reasoningOverride: 'off',
+  }
+  const models: ModelProfile[] = [modelABase, cloneB]
+  const gate = createAutoReasoningProbeCoordinator({
+    loadModelsForUpdate: () => models,
+    saveModels: next => { models.splice(0, models.length, ...next) },
+    probe: async () => ({ status: 'uncontrollable', attempts: [] }),
+    emit: () => {},
+  })
+  gate.quarantineDirective(
+    cloneB.id,
+    resolveAutoProbeFingerprint(cloneB)!,
+    quarantinedDirective,
+    cloneB.apiKey,
+  )
+
+  const f = importGenerationFixture(cleanup, 3, lengthTruncated, gate)
+  const owner = f.openOwner('epoch-r4-candidate-quarantine', id => models.find(item => item.id === id) ?? null)
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot123 = blueprintSlot(RUN, f.chapters)
+  const exec1 = ImportRunRepository.startOrResume(RUN, '模型A高思考拆批耗尽').execution
+  const handle123 = beginImport(owner, slot123, exec1, modelABase.id).handle
+  await owner.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(owner.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhausted = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  const exec2 = ImportRunRepository.startOrResume(RUN, '切已隔离克隆B不得解锁').execution
+  const child1Slot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  expect(() => beginImport(owner, child1Slot, exec2, cloneB.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  cloneB.reasoningMapping = {
+    adapter: 'openai-thinking-budget',
+    supportedEfforts: ['off', 'low', 'high'],
+    providerValues: { off: 0, low: 1024, high: 4096 },
+  }
+  f.spy.mockClear()
+  f.current.dispatch = stop
+  const unlocked = beginImport(owner, child1Slot, exec2, cloneB.id)
+  expect(unlocked.handle.rootActionId).not.toBe(handle123.rootActionId)
+  await owner.executeImportGeneration({ execution: exec2, handle: unlocked.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f)[0]!.model.id).toBe(cloneB.id)
+  expect(providerCalls(f)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
+}, 60_000)
