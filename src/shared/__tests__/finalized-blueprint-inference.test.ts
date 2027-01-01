@@ -4,6 +4,7 @@ import {
   latestFinalizedDraftPerChapter,
   missingFinalizedBlueprintChapterNumbers,
   planBlueprintInferenceBatches,
+  resolveInitialBlueprintBatchSize,
   utf8ByteLength,
 } from '../finalized-blueprint-inference'
 
@@ -143,5 +144,81 @@ describe('blueprint inference batching & finalized chapter domain rules', () => 
       chapterGaps: [{ from: 3, to: 4, cause: 'deleted' }],
       savedBlueprintChapterNumbers: new Set([1, 5]),
     })).toEqual([2, 6])
+  })
+
+  it('falls back to maxBatchSize (default 3) when maxOutputTokens is unknown or invalid', () => {
+    expect(resolveInitialBlueprintBatchSize()).toBe(3)
+    for (const maxOutputTokens of [undefined, null, 0, -4096, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(resolveInitialBlueprintBatchSize({ maxOutputTokens })).toBe(3)
+      expect(resolveInitialBlueprintBatchSize({ maxOutputTokens, reasoningActive: true })).toBe(3)
+      expect(resolveInitialBlueprintBatchSize({ maxOutputTokens, maxBatchSize: 2 })).toBe(2)
+    }
+    for (const maxBatchSize of [0, -1, 1.5, Number.NaN]) {
+      expect(resolveInitialBlueprintBatchSize({ maxBatchSize })).toBe(3)
+    }
+  })
+
+  it('sizes initial blueprint batches across output ceilings, reasoning mode, writing language, and explicit caps', () => {
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 512 })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 2_048 })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 4_096, reasoningActive: false, writingLanguage: 'zh-CN' })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 4_096, reasoningActive: true, writingLanguage: 'zh-CN' })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 4_096, reasoningActive: false, writingLanguage: 'en-US' })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 4_096, reasoningActive: true, writingLanguage: 'en-US' })).toBe(1)
+
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 8_192, reasoningActive: false, writingLanguage: 'zh-CN' })).toBe(2)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 8_192, reasoningActive: false, writingLanguage: 'en-US' })).toBe(2)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 8_192, reasoningActive: true, writingLanguage: 'zh-CN' })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 8_192, reasoningActive: true, writingLanguage: 'en-US' })).toBe(1)
+
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 12_288, reasoningActive: false, writingLanguage: 'zh-CN' })).toBe(3)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 12_288, reasoningActive: false, writingLanguage: 'en-US' })).toBe(3)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 12_288, reasoningActive: true, writingLanguage: 'zh-CN' })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 12_288, reasoningActive: true, writingLanguage: 'en-US' })).toBe(2)
+
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 16_384, reasoningActive: false, writingLanguage: 'zh-CN' })).toBe(3)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 16_384, reasoningActive: false, writingLanguage: 'en-US' })).toBe(3)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 16_384, reasoningActive: true, writingLanguage: 'zh-CN' })).toBe(2)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 16_384, reasoningActive: true, writingLanguage: 'en-US' })).toBe(2)
+
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 24_576, reasoningActive: true, writingLanguage: 'zh-CN' })).toBe(3)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 24_576, reasoningActive: true, writingLanguage: 'en-US' })).toBe(3)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 32_768, reasoningActive: true, writingLanguage: 'zh-CN' })).toBe(3)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 65_536, reasoningActive: true, writingLanguage: 'zh-CN' })).toBe(3)
+
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 6_144, reasoningActive: false, writingLanguage: 'zh-CN' })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 6_144, reasoningActive: false, writingLanguage: 'en-US' })).toBe(2)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 9_216, reasoningActive: false, writingLanguage: 'zh-CN' })).toBe(2)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 9_216, reasoningActive: false, writingLanguage: 'en-US' })).toBe(3)
+
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 16_384, maxBatchSize: 2 })).toBe(2)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 16_384, maxBatchSize: 1 })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 4_096, maxBatchSize: 5 })).toBe(1)
+    expect(resolveInitialBlueprintBatchSize({ maxOutputTokens: 32_768, maxBatchSize: 5 })).toBe(5)
+  })
+
+  it('tightens planBlueprintInferenceBatches collaboratively when maxOutputTokens and maxBatchSize are supplied', () => {
+    const chapters = [1, 2, 3, 4, 5, 6].map(chapterNumber => ({
+      chapterNumber,
+      contentBytes: utf8ByteLength('短章正文。'.repeat(120)),
+    }))
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536 }).batches.map(b => b.length))
+      .toEqual([3, 3])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxOutputTokens: 4_096 }).batches.map(b => b.length))
+      .toEqual([1, 1, 1, 1, 1, 1])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxOutputTokens: 8_192 }).batches.map(b => b.length))
+      .toEqual([2, 2, 2])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxOutputTokens: 8_192, reasoningActive: true }).batches.map(b => b.length))
+      .toEqual([1, 1, 1, 1, 1, 1])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxOutputTokens: 16_384, reasoningActive: true }).batches.map(b => b.length))
+      .toEqual([2, 2, 2])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxOutputTokens: 16_384, reasoningActive: false }).batches.map(b => b.length))
+      .toEqual([3, 3])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxOutputTokens: 32_768, reasoningActive: true }).batches.map(b => b.length))
+      .toEqual([3, 3])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxBatchSize: 2, maxOutputTokens: 16_384 }).batches.map(b => b.length))
+      .toEqual([2, 2, 2])
+    expect(planBlueprintInferenceBatches(chapters, { contextWindowTokens: 65_536, maxBatchSize: 2, maxOutputTokens: 4_096 }).batches.map(b => b.length))
+      .toEqual([1, 1, 1, 1, 1, 1])
   })
 })

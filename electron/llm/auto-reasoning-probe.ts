@@ -23,6 +23,7 @@ import type {
   ReasoningAutoProbeEvent,
   ReasoningAutoProbePhase,
   ReasoningMappingFingerprint,
+  ReasoningProbeResult,
   ProviderReasoningDirective,
   VerifiedReasoningMapping,
 } from '../../src/shared/reasoning-types'
@@ -41,10 +42,13 @@ export interface AutoReasoningProbeCoordinatorOptions {
   reportError?: (message: string) => void
 }
 
+export type ReadinessFailureCode = 'GENERATION_PROVIDER_AUTH_FAILED' | 'GENERATION_PROVIDER_NO_BALANCE'
+
 export type ReadinessResult =
   | { kind: 'verified'; mapping: VerifiedReasoningMapping }
   | { kind: 'provisional'; directive: ProviderReasoningDirective; mapping: VerifiedReasoningMapping }
   | { kind: 'uncontrolled'; reason: string }
+  | { kind: 'failed'; failureCode: ReadinessFailureCode }
   | { kind: 'cancelled' }
 
 export interface ReasoningReadiness {
@@ -125,7 +129,7 @@ function withoutRejectedEfforts(
 
 function applyReadinessEvidence(model: ModelProfile, readiness: ReadinessResult): ModelProfile {
   const copy = { ...model, ...(readiness.kind === 'uncontrolled' && readiness.reason === 'quarantined' && { [OMIT_REASONING]: true }) }
-  if (readiness.kind === 'cancelled') return copy
+  if (readiness.kind === 'cancelled' || readiness.kind === 'failed') return copy
   if (readiness.kind === 'uncontrolled') {
     if (readiness.reason === 'credentials-changed' || readiness.reason === 'quarantined'
       || isTerminalAutoProbeStatus(readiness.reason)
@@ -159,6 +163,13 @@ export function applyLearnedReasoning(model: ModelProfile, readiness: ReadinessR
   if (directives?.length) applied[REJECTED_REASONING_DIRECTIVES] = directives
   else delete applied[REJECTED_REASONING_DIRECTIVES]
   return applied
+}
+
+function probeTerminalFailureCode(result: ReasoningProbeResult): ReadinessFailureCode | null {
+  if (result.status !== 'error') return null
+  if (result.error === 'PROBE_AUTH_FAILED') return 'GENERATION_PROVIDER_AUTH_FAILED'
+  if (result.error === 'PROBE_NO_BALANCE') return 'GENERATION_PROVIDER_NO_BALANCE'
+  return null
 }
 
 function sameConfig(a: ModelProfile, b: ModelProfile) {
@@ -281,8 +292,18 @@ export function createAutoReasoningProbeCoordinator(
         },
       })
       if (!current(run)) return
-      const timedOutEvidence = result.error !== 'PROBE_NO_BALANCE'
-        && result.error !== 'PROBE_CANCELLED'
+      const terminalFailureCode = probeTerminalFailureCode(result)
+      if (terminalFailureCode) {
+        const previous = backoff.get(id)
+        const count = previous?.count ?? 0
+        backoff.set(id, {
+          count: count + 1,
+          until: clock() + delays[Math.min(count, delays.length - 1)],
+          background: false,
+        })
+        return finish(run, 'settled', { kind: 'failed', failureCode: terminalFailureCode })
+      }
+      const timedOutEvidence = result.error !== 'PROBE_CANCELLED'
         && (sawProbeTimeout || result.error === 'PROBE_TIMEOUT')
       const cleanMapping = result.status === 'probed'
         ? withoutRejectedEfforts(result.mapping, rejected.get(id) ?? [])
@@ -510,7 +531,7 @@ export function createAutoReasoningProbeCoordinator(
 
   const ensureReady: ReasoningReadiness['ensureReady'] = async (leased, options) => {
     const result = await resolveReadiness(leased, options)
-    if (result.kind === 'cancelled') return result
+    if (result.kind === 'cancelled' || result.kind === 'failed') return result
     if (result.kind === 'uncontrolled' && result.reason === 'credentials-changed') return result
     const directives = rejected.get(leased.id)
     if (!directives?.length) return result

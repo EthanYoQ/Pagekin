@@ -118,6 +118,7 @@ export function guardFetch(originalFetch, route, policy, sink) {
     }
     if (decision === 'fake') return originalFetch(`http://127.0.0.1:${policy.fakePort}${url.pathname}`, options)
     if (policy.realOrigin === null) return originalFetch(input, options)
+    if (Array.isArray(sink.modelAttempts)) sink.modelAttempts.push({ path: url.pathname })
     const wireDirective = await directive(input, options)
     const started = Date.now()
     const record = status => sink.modelRequests.push({ path: url.pathname, status, ms: Date.now() - started, wireDirective })

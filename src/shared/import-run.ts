@@ -173,6 +173,10 @@ export const IMPORT_RUN_KNOWLEDGE_BATCH_SIZE = 10
 export const IMPORT_RUN_BLUEPRINT_BATCH_SIZE = 3
 export const IMPORT_RUN_LEGACY_BLUEPRINT_BATCH_SIZE = 5
 
+export function importBlueprintModelCapKey(modelId: string, modelRevision: string): string {
+  return `${modelId}:${modelRevision}`
+}
+
 export function isImportRunDirectCheckpointStage(stage: unknown): stage is ImportRunDirectCheckpointStage {
   return stage === 'knowledge'
     || stage === 'author-publish'
@@ -425,6 +429,9 @@ export interface ImportRunSnapshot extends ImportRunModuleOptions {
   status: ImportRunStatus
   completedBatches: Partial<Record<ImportRunStage, string[]>>
   preparedBlueprintBatches?: string[]
+  splitBlueprintBatches?: Record<string, number>
+  downscaledBlueprintBatchCaps?: Record<string, number>
+  activeBlueprintBatch?: string
   lastFailure?: WireFailure
   resumable: boolean
   cancelRequested: boolean

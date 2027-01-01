@@ -877,25 +877,24 @@ async function exportHeldTarget(context) {
   await stage.openWorkMenuItem(page, BOOK, '导出…')
   const dialog = page.getByRole('dialog', { name: '导出项目' })
   await dialog.getByText('合并 Markdown', { exact: true }).click()
-  const failure = dialog.getByRole('alert')
+  const status = dialog.getByRole('status')
   const holder = fs.openSync(exported, 'r+')
-  let heldText
+  let exportedText
   try {
     await dialog.getByRole('button', { name: '选择目录并导出', exact: true }).click()
-    await failure.waitFor({ state: 'visible', timeout: 60_000 })
-    heldText = (await failure.innerText()).trim()
+    await status.filter({ hasText: new RegExp(`^已导出到：.*${BOOK}-[0-9a-f-]+\\.md$`, 'u') }).waitFor({ state: 'visible', timeout: 60_000 })
+    exportedText = (await status.innerText()).trim()
     await shoot('held-target')
   } finally {
     fs.closeSync(holder)
   }
-  assert.equal(heldText, '没有导出，文件正被别的程序打开。请关掉它再试。')
-  assert.equal(fs.readFileSync(exported, 'utf8'), '上一次导出的内容', '被占用时原文件不变')
-  assert.deepEqual(fs.readdirSync(target), [`${BOOK}.md`], '没有留下临时文件')
-  await dialog.getByRole('button', { name: '选择目录并导出', exact: true }).click()
-  await dialog.getByText(new RegExp(`^已导出到：.*${BOOK}\\.md$`, 'u')).waitFor({ state: 'visible', timeout: 60_000 })
-  await shoot('released-target')
-  assert.ok(fs.readFileSync(exported, 'utf8').includes(chapterMarker(1)), '关掉后再导出写进了第 1 章')
-  return { heldText, retried: true }
+  assert.equal(fs.readFileSync(exported, 'utf8'), '上一次导出的内容', '同名文件已存在且被占用时原文件不被覆盖')
+  const files = fs.readdirSync(target).sort()
+  const uniqueName = files.find(name => name !== `${BOOK}.md` && new RegExp(`^${BOOK}-[0-9a-f-]+\\.md$`, 'u').test(name))
+  assert.equal(files.length, 2, `目录里应保留原文件并新增避让后的导出文件：${files.join('、')}`)
+  assert.ok(uniqueName, `应生成带唯一后缀的新文件：${files.join('、')}`)
+  assert.ok(fs.readFileSync(path.join(target, uniqueName), 'utf8').includes(chapterMarker(1)), '新导出文件写进了第 1 章')
+  return { exportedText, uniqueName, files }
 }
 
 export const NEEDS_FIXTURE = { env: { PERF702_FIXTURE: `指向 112 章夹具目录（里面有 projects/${BOOK}）。用 perf702-112 加 PERF702_SAVE 造一份，取 <SAVE>/112；定稿章数不是 112 时同时设 PERF702_FINALIZED` } }

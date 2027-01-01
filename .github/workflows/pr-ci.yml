@@ -56,10 +56,106 @@ jobs:
         run: |
           if git cat-file -e HEAD^1:scripts/check-baseline-shrink.mjs 2>/dev/null; then
             git show HEAD^1:scripts/check-baseline-shrink.mjs > "$RUNNER_TEMP/check-baseline-shrink.mjs"
-          else
-            cp scripts/check-baseline-shrink.mjs "$RUNNER_TEMP/check-baseline-shrink.mjs"
+            node "$RUNNER_TEMP/check-baseline-shrink.mjs" HEAD^1 || exit $?
           fi
-          node "$RUNNER_TEMP/check-baseline-shrink.mjs" HEAD^1
+          node scripts/check-baseline-shrink.mjs HEAD^1
+
+  quality-policy:
+    name: Quality policy gates
+    needs: changes
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.1
+
+      - name: Enforce trusted baseline change-scope and contract-change gates
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
+          git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$HEAD_SHA"
+          BASE_QUALITY_FILES="$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)"
+          if [ -n "$BASE_QUALITY_FILES" ]; then
+            if ! git cat-file -e "$BASE_SHA:scripts/quality/check-change-scope.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/check-contract-changes.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/change-policy.json" 2>/dev/null; then
+              echo "Incomplete baseline scripts/quality/ on $BASE_SHA; refusing to fall back to PR scripts." >&2
+              exit 1
+            fi
+            TRUSTED_DIR="$RUNNER_TEMP/trusted-quality"
+            mkdir -p "$TRUSTED_DIR"
+            git archive "$BASE_SHA" scripts/quality | tar -x -C "$TRUSTED_DIR"
+            node "$TRUSTED_DIR/scripts/quality/check-change-scope.mjs" --base "$BASE_SHA" --head "$HEAD_SHA" --policy "$TRUSTED_DIR/scripts/quality/change-policy.json" --cwd "$GITHUB_WORKSPACE"
+            node "$TRUSTED_DIR/scripts/quality/check-contract-changes.mjs" --base "$BASE_SHA" --head "$HEAD_SHA" --policy "$TRUSTED_DIR/scripts/quality/change-policy.json" --cwd "$GITHUB_WORKSPACE"
+          else
+            node scripts/quality/check-change-scope.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+            node scripts/quality/check-contract-changes.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+          fi
+
+  quality-gates:
+    name: Quality gates
+    needs: [changes, quality-policy]
+    if: ${{ github.event_name != 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+        with:
+          version: 11.11.0
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.1
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Run product behavior contracts
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
+            BASE_QUALITY_FILES="$(git ls-tree -r --name-only "$BASE_SHA" scripts/quality)"
+            if [ -n "$BASE_QUALITY_FILES" ]; then
+              if ! git cat-file -e "$BASE_SHA:scripts/quality/run-product-contracts.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/vitest.contracts.config.mjs" 2>/dev/null || ! git cat-file -e "$BASE_SHA:scripts/quality/vitest.contracts.setup.mjs" 2>/dev/null; then
+                echo "Missing baseline scripts/quality/ contract runner files on $BASE_SHA; refusing to fall back to PR runner." >&2
+                exit 1
+              fi
+              TRUSTED_DIR="$RUNNER_TEMP/trusted-quality"
+              mkdir -p "$TRUSTED_DIR"
+              git archive "$BASE_SHA" scripts/quality | tar -x -C "$TRUSTED_DIR"
+              node "$TRUSTED_DIR/scripts/quality/run-product-contracts.mjs" --cwd "$GITHUB_WORKSPACE"
+            else
+              node scripts/quality/run-product-contracts.mjs
+            fi
+          else
+            node scripts/quality/run-product-contracts.mjs
+          fi
+
+      - name: Run quality gate unit tests
+        run: node --test scripts/quality/__tests__/quality-gates.test.mjs
+
+      - name: Run evidence verifier tests
+        run: node --test test/evidence/*.test.mjs
 
   desktop-tests:
     name: Windows tests (${{ matrix.unit }})
@@ -354,12 +450,14 @@ jobs:
   desktop:
     name: Desktop PR CI (Windows)
     if: ${{ always() && github.event_name != 'push' }}
-    needs: [changes, desktop-tests, desktop-checks, desktop-browser-tests, linux-tests, docs-tests]
+    needs: [changes, quality-policy, quality-gates, desktop-tests, desktop-checks, desktop-browser-tests, linux-tests, docs-tests]
     runs-on: ubuntu-latest
     steps:
       - name: Require all PR checks and shards to pass unless the PR only changes docs
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
+          QUALITY_POLICY_RESULT: ${{ needs.quality-policy.result }}
+          QUALITY_GATES_RESULT: ${{ needs.quality-gates.result }}
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           SHARD_RESULT: ${{ needs.desktop-tests.result }}
           CHECKS_RESULT: ${{ needs.desktop-checks.result }}
@@ -367,9 +465,9 @@ jobs:
           LINUX_RESULT: ${{ needs.linux-tests.result }}
           DOCS_TESTS_RESULT: ${{ needs.docs-tests.result }}
         run: |
-          echo "changes=$CHANGES_RESULT docs_only=$DOCS_ONLY shards=$SHARD_RESULT checks=$CHECKS_RESULT browser=$BROWSER_RESULT linux=$LINUX_RESULT docs_tests=$DOCS_TESTS_RESULT"
-          test "$CHANGES_RESULT" = success && test "$SHARD_RESULT" = success && test "$CHECKS_RESULT" = success && test "$BROWSER_RESULT" = success && test "$LINUX_RESULT" = success && exit 0
-          test "$CHANGES_RESULT" = success && test "$DOCS_ONLY" = true && test "$SHARD_RESULT" = skipped && test "$CHECKS_RESULT" = skipped && test "$BROWSER_RESULT" = skipped && test "$LINUX_RESULT" = skipped && test "$DOCS_TESTS_RESULT" = success
+          echo "changes=$CHANGES_RESULT quality_policy=$QUALITY_POLICY_RESULT quality_gates=$QUALITY_GATES_RESULT docs_only=$DOCS_ONLY shards=$SHARD_RESULT checks=$CHECKS_RESULT browser=$BROWSER_RESULT linux=$LINUX_RESULT docs_tests=$DOCS_TESTS_RESULT"
+          test "$CHANGES_RESULT" = success && test "$QUALITY_POLICY_RESULT" = success && test "$QUALITY_GATES_RESULT" = success && test "$SHARD_RESULT" = success && test "$CHECKS_RESULT" = success && test "$BROWSER_RESULT" = success && test "$LINUX_RESULT" = success && exit 0
+          test "$CHANGES_RESULT" = success && test "$QUALITY_POLICY_RESULT" = success && test "$QUALITY_GATES_RESULT" = success && test "$DOCS_ONLY" = true && test "$SHARD_RESULT" = skipped && test "$CHECKS_RESULT" = skipped && test "$BROWSER_RESULT" = skipped && test "$LINUX_RESULT" = skipped && test "$DOCS_TESTS_RESULT" = success
 
   master-guards:
     name: Master guard tests

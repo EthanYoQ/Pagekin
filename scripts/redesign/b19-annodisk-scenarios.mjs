@@ -181,5 +181,17 @@ export const B19_ANNODISK_SCENARIOS = {
         copyContainsDriftedNote: true,
       }
     },
+    after: async ({ page }) => {
+      const close = stage.closeTabButton(page, '第 4 章 · 失效批注（只读）')
+      if (await close.count()) {
+        await close.click()
+        const closing = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+        if (await closing.waitFor({ state: 'visible', timeout: 3_000 }).then(() => true, () => false)) {
+          await closing.getByRole('button', { name: /放弃/ }).click()
+          await closing.waitFor({ state: 'hidden' })
+        }
+        await close.waitFor({ state: 'detached', timeout: 5_000 })
+      }
+    },
   },
 }

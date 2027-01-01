@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
 
+import {
+  REASONING_PROBE_MARKER,
+  REASONING_PROBE_PRIMARY,
+  REASONING_PROBE_SECONDARY,
+  REASONING_PROBE_SECONDARY_MARKER,
+} from './fake-model.mjs'
 import * as stage from './pages/stage.mjs'
 import { seedStageSample } from './scenarios.mjs'
 
@@ -20,7 +26,7 @@ const COPY = {
 }
 
 async function serveLocally(app) {
-  await app.evaluate((_, { services, rerankHost }) => {
+  await app.evaluate((_, { services, rerankHost, probe }) => {
     const guarded = globalThis.fetch
     globalThis.__localModelRequests = []
     globalThis.fetch = async (input, options) => {
@@ -28,12 +34,35 @@ async function serveLocally(app) {
       if (url.hostname === rerankHost) return Response.json({ error: 'Not Found' }, { status: 404 })
       const service = services.find(({ origin }) => origin === url.origin)
       if (!service) return guarded(input, options)
-      globalThis.__localModelRequests.push({ url: url.href, authorization: new Headers(options?.headers).get('authorization') })
+      const parsed = url.pathname === '/v1/chat/completions' && typeof options?.body === 'string' ? JSON.parse(options.body) : null
+      const prompt = (parsed?.messages ?? []).map(message => typeof message.content === 'string' ? message.content : '').join('\n')
+      const isProbe = prompt.includes(probe.marker)
+      globalThis.__localModelRequests.push({ url: url.href, authorization: new Headers(options?.headers).get('authorization'), isProbe })
       if (url.pathname === '/v1/models') return Response.json({ data: [{ id: service.model }, { id: 'text-embedding-nomic-embed-text-v1.5' }] })
-      if (url.pathname === '/v1/chat/completions') return Response.json({ choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }] })
+      if (url.pathname === '/v1/chat/completions') {
+        if (isProbe && parsed?.stream === true) {
+          const answer = prompt.includes(probe.secondaryMarker) ? probe.secondary : probe.primary
+          const sse = [
+            `data: ${JSON.stringify({ choices: [{ delta: { content: answer }, finish_reason: 'stop' }] })}\n\n`,
+            'data: {"choices":[],"usage":{"prompt_tokens":400,"completion_tokens":200,"total_tokens":600,"completion_tokens_details":{"reasoning_tokens":0}}}\n\n',
+            'data: [DONE]\n\n',
+          ].join('')
+          return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+        }
+        return Response.json({ choices: [{ message: { content: 'hello' }, finish_reason: 'stop' }] })
+      }
       return Response.json({}, { status: 404 })
     }
-  }, { services: [LM_STUDIO, LAN], rerankHost: new URL(RERANK.baseUrl).hostname })
+  }, {
+    services: [LM_STUDIO, LAN],
+    rerankHost: new URL(RERANK.baseUrl).hostname,
+    probe: {
+      marker: REASONING_PROBE_MARKER,
+      secondaryMarker: REASONING_PROBE_SECONDARY_MARKER,
+      primary: REASONING_PROBE_PRIMARY,
+      secondary: REASONING_PROBE_SECONDARY,
+    },
+  })
   return () => app.evaluate(() => globalThis.__localModelRequests)
 }
 
@@ -103,7 +132,7 @@ const connect = locale => ({ model: true, setup: context => seedStageSample(cont
     { provider: 'custom', baseUrl: `${LAN.origin}/v1`, modelName: LAN.model },
   ])
   const sent = await requests()
-  assert.deepEqual([LM_STUDIO, LAN].map(({ origin }) => sent.filter(({ url }) => url === `${origin}/v1/chat/completions`).length), [1, 1], JSON.stringify(sent))
+  assert.deepEqual([LM_STUDIO, LAN].map(({ origin }) => sent.filter(({ url, isProbe }) => url === `${origin}/v1/chat/completions` && !isProbe).length), [1, 1], JSON.stringify(sent))
 
   assert.deepEqual(sent.filter(({ authorization }) => !/^(?:Bearer)?$/u.test(authorization ?? '')), [], '没填 Key 时不带 Key')
 

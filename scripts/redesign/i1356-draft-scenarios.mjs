@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 import { switchInterface } from './err914-scenarios.mjs'
-import { actions, assign, batches, buttonNames, CONTINUE, deleteJia, JIA, PASSAGES, press, recovery, restartToBatch, scenario, startBatch, SWITCH, untilRunEnds, YI } from './i1356-scenarios.mjs'
+import { actions, assign, batches, buttonNames, CONTINUE, deleteJia, JIA, OPEN_SETTINGS, PASSAGES, press, recovery, restartToBatch, scenario, startBatch, SWITCH, untilRunEnds, YI } from './i1356-scenarios.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 
 const CHANGE_FIRST = '内容被模型服务拦截。请给「写稿」换模型再继续。'
@@ -30,12 +30,14 @@ const stopped = kind => kind === '细纲' ? ['3细纲→甲'] : ['3细纲→甲'
 const switched = (name, block, { mode = 'auto_finalize', restart = false } = {}) => scenario(block, async (context, requests) => {
   const { shoot } = context, onlySwitch = block.shape === 'stream'
   assert.deepEqual(took(requests), stopped(block.kind))
-  assert.deepEqual(await buttonNames(context.page), [CONTINUE])
   if (onlySwitch) {
-    await actions(context.page).getByRole('button', { name: CONTINUE, exact: true }).click()
-    await recovery(context.page).getByRole('alert').filter({ hasText: CHANGE_FIRST }).waitFor({ state: 'visible' })
-    assert.deepEqual(took(requests), [], '模型没换，点继续不发请求')
+    assert.deepEqual(await buttonNames(context.page), [CONTINUE, OPEN_SETTINGS])
+    assert.equal(await actions(context.page).getByRole('button', { name: CONTINUE, exact: true }).isDisabled(), true)
+    await recovery(context.page).getByText(CHANGE_FIRST, { exact: true }).waitFor({ state: 'visible' })
+    assert.deepEqual(took(requests), [], '模型没换，不发请求')
     await shoot(`${name}-same-model`)
+  } else {
+    assert.deepEqual(await buttonNames(context.page), [CONTINUE])
   }
   await assign(context.page, 'drafting', YI.id, name === 'i1356-draft-stream' ? () => shoot(`${name}-settings`) : undefined)
   if (restart) await restartToBatch(context)
@@ -124,12 +126,16 @@ export const I1356_DRAFT_SCENARIOS = {
   }),
   'i1356-draft-languages': scenario({ kind: '正文', shape: 'stream' }, async ({ page, shoot }) => {
     const said = {}
-    for (const [locale, label] of [['en-US', 'Continue this batch'], ['ja-JP', 'この一括執筆を続行']]) {
+    for (const [locale, label, settings, expected] of [
+      ['en-US', 'Continue this batch', 'Open Settings', 'The model service blocked this content. Change the model for Drafting, then continue.'],
+      ['ja-JP', 'この一括執筆を続行', '設定を開く', 'モデルサービスが内容をブロックしました。「執筆」のモデルを変えてから続行してください。'],
+    ]) {
       await switchInterface(page, locale)
-      await actions(page).getByRole('button', { name: label, exact: true }).click()
-      const alert = recovery(page).getByRole('alert')
-      await alert.waitFor({ state: 'visible' })
-      said[locale] = await alert.innerText()
+      assert.deepEqual(await buttonNames(page), [label, settings])
+      assert.equal(await actions(page).getByRole('button', { name: label, exact: true }).isDisabled(), true)
+      const note = recovery(page).locator('.run-note').filter({ hasText: expected })
+      await note.waitFor({ state: 'visible' })
+      said[locale] = await note.innerText()
       await shoot(`i1356-draft-${locale.slice(0, 2)}`)
     }
     assert.deepEqual(said, { 'en-US': 'The model service blocked this content. Change the model for Drafting, then continue.',

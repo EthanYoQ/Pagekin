@@ -1007,4 +1007,62 @@ describe('按导入实际模块及剩余阶段推导 skillStages（#1511 P1-09�
     expect(shownFailure(blueprintEnded!)).toBe('写作 Skill 快照加载失败，工作流未启动')
     expect(blueprintEnded?.steps.every(step => step.status === 'pending')).toBe(true)
   })
+
+  it('rejects an oversized chapter on page 2 up front during blueprint planning before page 1 batches execute', async () => {
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const snapshot = run({
+      id: 'oversized-blueprint-run',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      totalChapters: 101,
+    })
+    const oversizedBody = '超长章节正文内容'.repeat(30_000)
+    const page1 = Array.from({ length: 100 }, (_, index) => ({
+      number: index + 1,
+      title: `第${index + 1}章`,
+      content: `第${index + 1}章正文`,
+      contentFingerprint: String(index + 1).padStart(64, '0'),
+      contentSize: 18,
+    }))
+    const page2 = [
+      { number: 101, title: '第101章', content: oversizedBody, contentFingerprint: 'f'.repeat(64), contentSize: oversizedBody.length * 3 },
+    ]
+    const effectPrepareCalls: unknown[] = []
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return snapshot
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: snapshot, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-list-chapters') {
+        const after = args[1] as number
+        if (after === 0) return page1
+        if (after === 100) return page2
+        return []
+      }
+      if (channel === 'db:import-run-effect-receipt-prepare') {
+        effectPrepareCalls.push(args)
+        return { success: true, receipt: {} }
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...snapshot, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: snapshot,
+      executionOwner,
+    })
+    const runId = await useWorkflowStore.getState().startWorkflow(workflow, false)
+    const ended = useWorkflowStore.getState().history.find(item => item.id === runId)
+
+    expect(ended?.status).toBe('failed')
+    expect(shownFailure(ended!)).toContain('第 101 章超模型上限')
+    expect(effectPrepareCalls).toHaveLength(0)
+    expect(ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:import-run-effect-receipt-get')).toBe(false)
+  })
 })

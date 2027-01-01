@@ -24,7 +24,7 @@ async function readProject(projectPath) {
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(path.join(projectPath, '.ai-novel', 'project.db'), { readOnly: true })
   try {
-    const batches = db.prepare('SELECT raw_value FROM character_identity_proposals').all().map(row => JSON.parse(row.raw_value).batch)
+    const batches = db.prepare("SELECT raw_value FROM character_identity_proposals WHERE source_key LIKE 'character-proposal-v1:%'").all().map(row => JSON.parse(row.raw_value).batch)
     return {
       directory: batches.filter(batch => batch.source.kind === 'directory').map(batch => ({ status: batch.status,
         items: batch.items.map(item => ({ name: item.fields.name, relationships: item.relationships.map(relation => `${relation.targetName}：${relation.relation}`) })) })),

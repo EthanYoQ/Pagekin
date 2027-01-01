@@ -1,4 +1,4 @@
-import { parseImportRunChapterBatchCheckpointId } from '../../src/shared/import-run';
+import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE, importBlueprintModelCapKey, parseImportRunChapterBatchCheckpointId } from '../../src/shared/import-run';
 import { parsePlanningTargetUnits, DEFAULT_PLANNING_TARGET_UNITS } from '../../src/shared/plot-outline-contract';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,6 +20,11 @@ import { assertReservation, assertAttemptTransition, rootActionIdempotencyKey, r
 import { isContentHash, sameProjectEpoch, type FrozenInputFingerprint, type SourceRef, type ProjectEpoch } from '../../src/shared/source-ref';
 import { isContinuityCheckChapter, type ContinuityCheckChapter } from '../../src/shared/blueprint-continuity-check';
 import { PLOT_OUTLINE_PROTOCOL, plotOutlinePolicy, plotOutlineExpected, plotOutlineConfirmedPrefix, plotOutlineSourceInvalid, derivePlotOutlineCursor, parsePlotOutlinePurpose, plotOutlinePurpose, validPlotOutlineEntry, joinPlotOutlineEntries, plotOutlineRequestContract, type PlotOutlineProgress, type PlotOutlineAuthorEditReceipt, type PlotOutlineRange } from '../../src/shared/plot-outline-contract';
+export interface ImportBlueprintLedgerState {
+    splitBatches: Record<string, number>;
+    downscaledBatchCaps: Record<string, number>;
+    activeBatch?: string;
+}
 export interface RunBinding extends ProjectEpoch {
     fingerprint: FrozenInputFingerprint;
     contextSnapshotId: string;
@@ -668,6 +673,7 @@ export class GenerationRunRepository {
             const { receipt } = read.receipt(row.attempt_id), { artifact } = receipt;
             return { purpose: row.purpose, status: receipt.attempt.status,
                 finishReason: receipt.result?.finishReason ?? null,
+                ...(receipt.failureCode ? { failureCode: receipt.failureCode } : {}),
                 artifact: artifact && read.artifacts.get(artifact.artifactId)?.artifact_status !== 'discarded'
                     && !this.isFrozen('generation_attempts', row.attempt_id)
                     ? { artifactId: artifact.artifactId, text: splitDraftReply(artifact, row.purpose).kept } : null };
@@ -931,7 +937,7 @@ export class GenerationRunRepository {
             click => click.operation === 'import-blueprints' || click.operation === 'import-global-facts',
             binding => binding.sourceManifest?.operation === 'import-blueprints' || binding.sourceManifest?.operation === 'import-global-facts',
         );
-        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprints-cleared') WHERE run_id=?`);
+        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_remove(json_set(binding_json,'$."$importRetirement"','blueprints-cleared'),'$."$importSplitAt"') WHERE run_id=?`);
         for (const run of runs) {
             const slot = run.binding.sourceManifest.importSlot as { runId?: unknown; stage?: unknown; batchId?: unknown } | undefined;
             if (typeof slot?.runId !== 'string' || typeof slot.batchId !== 'string' || this.portableFrozenRoot(run.rootActionId)) continue;
@@ -960,8 +966,163 @@ export class GenerationRunRepository {
             if (!hasEffectReceipt(slot.batchId)) retire.run(run.runId);
         }
     }
+    retireSplitImportBlueprintRunsWithinTransaction(runIds: readonly string[], primaryRunId: string, splitAt: number): void {
+        if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
+        if (!runIds.includes(primaryRunId) || !Number.isSafeInteger(splitAt) || splitAt < 1) {
+            fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
+        }
+        const uniqueIds = [...new Set(runIds)];
+        const toRetire = uniqueIds.filter(id => id === primaryRunId || !this.importRetired(id));
+        for (const id of toRetire) {
+            const run = this.get(id);
+            if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_IMPORT_SPLIT_NOT_ALLOWED');
+        }
+        const retire = this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','blueprint-batch-split','$."$importSplitAt"',?) WHERE run_id=?`);
+        for (const id of toRetire) {
+            retire.run(splitAt, id);
+        }
+    }
+    importRetirementReason(runId: string): 'blueprints-cleared' | 'legacy-batch-resized' | 'blueprint-batch-split' | null {
+        const entry = this.bindingAt(runId, '$."$importRetirement"');
+        if (!entry || entry.type !== 'text') return null;
+        if (entry.value === 'blueprints-cleared' || entry.value === 'legacy-batch-resized' || entry.value === 'blueprint-batch-split') {
+            return entry.value;
+        }
+        return null;
+    }
     importRetired(runId: string): boolean {
         return this.bindingAt(runId, '$."$importRetirement"')?.type != null;
+    }
+    recordImportBlueprintRetryModeWithinTransaction(runId: string, mode: 'compact-single'): void {
+        if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
+        const run = this.get(runId);
+        if (this.portableFrozenRoot(run.rootActionId)) fail('GENERATION_PLANNING_HISTORY_READ_ONLY');
+        this.db().prepare(`UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importBlueprintRetryMode"',?) WHERE run_id=?`).run(mode, runId);
+    }
+    importBlueprintRetryMode(runId: string): 'compact-single' | null {
+        const entry = this.bindingAt(runId, '$."$importBlueprintRetryMode"');
+        return entry?.type === 'text' && entry.value === 'compact-single' ? 'compact-single' : null;
+    }
+    importBlueprintLedgerState(
+        importRunId: string,
+        completedBlueprintBatches: readonly string[],
+        preparedBlueprints: readonly string[],
+    ): ImportBlueprintLedgerState {
+        const { hits, unidentified } = runIndexOf(this.db()).lookup(
+            click => click.operation === 'import-blueprints' && click.uiActionNonce.startsWith('import:'),
+        );
+        const candidates = [...hits, ...unidentified]
+            .filter(entry => !entry.sealed)
+            .sort(byOrder);
+        if (candidates.length === 0) return { splitBatches: {}, downscaledBatchCaps: {} };
+        const completedSet = new Set(completedBlueprintBatches);
+        const preparedSet = new Set(preparedBlueprints);
+        const splitBatches: Record<string, number> = {};
+        const splitCapByBatch = new Map<string, { capKey: string; derivedCap: number }>();
+        const missingSplitAtBatches = new Set<string>();
+        const activeBatches = new Set<string>();
+        const rootStatuses = new Map<string, string | null>();
+        const readMeta = this.db().prepare(
+            `SELECT root_action_id AS rootActionId, ${readableLedgerJson('binding_json')} AS ok,
+                json_extract(CASE WHEN ${readableLedgerJson('binding_json')} THEN binding_json END,
+                    '$.sourceManifest.operation',
+                    '$.sourceManifest.importSlot.runId',
+                    '$.sourceManifest.importSlot.stage',
+                    '$.sourceManifest.importSlot.batchId',
+                    '$."$importRetirement"',
+                    '$."$importSplitAt"',
+                    '$.sourceManifest.modelReceipt.modelId',
+                    '$.sourceManifest.modelReceipt.modelRevision') AS meta
+             FROM generation_runs WHERE run_id=?`,
+        );
+        const readRootStatus = this.db().prepare(
+            `SELECT blocked_code AS blockedCode, CASE WHEN ${readableLedgerJson('action_json')} THEN json_extract(action_json,'$.status') END AS status FROM generation_roots WHERE root_action_id=?`,
+        );
+        for (const entry of candidates) {
+            const row = readMeta.get(entry.runId) as { rootActionId: string; ok: number; meta: string | null } | undefined;
+            if (!row?.ok || !row.meta) continue;
+            const [operation, slotRunId, slotStage, batchId, retirement, splitAtValue, modelId, modelRevision] = JSON.parse(row.meta) as unknown[];
+            if (operation !== 'import-blueprints' || slotRunId !== importRunId || slotStage !== 'blueprints' || typeof batchId !== 'string') continue;
+            let rootStatus = rootStatuses.get(row.rootActionId);
+            if (rootStatus === undefined) {
+                const rootRow = readRootStatus.get(row.rootActionId) as { blockedCode: unknown; status: unknown } | undefined;
+                rootStatus = rootRow && rootRow.blockedCode !== GENERATION_LEDGER_UNREADABLE && typeof rootRow.status === 'string'
+                    ? rootRow.status
+                    : null;
+                rootStatuses.set(row.rootActionId, rootStatus);
+            }
+            if (rootStatus === null) continue;
+            const parsed = parseImportRunChapterBatchCheckpointId(batchId);
+            if (!parsed) continue;
+            const isSealedRoot = rootStatus === 'sealed';
+            if (retirement === 'blueprint-batch-split') {
+                if (!isSealedRoot) activeBatches.delete(batchId);
+                if (parsed.contentFingerprintPrefixes.length > 1) {
+                    if (splitAtValue === null || splitAtValue === undefined) {
+                        if (!isSealedRoot) missingSplitAtBatches.add(batchId);
+                        splitCapByBatch.delete(batchId);
+                    } else if (typeof splitAtValue === 'number'
+                        && Number.isSafeInteger(splitAtValue)
+                        && splitAtValue > 0
+                        && splitAtValue < parsed.contentFingerprintPrefixes.length) {
+                        if (!isSealedRoot) {
+                            if (splitBatches[batchId] !== undefined && splitBatches[batchId] !== splitAtValue) {
+                                fail(GENERATION_LEDGER_UNREADABLE);
+                            }
+                            splitBatches[batchId] = splitAtValue;
+                            missingSplitAtBatches.delete(batchId);
+                        }
+                        const derivedCap = Math.max(1, parsed.contentFingerprintPrefixes.length - 1);
+                        if (
+                            derivedCap < IMPORT_RUN_BLUEPRINT_BATCH_SIZE
+                            && typeof modelId === 'string'
+                            && modelId.trim().length > 0
+                            && typeof modelRevision === 'string'
+                            && modelRevision.trim().length > 0
+                        ) {
+                            splitCapByBatch.set(batchId, {
+                                capKey: importBlueprintModelCapKey(modelId, modelRevision),
+                                derivedCap,
+                            });
+                        } else {
+                            splitCapByBatch.delete(batchId);
+                        }
+                    } else if (!isSealedRoot) {
+                        fail(GENERATION_LEDGER_UNREADABLE);
+                    } else {
+                        splitCapByBatch.delete(batchId);
+                    }
+                }
+                continue;
+            }
+            if (!isSealedRoot) {
+                delete splitBatches[batchId];
+                missingSplitAtBatches.delete(batchId);
+            }
+            splitCapByBatch.delete(batchId);
+            if (isSealedRoot) continue;
+            if (retirement !== null && retirement !== undefined) {
+                activeBatches.delete(batchId);
+                continue;
+            }
+            if (!completedSet.has(batchId) && !preparedSet.has(batchId)) {
+                activeBatches.add(batchId);
+            } else {
+                activeBatches.delete(batchId);
+            }
+        }
+        if (missingSplitAtBatches.size > 0) fail(GENERATION_LEDGER_UNREADABLE);
+        const downscaledCaps = new Map<string, number>();
+        for (const { capKey, derivedCap } of splitCapByBatch.values()) {
+            const existingCap = downscaledCaps.get(capKey);
+            downscaledCaps.set(capKey, existingCap === undefined ? derivedCap : Math.min(existingCap, derivedCap));
+        }
+        const activeBatch = [...activeBatches].at(-1);
+        return {
+            splitBatches,
+            downscaledBatchCaps: Object.fromEntries(downscaledCaps),
+            ...(activeBatch ? { activeBatch } : {}),
+        };
     }
     recordDirectoryProgress(progress: DirectoryGenerationProgress): void {
         if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');
@@ -1062,6 +1223,18 @@ export class GenerationRunRepository {
     recordPreAnswer(attemptId: string, elapsedMs: number): void {
         this.db().prepare(`UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.preAnswerMs',?)
             WHERE attempt_id=? AND json_extract(attempt_json,'$.status')='dispatch-marked'`).run(elapsedMs, attemptId);
+    }
+    failBeforeDispatch(attemptId: string, failureCode: string): GenerationExecutionReceipt {
+        return this.transaction(() => {
+            const receipt = this.receipt(attemptId);
+            this.assertPlotOutlineWritable(receipt.run.runId);
+            assertAttemptTransition(receipt.attempt.status, 'cancelled-before-dispatch');
+            receipt.attempt.status = 'cancelled-before-dispatch';
+            const old = this.db().prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(attemptId) as string;
+            this.db().prepare('UPDATE generation_attempts SET attempt_json=?,usage_receipt_json=? WHERE attempt_id=?')
+                .run(encode(receipt.attempt), encode({ ...JSON.parse(old), result: { usage: null, finishReason: null, failureCode } }), attemptId);
+            return this.receipt(attemptId);
+        });
     }
     settle(attemptId: string, usage: GenerationUsageReceipt | null, finishReason: string | null = null, failureCode?: string,
         diagnostics?: import('../../src/shared/generation-contract').GenerationTransportDiagnostics): GenerationExecutionReceipt {

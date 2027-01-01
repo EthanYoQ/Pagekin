@@ -8,12 +8,7 @@ import {
   isReferenceIsolatedBlueprintReceipt,
   type ReferenceIsolatedBlueprintReceipt,
 } from '../../../shared/import-run'
-import {
-  blueprintChapterOversizedNote,
-  planBlueprintInferenceBatches,
-  utf8ByteLength,
-} from '../../../shared/finalized-blueprint-inference'
-import { resolveOperationContextWindowTokens } from '../../model-routing'
+import { blueprintChapterOversizedNote } from '../../../shared/finalized-blueprint-inference'
 import { structuredContractDiagnostic } from '../../../shared/structured-contract-diagnostic'
 import type { NovelConfig } from '../../../shared/ipc-channels'
 import type { ImportGenerationContext, ImportGenerationSlot } from '../../../shared/import-generation'
@@ -81,7 +76,8 @@ import {
   preservesStructuredJsonEvidence,
   recoverStructuredJsonPunctuation,
 } from '../structured-syntax-repair'
-import { buildBlueprintInferenceTask } from '../blueprint-inference-task'
+import { buildBlueprintInferenceTask, planImportBlueprintBatches } from '../blueprint-inference-task'
+import { ImportBlueprintBatchSplitRequestedError } from '../import-run-orchestrator'
 import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
 
 export interface ImportedChapter {
@@ -779,29 +775,24 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       request: BlueprintRangeCommitRequest,
     ) => Promise<BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt>,
     private readonly referenceIsolated = false,
+    private readonly allowSlotSplitHandoff = false,
   ) {
     super(generationDependencies)
   }
 
   async execute(params: CommandExecuteParams): Promise<void> {
     if (!params.context.data.importGenerationSlot && Array.isArray(params.context.data.chapters)) {
-      const precheck = planBlueprintInferenceBatches(
-        (params.context.data.chapters as ImportedChapter[]).map(chapter => ({
-          chapterNumber: chapter.number,
-          contentBytes: utf8ByteLength(chapter.content),
-        })),
-        {
-          contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', params.context.generationModelId),
-          maxBatchSize: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
-        },
+      const precheck = planImportBlueprintBatches(
+        params.context.data.chapters as ImportedChapter[],
+        params.context.generationModelId,
       )
       if (precheck.oversizedChapters.length > 0) {
         throw authorError(params.context.interfaceLocale, {
-          note: blueprintChapterOversizedNote(precheck.oversizedChapters[0]!.chapterNumber),
+          note: blueprintChapterOversizedNote(precheck.oversizedChapters[0]!.number),
         })
       }
     }
-    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), { operation: 'import-blueprints', promptKeys: ['infer_single_chapter_blueprint'], skillStages: ['planning'], output: 'structured-data', ...importGenerationSelection(params.context, 'blueprints') })
+    return this.executeWithGenerationRuntime(params, () => this.executeWithinGeneration(params), { operation: 'import-blueprints', promptKeys: ['infer_single_chapter_blueprint'], skillStages: ['planning'], output: 'structured-data', ...(this.allowSlotSplitHandoff ? { recoverPendingBlueprintSplit: true } : {}), ...importGenerationSelection(params.context, 'blueprints') })
   }
 
   private async executeWithinGeneration({ context, callbacks }: CommandExecuteParams): Promise<void> {
@@ -848,23 +839,13 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
-    const planned = planBlueprintInferenceBatches(
-      orderedChapters.map(chapter => ({
-        chapter,
-        chapterNumber: chapter.number,
-        contentBytes: utf8ByteLength(chapter.content),
-      })),
-      {
-        contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', context.generationModelId),
-        maxBatchSize: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
-      },
-    )
+    const planned = planImportBlueprintBatches(orderedChapters, context.generationModelId)
     if (planned.oversizedChapters.length > 0) {
       throw authorError(context.interfaceLocale, {
-        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.chapterNumber),
+        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
       })
     }
-    const plannedBatches = planned.batches.map(items => items.map(entry => entry.chapter))
+    const plannedBatches = planned.batches
     const estimatedCalls = plannedBatches.length
     callbacks.log(text(
       `开始分批推演蓝图（共 ${chapters.length} 章，预计至多 ${estimatedCalls} 次调用）...`,
@@ -895,10 +876,15 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         })
       },
       buildCompactSingleTask: ({ item, validatedPrefix, diagnostic }) => {
-        callbacks.log(text(
-          `  正在按校验诊断重试第 ${item.number} 章...`,
-          `  Retrying Chapter ${item.number} with validation feedback...`,
-        ))
+        callbacks.log(diagnostic
+          ? text(
+              `  正在按校验诊断重试第 ${item.number} 章...`,
+              `  Retrying Chapter ${item.number} with validation feedback...`,
+            )
+          : text(
+              `  正在为第 ${item.number} 章执行精简重试...`,
+              `  Retrying Chapter ${item.number} with a more compact output...`,
+            ))
         return buildBlueprintInferenceTask({
           template,
           writingLanguage,
@@ -910,6 +896,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
           activeChapterNumbers: [item.number],
           purpose: 'import-chapter-blueprints',
           blueprintsBeforeGlobal,
+          compactOutput: !diagnostic,
           diagnostic,
         })
       },
@@ -943,12 +930,55 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
 
     const execution = this.requireGenerationExecution()
     const planningSession = injectWritingSkillIntoSession(execution.session, context, 'planning')
+    const initialCompactSingle = execution.mainOwned
+      && orderedChapters.length === 1
+      && context.data.importBlueprintRetryMode === 'compact-single'
+    const logLengthSplit = (items: readonly ImportedChapter[]) => {
+      callbacks.log(text(
+        `  第 ${items[0]!.number}–${items.at(-1)!.number} 章输出超出单次上限，正在自动拆分为更小批次继续推演...`,
+        `  Chapters ${items[0]!.number}–${items.at(-1)!.number} exceeded the single-response output limit; splitting into smaller batches to continue...`,
+      ))
+    }
+    let handoffSplitAt: number | undefined
     const batch = await createStructuredBatchExecutor({
       contract,
       session: planningSession,
       writingLanguage,
       allowPostDispatchContextLengthSplit: false,
-      allowPostDispatchIncompleteRetry: false,
+      onBeforePostDispatchLengthRecovery: async recovery => {
+        this.assertNotCancelled(context)
+        const currentImportSelection = importGenerationSelection(context, 'blueprints')
+        if (execution.mainOwned && currentImportSelection) {
+          if (orderedChapters.length > 1) {
+            if (this.allowSlotSplitHandoff && context.mainGenerationRunHandle) {
+              const splitResult = await ipc.invokeWithProjectSession(projectSession, 'import-generation:split-blueprint-slot', {
+                handle: context.mainGenerationRunHandle,
+                execution: currentImportSelection.importExecution,
+              })
+              handoffSplitAt = splitResult.splitAt
+              logLengthSplit(recovery.kind === 'split' ? recovery.items : orderedChapters)
+              return 'handoff'
+            }
+            return 'stop'
+          }
+          if (recovery.kind === 'compact-single' && recovery.validatedCount === 0) {
+            await this.advanceMainGenerationRun({
+              operation: 'import-blueprints',
+              promptKeys: ['infer_single_chapter_blueprint'],
+              skillStages: ['planning'],
+              output: 'structured-data',
+              importBlueprintRetryMode: 'compact-single',
+              ...currentImportSelection,
+            })
+            return 'continue-fresh-run'
+          }
+          return 'stop'
+        }
+        if (recovery.kind === 'split') {
+          logLengthSplit(recovery.items)
+        }
+        return 'continue'
+      },
       onAttempt: receipt => this.reportGenerationPromptBudget(callbacks, receipt),
     }).execute({
       items: orderedChapters,
@@ -957,9 +987,13 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         maxBatchItems: InferBlueprintsPerChapterCommand.MAX_ITEMS_PER_BATCH,
         maxCompactSingleFallbacks: orderedChapters.length,
       },
+      ...(initialCompactSingle ? { initialCompactSingleKeys: [orderedChapters[0]!.number] } : {}),
       signal: execution.signal,
     })
     if (!batch.ok) {
+      if (handoffSplitAt !== undefined) {
+        throw new ImportBlueprintBatchSplitRequestedError(handoffSplitAt)
+      }
       if (batch.failure.terminal) throw batch.failure.terminal
       if (batch.failure.code === 'invalid_output') await this.discardRejectedImportOutput(callbacks)
       const errorCode = codeOf(batch.failure.failure)

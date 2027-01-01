@@ -22,6 +22,7 @@ function contentHashes(dataRoot) {
 
 async function startWriting(context) {
   const { fake } = context
+  fake.stopAtLength(() => true)
   fake.streamProse({ chunks: Array.from({ length: 4 }, (_, index) => `雾钟第${index + 1}次提前响起，林岚记下潮位。`), intervalMs: 1500 })
   await blueprint.open(context.page)
   await blueprint.writeNext(context.page)
@@ -58,6 +59,7 @@ async function heldShmOpen(context, { releaseAfterClickMs = null, locale = null 
       const ready = await new Promise(resolve => { holder.stdout.once('data', data => resolve(String(data).trim())); holder.once('exit', code => resolve(`exited ${code}`)) })
       assert.equal(ready, 'ready', '映射段持有者没有起来')
     } })
+    context.fake.stopAtLength(null)
     context.fake.gate.release()
     context.fake.streamProse({ chunks: ['雾钟又响了一次。'], intervalMs: 10 })
     const { page } = context

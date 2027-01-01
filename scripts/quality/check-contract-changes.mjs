@@ -1,0 +1,250 @@
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { gitPathExists, loadPolicy, runGit, takeFlagValue, validateMigrationManifest } from './check-change-scope.mjs'
+import { scanContractTestSource, validateContractDocument } from './run-product-contracts.mjs'
+
+const DEFAULT_POLICY_PATH = path.resolve(import.meta.dirname, 'change-policy.json')
+const CONTRACTS_PREFIX = 'contracts/product/'
+const CONTRACT_TESTS_PREFIX = 'test/product-contracts/'
+const SCHEMA_FILE = 'contracts/product/schema.json'
+const README_FILE = 'contracts/product/README.md'
+const VALID_STATUS_TOKEN = /^(?:[ADMTUXB]|[RC]\d{1,3})$/u
+const matchesPrefix = (filePath, prefixes) => prefixes.some(prefix => filePath === prefix || filePath.startsWith(prefix))
+const normalizePosix = filePath => filePath.replace(/\\/gu, '/').replace(/\/+/gu, '/').replace(/^\.\//u, '')
+
+export function parseNameStatusZ(output) {
+  if (!output) return []
+  if (!output.endsWith('\0')) throw new Error('Malformed git name-status -z output: missing terminal NUL byte.')
+  const tokens = output.slice(0, -1).split('\0')
+  const changes = []
+  for (let i = 0; i < tokens.length; i += 1) {
+    const rawStatus = tokens[i]
+    if (!VALID_STATUS_TOKEN.test(rawStatus)) throw new Error(`Malformed git name-status token: ${JSON.stringify(rawStatus)}`)
+    const status = rawStatus[0]
+    if (status === 'R' || status === 'C') {
+      if (i + 2 >= tokens.length) throw new Error(`Truncated rename/copy record for status: ${rawStatus}`)
+      const oldPath = normalizePosix(tokens[++i])
+      const newPath = normalizePosix(tokens[++i])
+      if (!oldPath || !newPath) throw new Error(`Empty path in rename/copy record for status: ${rawStatus}`)
+      changes.push({ status, oldPath, newPath })
+    } else {
+      if (i + 1 >= tokens.length) throw new Error(`Truncated name-status record for status: ${rawStatus}`)
+      const filePath = normalizePosix(tokens[++i])
+      if (!filePath) throw new Error(`Empty path in name-status record for status: ${rawStatus}`)
+      changes.push({ status, oldPath: filePath, newPath: filePath })
+    }
+  }
+  return changes
+}
+
+function readGitFileStrict(ref, filePath, cwd) {
+  if (!gitPathExists(ref, filePath, cwd)) return null
+  return runGit(['show', `${ref}:${filePath}`], cwd)
+}
+
+function diffContractDocuments(filePath, baseDoc, headDoc) {
+  const violations = []
+  if (headDoc.id !== baseDoc.id) violations.push(`${filePath}: contract id changed from "${baseDoc.id}" to "${headDoc.id}".`)
+  if (headDoc.version < baseDoc.version) violations.push(`${filePath}: contract version regressed from ${baseDoc.version} to ${headDoc.version}.`)
+  if (headDoc.promise !== baseDoc.promise) violations.push(`${filePath}: top-level "promise" was modified.`)
+  const headIssues = new Set(headDoc.sourceIssues ?? [])
+  for (const issue of baseDoc.sourceIssues ?? []) {
+    if (!headIssues.has(issue)) violations.push(`${filePath}: removed sourceIssue #${issue}.`)
+  }
+  for (const kind of ['must', 'mustNot']) {
+    const headById = new Map((headDoc[kind] ?? []).map(clause => [clause.id, clause]))
+    for (const baseClause of baseDoc[kind] ?? []) {
+      const headClause = headById.get(baseClause.id)
+      if (!headClause) {
+        violations.push(`${filePath}: removed "${kind}" clause "${baseClause.id}" (testId: ${baseClause.testId}).`)
+        continue
+      }
+      if (headClause.testId !== baseClause.testId) {
+        violations.push(`${filePath}: changed testId of "${kind}" clause "${baseClause.id}" from "${baseClause.testId}" to "${headClause.testId}".`)
+      }
+      if ((headClause.given ?? '') !== (baseClause.given ?? '') || headClause.expect !== baseClause.expect) {
+        violations.push(`${filePath}: modified/weakened "${kind}" clause "${baseClause.id}".`)
+      }
+    }
+  }
+  return violations
+}
+
+function loadMigrationManifest({ head, migrationFile, policy, cwd }) {
+  if (migrationFile) {
+    const abs = path.resolve(cwd, migrationFile)
+    if (!existsSync(abs)) return { present: true, error: `Migration manifest file not found: ${migrationFile}` }
+    try {
+      return { present: true, value: JSON.parse(readFileSync(abs, 'utf8')) }
+    } catch (error) {
+      return { present: true, error: `Invalid JSON in ${migrationFile}: ${error instanceof Error ? error.message : String(error)}` }
+    }
+  }
+  const targetFile = policy.contractMigrationMarker.file
+  const text = readGitFileStrict(head, targetFile, cwd)
+  if (text === null) return { present: false, value: null }
+  try {
+    return { present: true, value: JSON.parse(text) }
+  } catch (error) {
+    return { present: true, error: `Invalid JSON in ${head}:${targetFile}: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+export function checkContractChanges({ base = 'origin/master', head = 'HEAD', policy = loadPolicy(), migrationFile = null, cwd = process.cwd() }) {
+  const mergeBase = runGit(['merge-base', base, head], cwd).trim()
+  const changes = parseNameStatusZ(runGit(['diff', '--name-status', '-M', '-z', mergeBase, head], cwd))
+  const migrationRepoPath = policy.contractMigrationMarker.file
+  const isOnlyMigrationFile = c => c.oldPath === migrationRepoPath && c.newPath === migrationRepoPath
+
+  const contractChanges = changes.filter(c => (c.oldPath.startsWith(CONTRACTS_PREFIX) || c.newPath.startsWith(CONTRACTS_PREFIX)) && !isOnlyMigrationFile(c))
+  const contractTestChanges = changes.filter(c => c.oldPath.startsWith(CONTRACT_TESTS_PREFIX) || c.newPath.startsWith(CONTRACT_TESTS_PREFIX))
+
+  if (contractChanges.length === 0 && contractTestChanges.length === 0) {
+    return { status: 'PASS', additiveOnly: true, migrationManifestVerified: false, violations: [], schemaErrors: [] }
+  }
+
+  const schemaErrors = []
+  const weakeningViolations = []
+  const allTouchedProtectedPaths = new Set()
+  for (const change of changes) {
+    for (const candidate of [change.oldPath, change.newPath]) {
+      if (candidate === migrationRepoPath) continue
+      if (matchesPrefix(candidate, policy.protectedPaths)) allTouchedProtectedPaths.add(candidate)
+    }
+  }
+  const activeSchemaText = readGitFileStrict(head, SCHEMA_FILE, cwd) ?? readGitFileStrict(mergeBase, SCHEMA_FILE, cwd)
+  const activeSchema = activeSchemaText ? JSON.parse(activeSchemaText) : null
+
+  for (const change of contractChanges) {
+    const relNew = change.newPath.startsWith(CONTRACTS_PREFIX) ? change.newPath.slice(CONTRACTS_PREFIX.length) : null
+    if (relNew && relNew.includes('/')) {
+      schemaErrors.push(`${change.newPath}: nested files under ${CONTRACTS_PREFIX} are not allowed. Store contracts flat as <id>.json.`)
+      continue
+    }
+    if (change.oldPath === README_FILE && change.newPath === README_FILE) continue
+    if (change.oldPath === SCHEMA_FILE || change.newPath === SCHEMA_FILE) {
+      if (change.status !== 'A') {
+        weakeningViolations.push(`${SCHEMA_FILE}: modifying or deleting existing contract schema requires a verified migration manifest.`)
+      }
+      continue
+    }
+    if (change.status === 'D' || (change.status === 'R' && change.oldPath.startsWith(CONTRACTS_PREFIX))) {
+      weakeningViolations.push(`${change.oldPath}: deleting or renaming an existing product contract requires a verified migration manifest.`)
+      continue
+    }
+    if (!change.newPath.endsWith('.json')) continue
+    let headDoc
+    try {
+      headDoc = JSON.parse(readGitFileStrict(head, change.newPath, cwd) ?? '')
+    } catch (error) {
+      schemaErrors.push(`${change.newPath}: invalid JSON (${error instanceof Error ? error.message : String(error)}).`)
+      continue
+    }
+    const validation = validateContractDocument(headDoc, change.newPath, activeSchema)
+    if (!validation.valid) {
+      schemaErrors.push(...validation.errors.map(err => `${change.newPath}: ${err}`))
+      continue
+    }
+    if (change.status !== 'A') {
+      const baseRaw = readGitFileStrict(mergeBase, change.oldPath, cwd)
+      if (baseRaw === null) {
+        schemaErrors.push(`${change.oldPath}: missing baseline contract document at ${mergeBase}.`)
+        continue
+      }
+      let baseDoc
+      try {
+        baseDoc = JSON.parse(baseRaw)
+      } catch (error) {
+        schemaErrors.push(`${change.oldPath}: malformed baseline contract JSON at ${mergeBase} (${error instanceof Error ? error.message : String(error)}).`)
+        continue
+      }
+      const diffErrors = diffContractDocuments(change.newPath, baseDoc, headDoc)
+      if (diffErrors.length > 0) weakeningViolations.push(...diffErrors)
+    }
+  }
+
+  for (const change of contractTestChanges) {
+    if (change.status === 'A') {
+      const headText = readGitFileStrict(head, change.newPath, cwd) ?? ''
+      const scan = scanContractTestSource(headText, change.newPath, cwd)
+      if (scan.skipDirectiveLines.length > 0) {
+        weakeningViolations.push(`${change.newPath}: new contract test must not contain skip, todo, only, skipIf, or runIf directives (line ${scan.skipDirectiveLines.join(', ')}).`)
+      }
+      if (/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(change.newPath)) {
+        if (scan.bareExpectLines.length > 0) {
+          weakeningViolations.push(`${change.newPath}: bare expect(...) without a matcher at line(s) ${scan.bareExpectLines.join(', ')}.`)
+        } else if (!scan.hasAssertionCall) {
+          weakeningViolations.push(`${change.newPath}: new contract test must contain explicit expect(...).matcher() or assert.ok()/assert.<method>() assertions (avoid bare assert()).`)
+        }
+      }
+      continue
+    }
+    weakeningViolations.push(`${change.oldPath}: modifying, deleting, or renaming an existing protected contract test file requires a fresh verified migration manifest.`)
+  }
+
+  if (schemaErrors.length > 0) {
+    return { status: 'BLOCK', additiveOnly: false, migrationManifestVerified: false, violations: [...schemaErrors, ...weakeningViolations], schemaErrors }
+  }
+  if (weakeningViolations.length === 0) {
+    return { status: 'PASS', additiveOnly: true, migrationManifestVerified: false, violations: [], schemaErrors: [] }
+  }
+
+  const requiredProtectedPaths = [...allTouchedProtectedPaths].sort()
+  const migrationFreshInDiff = Boolean(migrationFile) || changes.some(c => c.newPath === migrationRepoPath && (c.status === 'A' || c.status === 'M'))
+  const migrationLoaded = loadMigrationManifest({ head, migrationFile, policy, cwd })
+  if (migrationLoaded.present && !migrationLoaded.error) {
+    const check = validateMigrationManifest(migrationLoaded.value, policy, {
+      expectedBaseCommit: mergeBase,
+      requiredPaths: requiredProtectedPaths,
+      isFreshInDiff: migrationFreshInDiff,
+    })
+    if (check.valid) {
+      return { status: 'PASS', additiveOnly: false, migrationManifestVerified: true, capabilityDecreased: check.capabilityDecreased, violations: [], schemaErrors: [] }
+    }
+    return { status: 'BLOCK', additiveOnly: false, migrationManifestVerified: false, violations: [...weakeningViolations, ...check.errors], schemaErrors: [] }
+  }
+
+  const extra = migrationLoaded.error
+    ? [migrationLoaded.error]
+    : [`Add a fresh verified ${migrationRepoPath} manifest bound to merge-base "${mergeBase}" covering [${requiredProtectedPaths.join(', ')}], or keep contract changes purely additive.`]
+  return { status: 'BLOCK', additiveOnly: false, migrationManifestVerified: false, violations: [...weakeningViolations, ...extra], schemaErrors: [] }
+}
+
+function parseCliArgs(argv) {
+  const opts = { base: 'origin/master', head: 'HEAD', policy: DEFAULT_POLICY_PATH, migrationFile: null, json: false, cwd: process.cwd() }
+  const valueFlags = new Map([['--base', 'base'], ['--head', 'head'], ['--policy', 'policy'], ['--migration-file', 'migrationFile']])
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (valueFlags.has(arg)) {
+      opts[valueFlags.get(arg)] = takeFlagValue(argv, i, arg)
+      i += 1
+    } else if (arg === '--cwd') {
+      opts.cwd = path.resolve(takeFlagValue(argv, i, arg))
+      i += 1
+    } else if (arg === '--json') opts.json = true
+    else throw new Error(`Unknown argument: ${arg}`)
+  }
+  return opts
+}
+
+function main() {
+  const options = parseCliArgs(process.argv.slice(2))
+  const result = checkContractChanges({ base: options.base, head: options.head, policy: loadPolicy(options.policy), migrationFile: options.migrationFile, cwd: options.cwd })
+  if (options.json) console.log(JSON.stringify(result, null, 2))
+  else if (result.status === 'PASS') console.log(`[contract-changes] PASS | ${result.migrationManifestVerified ? 'verified contract migration manifest' : 'additive or unchanged contracts'}`)
+  else {
+    console.error('[contract-changes] BLOCK')
+    for (const violation of result.violations) console.error(`  - ${violation}`)
+  }
+  process.exit(result.status === 'PASS' ? 0 : 1)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  try {
+    main()
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(2)
+  }
+}

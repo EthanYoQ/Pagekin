@@ -236,6 +236,15 @@ describe('chapter Markdown outline contract', () => {
     expect(derivePlotOutlineCursor({ from: 4, to: 4 }, 0, [modelAttempt(4, 'normal', copied), modelAttempt(4, 'compact', copied)]))
       .toEqual({ kind: 'stopped', chapterNumber: 4, reason: 'attempts-exhausted' })
   })
+  it('stops on failed pre-dispatch attempts while still ignoring plain cancelled-before-dispatch attempts', () => {
+    expect(derivePlotOutlineCursor({ from: 1, to: 2 }, 0, [{
+      purpose: 'plot-outline:chapter:1:normal', status: 'cancelled-before-dispatch', finishReason: null, artifact: null,
+    }])).toEqual({ kind: 'request', chapterNumber: 1, attempt: 'normal' })
+    expect(derivePlotOutlineCursor({ from: 1, to: 2 }, 0, [{
+      purpose: 'plot-outline:chapter:1:normal', status: 'cancelled-before-dispatch', finishReason: null,
+      failureCode: 'GENERATION_PROVIDER_AUTH_FAILED', artifact: null,
+    }])).toEqual({ kind: 'stopped', chapterNumber: 1, reason: 'unknown-completion' })
+  })
   it('returns within 200ms for a body line of 16000 repetitions of 第八、', () => {
     const run = '第八、'.repeat(16000)
     const started = performance.now()

@@ -2607,4 +2607,86 @@ describe('GenerateCharactersCommand structured roster seam', () => {
     await expect(execution).rejects.toThrow('工作流已取消')
     expect(domainIpcChannels(invoke)).toEqual(['db:project-core-get'])
   })
+
+  it('keeps prior batches and stages all characters when a later detail batch emits unquoted Chinese numeral ages', async () => {
+    const cast = ['沈砚秋', '林知行', '周明远', '赵德全', '许仲谋'].map((name, index) => ({
+      slotId: `slot-${index + 1}`,
+      name,
+      role: index === 0 ? 'protagonist' : 'supporting',
+      narrativeDuty: '推动主线',
+      relations: [],
+    }))
+    const makeEntry = (slot: (typeof cast)[number], age: string) => ({
+      slotId: slot.slotId,
+      name: slot.name,
+      role: slot.role,
+      gender: '男',
+      age,
+      appearance: `${slot.name}外貌`,
+      personality: `${slot.name}性格`,
+      background: `${slot.name}背景`,
+      abilities: `${slot.name}能力`,
+      motivation: `${slot.name}动机`,
+      arc: `${slot.name}弧光`,
+      notes: `${slot.name}备注`,
+      currentState: {
+        location: '淮扬',
+        powerLevel: '常人',
+        physicalState: '健康',
+        mentalState: '沉稳',
+        keyItems: ['账册'],
+        recentEvents: ['盐引风波'],
+        updatedAtChapter: 0,
+      },
+    })
+    const batch1 = JSON.stringify({ entries: cast.slice(0, 3).map(slot => makeEntry(slot, '三十')) })
+    const batch2 = JSON.stringify({
+      entries: [makeEntry(cast[3], '__AGE_52__'), makeEntry(cast[4], '__AGE_64__')],
+    })
+      .replace('"__AGE_52__"', '五十二')
+      .replace('"__AGE_64__"', '六十四')
+    const generateStream = createResponseStream([
+      JSON.stringify({ slots: cast }),
+      batch1,
+      batch2,
+    ])
+    useLLMStore.setState({ defaultModelId: 'model-1' })
+    useFakeModelStream.setState({ generateStream })
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'character-proposal:stage') return proposalBatchFixture((args[0] as { source: CharacterProposalSource }).source)
+      if (channel === 'prompt:load-global') return { templates: [], diagnostics: [] }
+      if (channel === 'fs:check-exists') return false
+      if (channel === 'db:project-core-get') {
+        return { premise: '足够长的故事前提，确保角色架构命令能够完整生成五位角色并在后一批出现未加引号中文年龄时无损通过，同时避免测试因为前置长度不足而提前中止。' }
+      }
+      throw new Error(`Unexpected IPC channel: ${channel}`)
+    })
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        invoke,
+        on: vi.fn(),
+        once: vi.fn(),
+        send: vi.fn(),
+        setZoomLevel: vi.fn(),
+        setZoomFactor: vi.fn(),
+        getZoomLevel: vi.fn(),
+      },
+    })
+
+    const command = new GenerateCharactersCommand({
+      expectedProjectPath: projectAPath,
+      novelConfig: { genre: '历史', totalChapters: 100, wordsPerChapter: 3000 } as never,
+    })
+    await command.execute({ step: {}, context, callbacks })
+
+    expect(generateStream).toHaveBeenCalledTimes(3)
+    const staged = context.data.characterProposalBatch as CharacterProposalBatch
+    expect(staged.items.map(item => [item.fields.name, item.fields.age])).toEqual([
+      ['沈砚秋', '三十'],
+      ['林知行', '三十'],
+      ['周明远', '三十'],
+      ['赵德全', '五十二'],
+      ['许仲谋', '六十四'],
+    ])
+  })
 })

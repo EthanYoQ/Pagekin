@@ -76,6 +76,8 @@ async function reopenKept(context) {
   assert.ok((await stage.prose(context.page).innerText()).includes(WRITTEN), '重新打开后内容接回')
 }
 
+const saveRestored = ({ page }) => stage.saveProse(page)
+
 export const CRASH_CLOSE_SCENARIOS = {
   'crash-close-window': { model: false, setup: seedStageSample, run: async context => {
     const { app } = context
@@ -85,12 +87,12 @@ export const CRASH_CLOSE_SCENARIOS = {
     await until(() => windowClosed(app), '页面崩溃后窗口关掉', 5_000)
     await reopenKept(context)
     return crashed
-  } },
+  }, after: saveRestored },
   'crash-close-quit': { model: false, setup: seedStageSample, run: async context => {
     await writeUnsaved(context)
     await crash(context.app)
     await reopenKept(context)
-  } },
+  }, after: saveRestored },
   'crash-close-while-asking': { model: false, setup: seedStageSample, run: async context => {
     const { app, page } = context
     await writeUnsaved(context)
@@ -100,7 +102,7 @@ export const CRASH_CLOSE_SCENARIOS = {
     await pressClose(app)
     await until(() => windowClosed(app), '询问途中页面崩溃后窗口关掉', 5_000)
     await reopenKept(context)
-  } },
+  }, after: saveRestored },
   'crash-close-after-reload': { model: false, setup: seedStageSample, run: async context => {
     const { app } = context
     await writeUnsaved(context)
@@ -110,7 +112,7 @@ export const CRASH_CLOSE_SCENARIOS = {
     await countCloseQuestions(app)
     await askedOnceAndClosed(app, '崩溃后重载的页面答复关窗')
     await reopenKept(context)
-  } },
+  }, after: saveRestored },
   'reload-while-asking': { model: false, setup: seedStageSample, run: async context => {
     const { app, page } = context
     await writeUnsaved(context)
@@ -121,5 +123,5 @@ export const CRASH_CLOSE_SCENARIOS = {
     await countCloseQuestions(app)
     await askedOnceAndClosed(app, '询问途中重载后再关窗')
     await reopenKept(context)
-  } },
+  }, after: saveRestored },
 }

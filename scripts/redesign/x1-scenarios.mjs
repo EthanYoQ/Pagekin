@@ -16,7 +16,6 @@ import { seedStageSample } from './scenarios.mjs'
 import { countUnits, STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
 
 export const HARBOR = '港口'
-const SKILL_URL = 'https://github.com/owner/skill'
 
 export async function holdChannel(app, channel, { times = 1, after = false } = {}) {
   const ok = await app.evaluate(({ ipcMain }, [channel, times, after]) => {
@@ -123,11 +122,17 @@ function findDirectory(root, name) {
   return join(found.parentPath, found.name)
 }
 
-async function dirtySkillsPage(page) {
-  await stage.showSettingsPage(page, '写作 Skills')
-  const url = stage.root(page).getByRole('textbox', { name: 'GitHub Skill 地址' })
-  await url.fill(SKILL_URL)
-  return url
+const PROMPT_GUIDANCE = '优先通过动作和细节展现人物冲突。'
+
+async function dirtySettingsPage(page) {
+  await stage.showSettingsPage(page, '提示词模板')
+  const field = stage.root(page).getByRole('textbox', { name: '补充创作指导' })
+  if (!(await field.isVisible())) {
+    await stage.settingsBody(page).locator('button').filter({ hasText: /内置/ }).first().click()
+    await field.waitFor({ state: 'visible' })
+  }
+  await field.fill(PROMPT_GUIDANCE)
+  return field
 }
 
 async function paletteAction(page, query) {
@@ -239,6 +244,9 @@ export const X1_SCENARIOS = {
     const after = { text: await refs.copyEditor(page).inputValue(), dirty: await page.getByText('有未保存的修改').isVisible() }
     assert.deepEqual(after, { text: edited, dirty: true }, '迟到的读取没有盖掉另一份资料的修改')
     return after
+  }, after: async ({ page }) => {
+    await page.keyboard.press('ControlOrMeta+S')
+    await page.getByText('有未保存的修改').waitFor({ state: 'detached' })
   } },
 
   'x1-setup-leave': { model: false, setup: seedStageSample, run: async ({ app, page }) => {
@@ -280,12 +288,12 @@ export const X1_SCENARIOS = {
 
   'x1-settings-section': { model: false, setup: seedStageSample, run: async ({ page }) => {
     await stage.openSettings(page)
-    const url = await dirtySkillsPage(page)
+    const field = await dirtySettingsPage(page)
     await paletteAction(page, '设置')
     await discardDialog(page).waitFor({ state: 'visible', timeout: 5000 })
     await discardDialog(page).getByRole('button', { name: '继续编辑' }).click()
-    const kept = { page: await stage.currentSettingsPage(page), url: await url.inputValue() }
-    assert.deepEqual(kept, { page: '写作 Skills', url: SKILL_URL }, '继续编辑后留在原分区，输入还在')
+    const kept = { page: await stage.currentSettingsPage(page), guidance: await field.inputValue() }
+    assert.deepEqual(kept, { page: '提示词模板', guidance: PROMPT_GUIDANCE }, '继续编辑后留在原分区，输入还在')
     await stage.openWorkMenuItem(page, STAGE_SAMPLE.name, '项目备份')
     await discardDialog(page).waitFor({ state: 'visible', timeout: 5000 })
     await discardDialog(page).getByRole('button', { name: '放弃修改' }).click()
@@ -534,13 +542,13 @@ export const X1_SCENARIOS = {
     await untilHeld(app, 'project:import-legacy-copy')
     await stage.root(page).getByRole('banner').getByRole('button', { name: '设置', exact: true }).click()
     await stage.settingsNav(page).waitFor({ state: 'visible' })
-    const url = await dirtySkillsPage(page)
+    const field = await dirtySettingsPage(page)
     await releaseChannel(app, 'project:import-legacy-copy')
     await discardDialog(page).waitFor({ state: 'visible', timeout: 10_000 })
     await discardDialog(page).getByRole('button', { name: '继续编辑' }).click()
     await page.waitForTimeout(1000)
-    const after = { url: await url.inputValue(), page: await stage.currentSettingsPage(page), spine: await stage.spine(page).isVisible() }
-    assert.deepEqual(after, { url: SKILL_URL, page: '写作 Skills', spine: false }, '继续编辑后设置页与输入都在，作品没有打开')
+    const after = { guidance: await field.inputValue(), page: await stage.currentSettingsPage(page), spine: await stage.spine(page).isVisible() }
+    assert.deepEqual(after, { guidance: PROMPT_GUIDANCE, page: '提示词模板', spine: false }, '继续编辑后设置页与输入都在，作品没有打开')
     return after
   } },
 
@@ -556,7 +564,7 @@ export const X1_SCENARIOS = {
     await untilHeld(app, 'project:import-legacy-copy')
     await stage.root(page).getByRole('banner').getByRole('button', { name: '设置', exact: true }).click()
     await stage.settingsNav(page).waitFor({ state: 'visible' })
-    const url = await dirtySkillsPage(page)
+    const field = await dirtySettingsPage(page)
     await releaseChannel(app, 'project:import-legacy-copy')
     await discardDialog(page).waitFor({ state: 'visible', timeout: 10_000 })
     await page.keyboard.press('ControlOrMeta+N')
@@ -565,22 +573,22 @@ export const X1_SCENARIOS = {
     await discardDialog(page).getByRole('button', { name: '继续编辑' }).click()
     await page.waitForTimeout(1000)
     const dialogs = await page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible').count()
-    const typed = await url.inputValue()
-    await url.fill('')
+    const typed = await field.inputValue()
+    await field.fill('')
     await stage.root(page).getByRole('button', { name: '返回书房' }).click()
     await importMenu.click()
     const importItem = page.getByRole('menuitem', { name: '导入旧项目副本…' })
     await importItem.waitFor({ state: 'visible' })
-    const after = { reminded, dialogs, url: typed, importEnabled: await importItem.isEnabled() }
+    const after = { reminded, dialogs, guidance: typed, importEnabled: await importItem.isEnabled() }
     await page.keyboard.press('Escape')
-    assert.deepEqual(after, { reminded: true, dialogs: 0, url: SKILL_URL, importEnabled: true }, '按 Ctrl N 时提示先处理确认框；继续编辑后没有弹新建，导入入口不再占着')
+    assert.deepEqual(after, { reminded: true, dialogs: 0, guidance: PROMPT_GUIDANCE, importEnabled: true }, '按 Ctrl N 时提示先处理确认框；继续编辑后没有弹新建，导入入口不再占着')
     return after
   } },
 
   'x1-open-folder-order': { model: false, setup: seedStageSample, run: async ({ app, page }) => {
     await stubChannel(app, 'dialog:select-folder', null)
     await stage.openSettings(page)
-    const url = await dirtySkillsPage(page)
+    const field = await dirtySettingsPage(page)
     const asked = []
     for (const open of [() => page.keyboard.press('ControlOrMeta+O'), () => stage.openWorkMenuItem(page, STAGE_SAMPLE.name, '打开其他作品…')]) {
       await open()
@@ -588,17 +596,17 @@ export const X1_SCENARIOS = {
       asked.push(await stubCalls(app, 'dialog:select-folder'))
       await discardDialog(page).getByRole('button', { name: '继续编辑' }).click()
     }
-    const after = { folderDialogsBeforeAnswer: asked, folderDialogs: await stubCalls(app, 'dialog:select-folder'), url: await url.inputValue() }
-    assert.deepEqual(after, { folderDialogsBeforeAnswer: [0, 0], folderDialogs: 0, url: SKILL_URL }, '先问放弃，继续编辑就不弹选文件夹')
+    const after = { folderDialogsBeforeAnswer: asked, folderDialogs: await stubCalls(app, 'dialog:select-folder'), guidance: await field.inputValue() }
+    assert.deepEqual(after, { folderDialogsBeforeAnswer: [0, 0], folderDialogs: 0, guidance: PROMPT_GUIDANCE }, '先问放弃，继续编辑就不弹选文件夹')
     return after
   } },
 
   'x1-open-folder-cancel': { model: false, setup: seedStageSample, run: async ({ app, page }) => {
     await stubChannel(app, 'dialog:select-folder', null)
     await stage.openSettings(page)
-    const url = await dirtySkillsPage(page)
+    const field = await dirtySettingsPage(page)
     const opens = [() => page.keyboard.press('ControlOrMeta+O'), () => stage.openWorkMenuItem(page, STAGE_SAMPLE.name, '打开其他作品…'), async () => {
-      await url.fill('')
+      await field.fill('')
       await page.keyboard.press('ControlOrMeta+O')
     }]
     const after = []
@@ -608,13 +616,13 @@ export const X1_SCENARIOS = {
       if (asked) await discardDialog(page).getByRole('button', { name: '放弃修改' }).click()
       await untilStubCalls(app, 'dialog:select-folder', index + 1)
       await page.waitForTimeout(800)
-      after.push({ settings: await stage.settingsNav(page).isVisible(), url: await url.isVisible() ? await url.inputValue() : null })
+      after.push({ settings: await stage.settingsNav(page).isVisible(), guidance: await field.isVisible() ? await field.inputValue() : null })
       if (!after.at(-1).settings) break
     }
     assert.deepEqual(after, [
-      { settings: true, url: SKILL_URL },
-      { settings: true, url: SKILL_URL },
-      { settings: true, url: '' },
+      { settings: true, guidance: PROMPT_GUIDANCE },
+      { settings: true, guidance: PROMPT_GUIDANCE },
+      { settings: true, guidance: '' },
     ], '取消选文件夹后设置页还开着，放弃过的输入也还在')
     return after
   } },
@@ -626,7 +634,7 @@ export const X1_SCENARIOS = {
       dialog.showOpenDialog = async () => { globalThis.__drivePicks++; return { canceled: false, filePaths: [selectedPath] } }
     }, context.harbor.path)
     await stage.openSettings(page)
-    await dirtySkillsPage(page)
+    await dirtySettingsPage(page)
     await page.keyboard.press('ControlOrMeta+O')
     await discardDialog(page).waitFor({ state: 'visible', timeout: 5000 })
     const picksBeforeAnswer = await app.evaluate(() => globalThis.__drivePicks)

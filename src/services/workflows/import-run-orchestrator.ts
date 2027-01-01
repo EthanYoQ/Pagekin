@@ -37,6 +37,19 @@ export const IMPORT_KNOWLEDGE_BATCH_SIZE = IMPORT_RUN_KNOWLEDGE_BATCH_SIZE
 export const IMPORT_BLUEPRINT_BATCH_SIZE = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
 const IMPORT_RUN_HEARTBEAT_MAX_INTERVAL_MS = 60_000
 
+export class ImportBlueprintBatchSplitRequestedError extends Error {
+  constructor(readonly splitAt: number) {
+    super(`IMPORT_BLUEPRINT_BATCH_SPLIT:${splitAt}`)
+    this.name = 'ImportBlueprintBatchSplitRequestedError'
+  }
+}
+
+export function isImportBlueprintBatchSplitRequestedError(
+  error: unknown,
+): error is ImportBlueprintBatchSplitRequestedError {
+  return error instanceof ImportBlueprintBatchSplitRequestedError
+}
+
 export interface ImportRunExecutionContext {
   cancelled: boolean
   cancelRequested?: boolean
@@ -109,6 +122,7 @@ export interface ImportRunOrchestratorDependencies {
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
   ) => Promise<void>
+  planBlueprintBatches?: (chapters: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
   commitAuthorManuscript?: (
     run: ImportRunSnapshot,
     commit: ImportRunGeneratedEffectCommitter<unknown>,
@@ -204,6 +218,54 @@ function splitContiguousBatches(
     current.push(chapter)
   }
   if (current.length > 0) batches.push(current)
+  return batches
+}
+
+function planPendingBlueprintBatches(
+  chapters: ImportRunChapterSnapshot[],
+  options: {
+    splitBatches: ReadonlyMap<string, number>
+    activeBatchId?: string
+    planSegment: (segment: ImportRunChapterSnapshot[]) => ImportRunChapterSnapshot[][]
+  },
+): ImportRunChapterSnapshot[][] {
+  const cuts = new Set<number>()
+  for (const [batchId, splitAt] of options.splitBatches) {
+    const parsed = parseImportRunChapterBatchCheckpointId(batchId)
+    if (!parsed || parsed.contentFingerprintPrefixes.length <= 1) continue
+    if (splitAt <= 0 || splitAt >= parsed.contentFingerprintPrefixes.length) continue
+    if (parsed.startChapter > 1) cuts.add(parsed.startChapter - 1)
+    cuts.add(parsed.startChapter + splitAt - 1)
+    cuts.add(parsed.endChapter)
+  }
+  const activeRange = options.activeBatchId
+    ? parseImportRunChapterBatchCheckpointId(options.activeBatchId)
+    : null
+  if (activeRange) {
+    if (activeRange.startChapter > 1) cuts.add(activeRange.startChapter - 1)
+    cuts.add(activeRange.endChapter)
+  }
+
+  const segments: ImportRunChapterSnapshot[][] = []
+  let current: ImportRunChapterSnapshot[] = []
+  for (const chapter of chapters) {
+    const previous = current.at(-1)
+    if (previous && (chapter.number !== previous.number + 1 || cuts.has(previous.number))) {
+      segments.push(current)
+      current = []
+    }
+    current.push(chapter)
+  }
+  if (current.length > 0) segments.push(current)
+
+  const batches: ImportRunChapterSnapshot[][] = []
+  for (const segment of segments) {
+    if (options.activeBatchId && createImportRunChapterBatchCheckpointId(segment) === options.activeBatchId) {
+      batches.push(segment)
+      continue
+    }
+    batches.push(...options.planSegment(segment))
+  }
   return batches
 }
 
@@ -595,6 +657,8 @@ export class ImportRunOrchestrator {
   }
 
   private async executeBlueprints(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+    const initialSplitBatches = run.splitBlueprintBatches
+    const initialActiveBatch = run.activeBlueprintBatch
     const committedIds = run.completedBatches.blueprints ?? []
     const committedSet = new Set(committedIds)
     const preparedIds = (run.preparedBlueprintBatches ?? []).filter(checkpoint => !committedSet.has(checkpoint))
@@ -616,26 +680,87 @@ export class ImportRunOrchestrator {
       : await this.blueprintChapterFilter()
     const uncommitted = (chapter: ImportRunChapterSnapshot) => !checkpointed
       .some(({ range }) => range.startChapter <= chapter.number && chapter.number <= range.endChapter)
+    const splitBatches = new Map(Object.entries(run.splitBlueprintBatches ?? initialSplitBatches ?? {}))
+    const checkpointedSet = new Set(checkpointed.map(({ checkpoint }) => checkpoint))
+    const candidateActiveBatch = run.activeBlueprintBatch ?? initialActiveBatch
+    let activeBatchId = candidateActiveBatch && !checkpointedSet.has(candidateActiveBatch)
+      ? candidateActiveBatch
+      : undefined
+    const planSegment = (segment: ImportRunChapterSnapshot[]) => (
+      this.dependencies.planBlueprintBatches
+        ? this.dependencies.planBlueprintBatches(segment)
+        : splitContiguousBatches(segment, IMPORT_BLUEPRINT_BATCH_SIZE)
+    )
     let after = 0
     let page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)
+    if (this.dependencies.planBlueprintBatches && page.length > 0) {
+      planPendingBlueprintBatches(
+        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
+        { splitBatches, activeBatchId, planSegment },
+      )
+      if (page.length === IMPORT_CHAPTER_PAGE_SIZE) {
+        let preflightAfter = page.at(-1)!.number
+        let preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
+        while (preflightPage.length > 0) {
+          planPendingBlueprintBatches(
+            preflightPage.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
+            { splitBatches, activeBatchId, planSegment },
+          )
+          preflightAfter = preflightPage.at(-1)!.number
+          preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
+        }
+      }
+    }
     while (page.length > 0) {
-      for (const batch of splitContiguousBatches(page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)), IMPORT_BLUEPRINT_BATCH_SIZE)) {
+      const pendingBatches = planPendingBlueprintBatches(
+        page.filter(chapter => uncommitted(chapter) && needsBlueprint(chapter)),
+        { splitBatches, activeBatchId, planSegment },
+      )
+      while (pendingBatches.length > 0) {
+        const batch = pendingBatches.shift()!
         const checkpoint = createImportRunChapterBatchCheckpointId(batch)
+        const persistedSplitAt = splitBatches.get(checkpoint)
+        if (
+          batch.length > 1
+          && persistedSplitAt !== undefined
+          && persistedSplitAt > 0
+          && persistedSplitAt < batch.length
+        ) {
+          pendingBatches.unshift(batch.slice(0, persistedSplitAt), batch.slice(persistedSplitAt))
+          continue
+        }
         stopIfCancelled(context, run.locale)
-        const result = await this.executeDurableEffect(
-          run,
-          execution,
-          'blueprints',
-          checkpoint,
-          `blueprints:${checkpoint}`,
-          'chapter-blueprint-range',
-          commit => this.dependencies.inferBlueprints(batch, checkpoint, run, commit),
-        )
-        run = result.run
-        execution.current = result.execution
-        visited += batch.length
-        callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
-        stopIfCancelled(context, run.locale)
+        try {
+          const result = await this.executeDurableEffect(
+            run,
+            execution,
+            'blueprints',
+            checkpoint,
+            `blueprints:${checkpoint}`,
+            'chapter-blueprint-range',
+            commit => this.dependencies.inferBlueprints(batch, checkpoint, run, commit),
+          )
+          run = result.run
+          execution.current = result.execution
+          if (checkpoint === activeBatchId) activeBatchId = undefined
+          visited += batch.length
+          callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
+          stopIfCancelled(context, run.locale)
+        } catch (error) {
+          if (
+            isImportBlueprintBatchSplitRequestedError(error)
+            && batch.length > 1
+            && error.splitAt > 0
+            && error.splitAt < batch.length
+          ) {
+            stopIfCancelled(context, run.locale)
+            splitBatches.set(checkpoint, error.splitAt)
+            if (checkpoint === activeBatchId) activeBatchId = undefined
+            pendingBatches.unshift(batch.slice(0, error.splitAt), batch.slice(error.splitAt))
+            continue
+          }
+          throw error
+        }
       }
       after = page.at(-1)!.number
       page = await this.dependencies.listChapters(run.id, after, IMPORT_CHAPTER_PAGE_SIZE)

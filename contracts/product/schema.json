@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EthanYoQ/Pagekin/contracts/product/schema.json",
+  "title": "Pagekin Product Behavior Contract",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "sourceIssues", "promise", "must", "mustNot"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+    "version": { "type": "integer", "minimum": 1 },
+    "sourceIssues": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
+    "promise": { "type": "string", "minLength": 1 },
+    "must": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "given", "expect", "testId"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+          "given": { "type": "string", "minLength": 1 },
+          "expect": { "type": "string", "minLength": 1 },
+          "testId": { "type": "string", "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)+$" }
+        }
+      }
+    },
+    "mustNot": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "expect", "testId"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+          "given": { "type": "string", "minLength": 1 },
+          "expect": { "type": "string", "minLength": 1 },
+          "testId": { "type": "string", "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)+$" }
+        }
+      }
+    }
+  },
+  "anyOf": [
+    { "properties": { "must": { "minItems": 1 } } },
+    { "properties": { "mustNot": { "minItems": 1 } } }
+  ]
+}

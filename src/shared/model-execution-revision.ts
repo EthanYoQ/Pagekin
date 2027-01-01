@@ -1,5 +1,6 @@
 import type { ModelProfile } from './ipc-channels'
 import { sameModelIdentity } from './model-profile-draft'
+import { sha256Hex } from './sha256'
 
 export interface ModelExecutionEndpointSubject {
   provider: ModelProfile['provider']
@@ -61,6 +62,11 @@ export function modelExecutionRevisionInput(model: ModelProfile): ModelExecution
     purposes: model.purposes,
     embeddingOptions: model.embeddingOptions ?? null,
   }
+}
+
+export function computeModelExecutionRevision(model: ModelProfile): string | null {
+  const input = modelExecutionRevisionInput(model)
+  return input ? sha256Hex(JSON.stringify(input)) : null
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {

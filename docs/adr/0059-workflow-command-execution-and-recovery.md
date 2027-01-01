@@ -194,10 +194,12 @@
 - JSON 无法解码通常意味着输出被模型输出上限截断（截断不总是携带 可提取的结构化诊断）。只要批次含多章就拆半重试：让每一半在更小 的输出预算内完整生成；拆到单章仍未通过时，再回退到紧凑单项重建。
 - 输出合法但缺少目标项。只有本批经历过语法修复（截断证据）时才值得 继续语义重试：语法修复只能闭合已写内容、不能补造尚未生成的章节， 因此在预算内把本批拆半或回退紧凑单项重建。普通漏写（模型 stop 且 无截断证据）保持 fail-closed，避免对偷懒输出无限重试。
 - 取消造成的中止经 terminal 原样交给消费方抛出，各命令的失败包装不能把取消身份丢掉。
+- `onBeforePostDispatchLengthRecovery`（2026-12-31，#1622）：结构化批次执行器在派发后遇到 `finishReason: 'length'` 准备二分拆批或单章紧凑重试前调用该钩子（支持 `'continue' | 'handoff' | 'stop'`）；`InferBlueprintsPerChapterCommand` 在主进程托管模式下严格限制同槽位 `advanceMainGenerationRun` 仅用于真正单章槽位（`orderedChapters.length === 1 && recovery.kind === 'compact-single' && validatedCount === 0`），多章槽位一律经 `import-generation:split-blueprint-slot` 原子退役整条重试链并交还编排器按持久化拆批边界拆为独立子槽位（无编排交接时直接以 `'stop'` 终止并报 `OUTPUT_TOO_LONG`），详见 ADR-0046。
 
 ### `src/services/workflows/structured-syntax-repair.ts`
 
-- `preservesStructuredJsonEvidence`：语法修复只能更正 JSON 标点或补缺失的闭合符，必须完整保留标量证据和容器结构。（原文：Repair may alter JSON punctuation only. Scalar evidence and container shape must remain identical; the sole exception is appending missing closers.）
+- `recoverStructuredJsonPunctuation`：在合法 JSON 校验前只做确定性词法标点恢复（全角键值冒号、尾随逗号、对象键冒号后含汉字或 `〇` 的未加引号裸标量：已知数值字段 `updatedAtChapter` / `chapterNumber` / `totalChapters` / `wordsPerChapter` 仅当为严格中文数字时转为阿拉伯整数，其余字段按原样补引号），同时拒绝非汉字裸词元、重复键与未闭合结构。
+- `preservesStructuredJsonEvidence`：语法修复只能更正 JSON 标点、补末尾缺失的闭合符，或把畸形候选对象键冒号后的未加引号汉字裸标量保留在值位置并原样补引号（仅在数值语义字段 `updatedAtChapter` / `chapterNumber` / `totalChapters` / `wordsPerChapter` / `age` 上允许按严格中文数字等价转为对应阿拉伯数字或阿拉伯数字字符串）；既有带引号字符串、数字、布尔、null 与容器结构仍须完全一致。历史多轮导入回放对非末轮沿用不含裸标量放宽的旧规则，防止旧版本合法二轮导入在升级后降级来源证明。
 
 ### `src/services/workflows/workflow-cancellation.ts`
 

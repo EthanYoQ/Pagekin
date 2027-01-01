@@ -116,6 +116,75 @@ afterEach(async () => {
 })
 
 describe('probeOpenAIReasoning', () => {
+  it.each([401, 403])('stops on HTTP %i auth errors with PROBE_AUTH_FAILED without extra requests or rejection', async status => {
+    const cancel = vi.fn(async () => {})
+    const text = vi.fn(async () => `{"error":{"message":"Invalid key ${SECRET_KEY}"}}`)
+    const fetch = vi.fn(async () => status === 401
+      ? ({ ok: false, status, headers: new Headers(), text, body: { cancel } } as unknown as Response)
+      : new Response(`{"error":{"message":"Forbidden ${SECRET_KEY}"}}`, { status }))
+    vi.stubGlobal('fetch', fetch)
+    const onRejected = vi.fn()
+    const result = await probeModelReasoning(makeModel('https://relay.example'), undefined, { onRejected })
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_AUTH_FAILED', attempts: [{ outcome: 'error', httpStatus: status }] })
+    expect(JSON.stringify(result)).not.toContain(SECRET_KEY)
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(onRejected).not.toHaveBeenCalled()
+    if (status === 401) {
+      expect(text).not.toHaveBeenCalled()
+      expect(cancel).toHaveBeenCalledOnce()
+    }
+  })
+
+  it('classifies a stalled HTTP 403 error body as PROBE_AUTH_FAILED after short body timeout without extra requests', async () => {
+    vi.useFakeTimers()
+    const cancel = vi.fn(async () => {})
+    const fetch = vi.fn(async () => new Response(new ReadableStream({ cancel }), { status: 403 }))
+    vi.stubGlobal('fetch', fetch)
+    const pending = probeModelReasoning(makeModel('https://relay.example'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const result = await pending
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_AUTH_FAILED', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('preserves received HTTP 403 balance evidence when EOF stalls past body timeout while respecting caller abort', async () => {
+    vi.useFakeTimers()
+    const cancel = vi.fn(async () => {})
+    const encoder = new TextEncoder()
+    const fetch = vi.fn(async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('{"code":30001,"message":"Sorry, your account balance is insufficient"}'))
+      },
+      cancel,
+    }), { status: 403 }))
+    vi.stubGlobal('fetch', fetch)
+    const pending = probeModelReasoning(makeModel('https://relay.example'))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const result = await pending
+    expect(result).toMatchObject({ status: 'error', error: 'PROBE_NO_BALANCE', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledOnce()
+
+    const abortController = new AbortController()
+    const abortCancel = vi.fn(async () => {})
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream({ cancel: abortCancel }), { status: 403 })))
+    const cancelled = probeModelReasoning(makeModel('https://relay.example'), abortController.signal)
+    await vi.advanceTimersByTimeAsync(1_000)
+    abortController.abort()
+    await expect(cancelled).resolves.toMatchObject({ status: 'inconclusive', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(abortCancel).toHaveBeenCalledOnce()
+
+    const lateCancel = vi.fn(async () => {})
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => {
+      setTimeout(() => resolve(new Response(new ReadableStream({ cancel: lateCancel }), { status: 403 })), 74_000)
+    })))
+    const late403 = probeModelReasoning(makeModel('https://relay.example'))
+    await vi.advanceTimersByTimeAsync(75_000)
+    await expect(late403).resolves.toMatchObject({ status: 'error', error: 'PROBE_AUTH_FAILED', attempts: [{ outcome: 'error', httpStatus: 403 }] })
+    expect(lateCancel).toHaveBeenCalledOnce()
+  })
+
   it.each([200, 400, 402, 403, 422, 429, 500])('stops on HTTP %i balance errors without rejecting the directive', async status => {
     const error = '{"error":{"message":"unsupported reasoning_effort: NO_FUNDS"}}'
     const fetch = vi.fn(async () => new Response(status === 200 ? 'data: ' + error + '\n\n' : status === 402 ? '' : error, { status }))
@@ -320,7 +389,7 @@ describe('probeOpenAIReasoning', () => {
 
   it('masks secret API key in HTTP error receipts', async () => {
     const baseUrl = await startServer((_body, _req, res) => {
-      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.writeHead(500, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: { message: `Invalid key ${SECRET_KEY}` } }))
     })
     const result = await probeOpenAIReasoning(makeModel(baseUrl))

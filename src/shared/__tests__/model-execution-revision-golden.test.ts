@@ -5,6 +5,7 @@ import { createModelExecutionLeaseReceipt } from '../../../electron/services/mod
 import type { ModelProfile } from '../ipc-channels'
 import { withLearnedContextWindow } from '../model-profile-draft'
 import {
+  computeModelExecutionRevision,
   modelExecutionEndpointSubject,
   modelExecutionParamsChanged,
   modelExecutionRevisionInput,
@@ -88,6 +89,24 @@ describe('模型执行修订黄金 SHA-256 契约 (#1426)', () => {
     expect(subject).not.toBeNull()
     expect(sha256(input)).toBe(expectedRevision)
     expect(sha256(subject)).toBe(expectedEndpoint)
+    expect(computeModelExecutionRevision(profile)).toBe(receipt.modelRevision)
+    expect(computeModelExecutionRevision(profile)).toBe(expectedRevision)
+  })
+
+  it('computeModelExecutionRevision 与主进程租约在非 ASCII 字段下逐字节一致，且非法地址返回 null', () => {
+    const unicodeProfile: ModelProfile = {
+      ...BASE,
+      id: '模型-思考-1',
+      modelName: '书童-推理-v4',
+    }
+    const receipt = createModelExecutionLeaseReceipt(unicodeProfile, { leaseId: 'unicode', createdAt: 0, expiresAt: 1 })
+    expect(computeModelExecutionRevision(unicodeProfile)).toBe(receipt.modelRevision)
+    expect(computeModelExecutionRevision({ ...BASE, name: '改名', apiKey: 'sk-other', baseUrl: '  https://api.deepseek.com/v1///?a=1#x  ' }))
+      .toBe(computeModelExecutionRevision(BASE))
+    expect(computeModelExecutionRevision({ ...BASE, maxTokens: 16_384 }))
+      .not.toBe(computeModelExecutionRevision(BASE))
+    expect(computeModelExecutionRevision({ ...BASE, baseUrl: '' })).toBeNull()
+    expect(computeModelExecutionRevision({ ...BASE, baseUrl: 'not-a-url' })).toBeNull()
   })
 
   it('只改显示名、API Key、等价地址或后台 autoProbe/learnedContextWindow 写回时，判定执行参数未变', () => {

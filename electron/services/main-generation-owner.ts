@@ -1,4 +1,4 @@
-import type { ImportRunExecutionAuthority } from '../../src/shared/import-run'
+import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
 import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
 import type Database from 'better-sqlite3'
@@ -607,7 +607,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       || Object.hasOwn(selection, 'parentRootActionId') && (typeof selection.parentRootActionId !== 'string' || !selection.parentRootActionId.trim())
       || selection.replacesRunId !== undefined && !selection.batchId
       || typeof selection.uiActionNonce !== 'string' || !selection.uiActionNonce.trim() || selection.uiActionNonce.length > 256
-      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot', 'finalizationRefreshMode'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
+      || Object.keys(selection).some(key => !['operation', 'uiActionNonce', 'modelId', 'chapterNumber', 'selectedDraftIds', 'selectedFinalizedDraftIds', 'selectedBlueprintChapterNumbers', 'promptKeys', 'skillStages', 'authorInputs', 'output', 'outputOverrides', 'parentRootActionId', 'continueDirectoryOperationId', 'batchId', 'batchIntent', 'replacesRunId', 'preparationId', 'finalizedCharacterContextId', 'reviewRevisionContextId', 'materialDecision', 'importSlot', 'importExecution', 'importBlueprintRetryMode', ...(editorInitialization ? ['editorInlineInput'] : []), ...(finalizationInitialization ? ['finalizationGenerationSlot', 'finalizationRefreshMode'] : []), ...(graphInitialization ? ['graphGenerationInput', 'graphGenerationKey'] : []), ...(legacyInitialization ? ['legacyRosterKey'] : [])].includes(key))) throw new Error('GENERATION_BEGIN_INVALID')
     if (selection.operation === 'editor-inline' && !editorInitialization) throw new Error('GENERATION_EDITOR_ADMISSION_REQUIRED')
     if (['finalized-chapter-notes', 'finalized-character-state'].includes(selection.operation) && !finalizationInitialization) throw new Error('GENERATION_FINALIZATION_ADMISSION_REQUIRED')
     if (Object.values(graphOperations).includes(selection.operation as typeof graphOperations[keyof typeof graphOperations]) && !graphInitialization) throw new Error('GENERATION_GRAPH_ADMISSION_REQUIRED')
@@ -692,6 +692,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const run = deps.database.transaction(() => {
       if (selection.importSlot) {
         const existing = imports.find(selection.importSlot)
+        if (existing && imports.splitRetired(existing)) throw new Error('GENERATION_IMPORT_SLOT_SPLIT')
         if (existing && !imports.retryable(existing)) return existing
       }
       if (selection.finalizationGenerationSlot) {
@@ -720,6 +721,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (continuation?.continuationHandle && continuation.continuationHandle.runId !== next.runId) throw new Error('GENERATION_DIRECTORY_CONTINUATION_EXISTS')
       if (batch?.currentChapterRunHandle && !superseding && batch.currentChapterRunHandle.runId !== next.runId) throw new Error('GENERATION_BATCH_RECOVERY_REQUIRED')
       if (continuation && !continuation.continuationHandle) repository.bindDirectoryContinuation(continuation.operationId, handleOf(next))
+      const inheritCompactSingle = importAdmission?.retryOf !== undefined
+        && !repository.importRetired(importAdmission.retryOf.runId)
+        && repository.importBlueprintRetryMode(importAdmission.retryOf.runId) === 'compact-single'
+        && (importAdmission.retryOf.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId === selection.modelId
+      if (importAdmission?.retryOf && (selection.importBlueprintRetryMode === 'compact-single' || inheritCompactSingle)) {
+        repository.recordImportBlueprintRetryModeWithinTransaction(next.runId, 'compact-single')
+      }
       return next
       }).immediate()
       if (run.binding.epoch === deps.epoch && !runLeases.has(run.runId)) runLeases.set(run.runId, lease.leaseId)
@@ -898,6 +906,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const receipt = await service.execute({ runId: run.runId, invocationNonce: request.invocationNonce, requestHash, compatibilityRetryOf,
           trackPreAnswerTime: Boolean(importExecution),
           providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
+          ...(resolution?.kind === 'failed' ? { preDispatchFailureCode: resolution.failureCode } : {}),
           requestedOutputTokens: plan.requestedOutputTokens, inputUpperBoundTokens: plan.inputUpperBoundTokens,
           reasoningUpperBoundTokens: plan.reasoningUpperBoundTokens, usagePolicy: plan.usagePolicy, purpose: task.purpose,
           reasoning: plan.options.reasoning ?? null,
@@ -1117,10 +1126,12 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const plotOutlineRecovery = (run: DurableGenerationRun, outline: PlotOutlineProgress): PlotOutlineRecovery => {
     const saved = repository.readPlotOutlineAuthorEdit(run.runId)
     const cursor = outline.cursor
-    const currentAttempts = cursor.kind === 'request' || cursor.kind === 'stopped'
-      ? runAttempts(run.runId).filter(attempt => attempt.status !== 'cancelled-before-dispatch'
-        && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
     const { receipts, candidates } = readRunOutputs(run)
+    const failedPreDispatch = new Set(receipts.filter(item => item.attempt.status === 'cancelled-before-dispatch' && Boolean(item.failureCode))
+      .map(item => item.attempt.attemptId))
+    const currentAttempts = cursor.kind === 'request' || cursor.kind === 'stopped'
+      ? runAttempts(run.runId).filter(attempt => (attempt.status !== 'cancelled-before-dispatch' || failedPreDispatch.has(attempt.attemptId))
+        && parsePlotOutlinePurpose(attempt.purpose)?.chapterNumber === cursor.chapterNumber).map(attempt => attempt.attemptId) : []
     const latest = candidates.reverse().find(candidate => currentAttempts.includes(candidate.attemptId))
     let failure: PlotOutlineFailure = {}
     let draft = plotOutlineRecoveryDraft(outline)
@@ -1253,9 +1264,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         ? { draftId, chapterNumber: row.chapter_number, version: row.version, contentHash: ref.contentHash, content: row.body,
             ...(requiredCandidateDraftIds.has(draftId) ? { required: true } : {}) } : null
     })
+    const frozenModel = modelReceipt(run.binding)
     const rows = deps.database.prepare('SELECT attempt_id,usage_receipt_json FROM generation_attempts WHERE run_id=? ORDER BY rowid').all(run.runId) as { attempt_id: string; usage_receipt_json: string }[]
     const last = composition ? deps.database.prepare('SELECT attempt_id FROM generation_artifacts WHERE artifact_id=?').pluck().get(composition.artifactIds.at(-1)) as string : undefined
-    return { modelId: modelReceipt(run.binding).modelId, handle: handleOf(run), operation: manifest.operation as string, chapterNumber: manifest.chapterNumber as number | undefined,
+    return { modelId: frozenModel.modelId, modelReasoning: typeof frozenModel.capabilityEvidence?.reasoning === 'boolean' ? frozenModel.capabilityEvidence.reasoning : null, handle: handleOf(run), operation: manifest.operation as string, chapterNumber: manifest.chapterNumber as number | undefined,
       ...(plotOutline ? { plotOutline, plotOutlineRecovery: plotOutlineRecovery(run, plotOutline) } : {}),
       ...(continuation ? { planningContinuation: continuation } : {}),
       ...(draft ? { planningDraft: draft } : {}),
@@ -1936,10 +1948,22 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       const { run } = requireEditorInlineRun(handle)
       repository.recordEditorInlineDelivery(run.runId)
     },
-    readImportGeneration: (slot: ImportGenerationSlot, runId?: string) => {
+    readImportGeneration: (slot: ImportGenerationSlot, runId?: string, options?: { recoverPendingBlueprintSplit?: boolean }) => {
       assertCurrent()
       const run = imports.find(slot)
-      return run && (run.runId === runId || !imports.retryable(run)) ? { view: viewOf(run), modelId: modelReceipt(run.binding).modelId, frozenContext: imports.context(run) } : null
+      if (!run) return null
+      const retryMode = repository.importBlueprintRetryMode(run.runId)
+      const payload = () => ({
+        view: viewOf(run),
+        modelId: modelReceipt(run.binding).modelId,
+        frozenContext: imports.context(run),
+        ...(retryMode ? { blueprintRetryMode: retryMode } : {}),
+      })
+      if (run.runId === runId) return payload()
+      if (imports.splitRetired(run)) return null
+      if (options?.recoverPendingBlueprintSplit && imports.pendingBlueprintLengthRecovery(run)) return payload()
+      if (imports.retryable(run)) return null
+      return payload()
     },
     assertImportGenerationSources: (handle: MainGenerationRunHandle, slot?: ImportGenerationSlot, allowLegacyStyle = false) => {
       const run = requireRun(handle)
@@ -1977,6 +2001,45 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       imports.abandonIfUnableToRequest(run)
       const current = viewOf(run).nonReplayable ? await resume(request.handle) : viewOf(run)
       return execute({ handle: current.handle, invocationNonce, task: request.task }, request.execution)
+    },
+    splitImportBlueprintSlot: (request: import('../../src/shared/import-generation').ImportGenerationChannels['import-generation:split-blueprint-slot']['args'][0]) => {
+      assertCurrent()
+      const run = requireRun(request.handle)
+      const slot = imports.context(run).slot
+      if (slot.stage !== 'blueprints' || run.binding.sourceManifest.operation !== 'import-blueprints') {
+        throw new Error('GENERATION_IMPORT_STAGE_INVALID')
+      }
+      const range = parseImportRunChapterBatchCheckpointId(slot.batchId)
+      if (!range || range.contentFingerprintPrefixes.length <= 1) {
+        throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+      }
+      const splitAt = Math.floor(range.contentFingerprintPrefixes.length / 2)
+      return deps.database.transaction(() => {
+        imports.assertMutable(run)
+        imports.assertExecution(run, request.execution)
+        const budget = repository.budget(run.rootActionId)
+        if (budget.root.status === 'cancelled') {
+          throw new Error('GENERATION_ACTION_CANCELLED')
+        }
+        if (budget.blockedCode || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
+          throw new Error(budget.blockedCode ?? 'ROOT_BUDGET_EXHAUSTED')
+        }
+        const attempts = runAttempts(run.runId)
+        if (attempts.length === 0 || attempts.some(attempt => ['reserved', 'dispatch-marked'].includes(attempt.status))) {
+          throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+        }
+        const latest = repository.receipt(attempts.at(-1)!.attemptId)
+        if (latest.failureCode || latest.result?.finishReason !== 'length') {
+          throw new Error('GENERATION_IMPORT_SPLIT_NOT_ALLOWED')
+        }
+        const chain = imports.findChain(slot)
+        repository.retireSplitImportBlueprintRunsWithinTransaction(
+          chain.map(entry => entry.runId),
+          run.runId,
+          splitAt,
+        )
+        return { retired: true as const, splitAt }
+      }).immediate()
     },
     characterProposals: characters,
     approveCharacterProposal: (request: ApproveCharacterProposalRequest) => {

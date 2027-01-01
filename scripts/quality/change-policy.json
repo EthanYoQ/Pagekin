@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "highRiskHandwrittenLines": 800,
+  "maxHandwrittenLines": 1500,
+  "maxBusinessDomains": 3,
+  "protectedPaths": [
+    "contracts/product/",
+    "test/product-contracts/",
+    "scripts/quality/",
+    "scripts/evidence/",
+    "test/evidence/",
+    ".github/workflows/pr-ci.yml",
+    ".github/workflows/cross-platform-runtime-artifact-promotion.yml",
+    ".gitattributes"
+  ],
+  "productImplPaths": ["src/", "electron/"],
+  "testPathPatterns": ["^test/", "(?:^|/)__tests__/", "\\.(?:test|spec|browser)\\.[cm]?[jt]sx?$"],
+  "generatedOrResourcePatterns": [
+    "^pnpm-lock\\.yaml$",
+    "^package-lock\\.json$",
+    "^yarn\\.lock$",
+    "\\.(?:svg|png|jpe?g|webp|ico|woff2?)$",
+    "^docs/",
+    "^src/i18n/messages/",
+    "\\.md$",
+    "__snapshots__/"
+  ],
+  "businessDomainRules": [
+    { "domain": "generation", "prefixes": ["electron/llm/", "electron/controllers/generation-controller.ts", "electron/controllers/llm-controller.ts", "electron/controllers/model-provider-resource-controller.ts", "electron/services/main-generation", "electron/services/agent-generation", "electron/services/editor-inline-generation", "electron/services/draft-outline-stream", "src/components/run/"] },
+    { "domain": "import", "prefixes": ["electron/controllers/import-controller.ts", "electron/controllers/import-run-failure.ts", "electron/services/import-", "electron/services/docx-extraction", "electron/services/epub-extraction", "src/services/workflows/import"] },
+    { "domain": "knowledge", "prefixes": ["electron/controllers/kb-controller.ts", "electron/knowledge-base.ts", "electron/vector-store.ts", "electron/embedding", "electron/rerank.ts", "electron/lance-database.ts", "electron/services/embedding-"] },
+    { "domain": "finalization", "prefixes": ["electron/controllers/finalization-controller.ts", "electron/services/finalization", "electron/services/finalized-", "src/components/finalization-", "src/shared/finalization-"] },
+    { "domain": "characters", "prefixes": ["electron/controllers/character-avatar-controller.ts", "electron/services/character-", "electron/services/current-character-", "src/components/characters/", "src/stores/character-store.ts"] },
+    { "domain": "backup-portable", "prefixes": ["electron/controllers/cloud-backup-controller.ts", "electron/controllers/project-archive-controller.ts", "electron/services/portable-", "electron/services/webdav-", "electron/services/cloud-", "src/components/backups/"] },
+    { "domain": "security-fs", "prefixes": ["electron/security/", "electron/controllers/fs-controller.ts", "electron/controllers/external-file-grant-controller.ts", "electron/controllers/external-file-read-failure.ts", "electron/services/external-file-grant"] },
+    { "domain": "persistence", "prefixes": ["electron/controllers/db-controller.ts", "electron/migrations/", "electron/repositories/", "electron/database.ts", "electron/services/project-sqlite-worker.ts"] },
+    { "domain": "updates", "prefixes": ["electron/controllers/update-controller.ts", "electron/services/electron-updater", "src/components/updates/"] },
+    { "domain": "editor", "prefixes": ["electron/controllers/unsaved-edits-controller.ts", "electron/controllers/chapter-lifecycle-controller.ts", "src/components/editor/", "src/stores/draft-store.ts", "src/stores/editor-unsaved.ts"] },
+    { "domain": "stage-workflow", "prefixes": ["electron/controllers/stage-notification-controller.ts", "src/components/stage/", "src/services/workflows/"] },
+    { "domain": "settings", "prefixes": ["electron/controllers/config-controller.ts", "src/components/settings/"] },
+    { "domain": "i18n", "prefixes": ["src/i18n/"] },
+    { "domain": "ipc-shell", "prefixes": ["electron/main.ts", "electron/preload.ts", "electron/ipc-handlers.ts", "electron/ipc/", "electron/controllers/"] },
+    { "domain": "shared-contracts", "prefixes": ["src/shared/"] }
+  ],
+  "mechanicalExceptionMarker": {
+    "file": ".quality-exception.json",
+    "allowedTypes": ["mechanical-rename", "reproducible-codegen", "atomic-interface-migration"],
+    "requiredFields": ["type", "boundCommit", "splitCounterexample", "independentReview", "behaviorComparison", "rollbackPlan"],
+    "neverRequiresMaintainerApproval": true
+  },
+  "contractMigrationMarker": {
+    "file": "contracts/product/migration.json",
+    "requiredFields": ["boundBaseCommit", "reason", "oldDefects", "equivalenceProof", "negativeControlReplay", "independentReview"],
+    "affectedPathsField": "affectedPaths",
+    "capabilityDecreaseField": "userCapabilityDecreased",
+    "decisionCardField": "maintainerDecisionCard",
+    "decisionCardRequiredFields": ["decision", "beforeExperience", "afterImpact", "options", "reversibility", "defaultIfNoReply"]
+  }
+}

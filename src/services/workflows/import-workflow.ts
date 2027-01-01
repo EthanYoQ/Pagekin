@@ -40,6 +40,8 @@ import {
   estimateStyleAnalysisTokens,
   type StyleSampleSelectionStats,
 } from '../../shared/style-sample-selection'
+import { blueprintChapterOversizedNote } from '../../shared/finalized-blueprint-inference'
+import { planImportBlueprintBatches } from './blueprint-inference-task'
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -316,7 +318,17 @@ function productionDependencies(
         undefined,
         async request => (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt,
         run.referenceIsolated === true,
+        true,
       ).execute({ step: {} as never, context, callbacks })
+    },
+    planBlueprintBatches: chapters => {
+      const planned = planImportBlueprintBatches(chapters, context.generationModelId)
+      if (planned.oversizedChapters.length > 0) {
+        throw authorError(context.interfaceLocale, {
+          note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
+        })
+      }
+      return planned.batches
     },
     listBlueprintChapterNumbers: async () => new Set(
       (await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath))

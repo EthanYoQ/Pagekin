@@ -13,9 +13,9 @@ const EMBEDDING_MODEL = Object.freeze({ ...FAKE_MODEL, id: 'kbtidy-embedding', n
 const LIMIT = 50
 const QUIET_MS = 3_000
 const COPY = {
-  'zh-CN': { open: stage.openFromLibrary, spine: '创作流程', write: '写作此章', capsule: '正在整理知识库，可以照常写第 2/5 步', card: ['正在整理知识库，可以照常写', '第 2 步，共 5 步'], lookup: '正在查资料', stop: '停止整理知识库', stopping: '做完这一步就停，以后会再整理', firstCapsule: '资料已存好，正在整理知识库第 1/5 步', firstCard: ['资料已存好，正在整理知识库', '第 1 步，共 5 步'] },
-  'en-US': { open: stage.openFromLibraryEn, spine: 'Writing flow', write: 'Write this chapter', capsule: 'Tidying knowledge base, keep writing2/5', card: ['Tidying the knowledge base. You can keep writing', 'Step 2 of 5'], lookup: 'Looking up reference material', stop: 'Stop tidying the knowledge base', stopping: 'Stops after this step and tidies again later', firstCapsule: 'Material saved, tidying knowledge base1/5', firstCard: ['Your material is saved. Tidying the knowledge base', 'Step 1 of 5'] },
-  'ja-JP': { open: stage.openFromLibraryJa, spine: '執筆工程', write: 'この章を執筆', capsule: 'ナレッジベース整理中、執筆は続けられます2/5', card: ['ナレッジベースを整理しています。執筆は続けられます', '全5手順中の2番目'], lookup: '資料を調べています', stop: 'ナレッジベースの整理を停止', stopping: 'この手順が終わると停止します。整理はまた後で行います', firstCapsule: '資料は保存済み、ナレッジベース整理中1/5', firstCard: ['資料は保存済みです。ナレッジベースを整理しています', '全5手順中の1番目'] },
+  'zh-CN': { open: stage.openFromLibrary, spine: '创作流程', write: '写作此章', capsule: '正在整理知识库，可以照常写第 2/5 步', card: ['整理知识库', '第 2 步，共 5 步 · 可以照常写'], lookup: '正在查资料', stop: '停止整理知识库', stopping: '做完这一步就停，以后会再整理', firstCapsule: '资料已存好，正在整理知识库第 1/5 步', firstCard: ['整理知识库', '资料已存好 · 第 1 步，共 5 步'] },
+  'en-US': { open: stage.openFromLibraryEn, spine: 'Writing flow', write: 'Write this chapter', capsule: 'Tidying knowledge base, keep writing2/5', card: ['Tidy knowledge base', 'Step 2 of 5 · You can keep writing'], lookup: 'Looking up reference material', stop: 'Stop tidying the knowledge base', stopping: 'Stops after this step and tidies again later', firstCapsule: 'Material saved, tidying knowledge base1/5', firstCard: ['Tidy knowledge base', 'Material saved · Step 1 of 5'] },
+  'ja-JP': { open: stage.openFromLibraryJa, spine: '執筆工程', write: 'この章を執筆', capsule: 'ナレッジベース整理中、執筆は続けられます2/5', card: ['ナレッジベースを整理', '全5手順中の2番目・執筆は続けられます'], lookup: '資料を調べています', stop: 'ナレッジベースの整理を停止', stopping: 'この手順が終わると停止します。整理はまた後で行います', firstCapsule: '資料は保存済み、ナレッジベース整理中1/5', firstCard: ['ナレッジベースを整理', '資料は保存済み・全5手順中の1番目'] },
 }
 
 async function importText(invoke, page, session, index) {
@@ -82,6 +82,23 @@ const finishTidy = app => app.evaluate(() => globalThis.__tidy.gate.resolve())
 const tidyStarted = app => app.evaluate(() => globalThis.__tidy.started.promise)
 const tidyStopped = app => app.evaluate(() => globalThis.__tidy.stopped.promise)
 const tidyEnded = app => app.evaluate(() => globalThis.__tidy.ended.promise)
+async function settleWithin(promise, timeoutMs = 5_000) {
+  let timer
+  try {
+    await Promise.race([
+      Promise.resolve(promise).catch(() => {}),
+      new Promise(resolve => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+async function waitForTidyEnd(app, timeoutMs = 5_000) {
+  await settleWithin(tidyEnded(app), timeoutMs)
+}
 const tidyCounts = app => app.evaluate(() => ({ optimizeCalls: globalThis.__tidy.calls, stopping: globalThis.__tidy.stopping, shownAfterMs: globalThis.__tidy.startedAt ? Math.round(globalThis.__tidy.shownAt - globalThis.__tidy.startedAt) : null }))
 const capsule = page => stage.root(page).locator('.stage-capsule')
 
@@ -136,25 +153,34 @@ const firstStep = locale => ({ model: true, setup: context => seed(context, loca
   const session = await uiSession(app)
   await slowTidy(app, session.projectPath, 1)
   const importing = importText(invoke, page, session, LIMIT)
-  await capsule(page).filter({ hasText: copy.firstCapsule }).waitFor({ state: 'visible', timeout: 10_000 })
-  await shoot(name)
-  const cutAt = await cutWidths(context, name)
-  await capsule(page).click()
-  const tidyCard = runSheet.anyCard(page).filter({ hasText: copy.firstCard[0] })
-  await tidyCard.waitFor({ state: 'visible' })
-  const card = await tidyCard.innerText()
-  await shoot(`${name}-sheet`)
-  await tidyCard.getByRole('button', { name: copy.stop }).click()
-  await tidyCard.getByText(copy.stopping).waitFor({ state: 'visible' })
-  await finishTidy(app)
-  await importing
-  await tidyEnded(app)
-  const measured = { ...await tidyCounts(app), cutAt, card, materials: await materials(context, session) }
-  assertShownAfterThreeSeconds(measured)
-  assert.equal(cutAt[1280], false, `1280 宽时整句看得见：${JSON.stringify(measured)}`)
-  assert.ok(card.includes(copy.firstCard[1]), JSON.stringify(measured))
-  assert.deepEqual([measured.optimizeCalls, measured.materials], [2, LIMIT], `第一步期间点停止，做完这一步就停，资料照样存好：${JSON.stringify(measured)}`)
-  return measured
+  importing.catch(() => {})
+  try {
+    await capsule(page).filter({ hasText: copy.firstCapsule }).waitFor({ state: 'visible', timeout: 10_000 })
+    await shoot(name)
+    const cutAt = await cutWidths(context, name)
+    await capsule(page).click()
+    const tidyCard = runSheet.anyCard(page).filter({ hasText: copy.firstCard[0] })
+    await tidyCard.waitFor({ state: 'visible' })
+    const card = await tidyCard.innerText()
+    await shoot(`${name}-sheet`)
+    await tidyCard.getByRole('button', { name: copy.stop }).click()
+    await tidyCard.getByText(copy.stopping).waitFor({ state: 'visible' })
+    await finishTidy(app)
+    await importing
+    await tidyEnded(app)
+    const measured = { ...await tidyCounts(app), cutAt, card, materials: await materials(context, session) }
+    assertShownAfterThreeSeconds(measured)
+    assert.equal(cutAt[1280], false, `1280 宽时整句看得见：${JSON.stringify(measured)}`)
+    assert.ok(card.includes(copy.firstCard[1]), JSON.stringify(measured))
+    assert.deepEqual([measured.optimizeCalls, measured.materials], [2, LIMIT], `第一步期间点停止，做完这一步就停，资料照样存好：${JSON.stringify(measured)}`)
+    return measured
+  } finally {
+    await finishTidy(app).catch(() => {})
+    if (await app.evaluate(() => Boolean(globalThis.__tidy?.shownAt)).catch(() => false)) {
+      await waitForTidyEnd(app)
+    }
+    await settleWithin(importing)
+  }
 } })
 
 const shown = locale => ({ model: true, setup: context => seed(context, locale), run: async context => {

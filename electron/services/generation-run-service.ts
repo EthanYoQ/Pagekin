@@ -46,6 +46,7 @@ export interface ExecuteGenerationRequest {
     compatibilityRetryOf?: string;
     trackPreAnswerTime?: boolean;
     reasoning?: import('../../src/shared/reasoning-types').ProviderReasoningDirective | null;
+    preDispatchFailureCode?: string;
 }
 export const REASONING_REJECTED = 'GENERATION_REASONING_REJECTED';
 export const GENERATION_STOPPED = new DOMException('GENERATION_STOPPED', 'AbortError');
@@ -140,6 +141,17 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             }
             if (receipt.attempt.status !== 'reserved')
                 return receipt;
+            if (request.preDispatchFailureCode) {
+                try {
+                    return deps.repository.failBeforeDispatch(receipt.attempt.attemptId, request.preDispatchFailureCode);
+                }
+                catch {
+                    failedRoots.add(run.rootActionId);
+                    ignoreFailureSync(`Failed to block root ${run.rootActionId} after pre-dispatch failure settlement, retaining in-memory fence`, () =>
+                        deps.repository.block(run.rootActionId, 'GENERATION_STORAGE_FAILED'));
+                    return { ...receipt, failureCode: 'GENERATION_STORAGE_FAILED' };
+                }
+            }
             const attemptId = receipt.attempt.attemptId, controller = new AbortController();
             let text = receipt.artifact!.text, durable = text, revision = receipt.artifact!.revision, storageFailed = false, streamFailed = false, terminal = false, suspended = false;
             let finalStart = receipt.artifact!.finalStart;

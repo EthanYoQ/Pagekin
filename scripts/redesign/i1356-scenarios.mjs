@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 import { switchInterface } from './err914-scenarios.mjs'
-import { FAKE_MODEL } from './fake-model.mjs'
+import { FAKE_MODEL, isReasoningProbePrompt, reasoningProbeReply } from './fake-model.mjs'
 import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import * as blueprint from './pages/blueprint.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
@@ -13,6 +13,7 @@ export const JIA = FAKE_MODEL
 export const YI = { ...FAKE_MODEL, id: 'i1356-yi', name: '模型乙', modelName: 'gpt-4.1-mini' }
 const NAME = { [JIA.modelName]: '甲', [YI.modelName]: '乙' }
 export const CONTINUE = '继续此批次'
+export const OPEN_SETTINGS = '去设置'
 export const SWITCH = `改用「${YI.name}」继续`
 export const CHANGE_FIRST = '内容被模型服务拦截。请给「定稿后处理」换模型再继续。'
 export const PASSAGES = [
@@ -39,7 +40,18 @@ function serve(fake, block) {
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return false
     void (async () => {
       const body = JSON.parse(Buffer.concat(await Array.fromAsync(request)).toString('utf8'))
-      const kind = kindOf(JSON.stringify(body.messages)), text = body.messages.map(message => message.content).join('\n')
+      const text = (body.messages ?? []).map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n')
+      if (isReasoningProbePrompt(text)) {
+        const content = reasoningProbeReply(text)
+        if (body.stream !== true) {
+          return response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }))
+        }
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: 'stop' }] })}\n\n`)
+        response.write('data: {"choices":[],"usage":{"prompt_tokens":400,"completion_tokens":200,"total_tokens":600,"completion_tokens_details":{"reasoning_tokens":0}}}\n\n')
+        return response.end('data: [DONE]\n\n')
+      }
+      const kind = kindOf(JSON.stringify(body.messages))
       const refused = body.model === JIA.modelName && kind === block.kind && text.includes(block.passage ?? '')
         && (block.shape !== '401' || request.headers.authorization === `Bearer ${JIA.apiKey}`)
       texts.push({ kind, text })
@@ -166,15 +178,15 @@ async function finishedWithYi(context, requests) {
 const blockedThenSwitched = shape => scenario({ kind: '要点', shape }, async (context, requests) => {
   const { page, shoot } = context
   assert.deepEqual(requests.take(), ['细纲→甲', '正文→甲', '要点→甲'])
-  assert.deepEqual(await buttonNames(page), [CONTINUE])
-  await actions(page).getByRole('button', { name: CONTINUE, exact: true }).click()
-  await recovery(page).getByRole('alert').filter({ hasText: CHANGE_FIRST }).waitFor({ state: 'visible' })
+  assert.deepEqual(await buttonNames(page), [CONTINUE, OPEN_SETTINGS])
+  assert.equal(await actions(page).getByRole('button', { name: CONTINUE, exact: true }).isDisabled(), true)
+  await recovery(page).getByText(CHANGE_FIRST, { exact: true }).waitFor({ state: 'visible' })
   assert.deepEqual(requests.take(), [])
   await shoot(`i1356-${shape}-same-model`)
   await assign(page, 'finalization', YI.id)
   await runSheet.openFromPalette(page)
   assert.deepEqual(await buttonNames(page), [SWITCH])
-  assert.equal(await recovery(page).getByRole('alert').count(), 0)
+  assert.equal(await recovery(page).getByText(CHANGE_FIRST, { exact: true }).count(), 0)
   await shoot(`i1356-${shape}-switch`)
   assert.deepEqual(requests.take(), [])
   await press(page, SWITCH)
@@ -194,14 +206,14 @@ export const I1356_SCENARIOS = {
   'i1356-notes-400': blockedThenSwitched('400'),
   'i1356-notes-503': scenario({ kind: '要点', shape: '503' }, async (context, requests) => {
     const { page, shoot } = context
-    assert.deepEqual(requests.take(), ['细纲→甲', '正文→甲', '要点→甲'])
+    assert.deepEqual(requests.take(), ['细纲→甲', '正文→甲', '要点→甲', '要点→甲', '要点→甲'])
     assert.deepEqual(await buttonNames(page), [CONTINUE])
     await assign(page, 'finalization', YI.id)
     await runSheet.openFromPalette(page)
     assert.deepEqual(await buttonNames(page), [CONTINUE, SWITCH])
     await shoot('i1356-503-both')
     await press(page, CONTINUE)
-    assert.deepEqual(requests.take(), ['要点→甲'])
+    assert.deepEqual(requests.take(), ['要点→甲', '要点→甲', '要点→甲'])
     await press(page, SWITCH)
     await finishedWithYi(context, requests)
   }),

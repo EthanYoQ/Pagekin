@@ -129,7 +129,10 @@ ${JSON.stringify(measured)}`
 export const ST504_SCENARIOS = {
   'st504-finalize-refreshes-cast': { model: true, setup: seedStageSample, run: async context => (
     expectRefreshed(await finalizeAndReadCast(context, { authorDraft: true, prefix: 'st504-draft' }), { authorDraft: true })
-  ) },
+  ), after: async ({ page }) => {
+    await stage.root(page).getByRole('button', { name: 'Save character' }).click()
+    await stage.saveStatus(page).filter({ hasText: /^Saved$/ }).waitFor({ state: 'visible' })
+  } },
   'st504-finalize-refreshes-cast-nodraft': { model: true, setup: seedStageSample, run: async context => (
     expectRefreshed(await finalizeAndReadCast(context, { authorDraft: false, prefix: 'st504-nodraft' }), { authorDraft: false })
   ) },

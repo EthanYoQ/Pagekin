@@ -108,7 +108,7 @@ export const AUTOSAVE_SCENARIOS = {
     const text = await proseText(context.page)
     assert.match(text, /第一句。(第二句。)?$/)
     return { keptSecond: text.endsWith('第二句。') }
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
   'autosave-composition': { model: false, setup: seedStageSample, run: async context => {
     await stage.openChapter(context.page, 4)
     await typeAtEnd(context.page, '她说')
@@ -127,7 +127,7 @@ export const AUTOSAVE_SCENARIOS = {
     await reopen(context.page)
     await unsaved(context.page).waitFor({ state: 'visible' })
     assert.equal(await proseText(context.page), `${before}灯塔wu`)
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
   'autosave-two-books': { model: false, setup: async context => {
     await createOtherBook(context)
     await seedStageSample(context)
@@ -152,7 +152,7 @@ export const AUTOSAVE_SCENARIOS = {
     await stage.stageButton(context.page, '设定').click()
     assert.equal(await stage.setupOutline(context.page).inputValue(), '雾港没存的。')
     await unsaved(context.page).waitFor({ state: 'visible' })
-  } },
+  }, after: ({ page }) => stage.saveWithCtrlS(page) },
   'autosave-discarded-tab': { model: false, setup: seedStageSample, run: async context => {
     const { page, roots } = context
     await stage.openChapter(page, 4)
@@ -190,7 +190,7 @@ export const AUTOSAVE_SCENARIOS = {
     await reopen(context.page)
     await unsaved(context.page).waitFor({ state: 'visible' })
     assert.ok((await proseText(context.page)).endsWith('重载前写的。'))
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
   'autosave-changed-elsewhere': { model: false, setup: seedStageSample, run: async context => {
     const { roots, invoke } = context
     const character = await editCharacterAge(context.page, '二十七')
@@ -281,7 +281,7 @@ export const AUTOSAVE_SCENARIOS = {
     await reopen(context.page)
     await unsaved(context.page).waitFor({ state: 'visible' })
     assert.equal(await proseText(context.page), typed)
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
   'autosave-damaged': { model: false, setup: seedStageSample, run: async context => {
     const { roots } = context
     await stage.openChapter(context.page, 4)
@@ -308,7 +308,7 @@ export const AUTOSAVE_SCENARIOS = {
     assert.equal(await context.page.getByText('上次没保存的内容已损坏').count(), 0)
     await stage.closeSettings(context.page)
     assert.deepEqual(setAside(), [damaged])
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
   'autosave-every-page': { model: false, setup: seedStageSample, run: async context => {
     const { roots } = context
     const { page } = context
@@ -356,6 +356,12 @@ export const AUTOSAVE_SCENARIOS = {
     await until(async () => await restoredAge.inputValue() === '二十七', '角色年龄接回')
     await unsaved(context.page).waitFor({ state: 'visible' })
     assert.equal(await stage.tab(context.page, /未保存副本/).count(), 0)
+  }, after: async ({ page }) => {
+    await page.getByRole('button', { name: '标签操作' }).click()
+    await page.getByRole('menuitem', { name: '关闭全部标签' }).click()
+    const closing = page.getByRole('dialog', { name: '放弃未保存的修改？' })
+    await closing.getByRole('button', { name: /放弃/ }).click()
+    await closing.waitFor({ state: 'hidden' })
   } },
   'autosave-write-cost': { model: false, setup: seedStageSample, run: async context => {
     const { app, page, roots } = context
@@ -383,5 +389,5 @@ export const AUTOSAVE_SCENARIOS = {
     const costs = (await app.evaluate(() => globalThis.__unsavedWriteCosts)).sort((left, right) => left - right)
     assert.ok(costs.length >= 5, `只量到 ${costs.length} 次写入`)
     return { writes: costs.length, medianMs: costs[Math.floor(costs.length / 2)], maxMs: costs.at(-1), fileBytes: Buffer.byteLength(storedText(roots)) }
-  } },
+  }, after: ({ page }) => stage.saveProse(page) },
 }

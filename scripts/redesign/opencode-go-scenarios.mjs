@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-import { FAKE_MODEL, FIXTURE_PROSE } from './fake-model.mjs'
+import { FAKE_MODEL, FIXTURE_PROSE, REASONING_PROBE_MARKER } from './fake-model.mjs'
 import * as blueprint from './pages/blueprint.mjs'
 import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
@@ -29,7 +29,7 @@ const COPY = {
 }
 
 async function stubGateway(app, fakePort) {
-  await app.evaluate((_, { base, list, keys, fakePort, fakeKey }) => {
+  await app.evaluate((_, { base, list, keys, fakePort, fakeKey, probeMarker }) => {
     const guarded = globalThis.fetch
     globalThis.__opencodeGo = []
     globalThis.fetch = async (input, options) => {
@@ -41,14 +41,16 @@ async function stubGateway(app, fakePort) {
       const reply = (status, type, message) => Response.json({ error: { type, message } }, { status })
       const known = Object.values(keys).includes(key) && key !== keys.rejected
       if (url === `${base}/models`) return known ? Response.json({ object: 'list', data: list }) : reply(401, 'authentication_error', 'Invalid credential')
-      globalThis.__opencodeGo.push({ session, agent: headers.get('user-agent'), model: JSON.parse(options.body).model, sendsTemperature: 'temperature' in JSON.parse(options.body) })
+      const parsed = JSON.parse(options.body)
+      const isProbe = (parsed.messages ?? []).some(message => typeof message.content === 'string' && message.content.includes(probeMarker))
+      globalThis.__opencodeGo.push({ session, agent: headers.get('user-agent'), model: parsed.model, sendsTemperature: 'temperature' in parsed, isProbe })
       if (!known) return reply(401, 'authentication_error', 'Invalid credential')
       if (key === keys.expired) return reply(403, 'permission_error', 'Your OpenCode Go subscription has ended. Get it back at https://opencode.ai/console/org_fixture/go')
       if (key === keys.limited) return reply(429, 'GoUsageLimitError', 'Go usage limit exceeded')
       headers.set('authorization', `Bearer ${fakeKey}`)
       return guarded(`http://127.0.0.1:${fakePort}/v1/chat/completions`, { ...options, headers })
     }
-  }, { base: BASE_URL, list: LIST, keys: KEYS, fakePort, fakeKey: FAKE_MODEL.apiKey })
+  }, { base: BASE_URL, list: LIST, keys: KEYS, fakePort, fakeKey: FAKE_MODEL.apiKey, probeMarker: REASONING_PROBE_MARKER })
   return () => app.evaluate(() => globalThis.__opencodeGo)
 }
 
@@ -106,9 +108,10 @@ const writeWithFixedSampling = async ({ app, page, fake, invoke, shoot }) => {
   await runSheet.waitForRunDone(page)
   await shoot('opencode-go-fixed-sampling')
   const sent = await requests()
-  assert.ok(sent.length >= 3, '测试连接、细纲、正文都发了')
+  const business = sent.filter(item => !item.isProbe)
+  assert.ok(business.length >= 3, '测试连接、细纲、正文都发了')
   assert.ok(sent.every(({ model, sendsTemperature }) => model === FIXED_SAMPLING_MODEL && !sendsTemperature), '测试连接和写章都不带温度')
-  return { requests: sent.length }
+  return { requests: business.length }
 }
 
 const setup = context => seedStageSample(context, { landOnChapter3: false, beforeReload: deleteChapter3Drafts })
@@ -145,18 +148,19 @@ const connect = locale => ({ model: true, setup,
     await page.locator('.stage-set-model').filter({ hasText: MODEL }).getByText('默认', { exact: true }).waitFor({ state: 'visible' })
     await stage.closeSettings(page)
 
-    const before = (await requests()).length
+    const before = (await requests()).filter(item => !item.isProbe).length
     await blueprint.open(page)
     await blueprint.writeNext(page)
     await runSheet.waitForRunDone(page)
     await chapterView.prose(page).getByText(firstLine(FIXTURE_PROSE)).first().waitFor({ state: 'visible', timeout: 30_000 })
     await shoot('opencode-go-chapter')
     const all = await requests()
-    const chapter = all.slice(before)
+    const business = all.filter(item => !item.isProbe)
+    const chapter = business.slice(before)
     assert.ok(chapter.length >= 2, '细纲和正文都走 OpenCode Go')
     assert.equal(new Set(chapter.map(({ session }) => session)).size, 1, '一章的几次请求用同一个会话标识')
     assert.ok(all.every(({ session, agent, model }) => session && /^ai-novel-writer\//u.test(agent) && model === MODEL))
-    assert.ok(all.every(({ sendsTemperature }) => sendsTemperature), '收温度的模型照发')
+    assert.ok(business.every(({ sendsTemperature }) => sendsTemperature), '收温度的模型照发')
     return { options, tests: before, chapterRequests: chapter.length }
   } })
 
