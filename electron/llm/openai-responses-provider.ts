@@ -73,6 +73,10 @@ function outputText(response: JsonRecord): string {
     .join('')
 }
 
+function hasReasoningOutput(response: JsonRecord): boolean {
+  return Array.isArray(response.output) && response.output.some(item => isRecord(item) && item.type === 'reasoning')
+}
+
 function finishReasonOf(response: JsonRecord, status: unknown, sawRefusal: boolean): LLMFinishReason {
   if (status === 'incomplete') {
     const reason = isRecord(response.incomplete_details) ? response.incomplete_details.reason : undefined
@@ -193,7 +197,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
 
     const usage = readUsage(response.usage)
     const thinking = Boolean(usage?.reasoningTokens) || /<think>/iu.test(visibleText)
-      || (Array.isArray(response.output) && response.output.some(item => isRecord(item) && item.type === 'reasoning'))
+      || hasReasoningOutput(response)
     return read.settle({ content: this.stripThinking(visibleText), finishReason, usage: completeUsage(usage), thinking })
   }
 
@@ -236,6 +240,7 @@ export class OpenAIResponsesProvider implements ILLMProvider {
       let eventChars = 0
       let finished = false
       let sawRefusal = false
+      let sawReasoningOutputItem = false
       let finishReason: LLMFinishReason = 'unknown'
       let fatalError: string | null = null
       let streamedText = ''
@@ -273,6 +278,9 @@ export class OpenAIResponsesProvider implements ILLMProvider {
         const terminalText = outputText(final)
         if (terminalText.length > streamedText.length && terminalText.startsWith(streamedText)) {
           emitText(terminalText.slice(streamedText.length))
+        }
+        if (sawReasoningOutputItem || hasReasoningOutput(final)) {
+          transport.observeReasoning()
         }
         const reported = readUsage(final.usage)
         if (reported) {
@@ -322,6 +330,11 @@ export class OpenAIResponsesProvider implements ILLMProvider {
             if (parsed.type === 'response.output_text.delta') emitText(parsed.delta)
             else if (parsed.type === 'response.refusal.delta') sawRefusal = true
             else emitReasoning(parsed.delta)
+            return
+          }
+          case 'response.output_item.added':
+          case 'response.output_item.done': {
+            if (isRecord(parsed.item) && parsed.item.type === 'reasoning') sawReasoningOutputItem = true
             return
           }
           case 'response.completed':

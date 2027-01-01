@@ -77,6 +77,10 @@ export class StreamTransportDiagnostics {
     this.notify(previousOutput === null || this.value.lastOutputMs - previousOutput >= NOTIFY_INTERVAL_MS)
   }
 
+  observeReasoning(): void {
+    if (this.value.reasoningEvents === 0) this.value.reasoningEvents = 1
+  }
+
   errorCode(code: string): void {
     this.value.errorCode = code
   }

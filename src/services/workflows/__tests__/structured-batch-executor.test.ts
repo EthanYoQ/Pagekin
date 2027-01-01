@@ -2470,6 +2470,146 @@ describe('StructuredBatchExecutor seam', () => {
       'chapter-blueprints:compact-single:structured-syntax-repair',
     ])
   })
+
+  it('retries normal single-item contract without consuming compact fallback when hook returns retry-normal-fresh-run', async () => {
+    const valid = blueprintJson([1])
+    const malformed = '{"blueprints":[{"chapterNumber":1,"title":"第1章"}'
+
+    const normalPurposes: string[] = []
+    let normalCall = 0
+    const normalComplete = vi.fn<GenerationSession['complete']>(async task => {
+      normalPurposes.push(task.purpose)
+      normalCall += 1
+      if (normalCall === 1) return batchOutcome(malformed, 1, 100, 100, 'stop')
+      if (normalCall === 2) return batchOutcome('{"blueprints":[', 2, 100, 200, 'length')
+      if (normalCall === 3) return batchOutcome(malformed, 3, 100, 300, 'stop')
+      return batchOutcome(valid, 4, 100, 400, 'stop')
+    })
+
+    const normalResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: normalComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: async () => 'retry-normal-fresh-run',
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(normalResult).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '第1章' }],
+      receipt: { calls: 4, compactSingleFallbackCount: 0 },
+    })
+    expect(normalPurposes).toEqual([
+      'chapter-blueprints',
+      'chapter-blueprints:structured-syntax-repair',
+      'chapter-blueprints',
+      'chapter-blueprints:structured-syntax-repair',
+    ])
+
+    const fallbackPurposes: string[] = []
+    let fallbackCall = 0
+    let hookCalls = 0
+    const fallbackComplete = vi.fn<GenerationSession['complete']>(async task => {
+      fallbackPurposes.push(task.purpose)
+      fallbackCall += 1
+      if (fallbackCall <= 2) return batchOutcome('{"blueprints":[', fallbackCall, 100, fallbackCall * 100, 'length')
+      return batchOutcome(valid, fallbackCall, 100, fallbackCall * 100, 'stop')
+    })
+
+    const fallbackResult = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: { complete: fallbackComplete },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: async () => {
+        hookCalls += 1
+        return 'retry-normal-fresh-run'
+      },
+    }).execute({
+      items: [1],
+      batches: [[1]],
+      limits: { maxBatchItems: 1, maxCompactSingleFallbacks: 1 },
+    })
+
+    expect(hookCalls).toBe(2)
+    expect(fallbackResult).toMatchObject({
+      ok: true,
+      items: [{ chapterNumber: 1, title: '第1章' }],
+      receipt: { calls: 3, compactSingleFallbackCount: 1 },
+    })
+    expect(fallbackPurposes).toEqual([
+      'chapter-blueprints',
+      'chapter-blueprints',
+      'chapter-blueprints:compact-single',
+    ])
+  })
+
+  it('records failedItemKeys for the exact batch that hits output_limit after earlier batches succeed', async () => {
+    const items = Array.from({ length: 10 }, (_, index) => index + 1)
+    let call = 0
+    const singleFail = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: {
+        complete: vi.fn<GenerationSession['complete']>(async task => {
+          call += 1
+          const { items: batchItems } = taskPayload(task)
+          if (batchItems.every(number => number <= 3)) {
+            return batchOutcome(blueprintJson(batchItems), call, 100, call * 100, 'stop')
+          }
+          return batchOutcome('{"blueprints":[', call, 100, call * 100, 'length')
+        }),
+      },
+      writingLanguage: 'zh-CN',
+    }).execute({
+      items,
+      batches: [[1, 2, 3], [4, 5, 6], [7, 8, 9, 10]],
+      limits: { maxBatchItems: 4, maxCompactSingleFallbacks: 10 },
+    })
+    expect(singleFail).toMatchObject({
+      ok: false,
+      validatedItems: [
+        { chapterNumber: 1 },
+        { chapterNumber: 2 },
+        { chapterNumber: 3 },
+      ],
+      failure: {
+        code: 'limit_exceeded',
+        reason: 'output_limit',
+        failedItemKeys: [4],
+      },
+    })
+
+    let stopCall = 0
+    const rangeStop = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: {
+        complete: vi.fn<GenerationSession['complete']>(async task => {
+          stopCall += 1
+          const { items: batchItems } = taskPayload(task)
+          if (batchItems.every(number => number <= 3)) {
+            return batchOutcome(blueprintJson(batchItems), stopCall, 100, stopCall * 100, 'stop')
+          }
+          return batchOutcome('{"blueprints":[', stopCall, 100, stopCall * 100, 'length')
+        }),
+      },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: async () => 'stop',
+    }).execute({
+      items,
+      batches: [[1, 2, 3], [4, 5], [6, 7, 8, 9, 10]],
+      limits: { maxBatchItems: 5, maxCompactSingleFallbacks: 10 },
+    })
+    expect(rangeStop).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'limit_exceeded',
+        reason: 'output_limit',
+        failedItemKeys: [4, 5],
+      },
+    })
+  })
 })
 it('failure exposes only fully validated items, never the later JSON fragment', async () => {
   const executor = createStructuredBatchExecutor({ contract: blueprintContract, session: createSession(async request => request.items[0] === 1

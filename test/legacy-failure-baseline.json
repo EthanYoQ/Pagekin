@@ -159,6 +159,9 @@
     "authorOwned": 3,
     "displayedErrorMessage": 1
   },
+  "src/services/workflows/commands/import-novel.command.ts": {
+    "authorOwned": 2
+  },
   "src/services/workflows/creative-workflow-launcher.ts": {
     "authorOwned": 1,
     "displayedErrorMessage": 2

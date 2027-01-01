@@ -124,6 +124,7 @@ export interface StructuredBatchFailure {
   code: 'generation_failed' | 'invalid_output' | 'limit_exceeded' | 'cancelled' | 'deadline'
   failure: Failure
   detail?: string
+  failedItemKeys?: readonly StructuredItemKey[]
   reason?: StructuredGenerationFailureReason
     | 'missing_item'
     | 'duplicate_item'
@@ -194,7 +195,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   allowPostDispatchIncompleteRetry?: boolean
   onBeforePostDispatchLengthRecovery?: (
     event: StructuredBatchLengthRecoveryEvent<TInput>,
-  ) => Promise<'continue' | 'continue-fresh-run' | 'handoff' | 'stop'>
+  ) => Promise<'continue' | 'continue-fresh-run' | 'retry-normal-fresh-run' | 'handoff' | 'stop'>
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
@@ -233,6 +234,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
       const validated: TOutput[] = []
       let repairUsed = false
       const compactFallbackKeys = new Set<StructuredItemKey>()
+      const normalFreshRetryKeys = new Set<StructuredItemKey>()
       const recordAttempt = (attempt: GenerationAttemptReceipt): void => {
         attemptReceipts.push(attempt)
         receipt.calls = attemptReceipts.length
@@ -382,6 +384,12 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
           receipt.compactSingleFallbackCount = compactFallbackKeys.size
           await executeBatch(items, { ...(diagnostic ? { diagnostic } : {}) })
         }
+        const outputLimitFailure = (): StructuredBatchFailure => ({
+          code: 'limit_exceeded',
+          reason: 'output_limit',
+          failure: { note: OUTPUT_TOO_LONG },
+          failedItemKeys: items.map(item => contract.inputKey(item)),
+        })
         const recoverFromLengthSplit = async (): Promise<void> => {
           const midpoint = Math.floor(items.length / 2)
           const action = await dependencies.onBeforePostDispatchLengthRecovery?.({
@@ -390,19 +398,8 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
             splitAt: midpoint,
             validatedCount: validated.length,
           }) ?? 'continue'
-          if (action === 'handoff') {
-            throw new ExecutionFailure({
-              code: 'limit_exceeded',
-              reason: 'output_limit',
-              failure: { note: OUTPUT_TOO_LONG },
-            })
-          }
-          if (action === 'stop') {
-            throw new ExecutionFailure({
-              code: 'limit_exceeded',
-              reason: 'output_limit',
-              failure: { note: OUTPUT_TOO_LONG },
-            })
+          if (action === 'handoff' || action === 'stop') {
+            throw new ExecutionFailure(outputLimitFailure())
           }
           receipt.splitCount += 1
           await executeBatch(items.slice(0, midpoint))
@@ -416,11 +413,15 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               validatedCount: validated.length,
             }) ?? 'continue'
             if (action === 'handoff' || action === 'stop') {
-              throw new ExecutionFailure({
-                code: 'limit_exceeded',
-                reason: 'output_limit',
-                failure: { note: OUTPUT_TOO_LONG },
-              })
+              throw new ExecutionFailure(outputLimitFailure())
+            }
+            if (action === 'retry-normal-fresh-run') {
+              repairUsed = false
+              if (!normalFreshRetryKeys.has(singleItemKey!)) {
+                normalFreshRetryKeys.add(singleItemKey!)
+                await executeBatch(items)
+                return
+              }
             }
             if (action === 'continue-fresh-run') repairUsed = false
             await runCompactFallback()
@@ -432,17 +433,9 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               item: items[0]!,
               validatedCount: validated.length,
             })
-            throw new ExecutionFailure({
-              code: 'limit_exceeded',
-              reason: 'output_limit',
-              failure: { note: OUTPUT_TOO_LONG },
-            })
+            throw new ExecutionFailure(outputLimitFailure())
           }
-          throw new ExecutionFailure({
-            code: 'limit_exceeded',
-            reason: 'output_limit',
-            failure: { note: OUTPUT_TOO_LONG },
-          })
+          throw new ExecutionFailure(outputLimitFailure())
         }
         if (outcome.status === 'incomplete') {
           const stop = receiptStop(outcome.receipt, outcome.finishReason === 'error' ? 'finishReason=error' : undefined)
@@ -472,11 +465,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
               return
             }
           }
-          throw new ExecutionFailure({
-            code: 'limit_exceeded',
-            reason: 'output_limit',
-            failure: { note: OUTPUT_TOO_LONG },
-          })
+          throw new ExecutionFailure(outputLimitFailure())
         }
 
         let candidateReceipt = outcome.receipt
@@ -532,11 +521,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                     return
                   }
                 }
-                throw new ExecutionFailure({
-                  code: 'limit_exceeded',
-                  reason: 'output_limit',
-                  failure: { note: OUTPUT_TOO_LONG },
-                })
+                throw new ExecutionFailure(outputLimitFailure())
               }
               const repairReason: StructuredGenerationFailureReason = repaired.finishReason === 'content_filter'
                 ? 'safety'
