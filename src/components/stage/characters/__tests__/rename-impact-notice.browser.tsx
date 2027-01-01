@@ -1,0 +1,308 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import type { StoreApi } from 'zustand'
+
+import '../../../../index.css'
+import '../../../../styles/paper-ink/index.css'
+import '../../stage.css'
+import type { CharacterRenameImpact, CharacterRosterCommitReceipt } from '../../../../shared/character-roster'
+import type { ProjectData } from '../../../../shared/ipc-channels'
+import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
+import { EMPTY_CARD, useCharacterStore, type CharacterCard } from '../../../../stores/character-store'
+import { useEditorStore } from '../../../../stores/editor-store'
+import { useLocaleStore } from '../../../../stores/locale-store'
+import { useStageStore } from '../../../../stores/navigation/stage-store'
+import { useProjectStore } from '../../../../stores/project-store'
+import { useWorkflowStore } from '../../../../stores/workflow-store'
+import StageBlueprint from '../../blueprint/StageBlueprint'
+import StageCharacters from '../StageCharacters'
+import { resizeViewport } from '../../../ui/__tests__/viewport'
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const session = { projectId: 'salt-harbor', projectPath: 'C:/novels/salt-harbor', leaseId: 'lease-1' }
+const lujiu: CharacterCard = { ...EMPTY_CARD, characterId: 'c-lujiu', name: '陆九', role: 'protagonist' }
+const shenqing: CharacterCard = { ...EMPTY_CARD, characterId: 'c-shenqing', name: '沈青', role: 'supporting' }
+
+function snapshot<T>(store: StoreApi<T>): () => void {
+  const state = store.getState()
+  return () => store.setState(state, true)
+}
+
+const restores = [useProjectStore, useWorkflowStore, useStageStore, useLocaleStore, useEditorStore, useCharacterStore]
+  .map(store => snapshot(store as StoreApi<unknown>))
+
+let root: Root | undefined
+let host: HTMLDivElement | undefined
+let invoke: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
+let blueprintRows: Array<{
+  chapterNumber: number
+  title: string
+  role: string
+  purpose: string
+  keyEvents: string
+  characters: string[]
+  suspenseHook: string
+  userGuidance: string
+  startState: string
+  endState: string
+  mustAvoid: string
+  povCharacter: string
+  notes: string
+  notesUpdatedAt: string
+}>
+
+beforeEach(async () => {
+  await resizeViewport(1280, 900)
+  blueprintRows = [
+    {
+      chapterNumber: 1,
+      title: '夜访盐港',
+      role: 'opening',
+      purpose: '码头会面',
+      keyEvents: '陆九在雨夜码头拦住沈青。',
+      characters: ['沈青', '陆九'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆九',
+      notes: '',
+      notesUpdatedAt: '',
+    },
+  ]
+
+  invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+    if (channel === 'db:character-roster-commit') {
+      const request = args[0] as { entries: Array<Record<string, unknown>>; operationId: string }
+      const renamed = request.entries.find(entry => entry.characterId === 'c-lujiu')
+      const nextName = String(renamed?.name ?? '陆九')
+      blueprintRows = blueprintRows.map(row => ({
+        ...row,
+        characters: row.characters.map(name => (name === '陆九' ? nextName : name)),
+        povCharacter: row.povCharacter === '陆九' ? nextName : row.povCharacter,
+      }))
+      const renameImpact: CharacterRenameImpact = {
+        renames: [{ characterId: 'c-lujiu', previousName: '陆九', newName: nextName }],
+        syncedBlueprintChapters: [1],
+        syncedCharactersFieldCount: 1,
+        syncedPovFieldCount: 1,
+        skippedAmbiguousBlueprintChapters: [],
+        remnants: {
+          blueprintProseChapters: [1],
+          coreFields: ['premise', 'synopsis'],
+          characterProfileCount: 1,
+          finalizedChapters: [1],
+          draftChapters: [],
+        },
+      }
+      const receipt: CharacterRosterCommitReceipt = {
+        operationId: request.operationId,
+        payloadHash: 'a'.repeat(64),
+        revision: 2,
+        idempotent: false,
+        created: [],
+        snapshot: {
+          schemaVersion: 1,
+          revision: 2,
+          identityRevision: 2,
+          migrationState: 'ready',
+          status: 'ready',
+          entries: request.entries as never,
+          renderedMarkdown: '',
+          projectionHash: 'p'.repeat(64),
+          factHash: 'f'.repeat(64),
+          nameOnlyFactHash: 'n'.repeat(64),
+        },
+        renameImpact,
+      }
+      return { success: true, receipt }
+    }
+    if (channel === 'db:blueprint-get-all') return structuredClone(blueprintRows)
+    if (channel === 'db:draft-list-all') return []
+    if (channel === 'db:blueprint-relationship-hints') return {}
+    if (channel === 'db:character-continuity-preflight-nodes') return []
+    if (channel === 'db:consistency-exemption-list') return []
+    if (channel === 'db:character-continuity-timeline') return { nodes: [], chapterRange: { next: 1, last: 1 }, relations: [], unfinalizedChapters: [], stateUpdatedChapter: 0 }
+    if (channel === 'finalized-character:list-relation-candidates') return []
+    if (channel === 'character-proposal:list-pending-finalized') return []
+    if (channel === 'character-proposal:list-pending-finalized-groups') return []
+    if (channel === 'finalized-character:list-state-candidates') return []
+    if (channel === 'character-avatar:read-batch') return { success: true, avatars: [] }
+    if (channel === 'db:project-core-get') return null
+    if (channel === 'db:story-secrets-get') return []
+    if (channel === 'generation:find-blueprint-recovery') return null
+    if (channel === 'generation:list') return []
+    if (channel === 'db:chapter-trash-list') return { success: true, items: [] }
+    if (channel === 'db:draft-authority-sequence') return { status: 'ready', nextChapterNumber: 1, gaps: [], duplicateChapterNumbers: [], finalizedChapterNumbers: [] }
+    return null
+  })
+
+  Object.defineProperty(window, 'aiNovelAPI', { configurable: true, value: { invoke, on: () => () => {} } })
+  useProjectStore.setState({ currentProject: { id: session.projectId, path: session.projectPath, sessionLease: session.leaseId, name: '盐港旧事', novelConfig: {} } as unknown as ProjectData })
+  setActiveProjectSessionContext(session)
+  useWorkflowStore.setState({ activeRuns: [], history: [], waitingRuns: {}, globalLogs: [] })
+  useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+  useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} } as never)
+  useCharacterStore.setState({
+    characters: [lujiu, shenqing],
+    dataProjectKey: session.projectPath,
+    dataProjectSession: session,
+    loadingProjectKey: null,
+    loadingProjectSession: null,
+    lastError: null,
+    identityBusy: false,
+    saving: false,
+    loaded: true,
+    selectedId: lujiu.characterId,
+    rosterRevision: 1,
+    identityRevision: 1,
+  })
+  host = document.createElement('div')
+  host.className = 'paper-ink stage-shell'
+  host.style.cssText = 'width: 1200px; height: 900px; display: flex; flex-direction: column'
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  host?.remove()
+  setActiveProjectSessionContext(null)
+  for (const restore of restores) restore()
+  vi.restoreAllMocks()
+})
+
+describe('角色改名影响提示与蓝图即时刷新', () => {
+  it('改名保存后在角色页展示无白底框无横线的纸墨 Notice，蓝图页同步刷新为新名，并支持跳转蓝图与关闭', async () => {
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const nameInput = [...host!.querySelectorAll<HTMLElement>('.cast-field')]
+      .find(field => field.querySelector('label')?.textContent === '姓名')!
+      .querySelector<HTMLInputElement>('input')!
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '陆沉')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const saveButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存角色'))!
+    await act(async () => saveButton.click())
+
+    await vi.waitFor(() => {
+      const notice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')
+      expect(notice).not.toBeNull()
+      expect(notice!.textContent).toContain('已同步')
+      expect(notice!.textContent).toContain('出场人物')
+      expect(notice!.textContent).toContain('视角人物')
+      expect(notice!.textContent).toContain('不会自动替换')
+      expect(notice!.textContent).toContain('故事前提')
+      expect(notice!.textContent).toContain('情节大纲')
+      expect(notice!.textContent).toContain('已定稿正文')
+    })
+
+    const notice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    const style = getComputedStyle(notice)
+    expect(style.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+    expect(style.borderTopWidth).toBe('0px')
+    expect(style.borderBottomWidth).toBe('0px')
+    expect(host!.querySelectorAll('.cast-page .pi-btn--primary')).toHaveLength(1)
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+      const povSelect = host!.querySelector<HTMLSelectElement>('.stage-bp-pov')!
+      expect(povSelect.value).toBe('陆沉')
+    })
+
+    const openBlueprint = [...notice.querySelectorAll('button')].find(btn => btn.textContent === '前往蓝图')!
+    await act(async () => openBlueprint.click())
+    expect(useEditorStore.getState().tabs.some(tab => tab.type === 'chapter-card' && tab.chapterNumber === 1)).toBe(true)
+
+    const dismiss = [...notice.querySelectorAll('button')].find(btn => btn.textContent === '知道了')!
+    await act(async () => dismiss.click())
+    expect(host!.querySelector('.cast-profile-body .pi-notice')).toBeNull()
+  })
+
+  it.each([
+    ['en-US', 'Characters', 'Point of view', 'not replaced automatically', 'Open blueprints', 'Dismiss'],
+    ['ja-JP', '登場人物', '視点人物', '自動置換されません', 'ブループリントを開く', '閉じる'],
+  ] as const)('支持 %s 界面文案且不出现实现黑话', async (locale, castLabel, povLabel, boundaryText, openLabel, dismissLabel) => {
+    useLocaleStore.setState({ locale: locale === 'ja-JP' ? 'en-US' : locale, interfaceLocale: locale })
+    const impact: CharacterRenameImpact = {
+      renames: [{ characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' }],
+      syncedBlueprintChapters: [1, 2],
+      syncedCharactersFieldCount: 2,
+      syncedPovFieldCount: 1,
+      skippedAmbiguousBlueprintChapters: [3],
+      remnants: {
+        blueprintProseChapters: [1, 2],
+        coreFields: ['coreOutline', 'synopsis'],
+        characterProfileCount: 1,
+        finalizedChapters: [1],
+        draftChapters: [2],
+      },
+    }
+    useCharacterStore.setState({ renameImpact: { projectSession: session, impact } } as never)
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    const notice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(notice).not.toBeNull()
+    expect(notice.dataset.tone).toBe('warn')
+    expect(notice.textContent).toContain(castLabel)
+    expect(notice.textContent).toContain(povLabel)
+    expect(notice.textContent).toContain(boundaryText)
+    expect(notice.textContent).not.toMatch(/SQLite|JSON|pov_character|project_core|blueprints\./i)
+    expect([...notice.querySelectorAll('button')].map(btn => btn.textContent)).toEqual([openLabel, dismissLabel])
+  })
+
+  it('无旧名残余且无同名冲突时使用 ok 语气，多段不连续章节折叠展示完整列表', async () => {
+    const okImpact: CharacterRenameImpact = {
+      renames: [{ characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' }],
+      syncedBlueprintChapters: [1, 3, 5, 7, 9, 11],
+      syncedCharactersFieldCount: 6,
+      syncedPovFieldCount: 2,
+      skippedAmbiguousBlueprintChapters: [],
+      remnants: {
+        blueprintProseChapters: [],
+        coreFields: [],
+        characterProfileCount: 0,
+        finalizedChapters: [],
+        draftChapters: [],
+      },
+    }
+    useCharacterStore.setState({ renameImpact: { projectSession: session, impact: okImpact } } as never)
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    const notice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(notice.dataset.tone).toBe('ok')
+    expect(notice.textContent).toContain('第 1、3、5、7 章等共 6 章')
+    expect(notice.textContent).not.toContain('仍保留旧名')
+    const details = notice.querySelector<HTMLDetailsElement>('.cast-rename-details')!
+    expect(details).not.toBeNull()
+    expect(details.textContent).toContain('第 1、3、5、7、9、11 章')
+  })
+})
