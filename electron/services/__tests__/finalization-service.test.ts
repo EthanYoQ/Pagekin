@@ -239,7 +239,7 @@ describe('FinalizationService publication failure seam', () => {
       content: '旧预检正文',
       contentRevision: 1,
       expectedDraftContentHash: staleHash,
-    } as Parameters<FinalizationService['finalize']>[0])
+    })
 
     expect(result).toMatchObject({
       success: false,
@@ -277,7 +277,7 @@ describe('FinalizationService publication failure seam', () => {
       content: '数据库中的旧正文',
       contentRevision: 1,
       expectedDraftContentHash: 'f'.repeat(64),
-    } as Parameters<FinalizationService['finalize']>[0])
+    })
 
     expect(mismatchReplay).toMatchObject({
       success: false,

@@ -350,7 +350,7 @@ describe('#571 作品所在的磁盘不支持知识库的提交方式', () => {
     const zhText = describeFinalizationStepError('SOURCE_DRAFT_CHANGED', zh)
     const enText = describeFinalizationStepError('SOURCE_DRAFT_CHANGED', en)
     const jaText = describeFinalizationStepError('SOURCE_DRAFT_CHANGED', ja)
-    expect(zhText).toContain('草稿刚刚有新保存')
+    expect(zhText).toContain('草稿刚有新保存')
     expect(enText).toMatch(/draft was just saved/iu)
     expect(jaText).toContain('草稿が新たに保存された')
     for (const copy of [zhText, enText, jaText]) expect(copy).not.toMatch(/SOURCE_DRAFT_CHANGED/u)

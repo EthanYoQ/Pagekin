@@ -25,6 +25,7 @@ export interface FinalizationRequest {
   chapterTitle: string
   content: string
   contentRevision: number
+  expectedDraftContentHash?: string
 }
 
 export interface FinalizationRetryRequest {
@@ -83,6 +84,7 @@ function hasSameFrozenRequest(
     && record.contentRevision === request.contentRevision
     && record.contentHash === contentHash
     && record.contentSnapshot === request.content
+    && (request.expectedDraftContentHash === undefined || record.contentHash === request.expectedDraftContentHash)
 }
 
 function snapshotIntegrityError(record: FinalizationRecord): string | null {
@@ -133,6 +135,9 @@ export class FinalizationService {
         contentHash,
         contentRevision: request.contentRevision,
         targetFileName: target.fileName,
+        ...(request.expectedDraftContentHash !== undefined
+          ? { expectedDraftContentHash: request.expectedDraftContentHash }
+          : {}),
       })
       recordWriting({ kind: 'author-edit', before: saved, after: request.content })
     } catch (error) {

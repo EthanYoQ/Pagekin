@@ -325,7 +325,7 @@ describe('FinalizationRepository transaction seam', () => {
       contentRevision: 1,
       targetFileName: '第1章 第一章.txt',
       expectedDraftContentHash: hash(initialBody),
-    } as Parameters<typeof FinalizationRepository.commit>[0])
+    })
 
     expect(committed).toMatchObject({
       finalizationId: 'finalization-opt-ok',
@@ -345,7 +345,7 @@ describe('FinalizationRepository transaction seam', () => {
       contentRevision: 1,
       targetFileName: '第1章 第一章 (2).txt',
       expectedDraftContentHash: hash(initialBody),
-    } as Parameters<typeof FinalizationRepository.commit>[0])
+    })
     expect(replayed.finalizationId).toBe('finalization-opt-ok')
   })
 
@@ -365,7 +365,7 @@ describe('FinalizationRepository transaction seam', () => {
       contentRevision: 1,
       targetFileName: '第1章 第一章.txt',
       expectedDraftContentHash: hash(preflightBody),
-    } as Parameters<typeof FinalizationRepository.commit>[0])).toThrow('SOURCE_DRAFT_CHANGED')
+    })).toThrow('SOURCE_DRAFT_CHANGED')
 
     expect(db.prepare('SELECT body FROM contents WHERE id = 11').get()).toEqual({ body: newlySavedBody })
     expect(db.prepare('SELECT status, word_count FROM drafts WHERE id = 17').get())
@@ -391,7 +391,7 @@ describe('FinalizationRepository transaction seam', () => {
       contentRevision: 1,
       targetFileName: '第1章 第一章.txt',
       expectedDraftContentHash: hash(preflightBody),
-    } as Parameters<typeof FinalizationRepository.commit>[0])).toThrow('SOURCE_DRAFT_CHANGED')
+    })).toThrow('SOURCE_DRAFT_CHANGED')
 
     expect(db.prepare('SELECT status FROM drafts WHERE id = 17').get()).toEqual({ status: 'draft' })
     expect(db.prepare('SELECT status FROM drafts WHERE id = 18').get()).toEqual({ status: 'draft' })

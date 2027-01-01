@@ -1158,8 +1158,8 @@ describe('恢复中断的批量运行', () => {
       const conflictError = authorError(currentInterfaceLocale(), {
         code: 'SOURCE_DRAFT_CHANGED',
         note: note(
-          '第 1 章草稿刚刚有新保存，已暂停自动定稿，请核对最新草稿后再定稿。',
-          'Chapter 1 draft was just saved with new edits. Auto-finalization paused; check the latest draft before finalizing.',
+          '第 1 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+          'Chapter 1 draft was just saved. Auto-finalization paused; check the latest draft before finalizing.',
           '第1章の草稿が新たに保存されたため、自動定稿を停止しました。最新の草稿を確認してから定稿してください。',
         ),
       })
@@ -1178,7 +1178,7 @@ describe('恢复中断的批量运行', () => {
       expect(run.status).toBe('failed')
       expect(run.steps[0]?.status).toBe('failed')
       expect(run.steps[1]?.status).toBe('pending')
-      expect(shownFailure(run, 'zh-CN')).toBe('第 1 章草稿刚刚有新保存，已暂停自动定稿，请核对最新草稿后再定稿。')
+      expect(shownFailure(run, 'zh-CN')).toBe('第 1 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。')
       expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(1)
       expect(doubles.finalizeChapterExecute).toHaveBeenCalledTimes(1)
     })

@@ -11,12 +11,12 @@ import type { ChapterBlueprint } from './directory-workflow'
 import { filledBlueprintBridge } from '../../shared/blueprint-bridge-fields'
 import { GenerateDraftCommand, type GenerateDraftCommandOptions } from './commands/generate-draft.command'
 import type { SelectedCandidateDraft } from './chapter-materials'
-import { FinalizeChapterCommand, RunFinalizePostProcessCommand } from './commands/finalize-chapter.command'
+import { FinalizeChapterCommand, RunFinalizePostProcessCommand, type FinalizeChapterSnapshot } from './commands/finalize-chapter.command'
 import { retryFinalizationPublication } from '../finalization-client'
 import type { Locale } from '../../i18n/types'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { sameProjectPathKey } from '../../shared/project-session-context'
-import { finalizationContentRevision, type FinalizationSnapshot } from '../finalization-snapshot'
+import { finalizationContentRevision } from '../finalization-snapshot'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
 import { requireWorkflowProjectSession, workflowMainProcessError } from './workflow-project-session'
 import { FINALIZE_POST_PROCESS_KEY } from './stage-notice'
@@ -147,7 +147,8 @@ async function captureBatchFinalizationSnapshot(
   chapterTitle: string,
   projectPath: string,
   projectSession: ProjectSessionContext,
-): Promise<FinalizationSnapshot | undefined> {
+  expectedDraftContentHash: string,
+): Promise<FinalizeChapterSnapshot | undefined> {
   const resource = parseResourceUri(draftPath)
   if (resource?.kind !== 'draft') return undefined
   const draftId = resource.id
@@ -184,6 +185,7 @@ async function captureBatchFinalizationSnapshot(
       chapterTitle,
       content: draftContent,
       contentRevision: finalizationContentRevision(contentRevision),
+      expectedDraftContentHash,
     })
   } catch {
     return undefined
@@ -445,14 +447,22 @@ async function runOneBatchChapter(
       savedDraft,
     )
   }
-  const snapshot = existingFinalizationId ? undefined : await captureBatchFinalizationSnapshot(
-    draftPath,
-    draftContent,
-    chapterNumber,
-    chapterInfo.title,
-    projectPath,
-    projectSession,
-  )
+  const expectedDraftContentHash = existingFinalizationId
+    ? undefined
+    : saved
+      ? saved.contentHash
+      : await hashAuthorText(draftContent)
+  const snapshot = existingFinalizationId || expectedDraftContentHash === undefined
+    ? undefined
+    : await captureBatchFinalizationSnapshot(
+      draftPath,
+      draftContent,
+      chapterNumber,
+      chapterInfo.title,
+      projectPath,
+      projectSession,
+      expectedDraftContentHash,
+    )
   throwIfCancelled(context, uiLocale)
 
   if (existingFinalizationId) {
@@ -473,6 +483,7 @@ async function runOneBatchChapter(
     stopOnPostProcessFailure: true,
     skipBlueprintStateCheck: true,
     eventSource: 'batch',
+    expectedDraftContentHash,
     ...(snapshot ? { snapshot } : {}),
   }).execute({ step, context, callbacks }).catch(translateBudgetFailure('auto_finalize'))
 

@@ -382,7 +382,7 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
   }
 
   it('批量定稿无打开标签时通过 createBatchSnapshot 透传 expectedDraftContentHash，手动定稿不传该字段', async () => {
-    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation(async (_session, channel) => {
+    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation(async (_session, channel, ..._args) => {
       if (channel === 'db:draft-get-meta') return { id: 33, version: 1, status: 'draft', source: 'write' } as never
       throw new Error(`Unexpected channel: ${String(channel)}`)
     })
@@ -399,7 +399,7 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
       chapterInfo,
       eventSource: 'batch',
       expectedDraftContentHash: EXPECTED_HASH,
-    } as ConstructorParameters<typeof FinalizeChapterCommand>[0])
+    })
     await expect(batchCommand.execute({ step: {}, context: contextOf(), callbacks: callbacks() })).rejects.toThrow()
     expect(mocks.commitFinalizationSnapshot).toHaveBeenLastCalledWith(expect.objectContaining({
       draftId: 33,
@@ -430,8 +430,8 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
   })
 
   it.each([
-    ['zh-CN', '第 3 章草稿刚刚有新保存，已暂停自动定稿，请核对最新草稿后再定稿。'],
-    ['en-US', 'Chapter 3 draft was just saved with new edits. Auto-finalization paused; check the latest draft before finalizing.'],
+    ['zh-CN', '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。'],
+    ['en-US', 'Chapter 3 draft was just saved. Auto-finalization paused; check the latest draft before finalizing.'],
     ['ja-JP', '第3章の草稿が新たに保存されたため、自動定稿を停止しました。最新の草稿を確認してから定稿してください。'],
   ] as const)('主进程返回 SOURCE_DRAFT_CHANGED 时抛出含章号的三语 AuthorError、不发完成事件也不进入后处理（%s）', async (locale, expectedMessage) => {
     const emitSpy = vi.spyOn(globalEventBus, 'emit')
@@ -459,7 +459,7 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
         contentRevision: 1,
         expectedDraftContentHash: EXPECTED_HASH,
       }),
-    } as ConstructorParameters<typeof FinalizeChapterCommand>[0])
+    })
 
     let caught: unknown
     try {
@@ -504,7 +504,7 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
           contentRevision: 1,
           expectedDraftContentHash: EXPECTED_HASH,
         }),
-      } as ConstructorParameters<typeof FinalizeChapterCommand>[0]).execute({
+      }).execute({
         step: {},
         context: contextOf(),
         callbacks: callbacks(),

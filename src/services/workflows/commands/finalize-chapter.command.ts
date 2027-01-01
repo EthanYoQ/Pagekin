@@ -68,6 +68,10 @@ const REPLACED_FINAL_CLEANUP_ACTIONS: Readonly<Record<ReplacedFinalCleanupStepKe
   remove_replaced_manuscripts: ['删除旧版本的正文文件', "delete the replaced version's manuscript file", '差し替え前の版の本文ファイルの削除'],
 }
 
+export type FinalizeChapterSnapshot = FinalizationSnapshot & {
+  readonly expectedDraftContentHash?: string
+}
+
 export interface FinalizeChapterParams {
   draftPath: string
   draftContent: string
@@ -76,7 +80,17 @@ export interface FinalizeChapterParams {
   stopOnPostProcessFailure?: boolean
   skipBlueprintStateCheck?: boolean
   eventSource?: 'manual' | 'batch'
-  snapshot?: FinalizationSnapshot
+  expectedDraftContentHash?: string
+  snapshot?: FinalizeChapterSnapshot
+}
+
+function draftContentChangedDuringAutoFinalizeNote(chapterNumber: number) {
+  return note(
+    '第 {chapterNumber} 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+    'Chapter {chapterNumber} draft was just saved. Auto-finalization paused; check the latest draft before finalizing.',
+    '第{chapterNumber}章の草稿が新たに保存されたため、自動定稿を停止しました。最新の草稿を確認してから定稿してください。',
+    { chapterNumber },
+  )
 }
 
 export interface FinalizePostProcessGeneration {
@@ -508,7 +522,22 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
       '\n===== Starting finalization and post-processing analysis =====',
     ))
 
-    const snapshot = this.params.snapshot ?? await this.createBatchSnapshot(context, project.path)
+    const baseSnapshot = this.params.snapshot ?? await this.createBatchSnapshot(context, project.path)
+    if (
+      this.params.expectedDraftContentHash !== undefined
+      && baseSnapshot.expectedDraftContentHash !== undefined
+      && baseSnapshot.expectedDraftContentHash !== this.params.expectedDraftContentHash
+    ) {
+      throw authorError(context.interfaceLocale, {
+        code: 'SOURCE_DRAFT_CHANGED',
+        note: draftContentChangedDuringAutoFinalizeNote(baseSnapshot.chapterNumber),
+      })
+    }
+    const snapshot: FinalizeChapterSnapshot = (
+      this.params.expectedDraftContentHash !== undefined && baseSnapshot.expectedDraftContentHash === undefined
+    )
+      ? Object.freeze({ ...baseSnapshot, expectedDraftContentHash: this.params.expectedDraftContentHash })
+      : baseSnapshot
     if (snapshot.projectPath !== project.path) {
       throw authorError(context.interfaceLocale, { note: note('定稿快照属于已切换的项目会话', 'The finalization snapshot belongs to a project session that is no longer active.', '定稿用のスナップショットは切り替え前のプロジェクトのものです。') })
     }
@@ -518,6 +547,12 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
     this.assertNotCancelled(context)
     const commit = await commitFinalizationSnapshot(snapshot)
     if (!commit.committed || !commit.finalizationId || !commit.contentHash || commit.draftId === undefined) {
+      if (commit.failure?.code === 'SOURCE_DRAFT_CHANGED') {
+        throw authorError(context.interfaceLocale, {
+          code: 'SOURCE_DRAFT_CHANGED',
+          note: draftContentChangedDuringAutoFinalizeNote(snapshot.chapterNumber),
+        })
+      }
       throw authorError(context.interfaceLocale, titledFallback(note('没有定稿', 'The chapter was not finalized.', '定稿されていません。'), commit.failure))
     }
 
@@ -606,7 +641,7 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
   private async createBatchSnapshot(
     context: WorkflowContext,
     projectPath: string,
-  ): Promise<FinalizationSnapshot> {
+  ): Promise<FinalizeChapterSnapshot> {
     const projectSession = requireWorkflowProjectSession(context)
     const dbDraft = await readWorkflowDraftMeta(this.params.draftPath, projectPath, projectSession)
     this.assertNotCancelled(context)
@@ -620,6 +655,9 @@ export class FinalizeChapterCommand extends BaseWorkflowCommand<PostProcessStatu
       chapterTitle: this.params.chapterInfo.title,
       content: this.params.draftContent,
       contentRevision: finalizationContentRevision(undefined),
+      ...(this.params.expectedDraftContentHash !== undefined
+        ? { expectedDraftContentHash: this.params.expectedDraftContentHash }
+        : {}),
     })
   }
 }
