@@ -825,3 +825,37 @@
   font-size: var(--fs-12);
   color: var(--ink-3);
 }
+
+.cast-profile-body > .pi-notice {
+  flex: none;
+  margin-bottom: var(--s-5);
+}
+
+.cast-rename-details {
+  margin-top: var(--s-1);
+  color: var(--ink-3);
+  font-size: var(--fs-12);
+}
+
+.cast-rename-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--ink-2);
+  cursor: pointer;
+  list-style: none;
+}
+
+.cast-rename-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cast-rename-details[open] > summary > svg {
+  transform: rotate(90deg);
+}
+
+.cast-rename-details > ul {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-4);
+  line-height: 1.65;
+}

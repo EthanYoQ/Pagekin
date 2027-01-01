@@ -12,10 +12,13 @@ import type {
   CharacterStateData,
 } from '../../electron/repositories/character-repository'
 import {
+  hasCharacterRenameImpact,
   normalizeCharacterAliases,
   storedCharacterContextInclusion,
+  type CharacterRenameImpact,
   type CharacterStateTextField,
 } from '../shared/character-roster'
+import { globalEventBus } from '../shared/event-bus'
 import {
   characterCardFromRosterEntry,
   characterRosterEntriesFromCards,
@@ -223,6 +226,8 @@ interface CharacterState {
   loadingProjectKey: string | null
   loadingProjectSession: ProjectSessionContext | null
   lastError: string | null
+  renameImpact: { projectSession: ProjectSessionContext; impact: CharacterRenameImpact } | null
+  dismissRenameImpact: () => void
 
   load: (projectPath?: string, expectedProjectSession?: ProjectSessionContext) => Promise<void>
   beginProjectLoad: (projectPath: string) => void
@@ -300,6 +305,8 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
   loadingProjectKey: null,
   loadingProjectSession: null,
   lastError: null,
+  renameImpact: null,
+  dismissRenameImpact: () => set({ renameImpact: null }),
 
   load: async (projectPath, expectedProjectSession) => {
     const projectSession = currentCharacterProjectSession(projectPath, expectedProjectSession)
@@ -319,6 +326,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
         loadingProjectKey: requestedProjectKey,
         loadingProjectSession: projectSession,
         lastError: null,
+        renameImpact: null,
       })
     } else {
       set({
@@ -427,6 +435,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
       loadingProjectKey: projectPath,
       loadingProjectSession: null,
       lastError: null,
+      renameImpact: null,
     })
   },
 
@@ -447,6 +456,7 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
       loadingProjectKey: null,
       loadingProjectSession: null,
       lastError: null,
+      renameImpact: null,
     })
   },
 
@@ -775,6 +785,21 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
         })
       } else if (isCharacterProjectSessionCurrent(projectSession)) {
         set({ characters: currentValue, selectedId: createdIds.get(get().selectedId ?? '') ?? get().selectedId, rosterRevision: result.receipt.revision, identityRevision: result.receipt.snapshot.identityRevision ?? null })
+      }
+      const renameImpact = result.receipt.renameImpact
+      if (renameImpact) {
+        set({
+          renameImpact: hasCharacterRenameImpact(renameImpact)
+            ? { projectSession, impact: renameImpact }
+            : null,
+        })
+      }
+      if (renameImpact && renameImpact.syncedBlueprintChapters.length > 0) {
+        globalEventBus.emit('REFRESH_RESOURCE', {
+          resources: ['blueprints'],
+          projectPath: projectKey,
+          projectSession,
+        })
       }
       await get().commitAvatarDrafts(projectSession)
     }

@@ -156,6 +156,52 @@ export interface CharacterRosterCommitRequest {
   stateEffectiveChapter?: number
 }
 
+export const CHARACTER_RENAME_CORE_FIELDS = [
+  'coreOutline',
+  'worldSetting',
+  'protagonistProfile',
+  'premise',
+  'worldbuilding',
+  'synopsis',
+  'globalGuidance',
+] as const
+
+export type CharacterRenameCoreField = typeof CHARACTER_RENAME_CORE_FIELDS[number]
+
+export interface CharacterRenameRecord {
+  characterId: string
+  previousName: string
+  newName: string
+}
+
+export interface CharacterRenameRemnants {
+  blueprintProseChapters: number[]
+  coreFields: CharacterRenameCoreField[]
+  characterProfileCount: number
+  finalizedChapters: number[]
+  draftChapters: number[]
+}
+
+export interface CharacterRenameImpact {
+  renames: CharacterRenameRecord[]
+  syncedBlueprintChapters: number[]
+  syncedCharactersFieldCount: number
+  syncedPovFieldCount: number
+  skippedAmbiguousBlueprintChapters: number[]
+  remnants: CharacterRenameRemnants
+}
+
+export function hasCharacterRenameImpact(impact: CharacterRenameImpact | null | undefined): boolean {
+  if (!impact || impact.renames.length === 0) return false
+  return impact.syncedBlueprintChapters.length > 0
+    || impact.skippedAmbiguousBlueprintChapters.length > 0
+    || impact.remnants.blueprintProseChapters.length > 0
+    || impact.remnants.coreFields.length > 0
+    || impact.remnants.characterProfileCount > 0
+    || impact.remnants.finalizedChapters.length > 0
+    || impact.remnants.draftChapters.length > 0
+}
+
 export interface CharacterRosterCommitReceipt {
   created?: { selectionKey: string; characterId: string }[]
   operationId: string
@@ -163,4 +209,5 @@ export interface CharacterRosterCommitReceipt {
   revision: number
   idempotent: boolean
   snapshot: CharacterRosterSnapshot
+  renameImpact?: CharacterRenameImpact
 }
