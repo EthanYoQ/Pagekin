@@ -3,6 +3,7 @@ import {
   FinalizedKeyItemFieldError,
   FinalizedKeyItemSeparatorError,
   parseKeyItemsDelta,
+  splitTopLevelItems,
   type CharacterKeyItemDelta,
 } from './character-key-items-merge'
 import { KEY_ITEM_NAME_RULE } from './key-item-name-rule'
@@ -500,7 +501,10 @@ function locateEvidence(
   if (typeof start === 'number' && typeof end === 'number' && Number.isSafeInteger(start) && Number.isSafeInteger(end)
     && start >= 0 && end > start && end <= content.length && content.slice(start, end) === text
     && (options.legacySealedReplay || text.trim().length > 0)) return { start, end, text }
-  if (!text.trim()) return 'missing'
+  if (!text.trim()) {
+    const spans = options.legacySealedReplay && !Object.hasOwn(evidence, 'start') && !Object.hasOwn(evidence, 'end') ? findAllExactSpans(content, text) : undefined
+    return spans?.length === 1 ? { start: spans[0]!.start, end: spans[0]!.end, text } : 'missing'
+  }
   const hasOffsets = (Object.hasOwn(evidence, 'start') && start != null) || (Object.hasOwn(evidence, 'end') && end != null)
   const names = (options.characterNames ?? []).map(n => n.trim()).filter(Boolean)
   const paragraphs = () => options.cache ? (options.cache.paragraphs ??= splitContentParagraphs(content)) : splitContentParagraphs(content)
@@ -812,7 +816,12 @@ function normalizeStateFieldValue(field: CharacterStateTextField, rawValue: unkn
     const parts = rawValue.map(item => item.trim()).filter(Boolean)
     if (!parts.length) return { ok: true, kind: 'omit' }
     const zh = parts.some(part => CJK_SCRIPT.test(part))
-    return { ok: true, kind: 'value', value: parts.join(field === 'keyItems' ? (zh ? '、' : ', ') : (zh ? '；' : '; ')) }
+    const value = parts.join(field === 'keyItems' ? (zh ? '、' : ', ') : (zh ? '；' : '; '))
+    if (field === 'keyItems') {
+      const split = splitTopLevelItems(value)
+      if (split.length !== parts.length || split.some((part, index) => part !== parts[index])) return { ok: false }
+    }
+    return { ok: true, kind: 'value', value }
   }
   return { ok: false }
 }

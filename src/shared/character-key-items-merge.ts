@@ -311,7 +311,8 @@ const ALLOWED_KEY_ITEM_DELTA_KEYS = new Set(['op', 'item', 'detail', 'quantity',
 const isPopulatedUnknown = (value: unknown): boolean => value != null && (typeof value !== 'string' || value.trim() !== '')
 
 function isNumericDetail(value: string): boolean {
-  const target = extractSingleBalancedParenGroup(value) || value
+  const normalized = value.replace(/[０-９＋－．，]/gu, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+  const target = extractSingleBalancedParenGroup(normalized) || normalized
   return DECIMAL_NUMBER_PATTERN.test(target)
     || GROUPED_DECIMAL_PATTERN.test(target)
     || parseQuantityDetailScaled(target) !== null
@@ -373,10 +374,9 @@ export function parseKeyItemsDelta(
       delta = Number(formatScaledQuantity(scaledDelta))
     }
     const hasNumericAmount = quantity !== undefined || delta !== undefined
-    const isLoseDrop = rawOp === 'lose' || rawOp === 'drop'
-    const rejectAmbiguousNumericLoss = (op === 'consume' || isLoseDrop) && !hasNumericAmount && !options?.legacySealedReplay
-    const numericLossDetail = isLoseDrop ? 'lose/drop alias cannot carry numeric detail; use consume with quantity or delta' : 'consume numeric detail requires explicit quantity or delta'
-    if (isLoseDrop && hasNumericAmount && !options?.legacySealedReplay) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'lose/drop alias cannot carry quantity or delta; use consume instead')
+    const rejectAmbiguousNumericLoss = (op === 'consume' || op === 'remove') && !hasNumericAmount && !options?.legacySealedReplay
+    const numericLossDetail = op === 'remove' ? 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta' : 'consume numeric detail requires explicit quantity or delta'
+    if (op === 'remove' && hasNumericAmount && !options?.legacySealedReplay) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'remove/lose/drop cannot carry quantity or delta; use consume instead')
     let detail: string | undefined
     if (entry.detail !== undefined && entry.detail !== null) {
       if (typeof entry.detail === 'number' && Number.isFinite(entry.detail)) {
@@ -424,7 +424,7 @@ export function parseKeyItemsDelta(
   return deltas.length > 0 ? deltas : undefined
 }
 
-function splitTopLevelItems(raw: string): string[] {
+export function splitTopLevelItems(raw: string): string[] {
   const parts: string[] = []
   let current = ''
   let depth = 0

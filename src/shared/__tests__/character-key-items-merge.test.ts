@@ -697,8 +697,11 @@ describe('character-key-items-merge', () => {
       .toEqual([{ op: 'consume', item: '回春丹', unit: '颗', detail: '上品' }])
   })
 
-  it('lose/drop 携带 quantity 或 delta、未知非空数量键及纯括号数字 detail/unit 一律拒收并保留 legacySealedReplay 兼容', () => {
+  it('remove/lose/drop 携带 quantity 或 delta、未知非空数量键及纯括号数字 detail/unit 一律拒收并保留 legacySealedReplay 兼容', () => {
     for (const entry of [
+      { op: 'remove', item: 'coins', quantity: 2 },
+      { op: 'remove', item: 'coins', quantity: '2' },
+      { op: 'remove', item: 'coins', delta: -2 },
       { op: 'lose', item: 'coins', quantity: 2 },
       { op: 'drop', item: 'coins', delta: -2 },
       { op: 'LOSE', item: 'coins', quantity: '2' },
@@ -714,10 +717,12 @@ describe('character-key-items-merge', () => {
         updateIndex: 0,
         itemIndex: 0,
         field: 'keyItemsDelta[0].op',
-        detail: 'lose/drop alias cannot carry quantity or delta; use consume instead',
+        detail: 'remove/lose/drop cannot carry quantity or delta; use consume instead',
       })
     }
     expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins' }], 0)).toEqual([{ op: 'remove', item: 'coins' }])
+    expect(parseKeyItemsDelta([{ op: 'remove', item: 'coins', quantity: '2' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', quantity: 2 }])
     expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', quantity: 2 }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'remove', item: 'coins', quantity: 2 }])
 
@@ -761,11 +766,19 @@ describe('character-key-items-merge', () => {
       .toEqual([{ op: 'consume', item: 'coins' }])
   })
 
-  it('lose/drop 带数字或带单位 detail 以及数字括号附注 unit 一律在严格路径拒收并保留 legacySealedReplay 兼容', () => {
+  it('remove/lose/drop 与全角数字 detail 及数字括号附注 unit 一律在严格路径拒收并保留 legacySealedReplay 兼容', () => {
     for (const [entry, expectedField] of [
+      [{ op: 'remove', item: 'coins', detail: '2' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'remove', item: 'coins', detail: 2 }, 'keyItemsDelta[0].detail'],
+      [{ op: 'remove', item: 'coins', detail: '２枚' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'remove', item: 'coins', unit: '枚（２）' }, 'keyItemsDelta[0].unit'],
       [{ op: 'lose', item: 'coins', detail: '2' }, 'keyItemsDelta[0].detail'],
       [{ op: 'lose', item: 'coins', detail: 2 }, 'keyItemsDelta[0].detail'],
       [{ op: 'drop', item: 'coins', detail: '2枚' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'drop', item: 'coins', detail: '２枚' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'drop', item: 'coins', detail: '（２）' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'drop', item: 'coins', detail: '１，０００两' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'drop', item: 'coins', detail: '－２．５枚' }, 'keyItemsDelta[0].detail'],
       [{ op: 'drop', item: 'coins', detail: '(2)' }, 'keyItemsDelta[0].detail'],
       [{ op: 'lose', item: 'coins', unit: '枚（2）' }, 'keyItemsDelta[0].unit'],
     ] as const) {
@@ -780,16 +793,29 @@ describe('character-key-items-merge', () => {
         updateIndex: 0,
         itemIndex: 0,
         field: expectedField,
-        detail: 'lose/drop alias cannot carry numeric detail; use consume with quantity or delta',
+        detail: 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta',
       })
     }
 
+    for (const detail of ['２枚', '（２）', '１，０００两']) {
+      expect(() => parseKeyItemsDelta([{ op: 'consume', item: 'coins', detail }], 0))
+        .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].detail', detail: 'consume numeric detail requires explicit quantity or delta' }))
+    }
+    expect(() => parseKeyItemsDelta([{ op: 'consume', item: 'coins', unit: '（２）' }], 0))
+      .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].unit', detail: 'invalid unit cannot be safely downgraded' }))
+
+    expect(parseKeyItemsDelta([{ op: 'remove', item: 'coins', detail: '2' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '2' }])
+    expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', detail: '２枚' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '２枚' }])
     expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', detail: '2' }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'remove', item: 'coins', detail: '2' }])
     expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', detail: 2 }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'remove', item: 'coins', detail: '2' }])
     expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', unit: '枚（2）' }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'remove', item: 'coins', unit: '枚', detail: '(2)' }])
+    expect(parseKeyItemsDelta([{ op: 'remove', item: 'coins', detail: '遗失于北塔' }], 0))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '遗失于北塔' }])
     expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', detail: '遗失于北塔' }], 0))
       .toEqual([{ op: 'remove', item: 'coins', detail: '遗失于北塔' }])
     expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', unit: '枚（旧铸）' }], 0))

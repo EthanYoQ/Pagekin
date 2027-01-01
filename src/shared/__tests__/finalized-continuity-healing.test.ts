@@ -1474,7 +1474,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(parseFinalizedCharacterStateResponse(emptyUnknownPayload, ctx).updates).toHaveLength(1)
   })
 
-  it('legacySealedReplay 放行历史精确偏移纯空白证据切片，严格路径与无效偏移继续拒收', () => {
+  it('legacySealedReplay 放行历史精确偏移与无偏移唯一纯空白证据切片，严格路径、多处匹配与无效偏移继续拒收', () => {
     const content = '林岚  站在北塔。周研点头。'
     const ctx = makeContext(content)
     const wsStart = content.indexOf('  ')
@@ -1512,10 +1512,38 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(legacy.relations).toHaveLength(1)
     expect(legacy.relations[0]!.evidence).toEqual({ start: wsStart, end: wsEnd, text: '  ' })
 
+    const abCtx = makeContext('A B')
+    const noOffsetPayload = JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: '北塔' },
+        evidence: { text: ' ' },
+      }],
+      relations: [{
+        source: 'char-lin',
+        target: 'char-zhou',
+        relation: '同行',
+        evidence: { text: ' ' },
+      }],
+    })
+    expect(() => parseFinalizedCharacterStateResponse(noOffsetPayload, abCtx)).toThrow(expect.objectContaining({
+      code: 'FINALIZED_CHARACTER_EVIDENCE_INVALID',
+      reason: 'missing',
+    }))
+    const legacyNoOffset = parseFinalizedCharacterStateResponse(noOffsetPayload, abCtx, { legacySealedReplay: true })
+    expect(legacyNoOffset.updates).toHaveLength(1)
+    expect(legacyNoOffset.updates[0]!.evidence).toEqual({ start: 1, end: 2, text: ' ' })
+    expect(legacyNoOffset.relations).toHaveLength(1)
+    expect(legacyNoOffset.relations[0]!.evidence).toEqual({ start: 1, end: 2, text: ' ' })
+
+    const multiSpaceCtx = makeContext('A B C')
+    expect(() => parseFinalizedCharacterStateResponse(noOffsetPayload, multiSpaceCtx, { legacySealedReplay: true }))
+      .toThrow('FINALIZED_CHARACTER_EVIDENCE_INVALID')
+
     for (const badEvidence of [
       { start: 0, end: 0, text: '' },
       { start: 0, end: 2, text: '  ' },
-      { text: '  ' },
+      { text: '\t' },
     ]) {
       const badPayload = JSON.stringify({
         updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: badEvidence }],
@@ -1630,6 +1658,55 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(braceIndexOfCalls).toBeLessThanOrEqual(2)
     expect(parsed.updates).toHaveLength(1)
     expect(parsed.updates[0]!.currentState).toEqual({ location: '北塔' })
+  })
+
+  it('keyItems 字符串数组若含顶层物品分隔符或破坏条目边界的未闭合括号/引号则严格拒收，常规条目正常合并', () => {
+    const content = '林岚收好随身物件。'
+    const ctx = makeContext(content)
+
+    for (const badItems of [
+      ['Washington, D.C. map', 'hat'],
+      ['Washington, D.C. map'],
+      ['剑、盾', '玉佩'],
+      ['长剑; 匕首', '玉佩'],
+      ['长剑\n匕首', '玉佩'],
+      [','],
+      ['foo,', 'bar'],
+      ['foo (bar', 'baz)'],
+      ['"foo', 'bar"'],
+    ]) {
+      const nestedPayload = JSON.stringify({
+        updates: [{ characterId: 'char-lin', currentState: { keyItems: badItems }, evidence: { text: content } }],
+      })
+      const diag = parseFinalizedCharacterStateResponseWithDiagnostics(nestedPayload, ctx)
+      expect(diag.updates, JSON.stringify(badItems)).toEqual([])
+      expect(diag.rejected, JSON.stringify(badItems)).toEqual([
+        expect.objectContaining({ code: 'FINALIZED_CHARACTER_FIELD_INVALID', field: 'currentState.keyItems' }),
+      ])
+      expect(() => parseFinalizedCharacterStateResponse(nestedPayload, ctx), JSON.stringify(badItems))
+        .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    }
+
+    const flatBadPayload = JSON.stringify({
+      updates: [{ characterId: 'char-lin', keyItems: ['Washington, D.C. map', 'hat'], evidence: { text: content } }],
+    })
+    expect(() => parseFinalizedCharacterStateResponse(flatBadPayload, ctx)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    const zhNormal = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { keyItems: ['青铜钥匙', '旧怀表'] }, evidence: { text: content } }],
+    }), ctx)
+    expect(zhNormal.updates[0]!.currentState.keyItems).toBe('青铜钥匙、旧怀表')
+
+    const parenNormal = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { keyItems: ['银票（100两，折银）', '青铜钥匙'] }, evidence: { text: content } }],
+    }), ctx)
+    expect(parenNormal.updates[0]!.currentState.keyItems).toBe('银票（100两，折银）、青铜钥匙')
+
+    const quotedNormal = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { keyItems: ['"Washington, D.C. map"', 'hat'] }, evidence: { text: content } }],
+    }), ctx)
+    expect(quotedNormal.updates[0]!.currentState.keyItems).toBe('"Washington, D.C. map", hat')
+    expect(applyKeyItemsDelta(quotedNormal.updates[0]!.currentState.keyItems!, [{ op: 'remove', item: 'Washington, D.C. map' }])).toBe('hat')
   })
 })
 
