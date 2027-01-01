@@ -454,6 +454,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
     const notesRow = requireNotesRow(db, context.source.draftId)
     if (notesRow.projectionGeneration !== context.projectionGeneration) throw new Error('CONTINUITY_GENERATION_STALE')
 
+    let matchesNextUnique: ((characterId: string, displayName: string) => boolean) | undefined
     if (hasCharacterIdentitySchema(db) && current.identityStatus === 'bound') {
       const previousFrozen = readFrozenCharacterSnapshot(db, context.source)
       const nextCharacters = current.characters.map(character => ({
@@ -461,9 +462,10 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         displayNameSnapshot: character.displayNameSnapshot,
         aliases: [...character.aliases],
       }))
-      const matchesNextUnique = (characterId: string, displayName: string) =>
+      const matchesCurrentUnique = (characterId: string, displayName: string) =>
         nextCharacters.some(character => character.characterId === characterId && character.displayNameSnapshot === displayName)
         && nextCharacters.filter(character => character.displayNameSnapshot === displayName).length === 1
+      matchesNextUnique = matchesCurrentUnique
       const rawFacts = db.prepare('SELECT continuity_facts FROM summary_snapshots WHERE id=?').pluck().get(notesRow.id) as string | undefined
       const existingFacts = rawFacts ? parseFacts(rawFacts, context.source.chapterNumber) : []
       const existingRefs = existingFacts.flatMap(fact => fact.characterRefs ?? [])
@@ -476,7 +478,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
         nextPreserved = dedupeCharacterRefs(
           existingRefs.filter(ref =>
             previouslyAllowed.has(`${ref.characterId}\0${ref.displayNameSnapshot}`)
-            && !matchesNextUnique(ref.characterId, ref.displayNameSnapshot),
+            && !matchesCurrentUnique(ref.characterId, ref.displayNameSnapshot),
           ),
         )
       } else {
@@ -493,7 +495,7 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
           existingRefs.filter(ref =>
             knownCharacterIds.has(ref.characterId)
             && idsByDisplayName.get(ref.displayNameSnapshot)?.size === 1
-            && !matchesNextUnique(ref.characterId, ref.displayNameSnapshot),
+            && !matchesCurrentUnique(ref.characterId, ref.displayNameSnapshot),
           ),
         )
       }
@@ -789,10 +791,22 @@ export function commitRefreshedFinalizedCharacterStatesInDb(
 
     const mergedStatePending = new Map<string, FinalizedCharacterStateCandidate>()
     for (const existing of store.pending) {
-      if (existing.source?.finalizationId === context.source.finalizationId) {
-        if (!preserveUnmentioned || (existing.characterId !== undefined && updatesByCharacter.has(existing.characterId))) {
+      const belongsToCurrentSource = existing.source?.finalizationId === context.source.finalizationId
+      if (belongsToCurrentSource) {
+        if (
+          !preserveUnmentioned
+          || (existing.characterId !== undefined && updatesByCharacter.has(existing.characterId))
+          || (matchesNextUnique !== undefined && (!existing.characterId || !matchesNextUnique(existing.characterId, existing.characterName)))
+        ) {
           continue
         }
+      } else if (
+        preserveUnmentioned
+        && existing.source === undefined
+        && matchesNextUnique !== undefined
+        && (!existing.characterId || !matchesNextUnique(existing.characterId, existing.characterName))
+      ) {
+        continue
       }
       mergedStatePending.set(`${existing.characterId ?? `legacy:${characterRosterIdentityKey(existing.characterName)}`}\u0000${existing.field}`, existing)
     }

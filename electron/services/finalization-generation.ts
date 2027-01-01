@@ -28,6 +28,7 @@ import {
   type FinalizedCharacterRejectedItem,
   type FinalizedSourceIdentity,
 } from '../../src/shared/finalized-continuity'
+import { characterRosterIdentityKey } from '../../src/shared/character-roster'
 import type { MainGenerationRunHandle, MainGenerationRunView } from '../../src/services/generation/generation-runtime'
 import type { GenerationTask } from '../../src/services/generation/generation-harness'
 import {
@@ -370,7 +371,6 @@ export class FinalizationGeneration {
       || Object.keys(request).some(key => !['slot', 'modelId', 'parentRootActionId', 'retryRunId', 'refreshMode'].includes(key))
       || (request.refreshMode !== undefined && typeof request.refreshMode !== 'boolean')
     ) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-    if (request.refreshMode === true && request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
     const { slot } = request
     const slotKey = finalizationSlotKey(slot)
     const slotState = this.inspect(slot)
@@ -381,6 +381,7 @@ export class FinalizationGeneration {
     const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
     if (request.refreshMode === false && explicitRetry && priorIsPendingRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
     const refreshMode = request.refreshMode === true || (explicitRetry && priorIsPendingRefresh)
+    if (refreshMode && request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
     const siblingState = this.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
     const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
     const hasOpenRepair = slot.stepKey === 'character_cards' && hasOpenFinalizedCharacterRepair(this.db, slot.source.finalizationId)
@@ -451,8 +452,9 @@ export class FinalizationGeneration {
       if (!explicitRetry && this.hasReusablePendingRefreshCandidate(prior, priorContext!, notesStatus, helpers)) {
         return { kind: 'reuse', run: prior }
       }
-      if (hasOpenRepair || slotState.hasSealed) {
+      if (hasOpenRepair) {
         if (request.refreshMode === false) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
+        if (request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
         if (!request.modelId) throw new Error('GENERATION_MODEL_REQUIRED')
         if (slot.stepKey === 'character_cards' && ((sibling && !this.effectInForce(sibling)) || notesStatus.kind !== 'current')) {
           throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
@@ -480,6 +482,7 @@ export class FinalizationGeneration {
       && !priorIsBatch
       && priorNotInFlight
       && (helpers.finalizationRetriesWithNewRun(nonRefreshPrior) || this.retryable(nonRefreshPrior))
+      && (!this.sealedEffect(nonRefreshPrior) || hasOpenRepair)
       && Boolean(request.modelId)
       && request.modelId !== helpers.modelIdOf(nonRefreshPrior)
     if (nonRefreshPrior && !authorRetry && !this.retryable(nonRefreshPrior) && !unsentModelRemoved && !switchedModelOnFailedPrior) {
@@ -492,7 +495,7 @@ export class FinalizationGeneration {
     const predecessorCanSwitchModel = predecessor !== undefined
       && !predecessorIsBatch
       && (
-        ((predecessor === nonRefreshPrior || predecessor === slotState.latestNonRefresh) && !this.effectInForce(predecessor))
+        ((predecessor === nonRefreshPrior || predecessor === slotState.latestNonRefresh) && !this.sealedEffect(predecessor))
         || hasOpenRepair
       )
     const modelSwitched = request.parentRootActionId === undefined
@@ -733,9 +736,40 @@ export class FinalizationGeneration {
             `${run.runId}:${proof.attemptId}`,
             hasPartialRejections ? { preserveUnmentionedCharacters: true } : undefined,
           )
-          const cancelledProposals = (!hasPartialRejections || hasStageableUnresolved)
-            ? characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
-            : false
+          let cancelledProposals = false
+          if (!hasPartialRejections) {
+            cancelledProposals = characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
+          } else if (hasStageableUnresolved) {
+            const replacedGroupKeys = new Set(
+              characterProof.response.unresolved
+                .map(item => characterRosterIdentityKey(item.displayName))
+                .filter(Boolean),
+            )
+            if (replacedGroupKeys.size > 0) {
+              const revision = characters.identitySnapshot().revision
+              for (const group of characters.listPendingFinalizedGroups()) {
+                if (!replacedGroupKeys.has(group.groupKey)) continue
+                const items = group.occurrences
+                  .filter(occurrence => occurrence.finalizationId === context.slot.source.finalizationId)
+                  .map(occurrence => ({
+                    proposalBatchId: occurrence.proposalBatchId,
+                    selectionKey: occurrence.selectionKey,
+                  }))
+                if (!items.length) continue
+                try {
+                  characters.resolveFinalizedGroup({
+                    action: 'reject',
+                    expectedRevision: revision,
+                    operationId: `partial-refresh-replace:${textHash(JSON.stringify([run.runId, proof.attemptId, group.groupKey]))}`,
+                    items,
+                  })
+                  cancelledProposals = true
+                } catch (error) {
+                  if (!(error instanceof Error) || error.message !== 'CHARACTER_PROPOSAL_SOURCE_CHANGED') throw error
+                }
+              }
+            }
+          }
           const batch = stageProposals()
           if ((cancelledProposals || batch !== undefined) && applied.applied === 0) {
             refreshCharacterStateProjection(this.db)

@@ -133,7 +133,7 @@ export function registerFinalizationController(): void {
   handle('finalization:character-repairs-mark-handled', async (_event, finalizationId: unknown, context: unknown) => {
     const db = requireAuthorizedProjectDb(context)
     if (typeof finalizationId !== 'string' || !finalizationId.trim()) {
-      throw new Error('FINALIZATION_COMMIT_ID_REQUIRED')
+      throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
     }
     const record = markFinalizedCharacterRepairHandled(db, finalizationId)
     return { handled: record !== null, record }

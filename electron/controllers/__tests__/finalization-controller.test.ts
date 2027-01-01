@@ -282,6 +282,12 @@ describe('finalization:character-repairs-* 持久待修清单 IPC (#1642)', () =
     const listed = await handlers.get('finalization:character-repairs-list')!({}, { ...session })
     expect(listed).toEqual([recorded])
 
+    for (const invalidId of ['', '   ', null, 123]) {
+      await expect(handlers.get('finalization:character-repairs-mark-handled')!({}, invalidId, { ...session }))
+        .rejects.toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+    }
+    expect(console.error).not.toHaveBeenCalled()
+
     const handled = await handlers.get('finalization:character-repairs-mark-handled')!({}, finalizationId, { ...session })
     expect(handled).toMatchObject({ handled: true, record: { finalizationId, status: 'handled' } })
     expect(await handlers.get('finalization:character-repairs-list')!({}, { ...session })).toEqual([])
