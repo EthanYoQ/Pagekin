@@ -167,6 +167,7 @@ it('单分片内返回两条同名候选时归入分组，三语展示同段序�
 
   await act(async () => {
     useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={singleChunkBatch} choices={latest} onChange={next => { latest = next }} />)
   })
   expect(host.textContent).toContain('Compare candidates')
   expect(host.textContent).toContain('Passage 1 · #1')
@@ -175,6 +176,7 @@ it('单分片内返回两条同名候选时归入分组，三语展示同段序�
 
   await act(async () => {
     useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={singleChunkBatch} choices={latest} onChange={next => { latest = next }} />)
   })
   expect(host.textContent).toContain('各候補の内容を確認')
   expect(host.textContent).toContain('第1部分・1件目')
@@ -183,6 +185,7 @@ it('单分片内返回两条同名候选时归入分组，三语展示同段序�
 
   await act(async () => {
     useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+    root.render(<MaterialHost batch={singleChunkBatch} />)
   })
   await changeMaterialMode('separate')
   expect(host.querySelectorAll('select[aria-label^="采用方式"]')).toHaveLength(3)
@@ -193,7 +196,7 @@ it('单分片内返回两条同名候选时归入分组，三语展示同段序�
   expect(incomingSeparate?.checked).toBe(false)
 })
 
-it('单分片内返回两条完全相同且无匹配的同名候选时默认建议合并，纯跨分片仍保持简洁段号', async () => {
+it('单分片内返回两条完全相同且无匹配的同名候选时默认建议合并', async () => {
   const singleIdentical: CharacterProposalBatch = {
     ...architectureBatch,
     proposalBatchId: 'cpb:single-chunk-identical',
@@ -214,7 +217,9 @@ it('单分片内返回两条完全相同且无匹配的同名候选时默认建�
   await renderMaterial(singleIdentical)
   expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')?.value).toBe('merge')
   expect(latest.selections).toEqual([{ selectionKey: '1:1:character:1', action: 'create' }])
+})
 
+it('纯跨分片同名候选仍保持简洁段号与跨段合并提示', async () => {
   await mergeMaterial(materialBatch('新港'))
   expect(host.querySelector('summary')?.textContent).toBe('核对各段资料')
   expect(host.textContent).toContain('已合并各段内容。定位沿用第一段，可在下方编辑')

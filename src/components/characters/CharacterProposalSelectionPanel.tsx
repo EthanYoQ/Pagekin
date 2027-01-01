@@ -9,7 +9,7 @@ import { extractProposalAliases, extractProposalStatePreview, type ProposalState
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../shared/character-roster'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../shared/character-role'
 import { adoptedRelationships, chooseMaterialGroup, chooseRelationship, type CharacterProposalChoices } from '../../services/character-proposal-choices'
-import { materialApprovalView, materialCharacterGroups } from '../../shared/material-character-groups'
+import { materialApprovalView, materialCharacterGroups, type MaterialCharacterGroup } from '../../shared/material-character-groups'
 import { pluralEn } from '../../shared/plural-en'
 import { proposalRelations, sameRelationship } from '../../shared/character-proposal-preview'
 import { useLocaleStore } from '../../stores/locale-store'
@@ -23,12 +23,49 @@ const editableFields = [
   ['motivation', '动机', 'Motivation', '動機'], ['arc', '弧光', 'Arc', 'キャラクターアーク'], ['notes', '备注', 'Notes', 'メモ'],
 ] as const
 
+function materialGroupEntryLabels(
+  group: MaterialCharacterGroup,
+  text: LocalizedText,
+): Map<string, string> {
+  const counts = new Map<string, number>()
+  for (const original of group.items) {
+    counts.set(original.sourceId, (counts.get(original.sourceId) ?? 0) + 1)
+  }
+  const seen = new Map<string, number>()
+  const labels = new Map<string, string>()
+  for (const original of group.items) {
+    const passage = original.sourceId.split(':')[1] ?? original.sourceId
+    if ((counts.get(original.sourceId) ?? 0) > 1) {
+      const indexInPassage = (seen.get(original.sourceId) ?? 0) + 1
+      seen.set(original.sourceId, indexInPassage)
+      labels.set(
+        original.selectionKey,
+        text(
+          `第 ${passage} 段 · 第 ${indexInPassage} 条`,
+          `Passage ${passage} · #${indexInPassage}`,
+          `第${passage}部分・${indexInPassage}件目`,
+        ),
+      )
+    } else {
+      labels.set(
+        original.selectionKey,
+        text(`第 ${passage} 段`, `Passage ${passage}`, `第${passage}部分`),
+      )
+    }
+  }
+  return labels
+}
+
 function proposalItemSubtitle(
   batch: CharacterProposalBatch,
   item: CharacterProposalItem,
   sourceChapter: number | undefined,
+  separateEntryLabel: string | undefined,
   text: LocalizedText,
 ): string {
+  if (separateEntryLabel) {
+    return item.fields.background ? `${separateEntryLabel} · ${item.fields.background}` : separateEntryLabel
+  }
   if (item.fields.background) return item.fields.background
   if (batch.source.kind === 'directory') {
     const chapter = directoryProposalChapter(item.selectionKey)
@@ -105,6 +142,15 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
     return names.length ? <p>{text(`可能对应：${names.join('、')}`, `Possible match: ${names.join(', ')}`, `候補：${names.join('、')}`)}</p> : null
   }
   const groups = materialCharacterGroups(batch)
+  const groupEntryLabels = new Map(groups.map(group => [group.selectionKey, materialGroupEntryLabels(group, text)]))
+  const separateEntryLabels = new Map<string, string>()
+  for (const group of groups) {
+    const chosenMode = choices.materialGroups?.find(choice => choice.selectionKey === group.selectionKey)?.mode
+    if (chosenMode !== 'separate') continue
+    const labels = groupEntryLabels.get(group.selectionKey)
+    if (!labels) continue
+    for (const [selectionKey, label] of labels) separateEntryLabels.set(selectionKey, label)
+  }
   const pending = new Set(groups.filter(group => !choices.materialGroups?.some(choice => choice.selectionKey === group.selectionKey))
     .flatMap(group => group.items.map(item => item.selectionKey)))
   const view = materialApprovalView(batch, choices.materialGroups, groups)
@@ -115,6 +161,10 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
       const group = groups.find(value => value.selectionKey === item.selectionKey)
       if (!group && pending.has(item.selectionKey)) return null
       const mode = choices.materialGroups?.find(value => value.selectionKey === item.selectionKey)?.mode
+      const groupName = item.fields.name.trim()
+      const hasSamePassageDuplicates = group ? new Set(group.items.map(original => original.sourceId)).size < group.items.length : false
+      const entryLabels = group ? groupEntryLabels.get(group.selectionKey) : undefined
+      const separateLabel = separateEntryLabels.get(item.selectionKey)
       const itemStatus = batch.source.kind === 'finalized-generation'
         ? characterProposalItemDecisionStatus(batch, item.selectionKey)
         : 'pending'
@@ -138,18 +188,23 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
         : []
       return <div className="block space-y-2" key={item.selectionKey}>
         {group && <div className="space-y-1 text-xs">
-          <p>{text(`同一份资料中有 ${group.items.length} 条“${item.fields.name}”的记录`, `${group.items.length} ${pluralEn(group.items.length, 'candidate')} named “${item.fields.name}” in one document`, `同じ資料に「${item.fields.name}」の候補が${group.items.length}件あります`)}</p>
+          <p className="font-medium text-[var(--ink)]">{text(`同一份资料中有 ${group.items.length} 条“${groupName}”的记录`, `${group.items.length} ${pluralEn(group.items.length, 'candidate')} named “${groupName}” in one document`, `同じ資料に「${groupName}」の候補が${group.items.length}件あります`)}</p>
           <details open={!mode}>
-            <summary className="cursor-pointer">{text('核对各段资料', 'Compare passages', '各箇所の内容を確認')}</summary>
-            {group.items.map(original => <div className="pt-2" key={original.selectionKey}>
-              <p>{text(`第 ${original.sourceId.split(':')[1]} 段`, `Passage ${original.sourceId.split(':')[1]}`, `第${original.sourceId.split(':')[1]}部分`)} · {roleLabel(original.fields.role)}</p>
-              {passageMatch(original)}
-              {editableFields.map(([field, zh, en, ja]) => field !== 'name' && original.fields[field] &&
-                <p key={field}>{text(zh, en, ja)} · {original.fields[field]}</p>)}
-              {original.relationships.map((edge, index) => <p key={index}>{edge.targetName} · {edge.relation}</p>)}
-            </div>)}
+            <summary className="cursor-pointer font-medium text-[var(--ink-2)]">{hasSamePassageDuplicates
+              ? text('核对各条候选', 'Compare candidates', '各候補の内容を確認')
+              : text('核对各段资料', 'Compare passages', '各箇所の内容を確認')}</summary>
+            {group.items.map(original => {
+              const originalRole = roleLabel(original.fields.role)
+              return <div className="mt-2 border-l-2 border-[var(--rule)] pl-2.5" key={original.selectionKey}>
+                <p className="font-medium text-[var(--ink)]">{entryLabels?.get(original.selectionKey)}{originalRole ? ` · ${originalRole}` : ''}</p>
+                {passageMatch(original)}
+                {editableFields.map(([field, zh, en, ja]) => field !== 'name' && original.fields[field] &&
+                  <p key={field}>{text(zh, en, ja)} · {original.fields[field]}</p>)}
+                {original.relationships.map((edge, index) => <p key={index}>{edge.targetName} · {edge.relation}</p>)}
+              </div>
+            })}
           </details>
-          <NativeSelect aria-label={text(`同名角色：${item.fields.name}`, `Same name: ${item.fields.name}`, `同名の人物：${item.fields.name}`)}
+          <NativeSelect aria-label={text(`同名角色：${groupName}`, `Same name: ${groupName}`, `同名の人物：${groupName}`)}
             disabled={disabled || batch.status !== 'pending-approval'} value={mode ?? ''}
             onChange={event => onChange(chooseMaterialGroup(batch, choices, group, event.target.value === 'merge' ? 'merge' : 'separate'))}>
             {!mode && <option value="" disabled>{text('请先选择同名角色的处理方式', 'Choose how to handle these candidates', '同名の人物の扱いを選択してください')}</option>}
@@ -158,7 +213,9 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
               : text('合并资料，作为一张卡处理', 'Combine details into one card', '情報をまとめて1枚のカードにする')}</option>
             <option value="separate">{text('分别保留，逐张选择', 'Keep separate and choose for each', '別々に扱い、1枚ずつ選ぶ')}</option>
           </NativeSelect>
-          {mode === 'merge' && !group.identical && <p>{text('已合并各段内容。定位沿用第一段，可在下方编辑', 'Details combined. The role comes from the first passage. Edit it below.', '各箇所の内容をまとめました。最初の役割を使います。下で編集できます')}</p>}
+          {mode === 'merge' && !group.identical && <p className="text-[var(--ink-2)]">{hasSamePassageDuplicates
+            ? text('已合并各条候选内容。定位沿用第一条，可在下方编辑', 'Details combined. The role comes from the first candidate. Edit it below.', '各候補の内容をまとめました。最初の役割を使います。下で編集できます')
+            : text('已合并各段内容。定位沿用第一段，可在下方编辑', 'Details combined. The role comes from the first passage. Edit it below.', '各箇所の内容をまとめました。最初の役割を使います。下で編集できます')}</p>}
         </div>}
         {!pending.has(item.selectionKey) && <>
         <span>
@@ -171,7 +228,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
             </span>
           )}
         </span>
-        <span className="block text-xs text-[var(--ink-2)]">{proposalItemSubtitle(batch, item, sourceChapter, text)}</span>
+        <span className="block text-xs text-[var(--ink-2)]">{proposalItemSubtitle(batch, item, sourceChapter, separateLabel, text)}</span>
         {aliases.length > 0 && (
           <div className="flex flex-wrap items-center gap-1 text-xs text-[var(--ink-3)]">
             <span>{text('别名：', 'Aliases: ', '別名：')}</span>
@@ -239,12 +296,16 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
         </>}
       </div>
     })}
-    {relations.filter(relation => !pending.has(relation.sourceSelectionKey)).map(({ edge, ...relation }, index) => <label className="flex gap-2 text-xs" key={`${relation.sourceSelectionKey}:${edge?.targetSelectionKey ?? edge?.targetCharacterId}:${index}`}>
-      <input type="checkbox" disabled={disabled || batch.status !== 'pending-approval' || !relation.adoptable}
-        checked={!!edge && choices.relationships.some(value => sameRelationship(value, edge))}
-        onChange={event => onChange(chooseRelationship(batch, choices, { ...relation, edge }, event.target.checked))} />
-      {batch.items.find(item => item.selectionKey === relation.sourceSelectionKey)?.fields.name} → {batch.items.find(item => item.selectionKey === edge?.targetSelectionKey)?.fields.name ?? relation.targetName}：{relation.relation}
-      {!edge && text('（关系对象未确定，暂不采用）', ' (The other character is unresolved; relationship not adopted)', '（相手が未確定のため、関係は保留）')}
-    </label>)}
+    {relations.filter(relation => !pending.has(relation.sourceSelectionKey)).map(({ edge, ...relation }, index) => {
+      const separateSourceLabel = separateEntryLabels.get(relation.sourceSelectionKey)
+      return <label className="flex gap-2 text-xs" key={`${relation.sourceSelectionKey}:${edge?.targetSelectionKey ?? edge?.targetCharacterId}:${index}`}>
+        <input type="checkbox" disabled={disabled || batch.status !== 'pending-approval' || !relation.adoptable}
+          checked={!!edge && choices.relationships.some(value => sameRelationship(value, edge))}
+          onChange={event => onChange(chooseRelationship(batch, choices, { ...relation, edge }, event.target.checked))} />
+        {batch.items.find(item => item.selectionKey === relation.sourceSelectionKey)?.fields.name} → {batch.items.find(item => item.selectionKey === edge?.targetSelectionKey)?.fields.name ?? relation.targetName}：{relation.relation}
+        {separateSourceLabel ? ` · ${separateSourceLabel}` : ''}
+        {!edge && text('（关系对象未确定，暂不采用）', ' (The other character is unresolved; relationship not adopted)', '（相手が未確定のため、関係は保留）')}
+      </label>
+    })}
   </section>
 }
