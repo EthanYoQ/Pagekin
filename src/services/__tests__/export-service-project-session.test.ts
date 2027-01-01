@@ -734,3 +734,315 @@ describe('exportNovel project session ownership', () => {
     })
   })
 })
+
+describe('exportNovel 故事大纲支持（#1636）', () => {
+  const banner = '='.repeat(projectSnapshot.name.length * 2)
+
+  function mockCoreAndChapters(synopsis: string, chapters = [
+    { draftId: 1, chapterNumber: 1, version: 1, title: '起航', content: '第一章正文。', ...authority(1) },
+    { draftId: 2, chapterNumber: 2, version: 1, title: '暗潮', content: '第二章正文。', ...authority(2) },
+  ]) {
+    vi.mocked(ipc.invokeWithProjectSession).mockImplementation((async (_session: ProjectSessionContext, channel: string) => {
+      if (channel === 'db:draft-export-snapshot') return chapters as never
+      if (channel === 'db:draft-export-authority-current') return true as never
+      if (channel === 'db:project-core-get') return { synopsis } as never
+      throw new Error(`Unexpected channel: ${channel}`)
+    }) as never)
+  }
+
+  it.each([
+    ['zh-CN', '00_故事大纲.md'],
+    ['en-US', '00_story_outline.md'],
+  ] as const)('分章 Markdown 勾选包含故事大纲时按 %s 写入 %s 并排在章节前', async (writingLanguage, expectedOutlineFile) => {
+    const synopsis = '# 情节大纲\n\n## 第1章：雨夜残拓\n沈砚收到半块拓片。'
+    mockCoreAndChapters(synopsis)
+
+    const result = await exportNovel(
+      { format: 'split-md', grantId: 'export-grant', includeOutline: true },
+      { ...projectSnapshot, novelConfig: { ...projectSnapshot.novelConfig, writingLanguage } },
+      projectSession,
+    )
+
+    expect(result).toMatchObject({ success: true })
+    const writes = vi.mocked(ipc.invoke).mock.calls.filter(([channel]) => channel === 'fs:grant-write-file')
+    expect(writes.map(call => call[2])).toEqual([
+      `${result.path}/${expectedOutlineFile}`,
+      `${result.path}/chapter_1.md`,
+      `${result.path}/chapter_2.md`,
+    ])
+    expect(writes[0]?.[3]).toBe(synopsis)
+  })
+
+  it.each(['merged-md', 'split-md', 'txt'] as const)('%s 取消勾选或大纲为空白时不写入多余大纲内容', async format => {
+    mockCoreAndChapters('   \n\t  ')
+    const emptyRes = await exportNovel(
+      { format, grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+    expect(emptyRes.success).toBe(true)
+    const emptyWrites = vi.mocked(ipc.invoke).mock.calls.filter(([channel]) => channel === 'fs:grant-write-file')
+
+    vi.clearAllMocks()
+    mockCoreAndChapters('# 情节大纲\n\n实有大纲内容')
+    const uncheckedRes = await exportNovel(
+      { format, grantId: 'export-grant', includeOutline: false },
+      projectSnapshot,
+      projectSession,
+    )
+    expect(uncheckedRes.success).toBe(true)
+    const uncheckedWrites = vi.mocked(ipc.invoke).mock.calls.filter(([channel]) => channel === 'fs:grant-write-file')
+
+    expect(ipc.invokeWithProjectSession).not.toHaveBeenCalledWith(projectSession, 'db:project-core-get', expect.anything())
+    expect(emptyWrites.map(call => call[3])).toEqual(uncheckedWrites.map(call => call[3]))
+    if (format === 'split-md') {
+      expect(emptyWrites.map(call => String(call[2]).split('/').pop())).toEqual(['chapter_1.md', 'chapter_2.md'])
+      expect(uncheckedWrites.map(call => String(call[2]).split('/').pop())).toEqual(['chapter_1.md', 'chapter_2.md'])
+    }
+    if (format === 'txt') {
+      expect(uncheckedWrites[0]?.[3]).toBe(
+        `${projectSnapshot.name}\n${banner}\n\n第1章 起航\n\n第一章正文。\n\n第2章 暗潮\n\n第二章正文。\n\n`,
+      )
+    }
+  })
+
+  it('纯文本 TXT 勾选大纲时清理 Markdown 标记、保留既有标题并用等宽横线隔开正文', async () => {
+    mockCoreAndChapters([
+      '# 情节大纲',
+      '',
+      '## 第1章：雨夜残拓',
+      '沈砚在**雨夜**拿到`断碑`拓片，*线索*直指旧港。',
+      '',
+      '---',
+      '',
+      '==================',
+      '',
+      '## 第2章：水下三响',
+      '旧闸口水下传来三声敲击。',
+    ].join('\n'))
+
+    const result = await exportNovel(
+      { format: 'txt', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result).toEqual({ success: true, path: 'Project A.txt' })
+    const content = vi.mocked(ipc.invoke).mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3]
+    expect(content).toBe([
+      'Project A',
+      banner,
+      '',
+      '情节大纲',
+      '',
+      '第1章：雨夜残拓',
+      '沈砚在雨夜拿到断碑拓片，线索直指旧港。',
+      '',
+      '第2章：水下三响',
+      '旧闸口水下传来三声敲击。',
+      '',
+      banner,
+      '',
+      '第1章 起航',
+      '',
+      '第一章正文。',
+      '',
+      '第2章 暗潮',
+      '',
+      '第二章正文。',
+      '',
+      '',
+    ].join('\n'))
+  })
+
+  it.each([
+    ['zh-CN', '三幕：抵达、追查、风暴前夜。', '故事大纲\n\n三幕：抵达、追查、风暴前夜。'],
+    ['zh-CN', '大纲还没写完。', '故事大纲\n\n大纲还没写完。'],
+    ['en-US', 'Three acts: arrival, inquiry, storm.', 'Story Outline\n\nThree acts: arrival, inquiry, storm.'],
+    ['en-US', '# Story Outline\n\nAct I begins at dusk.', 'Story Outline\n\nAct I begins at dusk.'],
+    ['zh-CN', '# あらすじ\n\n雨の夜の物語。', 'あらすじ\n\n雨の夜の物語。'],
+  ] as const)('纯文本 TXT 大纲标题补全与去重（%s）', async (writingLanguage, synopsis, expectedBlock) => {
+    mockCoreAndChapters(synopsis, [
+      { draftId: 1, chapterNumber: 1, version: 1, title: '起航', content: '正文。', ...authority(1) },
+    ])
+
+    const result = await exportNovel(
+      { format: 'txt', grantId: 'export-grant', includeOutline: true },
+      { ...projectSnapshot, novelConfig: { ...projectSnapshot.novelConfig, writingLanguage } },
+      projectSession,
+    )
+
+    expect(result).toEqual({ success: true, path: 'Project A.txt' })
+    const content = vi.mocked(ipc.invoke).mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3]
+    const chapterHeading = writingLanguage === 'en-US' ? 'Chapter 1 起航' : '第1章 起航'
+    expect(content).toBe(`Project A\n${banner}\n\n${expectedBlock}\n\n${banner}\n\n${chapterHeading}\n\n正文。\n\n`)
+  })
+
+  it('纯文本 TXT 大纲仅含分隔线标记时跳过空块', async () => {
+    mockCoreAndChapters('---\n\n======\n\n**======**\n\n# ======\n\n`======`\n\n---======---\n\n> ======')
+
+    const result = await exportNovel(
+      { format: 'txt', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result).toEqual({ success: true, path: 'Project A.txt' })
+    const content = vi.mocked(ipc.invoke).mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3]
+    expect(content).toBe(`Project A\n${banner}\n\n第1章 起航\n\n第一章正文。\n\n第2章 暗潮\n\n第二章正文。\n\n`)
+  })
+
+  it('纯文本 TXT 剥离行首引用符并在 Markdown 清理后移除包装等号分隔线', async () => {
+    mockCoreAndChapters([
+      '# 情节大纲',
+      '',
+      '## 第1章：雨夜残拓',
+      '沈砚收到半块拓片。',
+      '',
+      '**======**',
+      '',
+      '# ======',
+      '',
+      '`======`',
+      '',
+      '---======---',
+      '',
+      '> ======',
+      '',
+      '## 第2章：水下三响',
+      '水底传来三声敲击。',
+      '',
+      '> 本大纲已覆盖至第 10 章（全书 100 章），其余章节将在后续批次继续生成。',
+    ].join('\n'))
+
+    const result = await exportNovel(
+      { format: 'txt', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result).toEqual({ success: true, path: 'Project A.txt' })
+    const content = String(vi.mocked(ipc.invoke).mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3])
+    expect(content).toBe([
+      'Project A',
+      banner,
+      '',
+      '情节大纲',
+      '',
+      '第1章：雨夜残拓',
+      '沈砚收到半块拓片。',
+      '',
+      '第2章：水下三响',
+      '水底传来三声敲击。',
+      '',
+      '本大纲已覆盖至第 10 章（全书 100 章），其余章节将在后续批次继续生成。',
+      '',
+      banner,
+      '',
+      '第1章 起航',
+      '',
+      '第一章正文。',
+      '',
+      '第2章 暗潮',
+      '',
+      '第二章正文。',
+      '',
+      '',
+    ].join('\n'))
+    expect(content).not.toContain('> ')
+  })
+
+  it('分章 Markdown 写出大纲后定稿权威变化时中止并如实报告已写入大纲文件', async () => {
+    let authorityChecks = 0
+    vi.mocked(ipc.invokeWithProjectSession).mockImplementation((async (_session: ProjectSessionContext, channel: string) => {
+      if (channel === 'db:draft-export-snapshot') return [
+        { draftId: 1, chapterNumber: 1, version: 1, title: '起航', content: '正文一。', ...authority(1) },
+      ] as never
+      if (channel === 'db:project-core-get') return { synopsis: '# 情节大纲\n\n梗概。' } as never
+      if (channel === 'db:draft-export-authority-current') return (++authorityChecks < 3) as never
+      throw new Error(`Unexpected channel: ${channel}`)
+    }) as never)
+
+    const result = await exportNovel(
+      { format: 'split-md', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/重新确认导出.*已确认写入: Project A-[^/]+\/00_故事大纲\.md.*可能已写入: 无/u),
+    })
+    expect(vi.mocked(ipc.invoke).mock.calls.filter(([channel]) => channel === 'fs:grant-write-file').map(call => call[2]))
+      .toEqual([expect.stringMatching(/^Project A-[^/]+\/00_故事大纲\.md$/u)])
+  })
+
+  it.each(['not_committed', 'unknown'] as const)('分章 Markdown 写入大纲文件失败（%s）时立即停止且不写后续章节', async commitState => {
+    mockCoreAndChapters('# 情节大纲\n\n梗概。')
+    vi.mocked(ipc.invoke)
+      .mockResolvedValueOnce({ success: true } as never)
+      .mockResolvedValueOnce({
+        success: false,
+        commitState,
+        failure: commitState === 'not_committed' ? { code: 'SECURE_FS_ALREADY_EXISTS' } : undefined,
+        error: 'write failed',
+      } as never)
+
+    const result = await exportNovel(
+      { format: 'split-md', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result.success).toBe(false)
+    if (commitState === 'not_committed') {
+      expect(result.error).toMatch(/已确认写入: 无.*确定写入失败: Project A-[^/]+\/00_故事大纲\.md/u)
+    } else {
+      expect(result.error).toMatch(/可能已写入: Project A-[^/]+\/00_故事大纲\.md.*不要盲目重试/u)
+    }
+    expect(vi.mocked(ipc.invoke).mock.calls.filter(([channel]) => channel === 'fs:grant-write-file')).toHaveLength(1)
+  })
+
+  it('读取大纲期间项目会话过期时中止导出且不创建目录或文件', async () => {
+    vi.mocked(ipc.invokeWithProjectSession).mockImplementation((async (_session: ProjectSessionContext, channel: string) => {
+      if (channel === 'db:draft-export-snapshot') return [
+        { draftId: 1, chapterNumber: 1, version: 1, title: '起航', content: '正文一。', ...authority(1) },
+      ] as never
+      if (channel === 'db:project-core-get') {
+        setActiveProjectSessionContext({ ...projectSession, leaseId: 'lease-expired' })
+        return { synopsis: '# 情节大纲\n\n梗概。' } as never
+      }
+      throw new Error(`Unexpected channel: ${channel}`)
+    }) as never)
+
+    const result = await exportNovel(
+      { format: 'split-md', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result).toEqual({ success: false, error: expect.stringContaining('项目会话') })
+    expect(ipc.invoke).not.toHaveBeenCalled()
+  })
+
+  it('纯文本 TXT 带大纲遇到同名文件冲突时自动改名另存并保留大纲正文', async () => {
+    mockCoreAndChapters('# 情节大纲\n\n三幕梗概。', [
+      { draftId: 1, chapterNumber: 1, version: 1, title: '起航', content: '第一章正文。', ...authority(1) },
+    ])
+    vi.mocked(ipc.invoke)
+      .mockResolvedValueOnce({ success: false, commitState: 'not_committed', failure: { code: 'SECURE_FS_ALREADY_EXISTS' } } as never)
+      .mockResolvedValueOnce({ success: true } as never)
+
+    const result = await exportNovel(
+      { format: 'txt', grantId: 'export-grant', includeOutline: true },
+      projectSnapshot,
+      projectSession,
+    )
+
+    expect(result).toMatchObject({ success: true, path: expect.stringMatching(/^Project A-.+\.txt$/u) })
+    const writes = vi.mocked(ipc.invoke).mock.calls.filter(([channel]) => channel === 'fs:grant-write-file')
+    expect(writes).toHaveLength(2)
+    expect(writes[1]?.[3]).toContain('情节大纲\n\n三幕梗概。')
+    expect(writes[1]?.[3]).toContain('第1章 起航\n\n第一章正文。')
+  })
+})

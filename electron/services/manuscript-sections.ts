@@ -48,6 +48,7 @@ const RE_REF_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
 const PAGEKIN_TXT_BANNER = /^\ufeff?(?:[ \t]*\r?\n)*([^\r\n]+)\r?\n(={2,})[ \t]*\r?\n(?:[ \t]*\r?\n)+/u
 const PAGEKIN_MD_HEADER = /^\ufeff?(?:[ \t]*\r?\n)*(#[ \t]+\S[^\r\n]*)\r?\n(?:[ \t]*\r?\n)+>[ \t]*[^\r\n]*·[^\r\n]*\r?\n(?:[ \t]*\r?\n)+---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/u
 const OUTLINE_HEADING_PREFIX = /^#{1,3}[ \t]+(?:(?:情节大纲|故事大纲|剧情大纲|章节大纲|大纲|故事梗概|剧情梗概|内容梗概|梗概|故事简介|剧情简介|内容简介|plot[ \t]+outline|story[ \t]+outline|chapter[ \t]+outline|outline|story[ \t]+synopsis|synopsis|(?:story|plot)[ \t]+summary|プロットアウトライン|あらすじ)(?:$|\s|[:：])|(?:简介|summary)(?:$|[ \t]*[:：]))/iu
+const PLAIN_OUTLINE_HEADING = /^(?:(?:情节大纲|故事大纲|剧情大纲|章节大纲|大纲|故事梗概|剧情梗概|内容梗概|梗概|故事简介|剧情简介|内容简介|plot[ \t]+outline|story[ \t]+outline|chapter[ \t]+outline|outline|story[ \t]+synopsis|synopsis|(?:story|plot)[ \t]+summary|プロットアウトライン|あらすじ)(?:$|[\s:：])|(?:简介|summary)(?:$|[ \t]*[:：]))/iu
 const VOLUME_HEADING = /^(?:第[一二三四五六七八九十百千万零〇\d]+[卷部篇册辑季]|卷[一二三四五六七八九十百千万零〇\d]+|[上中下前后终外番][卷部篇]|(?:(?:volume|part|book|act)\s+|vol\.?\s*)(?:[ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten))(?:$|[\s:：·—–\-－（(])/iu
 
 function closedFences(content: string) {
@@ -137,23 +138,51 @@ function excerpt(text: string) {
   return text.length <= 220 ? text : text.slice(0, 160) + '…' + text.slice(-55)
 }
 
+function pagekinTxtOutlineEnd(page: ManuscriptPage): number | undefined {
+  if (page.page !== undefined || page.headings?.length) return undefined
+  const txtBanner = PAGEKIN_TXT_BANNER.exec(page.content)
+  if (!txtBanner) return undefined
+  const rawTitle = txtBanner[1]!
+  const bookTitle = rawTitle.trim()
+  const equals = txtBanner[2]!
+  if (!bookTitle || /^=+$/u.test(bookTitle)) return undefined
+  const afterBanner = page.content.slice(txtBanner[0].length)
+  const headerHeading = parseReferenceHeadingLine(bookTitle)
+  const afterOutline = stripPagekinTxtOutline(afterBanner, equals, bookTitle, rawTitle, headerHeading)
+  return afterOutline === undefined ? undefined : page.content.length - afterOutline.length
+}
+
 export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Section[] {
   const result: Section[] = []
   let id = 0
   const scanned = pages.map(page => {
     const headings: Boundary[] = []
+    const outlineEnd = pagekinTxtOutlineEnd(page)
+    if (outlineEnd !== undefined) {
+      const prefixLines = lines(page.content.slice(0, outlineEnd))
+      for (const entry of boundaries({ ...page, content: page.content.slice(outlineEnd) })) {
+        if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
+        headings.push({
+          ...entry,
+          line: entry.line + prefixLines,
+          offset: entry.offset + outlineEnd,
+          body: entry.body + outlineEnd,
+        })
+      }
+      if (headings.length > 0) return { page, headings, hasPagekinOutline: true }
+    }
     for (const entry of boundaries(page)) {
       if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
       headings.push(entry)
     }
-    return { page, headings }
+    return { page, headings, hasPagekinOutline: false }
   })
   const numbered = scanned.some(({ headings, page }) => headings.some(h => h.number > 0) || (page.number ?? 0) > 0)
   let chapterCount = 0
   const withFront = new Set<number>()
   const withChapter = new Set<number>()
   id = 0
-  for (const { page, headings } of scanned) {
+  for (const { page, headings, hasPagekinOutline } of scanned) {
     const { sourceIndex, content, title } = page
     const position = { sourceIndex, ...(page.page && { page: page.page }) }
     const fallback = {
@@ -176,12 +205,12 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
     const first = headings[0]
     const prefix = content.slice(0, first?.offset)
     const unmarked = !first && !lead && page.number === undefined
-    const embedded = headings.length === 1 && !first.level && first.number > 0 && prefix.trim().length > 0
+    const embedded = !hasPagekinOutline && headings.length === 1 && !first.level && first.number > 0 && prefix.trim().length > 0
       && (Boolean(page.number) || (first.weak && !/^(?:#\s+|《)/u.test(prefix)))
     const front = first ? !embedded && prefix.trim().length > 0
       : page.number === 0 || (unmarked && numbered && !chapterCount)
     if (front) {
-      const zero = page.number === 0
+      const zero = !hasPagekinOutline && page.number === 0
       if (zero) withChapter.delete(sourceIndex)
       else withFront.add(sourceIndex)
       const attachTo = !zero && chapterCount > 0
@@ -697,27 +726,93 @@ function findOutlineEndOffset(
   return chosen ? { offset: chosen.offset, firstNumber: chosen.firstNumber } : undefined
 }
 
+function inspectPlainChapterStart(
+  segment: string,
+): { valid: boolean; secondLine: string; weak: boolean } {
+  const [rawFirstLine = '', rawSecondLine = ''] = segment.split(/\r\n|\r|\n/u, 2)
+  const firstLine = rawFirstLine.trim()
+  const secondLine = rawSecondLine.trim()
+  const firstLineHeading = parseReferenceHeadingLine(firstLine)
+  const valid = firstLineHeading !== undefined
+    && firstLineHeading.level === 0
+    && firstLineHeading.number !== undefined
+    && !/^={2,}$/u.test(secondLine)
+  return { valid, secondLine, weak: firstLineHeading?.weak ?? false }
+}
+
+function stripPagekinTxtOutline(
+  afterBanner: string,
+  equals: string,
+  bookTitle: string,
+  rawTitle: string,
+  headerHeading: ReferenceHeadingLine | undefined,
+): string | undefined {
+  if (equals.length !== bookTitle.length * 2 && equals.length !== rawTitle.length * 2) {
+    return undefined
+  }
+  const firstBreak = afterBanner.search(/\r|\n/u)
+  if (firstBreak === -1) return undefined
+  const firstLine = afterBanner.slice(0, firstBreak).trim()
+  if (!PLAIN_OUTLINE_HEADING.test(firstLine) || sentenceEnd.test(firstLine)) return undefined
+
+  let cursor = firstBreak
+  while (cursor < afterBanner.length) {
+    const hit = afterBanner.indexOf(equals, cursor)
+    if (hit === -1) return undefined
+    cursor = hit + equals.length
+    const atLineStart = hit === 0 || afterBanner[hit - 1] === '\n' || afterBanner[hit - 1] === '\r'
+    if (!atLineStart) continue
+    if (afterBanner[cursor] === '=') {
+      while (cursor < afterBanner.length && afterBanner[cursor] === '=') cursor++
+      continue
+    }
+    let lineEnd = cursor
+    while (lineEnd < afterBanner.length && (afterBanner[lineEnd] === ' ' || afterBanner[lineEnd] === '\t')) lineEnd++
+    if (lineEnd >= afterBanner.length || (afterBanner[lineEnd] !== '\n' && afterBanner[lineEnd] !== '\r')) continue
+    if (!hasBlankLineBefore(afterBanner, hit)) continue
+    let nextStart = lineEnd + (afterBanner[lineEnd] === '\r' && afterBanner[lineEnd + 1] === '\n' ? 2 : 1)
+    let sawBlankAfter = false
+    while (nextStart < afterBanner.length) {
+      let probeEnd = nextStart
+      while (probeEnd < afterBanner.length && (afterBanner[probeEnd] === ' ' || afterBanner[probeEnd] === '\t')) probeEnd++
+      if (probeEnd < afterBanner.length && (afterBanner[probeEnd] === '\n' || afterBanner[probeEnd] === '\r')) {
+        sawBlankAfter = true
+        nextStart = probeEnd + (afterBanner[probeEnd] === '\r' && afterBanner[probeEnd + 1] === '\n' ? 2 : 1)
+      } else {
+        break
+      }
+    }
+    if (!sawBlankAfter || nextStart >= afterBanner.length) continue
+    const candidate = afterBanner.slice(nextStart)
+    const after = inspectPlainChapterStart(candidate)
+    if (!after.valid) return undefined
+    if ((headerHeading !== undefined || after.weak) && after.secondLine !== '') return undefined
+    return candidate
+  }
+  return undefined
+}
+
 function stripPagekinExportFrontMatter(
   raw: string,
 ): { content: string; matchedMergedMdExport: boolean } {
   const txtBanner = PAGEKIN_TXT_BANNER.exec(raw)
   if (txtBanner) {
-    const bookTitle = txtBanner[1]!.trim()
+    const rawTitle = txtBanner[1]!
+    const bookTitle = rawTitle.trim()
     const equals = txtBanner[2]!
     const afterBanner = raw.slice(txtBanner[0].length)
-    const [rawFirstLine = '', rawSecondLine = ''] = afterBanner.split(/\r?\n/u, 2)
-    const firstLine = rawFirstLine.trim()
-    const secondLine = rawSecondLine.trim()
     const headerHeading = parseReferenceHeadingLine(bookTitle)
-    const firstLineHeading = parseReferenceHeadingLine(firstLine)
-    const validChapterAfter = firstLineHeading !== undefined
-      && firstLineHeading.level === 0
-      && firstLineHeading.number !== undefined
-      && !/^={2,}$/u.test(secondLine)
-    const allowedHeader = headerHeading === undefined
-      || (equals.length === bookTitle.length * 2 && secondLine === '')
-    if (bookTitle && !/^=+$/u.test(bookTitle) && validChapterAfter && allowedHeader) {
-      return { content: afterBanner, matchedMergedMdExport: false }
+    if (bookTitle && !/^=+$/u.test(bookTitle)) {
+      const direct = inspectPlainChapterStart(afterBanner)
+      const allowedHeader = headerHeading === undefined
+        || (equals.length === bookTitle.length * 2 && direct.secondLine === '')
+      if (direct.valid && allowedHeader) {
+        return { content: afterBanner, matchedMergedMdExport: false }
+      }
+      const afterOutline = stripPagekinTxtOutline(afterBanner, equals, bookTitle, rawTitle, headerHeading)
+      if (afterOutline !== undefined) {
+        return { content: afterOutline, matchedMergedMdExport: false }
+      }
     }
   }
   const mdHeader = PAGEKIN_MD_HEADER.exec(raw)

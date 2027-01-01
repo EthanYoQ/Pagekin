@@ -37,7 +37,6 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
   const formatGroup = useId()
   const [format, setFormat] = useState<ExportFormat>('merged-md')
   const [includeOutline, setIncludeOutline] = useState(true)
-  const supportsOutline = format === 'merged-md'
   const [taskState, setTaskState] = useState<ExportTaskState | null>(null)
   const text = useLocaleStore(s => s.text)
   const activeTask = taskState && isProjectSessionCurrent(taskState.session) ? taskState : null
@@ -76,7 +75,7 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
     const options = {
       format,
       grantId: destination.grantId,
-      ...(supportsOutline && { includeOutline }),
+      includeOutline,
     }
     setTaskState({ session: projectSession, exporting: true, result: null })
     let res: Awaited<ReturnType<typeof exportNovel>>
@@ -154,12 +153,10 @@ export default function ExportDialog({ isOpen, onClose }: Props) {
             ))}
           </div>
 
-          {supportsOutline && (
-            <label className={cn('flex items-center gap-2 text-xs text-[var(--ink-2)]', optionCursor)}>
-              <input type="checkbox" checked={includeOutline} disabled={exporting} onChange={(e) => setIncludeOutline(e.target.checked)} />
-              {text('包含故事大纲', 'Include story outline', '物語のアウトラインを含める')}
-            </label>
-          )}
+          <label className={cn('flex items-center gap-2 text-xs text-[var(--ink-2)]', optionCursor)}>
+            <input type="checkbox" checked={includeOutline} disabled={exporting} onChange={(e) => setIncludeOutline(e.target.checked)} />
+            {text('包含故事大纲', 'Include story outline', '物語のアウトラインを含める')}
+          </label>
 
           {result && (
             <div role={result.success ? 'status' : 'alert'} className={cn(

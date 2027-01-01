@@ -18,7 +18,7 @@ import {
   sameProjectPathKey,
   sameProjectSessionContext,
 } from '../shared/project-session-context'
-import type { WritingLanguage } from '../shared/writing-language'
+import { type WritingLanguage, writingLanguageText } from '../shared/writing-language'
 import { pluralEn } from '../shared/plural-en'
 import { titleIsOwnChapterNumber } from '../shared/chapter-number-title'
 import { stripLeadingDuplicateChapterHeading } from '../shared/manuscript-heading-dedup'
@@ -224,6 +224,40 @@ function renderMarkdownChapter(
   return body ? `${heading}\n\n${body}` : heading
 }
 
+const PLAIN_OUTLINE_HEADING = /^(?:(?:情节大纲|故事大纲|剧情大纲|章节大纲|大纲|故事梗概|剧情梗概|内容梗概|梗概|故事简介|剧情简介|内容简介|plot[ \t]+outline|story[ \t]+outline|chapter[ \t]+outline|outline|story[ \t]+synopsis|synopsis|(?:story|plot)[ \t]+summary|プロットアウトライン|あらすじ)(?:$|[\s:：])|(?:简介|summary)(?:$|[ \t]*[:：]))/iu
+const SENTENCE_TERMINAL_END = /\p{Sentence_Terminal}[\p{Pe}\p{Pf}"']*$/u
+
+function markdownToPlainText(markdown: string, collapseBlankLines = false): string {
+  const plain = markdown
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/\*(.*?)\*/g, '$1')
+    .replace(/`(.*?)`/g, '$1')
+    .replace(/---+/g, '\n')
+  return (collapseBlankLines ? plain.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n') : plain).trim()
+}
+
+function formatPlainTextOutline(outline: string, writingLanguage: WritingLanguage): string {
+  const withoutQuotes = outline
+    .replace(/\r\n?/g, '\n')
+    .replace(/^[ \t]*(?:>[ \t]?)+/gm, '')
+  const plain = markdownToPlainText(withoutQuotes, true)
+    .replace(/^[ \t]*={2,}[ \t]*$/gm, '')
+    .replace(/\n(?:[ \t]*\n){2,}/g, '\n\n')
+    .trim()
+  if (!plain) return ''
+  const firstLine = plain.split('\n', 1)[0].trim()
+  if (PLAIN_OUTLINE_HEADING.test(firstLine) && !SENTENCE_TERMINAL_END.test(firstLine)) {
+    return plain
+  }
+  const heading = writingLanguageText(writingLanguage, '故事大纲', 'Story Outline')
+  return `${heading}\n\n${plain}`
+}
+
+function splitOutlineFileName(writingLanguage: WritingLanguage): string {
+  return writingLanguageText(writingLanguage, '00_故事大纲.md', '00_story_outline.md')
+}
+
 function exportOutputName(name: string, format: ExportFormat, disambiguate = false): string {
   const { stem, renamedDevice } = exportFileStem(name)
   const extension = { 'merged-md': '.md', 'split-md': '', txt: '.txt' }[format]
@@ -288,6 +322,17 @@ export async function exportNovel(
       `Found ${chapterContents.length} finalized ${pluralEn(chapterContents.length, 'chapter')}.`,
     ), uiLocale)
 
+    let outline = ''
+    if (options.includeOutline) {
+      const core = await ipc.invokeWithProjectSession(
+        projectSession,
+        'db:project-core-get',
+        projectSession.projectPath,
+      )
+      if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
+      outline = core?.synopsis?.trim() ?? ''
+    }
+
     let outputPath = exportOutputName(project.name, options.format)
     let singleContent: string | undefined
 
@@ -296,16 +341,8 @@ export async function exportNovel(
         let content = `# ${project.name}\n\n`
         content += `> ${project.novelConfig.genre} · ${project.novelConfig.targetAudience}\n\n---\n\n`
 
-        if (options.includeOutline) {
-          const core = await ipc.invokeWithProjectSession(
-            projectSession,
-            'db:project-core-get',
-            projectSession.projectPath,
-          )
-          if (!isProjectSessionCurrent(projectSession)) return staleExportResult(uiLocale)
-          if (core?.synopsis) {
-            content += core.synopsis + '\n\n---\n\n'
-          }
+        if (outline) {
+          content += `${outline}\n\n---\n\n`
         }
 
         for (const ch of chapterContents) {
@@ -332,7 +369,29 @@ export async function exportNovel(
           ['创建导出目录', 'create the export directory', 'エクスポート先フォルダーの作成'],
         )
 
-        for (const ch of chapterContents) {
+        const outlineFileName = splitOutlineFileName(project.novelConfig.writingLanguage)
+        const splitFiles: Array<{ name: string; content: string; action: ActionName }> = [
+          ...(outline ? [{
+            name: outlineFileName,
+            content: outline,
+            action: [
+              `导出大纲 ${outlineFileName}`,
+              `export outline ${outlineFileName}`,
+              `${outlineFileName} のエクスポート`,
+            ] as const,
+          }] : []),
+          ...chapterContents.map(ch => ({
+            name: ch.name,
+            content: ch.markdownContent,
+            action: [
+              `导出章节 chapter_${ch.chapterNumber}.md`,
+              `export chapter chapter_${ch.chapterNumber}.md`,
+              `chapter_${ch.chapterNumber}.md のエクスポート`,
+            ] as const,
+          })),
+        ]
+
+        for (const file of splitFiles) {
           const stillCurrent = await ipc.invokeWithProjectSession(
             projectSession,
             'db:draft-export-authority-current',
@@ -343,11 +402,9 @@ export async function exportNovel(
             return staleSplitExportResult(uiLocale, writtenSplitFiles)
           }
           if (!stillCurrent) return changedFinalizationResult(uiLocale, writtenSplitFiles)
-          activeWritePath = `${outputPath}/${ch.name}`
-          const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, activeWritePath, ch.markdownContent)
-          requireExportWriteSuccess(writeResult, [
-            `导出章节 chapter_${ch.chapterNumber}.md`, `export chapter chapter_${ch.chapterNumber}.md`, `chapter_${ch.chapterNumber}.md のエクスポート`,
-          ])
+          activeWritePath = `${outputPath}/${file.name}`
+          const writeResult = await ipc.invoke('fs:grant-write-file', options.grantId, activeWritePath, file.content)
+          requireExportWriteSuccess(writeResult, file.action)
           writtenSplitFiles.push(activeWritePath)
           activeWritePath = undefined
           if (!isProjectSessionCurrent(projectSession)) {
@@ -359,17 +416,17 @@ export async function exportNovel(
       }
 
       case 'txt': {
-        let content = `${project.name}\n${'='.repeat(project.name.length * 2)}\n\n`
+        const bannerRule = '='.repeat(project.name.length * 2)
+        let content = `${project.name}\n${bannerRule}\n\n`
+        const plainOutline = outline
+          ? formatPlainTextOutline(outline, project.novelConfig.writingLanguage)
+          : ''
+        if (plainOutline) {
+          content += `${plainOutline}\n\n${bannerRule}\n\n`
+        }
 
         for (const ch of chapterContents) {
-          const plainText = ch.markdownContent
-            .replace(/^#{1,6}\s+/gm, '')
-            .replace(/\*\*(.*?)\*\*/g, '$1')
-            .replace(/\*(.*?)\*/g, '$1')
-            .replace(/`(.*?)`/g, '$1')
-            .replace(/---+/g, '\n')
-            .trim()
-
+          const plainText = markdownToPlainText(ch.markdownContent)
           content += `${plainText}\n\n`
         }
 
