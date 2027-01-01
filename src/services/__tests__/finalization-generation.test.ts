@@ -53,7 +53,7 @@ it('旧角色坏 JSON stop 候选交由 main 有界修复，仅提交最后有�
 it.each([false, true])('重新准入缺失或取消的 slot 后执行，历史取消=%s', async cancelled => {
  const invoke = vi.fn(async (channel: string, request: unknown) => {
   if (channel === 'finalization-generation:read') return cancelled ? { ...stored, view: { ...view, status: 'cancelled' } } : null
-  if (channel === 'finalization-generation:begin') { expect(request).toEqual({ slot, modelId: cancelled ? '原模型' : '新模型' }); return { ...stored, attemptCount: 0, view: { ...view, artifacts: [], ledger: { physicalRequests: 9 } } } }
+  if (channel === 'finalization-generation:begin') { expect(request).toEqual({ slot, modelId: '新模型' }); return { ...stored, attemptCount: 0, view: { ...view, artifacts: [], ledger: { physicalRequests: 9 } } } }
   if (channel === 'finalization-generation:execute') { expect(request).toEqual({ handle }); return { run: view, outcome: { status: 'completed', finishReason: 'stop', receipt: { visibleArtifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } } } } }
   if (channel === 'finalization-generation:commit') return effect
   throw new Error(channel)
@@ -167,10 +167,15 @@ it('回放已有的正常结束但不可用的候选：同样报结果不可用�
  await expect(runFinalizationGeneration(setup(invoke))).rejects.toThrow('FINALIZATION_GENERATION_RESULT_UNUSABLE')
  expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['finalization-generation:read', 'finalization-generation:begin'])
 })
-it.each([[0, '新模型'], [1, '原模型']])('恢复的运行发过 %s 次请求、没带重试号：开始时交出%s', async (attemptCount, modelId) => {
+it.each([
+ ['未发过请求', { attemptCount: 0, view: { ...view, artifacts: [] } }, '新模型'],
+ ['已发请求但无可用候选且不在途', { attemptCount: 1, view: { ...view, artifacts: [] } }, '新模型'],
+ ['已发请求且存在可复用完成候选', { attemptCount: 1, view }, '原模型'],
+ ['已发请求且仍在途', { attemptCount: 1, view: { ...view, artifacts: [] }, latestAttempt: { attemptId: '甲', inFlight: true, finishReason: null, failureCode: null } }, '原模型'],
+] as const)('恢复的运行（%s）、没带重试号：开始时交出%s', async (_label, patch, modelId) => {
  const begin = vi.fn()
  const invoke = vi.fn(async (channel: string, request: unknown) => {
-  if (channel === 'finalization-generation:read') return { ...stored, attemptCount, view: { ...view, artifacts: [] } }
+  if (channel === 'finalization-generation:read') return { ...stored, ...patch }
   if (channel === 'finalization-generation:begin') { begin(request); return { ...stored, effect } }
   throw new Error(channel)
  })
@@ -350,4 +355,251 @@ it.each([408, 429, 500, 503, 200, undefined])('瞬时 HTTP %s 或断流仍抛 FI
   throw new Error(channel)
  })
  await expect(runFinalizationGeneration(setup(invoke))).rejects.toThrow('FINALIZATION_GENERATION_INCOMPLETE')
+})
+
+const characterIdentity = {
+ projectId: '项目',
+ epoch: '原会话',
+ source,
+ content: '林岚走进北塔。沈砚留在石阶下。',
+ projectionGeneration: 1,
+ identityRevision: 1,
+ identityStatus: 'bound' as const,
+ sourceOrder: { chapterNumber: 1, authoritativeFinalizationRevision: 1 },
+ characters: [
+  { characterId: 'character-lan', displayNameSnapshot: '林岚', aliases: [], fields: [] },
+  { characterId: 'character-shen', displayNameSnapshot: '沈砚', aliases: [], fields: [] },
+ ],
+}
+const invalidCharacterPayload = JSON.stringify({
+ updates: [{ characterId: 'character-shen', currentState: { location: '石阶下' } }],
+})
+const validCharacterPayload = JSON.stringify({
+ updates: [{ characterId: 'character-lan', currentState: { location: '北塔' }, evidence: { text: '林岚走进北塔。' } }],
+})
+
+it.each([
+ ['budgetDiagnostics 含 ROOT_BUDGET_EXHAUSTED', { budgetDiagnostics: [{ attemptId: 'att-1', requestedOutputTokens: 1000, reservedTokens: 1000, actual: null, actualState: 'settled', finishReason: 'stop', failureCode: 'ROOT_BUDGET_EXHAUSTED', reasons: [] }] }],
+ ['ledger.blockedCode 为 ROOT_BUDGET_EXHAUSTED', { ledger: { physicalRequests: 1, blockedCode: 'ROOT_BUDGET_EXHAUSTED' } }],
+] as const)('#1642 attemptCount=1 角色卡候选违约且 %s 时切换模型 B 不再被锁死在旧模型', async (_label, viewExtra) => {
+ const characterSlot = { ...slot, stepKey: 'character_cards' as const }
+ const characterEffect = { success: true, stepKey: 'character_cards' }
+ const begin = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read') {
+   return {
+    ...stored,
+    attemptCount: 1,
+    modelId: '模型A',
+    latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: 'stop', failureCode: null },
+    context: { slot: characterSlot, identity: characterIdentity },
+    view: {
+     ...view,
+     ...viewExtra,
+     artifacts: [{ ...candidate, text: invalidCharacterPayload }],
+    },
+   }
+  }
+  if (channel === 'finalization-generation:begin') {
+   begin(request)
+   return { ...stored, modelId: '模型B', context: { slot: characterSlot, identity: characterIdentity }, effect: characterEffect }
+  }
+  throw new Error(channel)
+ })
+ await expect(runFinalizationGeneration({ ...setup(invoke), slot: characterSlot, modelId: () => '模型B' })).resolves.toEqual(characterEffect)
+ expect(begin).toHaveBeenCalledWith({ slot: characterSlot, modelId: '模型B' })
+})
+
+it('#1642 attemptCount=1 角色卡候选违约（无 budgetDiagnostics 阻断）时切换模型 B 向 begin 传新模型 B', async () => {
+ const characterSlot = { ...slot, stepKey: 'character_cards' as const }
+ const characterEffect = { success: true, stepKey: 'character_cards' }
+ const begin = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read') {
+   return {
+    ...stored,
+    attemptCount: 1,
+    modelId: '模型A',
+    latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: 'stop', failureCode: null },
+    context: { slot: characterSlot, identity: characterIdentity },
+    view: { ...view, artifacts: [{ ...candidate, text: invalidCharacterPayload }] },
+   }
+  }
+  if (channel === 'finalization-generation:begin') {
+   begin(request)
+   return { ...stored, modelId: '模型B', context: { slot: characterSlot, identity: characterIdentity }, effect: characterEffect }
+  }
+  throw new Error(channel)
+ })
+ await expect(runFinalizationGeneration({ ...setup(invoke), slot: characterSlot, modelId: () => '模型B' })).resolves.toEqual(characterEffect)
+ expect(begin).toHaveBeenCalledWith({ slot: characterSlot, modelId: '模型B' })
+})
+
+it('#1642 attemptCount=1 角色卡候选违约且未切换模型时仍交出原模型 A 走原有有界修复路径', async () => {
+ const characterSlot = { ...slot, stepKey: 'character_cards' as const }
+ const repaired = { ...candidate, artifactId: '修复候选', text: validCharacterPayload, textHash: 'c'.repeat(64) }
+ const characterEffect = { success: true, stepKey: 'character_cards' }
+ const begin = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read') {
+   return {
+    ...stored,
+    attemptCount: 1,
+    modelId: '模型A',
+    latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: 'stop', failureCode: null },
+    context: { slot: characterSlot, identity: characterIdentity },
+    view: { ...view, artifacts: [{ ...candidate, text: invalidCharacterPayload }] },
+   }
+  }
+  if (channel === 'finalization-generation:begin') {
+   begin(request)
+   return {
+    ...stored,
+    attemptCount: 1,
+    modelId: '模型A',
+    latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: 'stop', failureCode: null },
+    context: { slot: characterSlot, identity: characterIdentity },
+    view: { ...view, artifacts: [{ ...candidate, text: invalidCharacterPayload }] },
+   }
+  }
+  if (channel === 'finalization-generation:execute') {
+   return {
+    run: { ...view, artifacts: [{ ...candidate, text: invalidCharacterPayload }, repaired] },
+    outcome: { status: 'completed', finishReason: 'stop', receipt: { visibleArtifact: { artifactId: repaired.artifactId, revision: repaired.revision, textHash: repaired.textHash } } },
+   }
+  }
+  if (channel === 'finalization-generation:commit') {
+   expect(request).toEqual({ handle, artifact: { artifactId: repaired.artifactId, revision: repaired.revision, textHash: repaired.textHash } })
+   return characterEffect
+  }
+  throw new Error(channel)
+ })
+ await expect(runFinalizationGeneration({ ...setup(invoke), slot: characterSlot, modelId: () => '模型A' })).resolves.toEqual(characterEffect)
+ expect(begin).toHaveBeenCalledWith({ slot: characterSlot, modelId: '模型A' })
+ expect(invoke.mock.calls.map(([channel]) => channel)).toEqual([
+  'finalization-generation:read',
+  'finalization-generation:begin',
+  'finalization-generation:execute',
+  'finalization-generation:commit',
+ ])
+})
+
+it('#1642 attemptCount=1 角色卡候选合法时沿用原模型 A 不调用 options.modelId()', async () => {
+ const characterSlot = { ...slot, stepKey: 'character_cards' as const }
+ const characterEffect = { success: true, stepKey: 'character_cards' }
+ const begin = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read') {
+   return {
+    ...stored,
+    attemptCount: 1,
+    modelId: '模型A',
+    latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: 'stop', failureCode: null },
+    context: { slot: characterSlot, identity: characterIdentity },
+    view: { ...view, artifacts: [{ ...candidate, text: validCharacterPayload }] },
+   }
+  }
+  if (channel === 'finalization-generation:begin') {
+   begin(request)
+   return { ...stored, modelId: '模型A', context: { slot: characterSlot, identity: characterIdentity }, effect: characterEffect }
+  }
+  throw new Error(channel)
+ })
+ const options = { ...setup(invoke), slot: characterSlot, modelId: vi.fn(() => '模型B') }
+ await expect(runFinalizationGeneration(options)).resolves.toEqual(characterEffect)
+ expect(options.modelId).not.toHaveBeenCalled()
+ expect(begin).toHaveBeenCalledWith({ slot: characterSlot, modelId: '模型A' })
+})
+
+it.each([
+ [true, { handle, artifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash }, allowPartialCommit: true }],
+ [false, { handle, artifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } }],
+ [undefined, { handle, artifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } }],
+] as const)('#1642 allowPartialCommit=%s 时向 finalization-generation:commit 透传匹配参数', async (allowPartialCommit, expectedCommitRequest) => {
+ const commit = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read' || channel === 'finalization-generation:begin') return stored
+  if (channel === 'finalization-generation:commit') {
+   commit(request)
+   return effect
+  }
+  throw new Error(channel)
+ })
+ const options = {
+  ...setup(invoke),
+  ...(allowPartialCommit !== undefined ? { allowPartialCommit } : {}),
+ }
+ await expect(runFinalizationGeneration(options)).resolves.toEqual(effect)
+ expect(commit).toHaveBeenCalledWith(expectedCommitRequest)
+})
+
+it('#1642 budgetDiagnostics 含早期已恢复的 NETWORK_ERROR 且最新候选合法已完成时，复用原模型提交而不调用 options.modelId()', async () => {
+ const characterSlot = { ...slot, stepKey: 'character_cards' as const }
+ const characterEffect = { success: true, stepKey: 'character_cards' }
+ const begin = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read') {
+   return {
+    ...stored,
+    attemptCount: 2,
+    modelId: '已删旧模型',
+    latestAttempt: { attemptId: 'att-2', inFlight: false, finishReason: 'stop', failureCode: null },
+    context: { slot: characterSlot, identity: characterIdentity },
+    view: {
+     ...view,
+     ledger: { physicalRequests: 2 },
+     budgetDiagnostics: [
+      { attemptId: 'att-1', requestedOutputTokens: 1000, reservedTokens: 1000, actual: null, actualState: 'settled', finishReason: 'error', failureCode: 'NETWORK_ERROR', reasons: [] },
+      { attemptId: 'att-2', requestedOutputTokens: 1000, reservedTokens: 1000, actual: 500, actualState: 'settled', finishReason: 'stop', failureCode: null, reasons: [] },
+     ],
+     artifacts: [{ ...candidate, text: validCharacterPayload }],
+    },
+   }
+  }
+  if (channel === 'finalization-generation:begin') {
+   begin(request)
+   return { ...stored, modelId: '已删旧模型', context: { slot: characterSlot, identity: characterIdentity }, effect: characterEffect }
+  }
+  throw new Error(channel)
+ })
+ const modelId = vi.fn(() => { throw new Error('GENERATION_MODEL_REQUIRED') })
+ const options = { ...setup(invoke), slot: characterSlot, modelId }
+ await expect(runFinalizationGeneration(options)).resolves.toEqual(characterEffect)
+ expect(modelId).not.toHaveBeenCalled()
+ expect(begin).toHaveBeenCalledWith({ slot: characterSlot, modelId: '已删旧模型' })
+})
+
+it('#1642 budgetDiagnostics 含 ROOT_BUDGET_EXHAUSTED 时即便候选合法仍解锁换模型调用 options.modelId()', async () => {
+ const characterSlot = { ...slot, stepKey: 'character_cards' as const }
+ const characterEffect = { success: true, stepKey: 'character_cards' }
+ const begin = vi.fn()
+ const invoke = vi.fn(async (channel: string, request: unknown) => {
+  if (channel === 'finalization-generation:read') {
+   return {
+    ...stored,
+    attemptCount: 1,
+    modelId: '模型A',
+    latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: 'stop', failureCode: null },
+    context: { slot: characterSlot, identity: characterIdentity },
+    view: {
+     ...view,
+     ledger: { physicalRequests: 1 },
+     budgetDiagnostics: [
+      { attemptId: 'att-1', requestedOutputTokens: 1000, reservedTokens: 1000, actual: null, actualState: 'settled', finishReason: 'stop', failureCode: 'ROOT_BUDGET_EXHAUSTED', reasons: [] },
+     ],
+     artifacts: [{ ...candidate, text: validCharacterPayload }],
+    },
+   }
+  }
+  if (channel === 'finalization-generation:begin') {
+   begin(request)
+   return { ...stored, modelId: '模型B', context: { slot: characterSlot, identity: characterIdentity }, effect: characterEffect }
+  }
+  throw new Error(channel)
+ })
+ const modelId = vi.fn(() => '模型B')
+ const options = { ...setup(invoke), slot: characterSlot, modelId }
+ await expect(runFinalizationGeneration(options)).resolves.toEqual(characterEffect)
+ expect(modelId).toHaveBeenCalledTimes(1)
+ expect(begin).toHaveBeenCalledWith({ slot: characterSlot, modelId: '模型B' })
 })

@@ -88,4 +88,63 @@ describe('project-scoped IPC session transport', () => {
       'content',
     )
   })
+
+  it('routes all three finalization character-repair channels through project session context', async () => {
+    const activeSession = {
+      projectId: 'project-A',
+      leaseId: 'lease-A',
+      projectPath: 'C:/projects/A',
+    }
+    const explicitSession = {
+      projectId: 'project-B',
+      leaseId: 'lease-B',
+      projectPath: 'C:/projects/B',
+    }
+    const repairInput = {
+      finalizationId: 'fin-1',
+      draftId: 1,
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      kind: 'partial' as const,
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '沈砚缺少原文依据',
+      failedItems: [
+        {
+          characterId: 'character-shen',
+          characterName: '沈砚',
+          code: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+          field: 'evidence',
+          reason: '缺少原文依据',
+        },
+      ],
+    }
+
+    invoke.mockResolvedValue([])
+    await ipc.invoke('finalization:character-repairs-list')
+    expect(invoke).toHaveBeenLastCalledWith('finalization:character-repairs-list', activeSession)
+
+    await ipc.invokeWithProjectSession(explicitSession, 'finalization:character-repairs-list')
+    expect(invoke).toHaveBeenLastCalledWith('finalization:character-repairs-list', explicitSession)
+
+    invoke.mockResolvedValue({ ...repairInput, version: 1, status: 'open', appliedCharacterNames: [], createdAt: '', updatedAt: '' })
+    await ipc.invoke('finalization:character-repairs-record', repairInput)
+    expect(invoke).toHaveBeenLastCalledWith('finalization:character-repairs-record', repairInput, activeSession)
+
+    await ipc.invokeWithProjectSession(explicitSession, 'finalization:character-repairs-record', repairInput)
+    expect(invoke).toHaveBeenLastCalledWith('finalization:character-repairs-record', repairInput, explicitSession)
+
+    invoke.mockResolvedValue({ handled: true, record: null })
+    await ipc.invoke('finalization:character-repairs-mark-handled', 'fin-1')
+    expect(invoke).toHaveBeenLastCalledWith('finalization:character-repairs-mark-handled', 'fin-1', activeSession)
+
+    await ipc.invokeWithProjectSession(explicitSession, 'finalization:character-repairs-mark-handled', 'fin-1')
+    expect(invoke).toHaveBeenLastCalledWith('finalization:character-repairs-mark-handled', 'fin-1', explicitSession)
+
+    invoke.mockClear()
+    setActiveProjectSessionContext(null)
+    await expect(ipc.invoke('finalization:character-repairs-list')).rejects.toThrow('GENERATION_PROJECT_SESSION_REQUIRED')
+    await expect(ipc.invoke('finalization:character-repairs-record', repairInput)).rejects.toThrow('GENERATION_PROJECT_SESSION_REQUIRED')
+    await expect(ipc.invoke('finalization:character-repairs-mark-handled', 'fin-1')).rejects.toThrow('GENERATION_PROJECT_SESSION_REQUIRED')
+    expect(invoke).not.toHaveBeenCalled()
+  })
 })

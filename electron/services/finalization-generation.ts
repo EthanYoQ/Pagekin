@@ -2,13 +2,15 @@ import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
 import { rootBudgetExhausted } from '../../src/shared/generation-contract'
-import type {
-  FinalizationGenerationChannels,
-  FinalizationGenerationContext,
-  FinalizationGenerationEffect,
-  FinalizationGenerationRefreshAttempt,
-  FinalizationGenerationRunSnapshot,
-  FinalizationGenerationSlot,
+import {
+  characterContractFailure,
+  hasReusableFinalizationCandidate,
+  type FinalizationGenerationChannels,
+  type FinalizationGenerationContext,
+  type FinalizationGenerationEffect,
+  type FinalizationGenerationRefreshAttempt,
+  type FinalizationGenerationRunSnapshot,
+  type FinalizationGenerationSlot,
 } from '../../src/shared/finalization-generation'
 import {
   FINALIZATION_CONTENT_FILTERED,
@@ -24,7 +26,6 @@ import {
 import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-character-generation'
 import {
   parseFinalizedCharacterStateResponse,
-  type FinalizedCharacterContext,
   type FinalizedCharacterRejectedItem,
   type FinalizedSourceIdentity,
 } from '../../src/shared/finalized-continuity'
@@ -62,21 +63,7 @@ import {
 } from './finalized-character-repair-store'
 import type { CharacterProposalService } from './character-proposal-service'
 
-export function characterContractFailure(text: string, identity: FinalizedCharacterContext): Error | undefined {
-  try {
-    parseFinalizedCharacterStateResponse(text, identity)
-    return undefined
-  } catch (error) {
-    if (
-      error instanceof SyntaxError
-      || (error instanceof Error
-        && /^FINALIZED_CHARACTER_(UPDATES_INVALID|UPDATE_INVALID|EVIDENCE_MISSING|EVIDENCE_NOT_UNIQUE|EVIDENCE_INVALID|FIELD_INVALID|IDENTITY_REQUIRED|DUPLICATE_ID)$/.test(error.message))
-    ) {
-      return error
-    }
-    throw error
-  }
-}
+export { characterContractFailure }
 
 function legacyPostProcessStepSucceeded(
   db: Database.Database,
@@ -137,13 +124,21 @@ function hasLatestCompletedCandidate(
   view: MainGenerationRunView,
   receipt: GenerationExecutionReceipt | undefined,
 ): boolean {
-  if (!receipt || receipt.failureCode || receipt.result?.finishReason !== 'stop' || !receipt.artifact?.text.trim()) {
+  if (!receipt || !receipt.artifact?.text.trim()) {
     return false
   }
-  const latestCandidate = (view.candidates ?? view.artifacts).at(-1)
-  return latestCandidate?.artifactId === receipt.artifact.artifactId
-    && latestCandidate.status === 'completed'
-    && latestCandidate.compositionEligible === true
+  return hasReusableFinalizationCandidate(
+    {
+      view,
+      latestAttempt: {
+        attemptId: receipt.attempt.attemptId,
+        inFlight: ['reserved', 'dispatch-marked'].includes(receipt.attempt.status),
+        finishReason: receipt.result?.finishReason ?? null,
+        failureCode: receipt.failureCode || null,
+      },
+    },
+    { expectedArtifactId: receipt.artifact.artifactId },
+  )
 }
 
 export interface FinalizationBeginPlanHelpers {
@@ -333,7 +328,7 @@ export class FinalizationGeneration {
     return { ...snapshot, state: 'failed', failureCode }
   }
 
-  private hasReusablePendingRefreshCandidate(
+  private hasReusableUnsealedCandidate(
     prior: DurableGenerationRun,
     priorContext: FinalizationGenerationContext,
     notesStatus: ReturnType<typeof readFinalizedNotesStatus>,
@@ -416,6 +411,9 @@ export class FinalizationGeneration {
         if (priorInFlight || (!hasOpenRepair && !priorFailed)) {
           throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
         }
+        if (hasOpenRepair && !explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {
+          return { kind: 'reuse', run: prior }
+        }
         uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
       } else if (
         !priorIsRefresh
@@ -428,7 +426,7 @@ export class FinalizationGeneration {
       } else {
         const inFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
         if (inFlight) return { kind: 'reuse', run: prior }
-        if (!explicitRetry && this.hasReusablePendingRefreshCandidate(prior, priorContext!, notesStatus, helpers)) {
+        if (!explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {
           return { kind: 'reuse', run: prior }
         }
         uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
@@ -449,7 +447,7 @@ export class FinalizationGeneration {
       const priorInFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
       if (priorInFlight) return { kind: 'reuse', run: prior }
       const notesStatus = readFinalizedNotesStatus(this.db, slot.source.draftId)
-      if (!explicitRetry && this.hasReusablePendingRefreshCandidate(prior, priorContext!, notesStatus, helpers)) {
+      if (!explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {
         return { kind: 'reuse', run: prior }
       }
       if (hasOpenRepair) {
@@ -739,18 +737,53 @@ export class FinalizationGeneration {
           let cancelledProposals = false
           if (!hasPartialRejections) {
             cancelledProposals = characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
-          } else if (hasStageableUnresolved) {
-            const replacedGroupKeys = new Set(
+          } else if (hasStageableUnresolved || characterProof.response.updates.length > 0) {
+            const labelCounts = new Map<string, number>()
+            const characterLabelKeysById = new Map<string, Set<string>>()
+            for (const character of characterProof.context.characters) {
+              const keys = new Set<string>()
+              const primaryKey = characterRosterIdentityKey(character.displayNameSnapshot)
+              if (primaryKey) keys.add(primaryKey)
+              for (const alias of character.aliases) {
+                const aliasKey = characterRosterIdentityKey(alias)
+                if (aliasKey) keys.add(aliasKey)
+              }
+              characterLabelKeysById.set(character.characterId, keys)
+              for (const key of keys) {
+                labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1)
+              }
+            }
+            const replacedByUnresolvedKeys = new Set(
               characterProof.response.unresolved
                 .map(item => characterRosterIdentityKey(item.displayName))
                 .filter(Boolean),
             )
-            if (replacedGroupKeys.size > 0) {
+            const acceptedUpdateIds = new Set(characterProof.response.updates.map(item => item.characterId))
+            const uniqueUpdatedLabelKeys = new Set<string>()
+            for (const characterId of acceptedUpdateIds) {
+              const keys = characterLabelKeysById.get(characterId)
+              if (!keys) continue
+              for (const key of keys) {
+                if (labelCounts.get(key) === 1) {
+                  uniqueUpdatedLabelKeys.add(key)
+                }
+              }
+            }
+            if (replacedByUnresolvedKeys.size > 0 || acceptedUpdateIds.size > 0) {
               const revision = characters.identitySnapshot().revision
               for (const group of characters.listPendingFinalizedGroups()) {
-                if (!replacedGroupKeys.has(group.groupKey)) continue
+                const replacedByUnresolved = replacedByUnresolvedKeys.has(group.groupKey)
+                const replacedByUniqueUpdatedLabel = uniqueUpdatedLabelKeys.has(group.groupKey)
                 const items = group.occurrences
-                  .filter(occurrence => occurrence.finalizationId === context.slot.source.finalizationId)
+                  .filter(occurrence => {
+                    if (occurrence.finalizationId !== context.slot.source.finalizationId) return false
+                    if (replacedByUnresolved) return true
+                    if (occurrence.candidateIds.length === 1) {
+                      return acceptedUpdateIds.has(occurrence.candidateIds[0]!)
+                    }
+                    if (occurrence.candidateIds.length > 1) return false
+                    return replacedByUniqueUpdatedLabel
+                  })
                   .map(occurrence => ({
                     proposalBatchId: occurrence.proposalBatchId,
                     selectionKey: occurrence.selectionKey,
