@@ -670,4 +670,30 @@ describe('character-key-items-merge', () => {
         .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
     }
   })
+
+  it('consume 无显式数量时拒收带数字括号附注的 unit 防止误删库存，并保留 legacySealedReplay 与定性附注兼容', () => {
+    for (const unit of ['颗（2）', '颗（2颗）', '颗(-2)', '两（1,000）']) {
+      let caught: unknown
+      try {
+        parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit }], 0)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, unit).toBeInstanceOf(FinalizedKeyItemFieldError)
+      expect(caught, unit).toMatchObject({
+        updateIndex: 0,
+        itemIndex: 0,
+        field: 'keyItemsDelta[0].unit',
+        detail: 'consume numeric detail requires explicit quantity or delta',
+      })
+    }
+    expect(applyKeyItemsDelta('回春丹（10颗）', [{ op: 'consume', item: '回春丹', unit: '颗（2）' }]))
+      .toBe('回春丹（10颗）')
+    const explicitDelta = parseKeyItemsDelta([{ op: 'consume', item: '回春丹', delta: -2, unit: '颗（2）' }], 0)!
+    expect(applyKeyItemsDelta('回春丹（10颗）', explicitDelta)).toBe('回春丹（8颗，(2)）')
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit: '颗（2）' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'consume', item: '回春丹', unit: '颗', detail: '(2)' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit: '颗（上品）' }], 0))
+      .toEqual([{ op: 'consume', item: '回春丹', unit: '颗', detail: '上品' }])
+  })
 })

@@ -673,6 +673,11 @@ type LooseJsonScanResult = { ok: true; found: LooseJsonValue[]; unclosedBrackets
 
 function scanLooseJsonValues(source: string, budget: ScanWorkBudget): LooseJsonScanResult {
   const found: LooseJsonValue[] = [], unclosedBrackets: number[] = []
+  const isNestedBracketStart = (pos: number): boolean => {
+    let i = pos + 1
+    while (i < source.length && /\s/u.test(source[i]!)) i += 1
+    return source[i] === '{' || source[i] === '['
+  }
   for (let from = 0; from < source.length;) {
     if (budget.exceeded || budget.remaining <= 0) { budget.exceeded = true; return { ok: false } }
     const o = source.indexOf('{', from), a = source.indexOf('[', from)
@@ -681,10 +686,7 @@ function scanLooseJsonValues(source: string, budget: ScanWorkBudget): LooseJsonS
     const end = findBalancedJsonEnd(source, start, budget)
     if (budget.exceeded) return { ok: false }
     if (end === undefined) {
-      if (source[start] === '{') return { ok: false }
-      let nextNonWs = start + 1
-      while (nextNonWs < source.length && /\s/u.test(source[nextNonWs]!)) nextNonWs += 1
-      if (source[nextNonWs] === '{' || source[nextNonWs] === '[') return { ok: false }
+      if (source[start] === '{' || isNestedBracketStart(start)) return { ok: false }
       unclosedBrackets.push(start); from = start + 1; continue
     }
     if (!chargeScanBudget(budget, end - start + 1)) return { ok: false }
@@ -693,8 +695,13 @@ function scanLooseJsonValues(source: string, budget: ScanWorkBudget): LooseJsonS
     if (parsed.ok) { found.push({ value: parsed.value, start, end }); from = end + 1; continue }
     if (source[start] === '{') {
       if (JSON_LIKE_OBJECT_TOKEN.test(slice)) return { ok: false }
-      from = end + 1
-    } else from = start + 1
+    } else {
+      const objIdx = slice.indexOf('{')
+      if (isNestedBracketStart(start) || (objIdx !== -1 && JSON_LIKE_OBJECT_TOKEN.test(slice.slice(objIdx + 1)))) {
+        return { ok: false }
+      }
+    }
+    from = end + 1
   }
   return { ok: true, found, unclosedBrackets }
 }
@@ -858,13 +865,12 @@ function mergeRecentEvents(previous: string, incoming: string): string {
   const a = previous.trim(), b = incoming.trim()
   if (!a) return incoming
   if (!b) return previous
-  const prevClauses = splitRecentEventClauses(a)
+  let lastKey = splitRecentEventClauses(a).map(normalizeRecentEventClause).filter(Boolean).at(-1) ?? ''
   const nextClauses = splitRecentEventClauses(b)
-  const seen = new Set(prevClauses.map(normalizeRecentEventClause))
   const additions = nextClauses.filter(clause => {
     const key = normalizeRecentEventClause(clause)
-    if (!key || seen.has(key)) return false
-    seen.add(key)
+    if (!key || key === lastKey) return false
+    lastKey = key
     return true
   })
   if (!additions.length) return previous

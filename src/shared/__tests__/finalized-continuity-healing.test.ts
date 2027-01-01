@@ -860,6 +860,24 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     }), makeContext(reversalContent))
     expect(exactClauseDup.updates[0]!.currentState.recentEvents).toBe('抵达北塔；拿到钥匙；检查门锁')
 
+    const roundTripContent = 'Lin stayed at home. Lin left home for the pier. Lin returned home at dusk.'
+    const consecutiveDup = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { recentEvents: 'At home.' }, evidence: { text: 'Lin stayed at home.' } },
+        { characterId: 'char-lin', currentState: { recentEvents: 'At home; At home' }, evidence: { text: 'Lin left home for the pier.' } },
+      ],
+    }), makeContext(roundTripContent))
+    expect(consecutiveDup.updates[0]!.currentState.recentEvents).toBe('At home.')
+
+    const roundTripReturn = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { recentEvents: 'At home' }, evidence: { text: 'Lin stayed at home.' } },
+        { characterId: 'char-lin', currentState: { recentEvents: 'Left home' }, evidence: { text: 'Lin left home for the pier.' } },
+        { characterId: 'char-lin', currentState: { recentEvents: 'At home' }, evidence: { text: 'Lin returned home at dusk.' } },
+      ],
+    }), makeContext(roundTripContent))
+    expect(roundTripReturn.updates[0]!.currentState.recentEvents).toBe('At home; Left home; At home')
+
     const threeStepContent = '林岚来到北塔。林岚渐感疲惫，随后林岚走到南门。'
     const threeStepParsed = parseFinalizedCharacterStateResponse(JSON.stringify({
       updates: [
@@ -1245,6 +1263,26 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
       updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: content } }],
     })}`
     expect(parseFinalizedCharacterStateResponse(validWithProseBracket, ctx).updates[0]!.currentState).toEqual({ location: '北塔' })
+
+    const malformedBalancedArrays = [
+      '[{"updates":[]},,]',
+      '[ {"updates":[]},,]',
+      '[[{"updates":[]}],,]',
+      '[1, {"updates":[]},,]',
+      '["prefix", {"updates":[]},,]',
+      '说明：\n[{"updates":[]},,]',
+      '{"updates":[]}\n[{"updates":[]},,]',
+    ]
+    for (const malformed of malformedBalancedArrays) {
+      expect(() => parseFinalizedCharacterStateResponse(malformed, ctx), malformed).toThrow(SyntaxError)
+    }
+
+    expect(parseFinalizedCharacterStateResponse('[说明] {"updates":[]}', ctx))
+      .toEqual({ updates: [], unresolved: [], relations: [] })
+    const proseBracketPrefix = `[Note: chapter 5] ${JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: content } }],
+    })}`
+    expect(parseFinalizedCharacterStateResponse(proseBracketPrefix, ctx).updates[0]!.currentState).toEqual({ location: '北塔' })
   })
 
   it('增补平面 Unicode 字母按完整码点保留词边界与精确 UTF-16 偏移映射', () => {

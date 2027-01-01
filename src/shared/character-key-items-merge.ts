@@ -314,17 +314,18 @@ function isNumericDetail(value: string): boolean {
     || (/^[+-]\d/u.test(value) && parseQuantityDetailScaled(value.slice(1)) !== null)
 }
 
-function splitAnnotatedUnit(canonical: string): { unit: string; note: string } | null {
+function splitAnnotatedUnit(canonical: string): { unit: string; note: string; numericNote: boolean } | null {
   const split = splitTrailingDetail(canonical)
   if (!split) return null
   const mainUnit = canonicalizeUnit(split.item)
   if (!mainUnit || !isValidUnit(mainUnit)) return null
   const rawNote = sanitizeDetail(split.detail)
   if (!rawNote) return null
-  const note = isNumericDetail(rawNote)
+  const numericNote = isNumericDetail(rawNote)
+  const note = numericNote
     ? (CJK_PATTERN.test(rawNote) ? `（${rawNote}）` : `(${rawNote})`)
     : rawNote
-  return { unit: mainUnit, note }
+  return { unit: mainUnit, note, numericNote }
 }
 
 function mergeDegradedUnit(detail: string | undefined, unit: string): string {
@@ -394,6 +395,9 @@ export function parseKeyItemsDelta(
         } else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
           const annotated = splitAnnotatedUnit(canonical)
           if (annotated) {
+            if (op === 'consume' && !hasNumericAmount && !options?.legacySealedReplay && annotated.numericNote) {
+              failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'consume numeric detail requires explicit quantity or delta')
+            }
             unit = annotated.unit
             detail = mergeDegradedUnit(detail, annotated.note)
           } else if (!hasNumericAmount) {
