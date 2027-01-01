@@ -411,6 +411,7 @@ export interface ReferenceHeadingLine {
   title: string
   isZero: boolean
   weak: boolean
+  separated: boolean
 }
 
 interface ReferenceHeadingMatch {
@@ -420,6 +421,7 @@ interface ReferenceHeadingMatch {
   number?: number
   title: string
   weak: boolean
+  separated: boolean
 }
 
 export function isPrologueHeadingLine(trimmed: string): boolean {
@@ -445,10 +447,11 @@ export function parseReferenceHeadingLine(trimmed: string): ReferenceHeadingLine
       if (RE_REF_CN_PROSE_BODY_START.test(rest) && RE_REF_CN_PROSE_PERIOD_END.test(rest)) return undefined
     }
   }
+  const separated = /^[\s：:·—-]/u.test(rest)
   const title = rest.replace(/^[\s：:·—-]+/u, '') || label
   const number = ordinal > 0 && Number.isSafeInteger(ordinal) ? ordinal : undefined
   const weak = !level && /^\s*[\p{L}\p{N}\p{Pe}\p{Pf}]/u.test(rest) && sentenceEnd.test(label)
-  return { level, number, title, isZero: ordinal === 0, weak }
+  return { level, number, title, isZero: ordinal === 0, weak, separated }
 }
 
 function referenceChapterNumberFromTitle(label: string): number | undefined {
@@ -515,17 +518,54 @@ function nextNonEmptyLine(text: string, from: number): string {
   return ''
 }
 
+function createFenceSkipper(content: string): (lineOffset: number, lineText: string) => boolean {
+  const closeRe = /^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu
+  const unclosedFloor: Record<'~' | '\x60', number> = { '~': Infinity, '\x60': Infinity }
+  let consumed = 0
+  let fullBase = 0
+  let fullFences: Map<number, number> | undefined
+  return (lineOffset, lineText) => {
+    if (lineOffset < consumed) return true
+    if (fullFences) {
+      const end = fullFences.get(lineOffset - fullBase)
+      if (end === undefined) return false
+      consumed = fullBase + end
+      return true
+    }
+    const open = /^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/u.exec(lineText)
+    if (!open) return false
+    const delimiter = open[1]!
+    const kind: '~' | '\x60' = delimiter[0] === '~' ? '~' : '\x60'
+    if (open[2]!.includes(kind) || delimiter.length >= unclosedFloor[kind]) return false
+    closeRe.lastIndex = lineOffset + lineText.length
+    let maxSeen = 0
+    for (let close = closeRe.exec(content); close; close = closeRe.exec(content)) {
+      if (close[1]![0] !== kind || close[2]!.trim()) continue
+      if (close[1]!.length >= delimiter.length) {
+        consumed = close.index + close[0].length
+        return true
+      }
+      if (close[1]!.length > maxSeen) maxSeen = close[1]!.length
+    }
+    if (unclosedFloor[kind] !== Infinity) {
+      fullBase = lineOffset
+      fullFences = closedFences(content.slice(lineOffset))
+    } else {
+      unclosedFloor[kind] = maxSeen + 1
+    }
+    return false
+  }
+}
+
 function* scanReferenceHeadingMatches(
   content: string,
-  fences: ReadonlyMap<number, number>,
   markdownOnly = false,
   explicitHeadingOffsets?: ReadonlySet<number>,
 ): Generator<ReferenceHeadingMatch> {
-  let consumed = 0
+  const inFence = createFenceSkipper(content)
   for (const match of content.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     if (!match[0] && match.index === content.length) break
-    consumed = fences.get(match.index) ?? consumed
-    if (match.index < consumed) continue
+    if (inFence(match.index, match[0])) continue
     const trimmed = match[0].trim()
     if (!trimmed) continue
     if (markdownOnly && !trimmed.startsWith('#')) continue
@@ -540,13 +580,13 @@ function* scanReferenceHeadingMatches(
       number: parsed.number,
       title: parsed.title,
       weak: explicitHeading ? false : parsed.weak,
+      separated: parsed.separated,
     }
   }
 }
 
 function isCustomExportOutline(segment: string, firstH1Number: number): boolean {
-  const fences = closedFences(segment)
-  let consumed = 0
+  const inFence = createFenceSkipper(segment)
   let sawNonEmpty = false
   let firstLineIsH1 = false
   let hasHeading = false
@@ -554,8 +594,7 @@ function isCustomExportOutline(segment: string, firstH1Number: number): boolean 
   let maxSubChapterNum = 0
   for (const match of segment.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     if (!match[0] && match.index === segment.length) break
-    consumed = fences.get(match.index) ?? consumed
-    if (match.index < consumed) continue
+    if (inFence(match.index, match[0])) continue
     const trimmed = match[0].trim()
     if (!trimmed) continue
     const mdLevel = trimmed.startsWith('#') ? /^(#{1,6})[ \t]+\S/u.exec(trimmed)?.[1].length ?? 0 : 0
@@ -591,7 +630,6 @@ function hasContentBeforeRule(text: string, start: number, end: number): boolean
 
 function findOutlineEndOffset(
   afterHeader: string,
-  fences: ReadonlyMap<number, number>,
 ): { offset: number; firstNumber: number } | undefined {
   const maxH1Scan = MAX_IMPORT_CHAPTERS * 2 + 2
   const firstBreak = afterHeader.search(/\r|\n/u)
@@ -599,14 +637,14 @@ function findOutlineEndOffset(
   let scannedH1 = 0
   let sawOutlineH1 = false
   let outlineCompact = false
-  let fallback: { offset: number; firstNumber: number; blankAfter: boolean; afterOutlineH1: boolean } | undefined
+  let outlineHasUnruledPair = false
+  let fallback: { offset: number; firstNumber: number; blankAfter: boolean; afterOutlineH1: boolean; trailingRule: boolean } | undefined
   let candidate: { offset: number; firstNumber: number; run: number; prevNum: number; repeated: boolean; broken: boolean } | undefined
   let prevNum = -1
-  let consumed = 0
+  const inFence = createFenceSkipper(afterHeader)
   for (const match of afterHeader.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     if (!match[0] && match.index === afterHeader.length) break
-    consumed = fences.get(match.index) ?? consumed
-    if (match.index < consumed || match.index === 0) continue
+    if (inFence(match.index, match[0]) || match.index === 0) continue
     const trimmed = match[0].trim()
     const level = trimmed.startsWith('#') ? /^(#{1,6})[ \t]+\S/u.exec(trimmed)?.[1].length ?? 0 : 0
     if (level === 0) continue
@@ -622,9 +660,9 @@ function findOutlineEndOffset(
     if (!hasRuleBefore) {
       if (level === 1 && entryNum > 0) {
         if (!sawOutlineH1) { sawOutlineH1 = true; outlineCompact = !blankAfter; prevNum = entryNum }
-        else if (!candidate && entryNum > prevNum) { fallback = undefined; prevNum = entryNum }
+        else if (!candidate && entryNum > prevNum) { fallback = undefined; outlineHasUnruledPair = true; prevNum = entryNum }
         else if (candidate && candidate.run === 1 && entryNum > candidate.prevNum) {
-          fallback = undefined; candidate = undefined; prevNum = entryNum
+          fallback = undefined; candidate = undefined; outlineHasUnruledPair = true; prevNum = entryNum
         }
       }
     } else if (!sawOutlineH1) {
@@ -633,10 +671,13 @@ function findOutlineEndOffset(
       }
       sawOutlineH1 = true
       outlineCompact = !blankAfter
-      fallback = { offset: match.index, firstNumber: entryNum, blankAfter, afterOutlineH1: false }
+      fallback = { offset: match.index, firstNumber: entryNum, blankAfter, afterOutlineH1: false, trailingRule: false }
       prevNum = entryNum
     } else if (!candidate) {
-      fallback ??= { offset: match.index, firstNumber: entryNum, blankAfter, afterOutlineH1: true }
+      if (fallback && entryNum !== prevNum && ruleSeparatorStart(afterHeader, fallback.offset, match.index) !== -1) {
+        fallback.trailingRule = true
+      }
+      fallback ??= { offset: match.index, firstNumber: entryNum, blankAfter, afterOutlineH1: true, trailingRule: false }
       if (entryNum <= prevNum) {
         candidate = { offset: match.index, firstNumber: entryNum, run: 1, prevNum: entryNum, repeated: entryNum === prevNum, broken: false }
         prevNum = entryNum
@@ -657,9 +698,9 @@ function findOutlineEndOffset(
     if (scannedH1 >= maxH1Scan) break
   }
   const keepFlashbackFallback = Boolean(
-    fallback?.afterOutlineH1 && fallback.blankAfter && (outlineCompact || candidate?.broken),
+    fallback?.afterOutlineH1 && fallback.blankAfter && (outlineCompact || candidate?.broken || (outlineHasUnruledPair && fallback.trailingRule)),
   )
-  const chosen = candidate && (candidate.run >= 2 || candidate.repeated || !keepFlashbackFallback)
+  const chosen = candidate && (candidate.repeated || !keepFlashbackFallback || (candidate.run >= 2 && !fallback?.trailingRule))
     ? candidate
     : fallback
   return chosen ? { offset: chosen.offset, firstNumber: chosen.firstNumber } : undefined
@@ -694,11 +735,10 @@ function stripPagekinExportFrontMatter(
   const afterHeader = raw.slice(mdHeader[0].length)
   const endsWithExportRule = TRAILING_CHAPTER_SEPARATOR.test(afterHeader)
   const startsWithOutline = OUTLINE_HEADING_PREFIX.test(afterHeader)
-  const fences = closedFences(afterHeader)
 
   if (!startsWithOutline) {
     let firstH1: { offset: number; number: number } | undefined
-    for (const heading of scanReferenceHeadingMatches(afterHeader, fences, true)) {
+    for (const heading of scanReferenceHeadingMatches(afterHeader, true)) {
       if (heading.level === 1 && heading.number !== undefined) {
         firstH1 = { offset: heading.offset, number: heading.number }
         break
@@ -726,7 +766,7 @@ function stripPagekinExportFrontMatter(
   }
 
   if (!endsWithExportRule) return { content: raw, matchedMergedMdExport: false }
-  const outlineEnd = findOutlineEndOffset(afterHeader, fences)
+  const outlineEnd = findOutlineEndOffset(afterHeader)
   if (!outlineEnd) return { content: raw, matchedMergedMdExport: false }
   if (headerHeading !== undefined) {
     const outlinePart = afterHeader.slice(0, outlineEnd.offset)
@@ -734,7 +774,7 @@ function stripPagekinExportFrontMatter(
     const firstBreak = outlinePart.search(/\r|\n/u)
     const outlineAfterFirstLine = firstBreak === -1 ? '' : outlinePart.slice(firstBreak + 1)
     const outlineHasSubChapter = Boolean(
-      scanReferenceHeadingMatches(outlineAfterFirstLine, closedFences(outlineAfterFirstLine), true).next().value,
+      scanReferenceHeadingMatches(outlineAfterFirstLine, true).next().value,
     )
     const numberedTitleValid = (headerHeading.number !== undefined && outlineEnd.firstNumber <= headerHeading.number)
       || strictOutlineHeading
@@ -746,7 +786,6 @@ function stripPagekinExportFrontMatter(
 
 function splitReferenceStream(
   normalized: string,
-  fences: ReadonlyMap<number, number>,
   maxChapters: number,
   stripTrailingRule: boolean,
   epubOwnedWeakHeading?: { number: number; title: string },
@@ -789,7 +828,7 @@ function splitReferenceStream(
     (heading.offset > 0 && hasBlankLineBefore(normalized, heading.offset))
     || hasBlankLineAfter(normalized, heading.bodyOffset)
   )
-  const iterator = scanReferenceHeadingMatches(normalized, fences, false, explicitHeadingOffsets)
+  const iterator = scanReferenceHeadingMatches(normalized, false, explicitHeadingOffsets)
   let buffered: ReferenceHeadingMatch | undefined
   const pull = () => { const step = iterator.next(); return step.done ? undefined : step.value }
   const nextMatch = () => { const item = buffered ?? pull(); buffered = undefined; return item }
@@ -817,6 +856,7 @@ function splitReferenceStream(
       const blankBefore = hasBlankLineBefore(normalized, heading.offset)
       const blankAfter = hasBlankLineAfter(normalized, heading.bodyOffset)
       const chained = current?.number !== undefined && heading.number === current.number + 1 && nextHeading?.number === heading.number + 1
+      const terminalSequential = current?.number !== undefined && heading.number === current.number + 1 && !nextHeading && blankAfter && heading.separated
       if (markdownCount > 0) {
         const nextValid = chained && nextHeading !== undefined
           && (!nextHeading.weak || (blankAfter && (!markdownUsesBlankLines || hasBlankLineBefore(normalized, nextHeading.offset))))
@@ -827,7 +867,7 @@ function splitReferenceStream(
           || (markdownUsesBlankLines && !blankBefore)
         ) continue
       } else if (
-        !chained
+        !chained && !terminalSequential
         && ((plainUsesBlankBefore && !blankBefore) || (plainUsesBlankAfter && !blankBefore && !blankAfter))
       ) continue
       if (hasHeadings && blankBefore) plainUsesBlankBefore = true
@@ -863,15 +903,7 @@ export function splitReferenceText(
   const { content: normalized, matchedMergedMdExport } = stripExportEnvelope
     ? stripPagekinExportFrontMatter(content)
     : { content, matchedMergedMdExport: false }
-  const fences = closedFences(normalized)
-  return splitReferenceStream(
-    normalized,
-    fences,
-    maxChapters,
-    matchedMergedMdExport,
-    epubOwnedWeakHeading,
-    explicitHeadingOffsets,
-  )
+  return splitReferenceStream(normalized, maxChapters, matchedMergedMdExport, epubOwnedWeakHeading, explicitHeadingOffsets)
 }
 
 export function parseReferenceChapters(
@@ -885,31 +917,17 @@ export function parseReferenceChapters(
     headings?: EpubChapter['headings']
   },
 ): ReferenceParsedChapter[] {
-  const epubTitleNumber = options.sourceKind === 'epub' && !options.titleFromPath
-    ? referenceChapterNumberFromTitle(title)
-    : undefined
-  const epubDisplayTitle = options.sourceKind === 'epub'
-    ? (options.titleFromPath ? title : extractReferenceTitleFromLabel(title))
-    : title
-  const epubOwnedWeakHeading = epubTitleNumber !== undefined
-    ? { number: epubTitleNumber, title: epubDisplayTitle }
-    : undefined
+  const epubTitleNumber = options.sourceKind === 'epub' && !options.titleFromPath ? referenceChapterNumberFromTitle(title) : undefined
+  const epubDisplayTitle = options.sourceKind === 'epub' ? (options.titleFromPath ? title : extractReferenceTitleFromLabel(title)) : title
+  const epubOwnedWeakHeading = epubTitleNumber !== undefined ? { number: epubTitleNumber, title: epubDisplayTitle } : undefined
   const explicitHeadingOffsets = options.headings?.length
     ? new Set(options.headings.map(heading => heading.offset).filter((offset): offset is number => offset !== undefined))
     : undefined
   const { hasHeadings, chapters } = splitReferenceText(
-    content,
-    maxChapters,
-    options.sourceKind === 'text',
-    epubOwnedWeakHeading,
-    explicitHeadingOffsets?.size ? explicitHeadingOffsets : undefined,
+    content, maxChapters, options.sourceKind === 'text', epubOwnedWeakHeading, explicitHeadingOffsets?.size ? explicitHeadingOffsets : undefined,
   )
   if (hasHeadings) return chapters
   if (maxChapters <= 0) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
-  if (options.sourceKind === 'epub') {
-    const number = epubTitleNumber ?? options.pageNumber ?? 1
-    return [{ number, title: epubDisplayTitle, content, wordCount: countDraftUnits(content) }]
-  }
-  const number = referenceChapterNumberFromTitle(title) ?? options.pageNumber ?? 1
-  return [{ number, title, content, wordCount: countDraftUnits(content) }]
+  const number = (options.sourceKind === 'epub' ? epubTitleNumber : referenceChapterNumberFromTitle(title)) ?? options.pageNumber ?? 1
+  return [{ number, title: epubDisplayTitle, content, wordCount: countDraftUnits(content) }]
 }

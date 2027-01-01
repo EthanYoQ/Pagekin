@@ -327,6 +327,32 @@ describe('拆解参考书无损导入书童自身导出 TXT', () => {
       { number: 2, title: 'Where?', content: 'Body.' },
     ])
 
+    const mixedSpacingTerminalQuestion = 'Chapter 1 Start\n\nBody one.\n\nChapter 2 Middle\n\nBody two.\nChapter 3 Why?\n\nBody three.'
+    expect(splitReferenceText(mixedSpacingTerminalQuestion, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Start', content: 'Body one.' },
+      { number: 2, title: 'Middle', content: 'Body two.' },
+      { number: 3, title: 'Why?', content: 'Body three.' },
+    ])
+
+    const mixedSpacingZhTerminalQuestion = '第1章 开头\n\n正文一。\n\n第2章 暗潮\n\n正文二。\n第3章 谁在那里？\n\n正文三。'
+    expect(splitReferenceText(mixedSpacingZhTerminalQuestion, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '开头', content: '正文一。' },
+      { number: 2, title: '暗潮', content: '正文二。' },
+      { number: 3, title: '谁在那里？', content: '正文三。' },
+    ])
+
+    const mixedSpacingNoBlankAfterNotSplit = 'Chapter 1 Start\n\nBody one.\n\nChapter 2 Middle\n\nBody two.\nChapter 3 Why?\nHe asked.'
+    expect(splitReferenceText(mixedSpacingNoBlankAfterNotSplit, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Start', content: 'Body one.' },
+      { number: 2, title: 'Middle', content: 'Body two.\nChapter 3 Why?\nHe asked.' },
+    ])
+
+    const mixedSpacingNonSequentialNotSplit = 'Chapter 1 Start\n\nBody one.\n\nChapter 2 Middle\n\nBody two.\nChapter 5 Why?\n\nShe wondered.'
+    expect(splitReferenceText(mixedSpacingNonSequentialNotSplit, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Start', content: 'Body one.' },
+      { number: 2, title: 'Middle', content: 'Body two.\nChapter 5 Why?\n\nShe wondered.' },
+    ])
+
     const mdInlineAndJumpQuestionsNotSplit = [
       '# Chapter 1 Start', '', 'Body.', 'Chapter 2 Where?', 'He asked.', '',
       'Chapter 5 Why?', '', 'She wondered.', '',
@@ -567,12 +593,16 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     ])
   })
 
-  it('超限章节扫描保持有界，遇超限直接拒绝而不扫描后续百万行', () => {
+  it('超限章节扫描保持有界，遇超限直接拒绝而不扫描后续百万行与尾部大量代码块围栏', () => {
     const plainOversized = '第1章 标题\n正文。\n'.repeat(2000)
     const mdOutlineOversized = `# 断碑录\n\n> 悬疑 · 全龄\n\n---\n\n# 情节大纲\n\n# 第1章：梗概\n大纲。\n\n---\n\n${Array.from({ length: 2000 }, (_, i) => `# 第${i + 1}章 标题\n\n正文。\n\n---\n\n`).join('')}`
+    const fencedSuffix = '```md\n# 第99章 示例\n代码块正文。\n```\n'.repeat(5000)
+    const fencedPlainOversized = '# 第1章 标题一\n\n```md\n# 第9章 围栏内\n```\n正文一。\n\n# 第2章 标题二\n\n正文二。\n\n# 第3章 标题三\n\n正文三。\n\n# 第4章 标题四\n\n正文四。\n\n# 第5章 标题五\n\n正文五。\n\n' + fencedSuffix
+    const fencedMdOutlineOversized = `# 断碑录\n\n> 悬疑 · 全龄\n\n---\n\n# 情节大纲\n\n# 第1章：梗概\n大纲。\n\n---\n\n${Array.from({ length: 5 }, (_, i) => `# 第${i + 1}章 标题${i + 1}\n\n正文。\n\n---\n\n`).join('')}${fencedSuffix}\n---\n`
     const countIteratedMatches = (input: string) => {
       let steps = 0
       const original = String.prototype.matchAll
+      const originalExec = RegExp.prototype.exec
       const spy = vi.spyOn(String.prototype, 'matchAll').mockImplementation(function (this: string, pattern: RegExp) {
         const inner = original.call(this, pattern)
         return {
@@ -590,9 +620,14 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
           },
         } as RegExpStringIterator<RegExpExecArray>
       })
+      const execSpy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, str: string) {
+        if (this.source.includes('~{3,}')) steps++
+        return originalExec.call(this, str)
+      })
       try {
         expect(() => splitReferenceText(input, 3, true)).toThrow('IMPORT_CHAPTER_COUNT_EXCEEDED')
       } finally {
+        execSpy.mockRestore()
         spy.mockRestore()
       }
       return steps
@@ -600,6 +635,19 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
 
     expect(countIteratedMatches(plainOversized)).toBeLessThan(100)
     expect(countIteratedMatches(mdOutlineOversized)).toBeLessThan(100)
+    expect(countIteratedMatches(fencedPlainOversized)).toBeLessThan(120)
+    expect(countIteratedMatches(fencedMdOutlineOversized)).toBeLessThan(180)
+
+    const unclosedThenClosedFence = [
+      '# 第1章 开头', '', '`````md', '````md', '正文一。', '',
+      '```md', '# 第9章 围栏假章', '```', '',
+      '~~~txt', '# 第10章 波浪假章', '~~~', '',
+      '# 第2章 后续', '', '正文二。',
+    ].join('\n')
+    expect(splitReferenceText(unclosedThenClosedFence, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 1, title: '开头' },
+      { number: 2, title: '后续' },
+    ])
   })
 
   it('含大纲合并 Markdown 不因正文引文、多卷重置、倒叙首章、小剩余配额或第三方无尾分隔线而吞章', async () => {
@@ -762,6 +810,50 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
       { title: '倒叙', content: '倒叙正文。' },
       { title: '起点', content: '起点正文。' },
       { title: '推进', content: '推进正文。' },
+    ])
+
+    const h1OutlineTwoThenFlashbackThreeOneTwo = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章：梗概一', '大纲一。', '',
+      '# 第2章：梗概二', '大纲二。', '', '---', '',
+      '# 第3章 倒叙开场', '', '倒叙开场正文。', '', '---', '',
+      '# 第1章 回忆', '', '回忆正文。', '', '---', '',
+      '# 第2章 后续', '', '后续正文。', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(h1OutlineTwoThenFlashbackThreeOneTwo, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 3, title: '倒叙开场', content: '倒叙开场正文。' },
+      { number: 1, title: '回忆', content: '回忆正文。' },
+      { number: 2, title: '后续', content: '后续正文。' },
+    ])
+
+    const h1SpacedOutlineTwoThenFlashbackThreeOneTwo = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章：梗概一', '', '大纲一。', '',
+      '# 第2章：梗概二', '', '大纲二。', '', '---', '',
+      '# 第3章 倒叙开场', '', '倒叙开场正文。', '', '---', '',
+      '# 第1章 回忆', '', '回忆正文。', '', '---', '',
+      '# 第2章 后续', '', '后续正文。', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(h1SpacedOutlineTwoThenFlashbackThreeOneTwo, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 3, title: '倒叙开场', content: '倒叙开场正文。' },
+      { number: 1, title: '回忆', content: '回忆正文。' },
+      { number: 2, title: '后续', content: '后续正文。' },
+    ])
+
+    const h1OutlineOneThenFlashbackTwoOneTwo = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 情节大纲', '',
+      '# 第1章：梗概一', '大纲一。', '', '---', '',
+      '# 第2章 倒叙开场', '', '倒叙开场正文。', '', '---', '',
+      '# 第1章 回忆', '', '回忆正文。', '', '---', '',
+      '# 第2章 后续', '', '后续正文。', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(h1OutlineOneThenFlashbackTwoOneTwo, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 2, title: '倒叙开场', content: '倒叙开场正文。' },
+      { number: 1, title: '回忆', content: '回忆正文。' },
+      { number: 2, title: '后续', content: '后续正文。' },
     ])
   })
 
