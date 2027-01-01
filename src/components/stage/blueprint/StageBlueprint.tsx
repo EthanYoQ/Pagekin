@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { BookOpen, ListChecks, MoreHorizontal, ScanSearch, Sparkles } from 'lucide-react'
 import { blueprintWritePrefill } from '../../../services/chapter-write-launch'
-import type { DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
+import type { ChapterBlueprint, DirectoryWorkflowParams } from '../../../services/workflows/directory-workflow'
 import {
   pendingRippleProposalsCount,
   useBlueprintRippleDraftStore,
@@ -38,11 +38,12 @@ import { useFinalizedBlueprintInference } from './use-finalized-blueprint-infere
 import { pluralEn } from '../../../shared/plural-en'
 import {
   acknowledgeBlueprintRenameRefresh,
-  getBlueprintLoadToken,
   getPendingBlueprintRenameRefreshSnapshot,
+  markBlueprintEditorRefreshFailed,
   registerMountedBlueprintEditor,
   subscribeBlueprintRenameRefresh,
 } from '../../../shared/blueprint-rename-refresh'
+import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import {
   projectSessionContextFromProject,
   sameProjectPathKey,
@@ -77,15 +78,32 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
     subscribeBlueprintRenameRefresh,
     getPendingBlueprintRenameRefreshSnapshot,
   )
-  const editorIdRef = useRef<symbol | null>(null)
-  const refreshAttemptRef = useRef<{ revision: number | null; baselineLoadToken: number } | null>(null)
+  const editorId = useId()
+  const latestRef = useRef<{ session: ProjectSessionContext | null; blueprints: ChapterBlueprint[]; ready: boolean }>({
+    session: null, blueprints: [], ready: false,
+  })
+  const localEditPendingRef = useRef(false)
+  const [reloadAttemptSeq, setReloadAttemptSeq] = useState(0)
+  const refreshAttemptRef = useRef<{
+    revision: number | null
+    baselineBlueprints: ChapterBlueprint[]
+    projectDataReadyAtStart: boolean
+    adoptedRemote: boolean
+  } | null>(null)
+  const activePendingRevision = (session: ProjectSessionContext | null): number | null => {
+    const snapshot = session ? getPendingBlueprintRenameRefreshSnapshot() : null
+    return snapshot && sameProjectSessionContext(snapshot.projectSession, session) ? snapshot.revision : null
+  }
+  const startRefreshAttempt = useCallback(() => {
+    const { session, blueprints, ready } = latestRef.current
+    refreshAttemptRef.current = { revision: activePendingRevision(session), baselineBlueprints: blueprints, projectDataReadyAtStart: ready, adoptedRemote: false }
+    localEditPendingRef.current = false
+    setReloadAttemptSeq(seq => seq + 1)
+  }, [])
   const handleExternalRefresh = useCallback(() => {
     clearContinuity()
-    refreshAttemptRef.current = {
-      revision: getPendingBlueprintRenameRefreshSnapshot()?.revision ?? null,
-      baselineLoadToken: getBlueprintLoadToken(),
-    }
-  }, [clearContinuity])
+    startRefreshAttempt()
+  }, [clearContinuity, startRefreshAttempt])
   const plan = useChapterBlueprints({ projectKey, initialChapterNumber, selectRequest, onSaved: (session, saved) => void continuity.check(session, saved), onExternalRefresh: handleExternalRefresh })
   const effectiveStateCoverage = useMemo(() => {
     if (plan.unsavedChapterNumbers.size === 0) return continuity.stateCoverage
@@ -137,47 +155,43 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
       projectId: sessionProjectId,
       leaseId: sessionLeaseId,
       projectPath: sessionProjectPath,
-    })
-    editorIdRef.current = registration.editorId
+    }, editorId)
     return () => {
-      if (editorIdRef.current === registration.editorId) editorIdRef.current = null
       registration.unregister()
     }
-  }, [sessionProjectId, sessionLeaseId, sessionProjectPath])
+  }, [editorId, sessionProjectId, sessionLeaseId, sessionProjectPath])
 
   useEffect(() => {
+    latestRef.current = { session: currentProjectSession, blueprints: plan.blueprints, ready: plan.projectDataReady }
     if (plan.loading) {
       if (!refreshAttemptRef.current) {
         refreshAttemptRef.current = {
-          revision: pendingRenameRefresh?.revision ?? null,
-          baselineLoadToken: getBlueprintLoadToken(),
+          revision: activePendingRevision(currentProjectSession),
+          baselineBlueprints: plan.blueprints,
+          projectDataReadyAtStart: plan.projectDataReady,
+          adoptedRemote: false,
         }
+      } else if (localEditPendingRef.current) {
+        refreshAttemptRef.current.baselineBlueprints = plan.blueprints
+        localEditPendingRef.current = false
+      } else if (plan.projectDataReady && (!refreshAttemptRef.current.projectDataReadyAtStart || plan.blueprints !== refreshAttemptRef.current.baselineBlueprints)) {
+        refreshAttemptRef.current.adoptedRemote = true
       }
       return
     }
     const attempt = refreshAttemptRef.current
+    const sawLocalEdit = localEditPendingRef.current
+    localEditPendingRef.current = false
     if (!attempt) return
     refreshAttemptRef.current = null
-    if (
-      currentProjectSession
-      && editorIdRef.current
-      && pendingRenameRefresh
-      && sameProjectSessionContext(pendingRenameRefresh.projectSession, currentProjectSession)
-      && getBlueprintLoadToken() > attempt.baselineLoadToken
-    ) {
-      acknowledgeBlueprintRenameRefresh(
-        currentProjectSession,
-        editorIdRef.current,
-        attempt.revision ?? pendingRenameRefresh.revision,
-      )
-    }
-  }, [plan.loading, plan.blueprints, pendingRenameRefresh, currentProjectSession])
+    if (!currentProjectSession || !pendingRenameRefresh || !sameProjectSessionContext(pendingRenameRefresh.projectSession, currentProjectSession) || attempt.revision === null) return
+    const adoptedRemote = attempt.adoptedRemote || (!sawLocalEdit && plan.projectDataReady && (!attempt.projectDataReadyAtStart || plan.blueprints !== attempt.baselineBlueprints))
+    if (adoptedRemote) acknowledgeBlueprintRenameRefresh(currentProjectSession, editorId, attempt.revision)
+    else markBlueprintEditorRefreshFailed(currentProjectSession, editorId, attempt.revision)
+  }, [plan.loading, plan.blueprints, plan.projectDataReady, pendingRenameRefresh, currentProjectSession, editorId, reloadAttemptSeq])
 
   const reloadBlueprints = () => {
-    refreshAttemptRef.current = {
-      revision: getPendingBlueprintRenameRefreshSnapshot()?.revision ?? null,
-      baselineLoadToken: getBlueprintLoadToken(),
-    }
+    startRefreshAttempt()
     return plan.reload()
   }
 
@@ -185,8 +199,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
     currentProjectSession
     && pendingRenameRefresh
     && sameProjectSessionContext(pendingRenameRefresh.projectSession, currentProjectSession)
-    && pendingRenameRefresh.hasStaleMountedEditor
-    && pendingRenameRefresh.refreshFailed,
+    && pendingRenameRefresh.failedEditorIds.has(editorId),
   )
 
   const savedRippleDraft = useMemo(() => {
@@ -348,7 +361,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
             align="end"
             groups={[
               { id: 'edit', items: [
-                { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: plan.addChapter,
+                { id: 'add', label: text('新建章节', 'New chapter', '章を新規作成'), onSelect: () => { localEditPendingRef.current = true; plan.addChapter() },
                   disabled: !plan.projectDataReady || plan.nextWriteChapter === null || Boolean(plan.authorityError) },
                 { id: 'ripple-multi', label: text('按指令微调多章…', 'Ripple-patch chapters…', '指示で複数章を部分調整…'), onSelect: openToolbarRipple,
                   disabled: count === 0 || !plan.projectDataReady || plan.saving },
@@ -473,7 +486,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
           unsaved={plan.unsavedChapterNumbers.has(gap.from)}
           trashed={trashedInGap(gap, trash)}
           onWrite={plan.writeChapter}
-          onAddBlueprint={plan.addGapBlueprint}
+          onAddBlueprint={chapter => { localEditPendingRef.current = true; plan.addGapBlueprint(chapter) }}
           clearAction={gap === firstUnexplainedGap && (
             <Button variant="text" size="sm" disabled={plan.recoveringLegacyImportedText} onClick={() => setAsk({ kind: 'legacy' })}>
               {plan.recoveringLegacyImportedText ? text('清除中…', 'Clearing…', '消去中…') : text('清除误导入正文…', 'Clear imported text…', '誤って取り込んだ本文を消去…')}
@@ -558,7 +571,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
                   onRipplePatch={openFindingRipple}
                 />
               )}
-              onField={plan.updateField}
+              onField={(key, value) => { localEditPendingRef.current = true; plan.updateField(key, value) }}
               onSave={() => void plan.saveOne()}
               onDelete={() => setAsk({ kind: 'delete', chapterNumber: selected.chapterNumber })}
               onRipplePatch={() => {
@@ -647,7 +660,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         recoverability={text('清空后无法恢复。想留底请先在设置的「项目备份」里导出存档。', 'This cannot be undone. Export an archive from Project backup in Settings first if you may need them.', '消去後は復元できません。控えが必要な場合は、先に設定の「プロジェクトのバックアップ」から書き出してください。')}
         confirmLabel={text('清空全部', 'Clear all', 'すべて消去')}
         cancelLabel={text('取消', 'Cancel', 'キャンセル')}
-        onConfirm={() => void plan.clearAll()}
+        onConfirm={() => { localEditPendingRef.current = true; void plan.clearAll() }}
       />
       <DangerConfirm
         open={deleting !== null}
@@ -657,7 +670,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
         recoverability={text('删除后无法恢复。', 'This cannot be undone.', '削除後は復元できません。')}
         confirmLabel={text('删除此章', 'Delete chapter', 'この章を削除')}
         cancelLabel={text('取消', 'Cancel', 'キャンセル')}
-        onConfirm={() => { if (deleting !== null) void plan.deleteChapter(deleting) }}
+        onConfirm={() => { if (deleting !== null) { localEditPendingRef.current = true; void plan.deleteChapter(deleting) } }}
       />
       <DangerConfirm
         open={ask?.kind === 'legacy'}

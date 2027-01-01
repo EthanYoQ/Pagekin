@@ -6,15 +6,22 @@ import {
   parseChapterCardDraftLedger,
   updateChapterCardProjectDraft,
 } from '../../components/editor/chapter-card-draft-ledger'
-import type { ChapterBlueprint } from '../../services/workflows/directory-workflow'
+import {
+  loadDirectoryBlueprints,
+  saveAllBlueprints,
+  saveChapterBlueprint,
+  type ChapterBlueprint,
+} from '../../services/workflows/directory-workflow'
+import { shown } from '../../i18n/__tests__/shown-locale'
 import { globalEventBus } from '../../shared/event-bus'
 import { setActiveProjectSessionContext } from '../../shared/project-session-context'
 import {
   acknowledgeBlueprintRenameRefresh,
+  beginBlueprintRenameSync,
   clearPendingBlueprintRenameSync,
   getPendingBlueprintRenameRefreshSnapshot,
   hasPendingBlueprintRenameRefresh,
-  onDirectoryBlueprintsLoadFailed,
+  markBlueprintEditorRefreshFailed,
   onDirectoryBlueprintsLoaded,
   recordBlueprintRenameRefreshRequired,
   registerMountedBlueprintEditor,
@@ -779,8 +786,8 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
         projectSession: sessionA,
         hasStaleMountedEditor: false,
-        refreshFailed: false,
       })
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.size).toBe(0)
 
       onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
       expect(reconcile).toHaveBeenCalledTimes(1)
@@ -793,7 +800,7 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
     }
   })
 
-  it('多编辑器刷新失败后重载成功：复位 refreshFailed、发布新快照、只消费一次协调闭包，并继续保护尚未确认的另一编辑器', () => {
+  it('多编辑器刷新失败时仅按编辑器 ID 记录失败：旁路 load 不清除 failedEditorIds，逐个确认后释放', () => {
     const remoteCh1: ChapterBlueprint = {
       chapterNumber: 1,
       title: '旧港码头',
@@ -818,35 +825,25 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       snapshots.push(getPendingBlueprintRenameRefreshSnapshot())
     })
     try {
-      recordBlueprintRenameRefreshRequired(sessionA, reconcile)
+      recordBlueprintRenameRefreshRequired(sessionA, reconcile, { keepWhenUnmounted: true })
       const revision = getPendingBlueprintRenameRefreshSnapshot()!.revision
 
-      onDirectoryBlueprintsLoadFailed(sessionA)
-      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
-        revision,
-        refreshFailed: true,
-        hasStaleMountedEditor: true,
-      })
+      markBlueprintEditorRefreshFailed(sessionA, editorA.editorId, revision)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(editorA.editorId)).toBe(true)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(editorB.editorId)).toBe(false)
 
       snapshots.length = 0
       onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
 
       expect(reconcile).toHaveBeenCalledTimes(1)
-      expect(snapshots).toHaveLength(1)
-      expect(snapshots[0]).toMatchObject({
-        revision,
-        refreshFailed: false,
-        hasStaleMountedEditor: true,
-      })
+      expect(snapshots).toHaveLength(0)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(editorA.editorId)).toBe(true)
       expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(true)
 
       acknowledgeBlueprintRenameRefresh(sessionA, editorA.editorId, revision)
       expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(true)
-      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
-        revision,
-        refreshFailed: false,
-        hasStaleMountedEditor: true,
-      })
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.size).toBe(0)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.hasStaleMountedEditor).toBe(true)
 
       onDirectoryBlueprintsLoaded(sessionA, [remoteCh1])
       expect(reconcile).toHaveBeenCalledTimes(1)
@@ -860,5 +857,363 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       editorB.unregister()
       clearPendingBlueprintRenameSync()
     }
+  })
+
+  it('蓝图页卸载后连续执行「陆九→陆沉」与「沈青→陆九」改名，再加载蓝图不重放已消费映射，零角色丢失', async () => {
+    const savedCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['陆九', '沈青'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆九',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const dirtyCh1: ChapterBlueprint = {
+      ...savedCh1,
+      characters: ['陆九', '沈青', '路人'],
+      povCharacter: '沈青',
+    }
+    const seededLedger = updateChapterCardProjectDraft(
+      createEmptyChapterCardDraftLedger(),
+      sessionA.projectPath,
+      [dirtyCh1],
+      new Set([1]),
+      new Map([[1, savedCh1]]),
+    )
+    useEditorStore.setState({
+      tabs: [{ id: 'tab-bp', type: 'chapter-card', projectKey: sessionA.projectPath, dirty: true }],
+      draftLedgers: { [CHAPTER_CARD_TAB_ID]: JSON.stringify(seededLedger) },
+      setDraftLedger: (key: string, content: string) =>
+        useEditorStore.setState(state => ({ draftLedgers: { ...state.draftLedgers, [key]: content } })),
+      setProjectEditorDirty: vi.fn(),
+    } as never)
+    useCharacterStore.setState({
+      characters: [
+        { ...EMPTY_CARD, characterId: 'c-1', name: '陆九', role: 'protagonist' },
+        { ...EMPTY_CARD, characterId: 'c-2', name: '沈青', role: 'supporting' },
+      ],
+      selectedId: 'c-1',
+    })
+
+    const emptyRemnants = {
+      blueprintProseChapters: [],
+      coreFields: [],
+      characterProfileCount: 0,
+      finalizedChapters: [],
+      draftChapters: [],
+      continuityChapters: [],
+    }
+    const remoteAfter1: ChapterBlueprint = { ...savedCh1, characters: ['陆沉', '沈青'], povCharacter: '陆沉' }
+    const remoteAfter2: ChapterBlueprint = { ...savedCh1, characters: ['陆沉', '陆九'], povCharacter: '陆沉' }
+
+    invoke
+      .mockResolvedValueOnce({
+        success: true,
+        receipt: {
+          operationId: 'op-seq-1',
+          payloadHash: '1'.repeat(64),
+          revision: 2,
+          idempotent: false,
+          snapshot: {
+            ...makeSnapshot('陆沉', 2),
+            entries: [
+              ...makeSnapshot('陆沉', 2).entries,
+              { ...makeSnapshot('沈青', 2).entries[0]!, characterId: 'c-2', role: 'supporting' },
+            ],
+          },
+          renameImpact: {
+            renames: [{ characterId: 'c-1', previousName: '陆九', newName: '陆沉' }],
+            approvedBlueprintReplacements: { 陆九: '陆沉' },
+            syncedBlueprintChapters: [1],
+            syncedCharactersFieldCount: 1,
+            syncedPovFieldCount: 1,
+            skippedAmbiguousBlueprintChapters: [],
+            remnants: emptyRemnants,
+          },
+        },
+      })
+      .mockResolvedValueOnce([remoteAfter1])
+      .mockResolvedValueOnce({
+        success: true,
+        receipt: {
+          operationId: 'op-seq-2',
+          payloadHash: '2'.repeat(64),
+          revision: 3,
+          idempotent: false,
+          snapshot: {
+            ...makeSnapshot('陆沉', 3),
+            entries: [
+              ...makeSnapshot('陆沉', 3).entries,
+              { ...makeSnapshot('陆九', 3).entries[0]!, characterId: 'c-2', role: 'supporting' },
+            ],
+          },
+          renameImpact: {
+            renames: [{ characterId: 'c-2', previousName: '沈青', newName: '陆九' }],
+            approvedBlueprintReplacements: { 沈青: '陆九' },
+            syncedBlueprintChapters: [1],
+            syncedCharactersFieldCount: 1,
+            syncedPovFieldCount: 0,
+            skippedAmbiguousBlueprintChapters: [],
+            remnants: emptyRemnants,
+          },
+        },
+      })
+      .mockResolvedValueOnce([remoteAfter2])
+      .mockResolvedValueOnce([remoteAfter2])
+
+    useCharacterStore.getState().renameCharacter('c-1', '陆沉')
+    await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
+
+    useCharacterStore.getState().renameCharacter('c-2', '陆九')
+    await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
+
+    await loadDirectoryBlueprints(sessionA.projectPath, sessionA)
+
+    const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+    const projectDraft = getChapterCardProjectDraft(ledger, sessionA.projectPath)
+    expect(projectDraft?.blueprints[0]?.characters).toEqual(['陆沉', '陆九', '路人'])
+    expect(projectDraft?.blueprints[0]?.povCharacter).toBe('陆九')
+  })
+
+  it('单轮链式改名（A→B, B→C）完成后再触发 loadDirectoryBlueprints，已消费映射不重放，[B, C, Extra] 不被折叠为 [C, Extra]', async () => {
+    const savedCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '链式章',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['A', 'B'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: 'A',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const dirtyCh1: ChapterBlueprint = { ...savedCh1, characters: ['A', 'B', 'Extra'], povCharacter: 'A' }
+    const remoteCh1: ChapterBlueprint = { ...savedCh1, characters: ['B', 'C'], povCharacter: 'B' }
+    const seededLedger = updateChapterCardProjectDraft(
+      createEmptyChapterCardDraftLedger(),
+      sessionA.projectPath,
+      [dirtyCh1],
+      new Set([1]),
+      new Map([[1, savedCh1]]),
+    )
+    useEditorStore.setState({
+      tabs: [{ id: 'tab-bp', type: 'chapter-card', projectKey: sessionA.projectPath, dirty: true }],
+      draftLedgers: { [CHAPTER_CARD_TAB_ID]: JSON.stringify(seededLedger) },
+      setDraftLedger: (key: string, content: string) =>
+        useEditorStore.setState(state => ({ draftLedgers: { ...state.draftLedgers, [key]: content } })),
+      setProjectEditorDirty: vi.fn(),
+    } as never)
+
+    const editor = registerMountedBlueprintEditor(sessionA)
+    try {
+      invoke
+        .mockResolvedValueOnce({
+          success: true,
+          receipt: {
+            operationId: 'op-chain-once',
+            payloadHash: '3'.repeat(64),
+            revision: 2,
+            idempotent: false,
+            snapshot: makeSnapshot('B', 2),
+            renameImpact: {
+              renames: [
+                { characterId: 'c-1', previousName: 'A', newName: 'B' },
+                { characterId: 'c-2', previousName: 'B', newName: 'C' },
+              ],
+              approvedBlueprintReplacements: { a: 'B', b: 'C' },
+              syncedBlueprintChapters: [1],
+              syncedCharactersFieldCount: 1,
+              syncedPovFieldCount: 1,
+              skippedAmbiguousBlueprintChapters: [],
+              remnants: {
+                blueprintProseChapters: [],
+                coreFields: [],
+                characterProfileCount: 0,
+                finalizedChapters: [],
+                draftChapters: [],
+                continuityChapters: [],
+              },
+            },
+          },
+        })
+        .mockResolvedValueOnce([remoteCh1])
+        .mockResolvedValueOnce([remoteCh1])
+
+      useCharacterStore.getState().renameCharacter('c-1', 'B')
+      await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
+      await loadDirectoryBlueprints(sessionA.projectPath, sessionA)
+
+      const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+      const projectDraft = getChapterCardProjectDraft(ledger, sessionA.projectPath)
+      expect(projectDraft?.blueprints[0]?.characters).toEqual(['B', 'C', 'Extra'])
+      expect(projectDraft?.blueprints[0]?.povCharacter).toBe('B')
+    } finally {
+      editor.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('reconcileBlueprintDraftForCharacterRename 在 remote.characters 与 local.characters 逐项相同时复用原引用', () => {
+    const local = { chapterNumber: 1, characters: ['陆沉', '沈青'], povCharacter: '陆沉' }
+    const saved = { chapterNumber: 1, characters: ['陆沉', '沈青'], povCharacter: '陆沉' }
+    const remote = { chapterNumber: 1, characters: ['陆沉', '沈青'], povCharacter: '陆沉' }
+
+    const result = reconcileBlueprintDraftForCharacterRename({ local, saved, remote })
+    expect(result).toBe(local)
+    expect(result.characters).toBe(local.characters)
+  })
+
+  it('在 db:blueprint-get-all 挂起未返回期间，写屏障立即拦截 saveChapterBlueprint 与 saveAllBlueprints 并抛出 BLUEPRINT_RENAME_REFRESH_REQUIRED', async () => {
+    const savedCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '写屏障测试章',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['陆九', '沈青'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆九',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const seededLedger = updateChapterCardProjectDraft(
+      createEmptyChapterCardDraftLedger(),
+      sessionA.projectPath,
+      [{ ...savedCh1, title: '未保存修改' }],
+      new Set([1]),
+      new Map([[1, savedCh1]]),
+    )
+    useEditorStore.setState({
+      tabs: [],
+      draftLedgers: { [CHAPTER_CARD_TAB_ID]: JSON.stringify(seededLedger) },
+      setDraftLedger: (key: string, content: string) =>
+        useEditorStore.setState(state => ({ draftLedgers: { ...state.draftLedgers, [key]: content } })),
+      setProjectEditorDirty: vi.fn(),
+    } as never)
+
+    let resolveGetAll!: (value: ChapterBlueprint[]) => void
+    const pendingGetAll = new Promise<ChapterBlueprint[]>(resolve => {
+      resolveGetAll = resolve
+    })
+    invoke.mockImplementation((channel: string) => {
+      if (channel === 'db:character-roster-commit') {
+        return Promise.resolve({
+          success: true,
+          receipt: {
+            operationId: 'op-hold-window',
+            payloadHash: '4'.repeat(64),
+            revision: 2,
+            idempotent: false,
+            snapshot: makeSnapshot('陆沉', 2),
+            renameImpact: {
+              renames: [{ characterId: 'c-1', previousName: '陆九', newName: '陆沉' }],
+              approvedBlueprintReplacements: { 陆九: '陆沉' },
+              syncedBlueprintChapters: [1],
+              syncedCharactersFieldCount: 1,
+              syncedPovFieldCount: 1,
+              skippedAmbiguousBlueprintChapters: [],
+              remnants: {
+                blueprintProseChapters: [],
+                coreFields: [],
+                characterProfileCount: 0,
+                finalizedChapters: [],
+                draftChapters: [],
+                continuityChapters: [],
+              },
+            },
+          },
+        })
+      }
+      if (channel === 'db:blueprint-get-all') return pendingGetAll
+      return Promise.resolve({ success: true })
+    })
+
+    useCharacterStore.getState().renameCharacter('c-1', '陆沉')
+    const savePromise = useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
+
+    await vi.waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith('db:blueprint-get-all', sessionA.projectPath, sessionA)
+    })
+
+    expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(true)
+    expect(hasPendingBlueprintRenameRefresh(sessionB)).toBe(false)
+    await expect(saveChapterBlueprint(savedCh1, sessionA.projectPath, sessionA, shown('zh-CN')))
+      .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+    await expect(saveAllBlueprints([savedCh1], sessionA.projectPath, sessionA, shown('zh-CN')))
+      .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+    expect(invoke.mock.calls.some(([ch]) => ch === 'db:blueprint-upsert' || ch === 'db:blueprint-upsert-many')).toBe(false)
+
+    resolveGetAll([{ ...savedCh1, characters: ['陆沉', '沈青'], povCharacter: '陆沉' }])
+    await savePromise
+
+    expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(false)
+    await expect(saveChapterBlueprint(savedCh1, sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
+
+    const releaseA = beginBlueprintRenameSync(sessionA)
+    const releaseB = beginBlueprintRenameSync(sessionB)
+    try {
+      clearPendingBlueprintRenameSync(sessionA)
+      expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(false)
+      expect(hasPendingBlueprintRenameRefresh(sessionB)).toBe(true)
+    } finally {
+      releaseA()
+      releaseB()
+    }
+  })
+
+  it('后续保存角色不含 renameImpact 时清除 store 里残留的旧 renameImpact', async () => {
+    useCharacterStore.setState({
+      renameImpact: {
+        projectSession: sessionA,
+        impact: {
+          renames: [{ characterId: 'c-1', previousName: '陆九', newName: '陆沉' }],
+          syncedBlueprintChapters: [1],
+          syncedCharactersFieldCount: 1,
+          syncedPovFieldCount: 0,
+          skippedAmbiguousBlueprintChapters: [],
+          remnants: {
+            blueprintProseChapters: [],
+            coreFields: [],
+            characterProfileCount: 0,
+            finalizedChapters: [],
+            draftChapters: [],
+            continuityChapters: [],
+          },
+        },
+      },
+    } as never)
+
+    invoke.mockResolvedValueOnce({
+      success: true,
+      receipt: {
+        operationId: 'op-no-rename',
+        payloadHash: '5'.repeat(64),
+        revision: 2,
+        idempotent: false,
+        snapshot: makeSnapshot('陆九', 2),
+      },
+    })
+
+    useCharacterStore.getState().updateField('c-1', 'notes', '补充背景')
+    await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
+
+    expect(useCharacterStore.getState().renameImpact).toBeNull()
   })
 })

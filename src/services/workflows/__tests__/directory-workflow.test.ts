@@ -15,7 +15,6 @@ import {
 } from '../directory-workflow'
 import {
   clearPendingBlueprintRenameSync,
-  getBlueprintLoadToken,
   getPendingBlueprintRenameRefreshSnapshot,
   recordBlueprintRenameRefreshRequired,
   registerMountedBlueprintEditor,
@@ -404,24 +403,34 @@ describe('blueprint persistence helpers', () => {
     )).rejects.toThrow(/^The blueprints were not saved\. Something unexpected went wrong\. Try again\.$/u)
   })
 
-  it('蓝图数据库读取成功后若改名账本协调抛出异常：不伪装成远端加载失败，仍返回已读取蓝图', async () => {
+  it('蓝图数据库读取成功后若改名账本协调抛出异常：不伪装成远端加载失败，保留失败项并隔离后续项执行', async () => {
     stubIpcInvoke([blueprint])
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const editor = registerMountedBlueprintEditor(session)
-    const tokenBefore = getBlueprintLoadToken()
+    let firstAttempt = 0
+    const secondReconciler = vi.fn()
     try {
       recordBlueprintRenameRefreshRequired(session, () => {
-        throw new Error('LEDGER_PERSIST_FAILED')
-      })
+        firstAttempt += 1
+        if (firstAttempt === 1) throw new Error('LEDGER_PERSIST_FAILED')
+      }, { keepWhenUnmounted: true })
+      recordBlueprintRenameRefreshRequired(session, secondReconciler, { keepWhenUnmounted: true })
 
       await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
-      expect(getBlueprintLoadToken()).toBeGreaterThan(tokenBefore)
+      expect(secondReconciler).toHaveBeenCalledTimes(1)
       expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
         projectSession: session,
-        refreshFailed: false,
         hasStaleMountedEditor: true,
       })
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.size).toBe(0)
       expect(warnSpy).toHaveBeenCalled()
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(firstAttempt).toBe(2)
+      expect(secondReconciler).toHaveBeenCalledTimes(1)
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(firstAttempt).toBe(2)
     } finally {
       editor.unregister()
       clearPendingBlueprintRenameSync()

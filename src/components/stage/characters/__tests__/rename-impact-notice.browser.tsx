@@ -9,7 +9,10 @@ import '../../stage.css'
 import {
   clearPendingBlueprintRenameSync,
   getPendingBlueprintRenameRefreshSnapshot,
+  hasPendingBlueprintRenameRefresh,
+  recordBlueprintRenameRefreshRequired,
 } from '../../../../shared/blueprint-rename-refresh'
+import { loadDirectoryBlueprints } from '../../../../services/workflows/directory-workflow'
 import {
   type CharacterRenameImpact,
   type CharacterRosterCommitReceipt,
@@ -718,5 +721,225 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
       expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
       expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
     })
+  })
+
+  it('后台 loadDirectoryBlueprints 成功后，挂载的 StageBlueprint 自身刷新失败仍保持拦截与警告条，直到自身重载成功才解除', async () => {
+    const baseInvoke = invoke.getMockImplementation()!
+    let failEditorRefresh = false
+    let bgReadPending = false
+    let upsertCalls = 0
+    let resolveEditorRefresh!: () => void
+    let editorRefreshDeferred: Promise<void> | null = null
+
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:character-roster-commit') {
+        const res = await baseInvoke(channel, ...args)
+        failEditorRefresh = true
+        editorRefreshDeferred = new Promise<void>(resolve => {
+          resolveEditorRefresh = resolve
+        })
+        return res
+      }
+      if (channel === 'db:blueprint-get-all') {
+        if (bgReadPending) return baseInvoke(channel, ...args)
+        if (failEditorRefresh && editorRefreshDeferred) {
+          await editorRefreshDeferred
+          throw new Error('IPC_EDITOR_REFRESH_FAILED')
+        }
+      }
+      if (channel === 'db:blueprint-upsert') upsertCalls += 1
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(
+        <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageCharacters projectKey={session.projectPath} />
+          </div>
+          <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+            <StageBlueprint projectKey={session.projectPath} />
+          </div>
+        </div>,
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const nameInput = [...host!.querySelectorAll<HTMLElement>('.cast-field')]
+      .find(field => field.querySelector('label')?.textContent === '姓名')!
+      .querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '陆沉')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    const saveCharacterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存角色'))!
+    await act(async () => saveCharacterButton.click())
+
+    bgReadPending = true
+    await loadDirectoryBlueprints(session.projectPath, session)
+    bgReadPending = false
+
+    await act(async () => {
+      resolveEditorRefresh()
+    })
+
+    await vi.waitFor(() => {
+      const bpNotice = host!.querySelector<HTMLElement>('.stage-bp .pi-notice')
+      expect(bpNotice).not.toBeNull()
+      expect(bpNotice!.textContent).toContain('重新加载蓝图')
+    })
+
+    bgReadPending = true
+    await loadDirectoryBlueprints(session.projectPath, session)
+    bgReadPending = false
+
+    expect(hasPendingBlueprintRenameRefresh(session)).toBe(true)
+    expect(host!.querySelector<HTMLElement>('.stage-bp .pi-notice')?.textContent).toContain('重新加载蓝图')
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    expect(upsertCalls).toBe(0)
+
+    failEditorRefresh = false
+    editorRefreshDeferred = null
+    const reloadButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice button')]
+      .find(btn => btn.textContent === '重新加载蓝图')!
+    await act(async () => reloadButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp .pi-notice')).toBeNull()
+      expect(hasPendingBlueprintRenameRefresh(session)).toBe(false)
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+    })
+
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+    })
+  })
+
+  it('改名前已发出的在途旧加载在改名后返回时，不会误解除改名后的刷新拦截', async () => {
+    const baseInvoke = invoke.getMockImplementation()!
+    let resolveInFlight!: (rows: typeof blueprintRows) => void
+    let holdNextGetAll = false
+    let upsertCalls = 0
+    const preRenameRows = structuredClone(blueprintRows)
+
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-get-all' && holdNextGetAll) {
+        holdNextGetAll = false
+        return new Promise(resolve => {
+          resolveInFlight = resolve
+        })
+      }
+      if (channel === 'db:blueprint-upsert') upsertCalls += 1
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    holdNextGetAll = true
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', {
+        resources: ['blueprints'],
+        projectPath: session.projectPath,
+        projectSession: session,
+      })
+    })
+
+    await vi.waitFor(() => {
+      expect(typeof resolveInFlight).toBe('function')
+    })
+
+    await act(async () => {
+      recordBlueprintRenameRefreshRequired(session)
+    })
+    expect(hasPendingBlueprintRenameRefresh(session)).toBe(true)
+
+    await act(async () => {
+      resolveInFlight(preRenameRows)
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+    })
+
+    expect(hasPendingBlueprintRenameRefresh(session)).toBe(true)
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    expect(upsertCalls).toBe(0)
+  })
+
+  it('存在蓝图剧情描述或大纲旧名残余时首段不承诺直接用新名；区分世界观设定与架构；英文单复数与无同步回退句准确', async () => {
+    const withRemnants: CharacterRenameImpact = {
+      renames: [{ characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' }],
+      syncedBlueprintChapters: [1],
+      syncedCharactersFieldCount: 1,
+      syncedPovFieldCount: 1,
+      skippedAmbiguousBlueprintChapters: [3],
+      remnants: {
+        blueprintProseChapters: [1],
+        coreFields: ['worldSetting', 'worldbuilding'],
+        characterProfileCount: 0,
+        finalizedChapters: [],
+        draftChapters: [],
+        continuityChapters: [],
+      },
+    }
+    useCharacterStore.setState({ renameImpact: { projectSession: session, impact: withRemnants } } as never)
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    const zhNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(zhNotice.textContent).toContain('写新章前建议一并核对')
+    expect(zhNotice.textContent).not.toContain('新建草稿将直接使用新名')
+    expect(zhNotice.textContent).toContain('世界观（设定）')
+    expect(zhNotice.textContent).toContain('世界观（架构）')
+
+    await act(async () => {
+      useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    const enNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(enNotice.textContent).toContain('Chapter 3 contains a name shared with another cast member')
+    expect(enNotice.textContent).toContain('World (Setup)')
+    expect(enNotice.textContent).toContain('World (Architecture)')
+    expect(enNotice.textContent).not.toContain('New drafts will use the updated name.')
+
+    const fallbackOnly: CharacterRenameImpact = {
+      renames: [{ characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' }],
+      syncedBlueprintChapters: [],
+      syncedCharactersFieldCount: 0,
+      syncedPovFieldCount: 0,
+      skippedAmbiguousBlueprintChapters: [],
+      remnants: {
+        blueprintProseChapters: [],
+        coreFields: [],
+        characterProfileCount: 1,
+        finalizedChapters: [],
+        draftChapters: [],
+        continuityChapters: [],
+      },
+    }
+    await act(async () => {
+      useCharacterStore.setState({ renameImpact: { projectSession: session, impact: fallbackOnly } } as never)
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    expect(host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')?.textContent)
+      .toContain('existing content still keeps the previous name')
   })
 })

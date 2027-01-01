@@ -41,7 +41,7 @@ export const I1570_SCENARIOS = {
     setup: context => seedStageSample(context, {
       landOnChapter3: false,
       beforeReload: async ({ page, invoke, path: projectPath, session }) => {
-        trackOpenedSession(context.app)
+        await trackOpenedSession(context.app)
         for (const item of SEEDED_BLUEPRINTS) {
           assert.equal((await invoke(page, 'db:blueprint-upsert', item, projectPath, session)).success, true)
         }

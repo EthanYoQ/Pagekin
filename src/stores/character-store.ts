@@ -12,7 +12,10 @@ import type {
   CharacterStateData,
 } from '../../electron/repositories/character-repository'
 import {
+  beginBlueprintRenameSync,
   clearPendingBlueprintRenameSync,
+  hasDeferredBlueprintReconcilers,
+  onDirectoryBlueprintsLoaded,
   recordBlueprintRenameRefreshRequired,
 } from '../shared/blueprint-rename-refresh'
 import {
@@ -283,34 +286,46 @@ async function reconcileDirtyBlueprintDraftsAfterRename(
   projectKey: string,
   projectSession: ProjectSessionContext,
   renameImpact: CharacterRenameImpact,
-): Promise<boolean> {
+): Promise<{ reconciled: boolean; deferredNeeded: boolean }> {
   const syncedSet = new Set(renameImpact.syncedBlueprintChapters)
   const approvedReplacements = renameImpact.approvedBlueprintReplacements
   const hasApproved = Boolean(approvedReplacements && Object.keys(approvedReplacements).length > 0)
-  if (syncedSet.size === 0 && !hasApproved) return false
+  if (syncedSet.size === 0 && !hasApproved) return { reconciled: false, deferredNeeded: false }
 
   const ledger = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
   const initialDraft = getChapterCardProjectDraft(ledger, projectKey)
     ?? ledger.projects.find(project => sameProjectPathKey(project.projectKey, projectKey))
-  if (!initialDraft || initialDraft.dirtyChapterNumbers.length === 0) return false
+  if (!initialDraft || initialDraft.dirtyChapterNumbers.length === 0) {
+    return { reconciled: false, deferredNeeded: false }
+  }
 
   let remoteBlueprints: ChapterBlueprint[] | null = null
-  if (syncedSet.size > 0 && initialDraft.dirtyChapterNumbers.some(chapter => syncedSet.has(chapter))) {
+  let remoteFetchFailed = false
+  const needsRemote = hasDeferredBlueprintReconcilers(projectSession)
+    || (syncedSet.size > 0 && initialDraft.dirtyChapterNumbers.some(chapter => syncedSet.has(chapter)))
+  if (needsRemote) {
     try {
       const loaded = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', projectKey)
       if (Array.isArray(loaded)) remoteBlueprints = loaded
+      else remoteFetchFailed = true
     } catch {
-      remoteBlueprints = null
+      remoteFetchFailed = true
     }
-    if (!isCharacterProjectSessionCurrent(projectSession)) return false
+    if (!isCharacterProjectSessionCurrent(projectSession)) {
+      return { reconciled: false, deferredNeeded: false }
+    }
+    if (remoteBlueprints) onDirectoryBlueprintsLoaded(projectSession, remoteBlueprints)
   }
 
-  return applyRenameReconciliationToBlueprintLedger(
-    projectKey,
-    syncedSet,
-    approvedReplacements,
-    remoteBlueprints,
-  )
+  return {
+    reconciled: applyRenameReconciliationToBlueprintLedger(
+      projectKey,
+      syncedSet,
+      approvedReplacements,
+      remoteBlueprints,
+    ),
+    deferredNeeded: remoteFetchFailed,
+  }
 }
 
 let characterSaveInFlight: SessionOperation<void> | null = null
@@ -901,40 +916,45 @@ export const useCharacterStore = create<CharacterState>()((set, get) => ({
         set({ characters: currentValue, selectedId: createdIds.get(get().selectedId ?? '') ?? get().selectedId, rosterRevision: result.receipt.revision, identityRevision: result.receipt.snapshot.identityRevision ?? null })
       }
       const renameImpact = result.receipt.renameImpact
-      if (renameImpact) {
-        set({
-          renameImpact: hasCharacterRenameImpact(renameImpact)
-            ? { projectSession, impact: renameImpact }
-            : null,
-        })
-      }
+      set({
+        renameImpact: renameImpact && hasCharacterRenameImpact(renameImpact)
+          ? { projectSession, impact: renameImpact }
+          : null,
+      })
       const hasApprovedReplacements = Boolean(
         renameImpact?.approvedBlueprintReplacements
         && Object.keys(renameImpact.approvedBlueprintReplacements).length > 0,
       )
       if (renameImpact && (renameImpact.syncedBlueprintChapters.length > 0 || hasApprovedReplacements)) {
-        const reconciledDraft = await reconcileDirtyBlueprintDraftsAfterRename(
-          projectKey,
-          projectSession,
-          renameImpact,
-        )
-        if (!isCharacterProjectSessionCurrent(projectSession)) return
-        if (renameImpact.syncedBlueprintChapters.length > 0 || reconciledDraft) {
-          const syncedSet = new Set(renameImpact.syncedBlueprintChapters)
-          const approvedReplacements = renameImpact.approvedBlueprintReplacements
-          recordBlueprintRenameRefreshRequired(projectSession, remoteBlueprints => {
-            applyRenameReconciliationToBlueprintLedger(
-              projectKey,
-              syncedSet,
-              approvedReplacements,
-              remoteBlueprints,
-            )
-          })
-          globalEventBus.emit('REFRESH_RESOURCE', {
-            resources: ['blueprints'],
-            projectPath: projectKey,
+        const releaseRenameSyncHold = beginBlueprintRenameSync(projectSession)
+        try {
+          const { reconciled, deferredNeeded } = await reconcileDirtyBlueprintDraftsAfterRename(
+            projectKey,
             projectSession,
-          })
+            renameImpact,
+          )
+          if (!isCharacterProjectSessionCurrent(projectSession)) return
+          if (renameImpact.syncedBlueprintChapters.length > 0 || reconciled || deferredNeeded) {
+            const syncedSet = new Set(renameImpact.syncedBlueprintChapters)
+            const reconciler = renameImpact.syncedBlueprintChapters.length > 0
+              ? (remoteBlueprints: readonly ChapterBlueprint[]) => {
+                  applyRenameReconciliationToBlueprintLedger(
+                    projectKey,
+                    syncedSet,
+                    undefined,
+                    remoteBlueprints,
+                  )
+                }
+              : undefined
+            recordBlueprintRenameRefreshRequired(projectSession, reconciler, { keepWhenUnmounted: deferredNeeded })
+            globalEventBus.emit('REFRESH_RESOURCE', {
+              resources: ['blueprints'],
+              projectPath: projectKey,
+              projectSession,
+            })
+          }
+        } finally {
+          releaseRenameSyncHold()
         }
       }
       await get().commitAvatarDrafts(projectSession)

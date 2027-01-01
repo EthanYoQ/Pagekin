@@ -16,10 +16,10 @@ interface ChapterRange { start: number; end: number }
 
 const CORE_FIELD_LABELS: Readonly<Record<CharacterRenameCoreField, Trilingual>> = {
   coreOutline: ['核心大纲', 'Core outline', 'コアアウトライン'],
-  worldSetting: ['世界观', 'World', '世界観'],
+  worldSetting: ['世界观（设定）', 'World (Setup)', '世界観（設定）'],
   protagonistProfile: ['主角人设', 'Protagonist', '主人公の設定'],
   premise: ['故事前提', 'Premise', '物語の前提'],
-  worldbuilding: ['世界观', 'World', '世界観'],
+  worldbuilding: ['世界观（架构）', 'World (Architecture)', '世界観（構成）'],
   synopsis: ['情节大纲', 'Outline', 'プロットアウトライン'],
   globalGuidance: ['全局写作要求', 'Global guidance', '作品全体の執筆指示'],
 }
@@ -89,8 +89,8 @@ function resolveNoticeTitle(syncedCount: number, ambiguousCount: number, text: L
   }
   return text(
     '角色已改名，以下内容仍保留旧名',
-    'Character renamed; existing prose still uses the previous name',
-    '人物名を変更しました（以下の本文には旧名が残っています）',
+    'Character renamed; existing content still keeps the previous name',
+    '人物名を変更しました（以下の内容には旧名が残っています）',
   )
 }
 
@@ -148,6 +148,9 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   const firstBlueprintChapter = impact.syncedBlueprintChapters[0] ?? impact.skippedAmbiguousBlueprintChapters[0] ?? remnants.blueprintProseChapters[0]
   const openBlueprints = () => openBuiltinEditor('chapter-card-editor', text('章节蓝图', 'Chapter blueprint', '章のブループリント'), 'chapter-card', undefined, firstBlueprintChapter)
 
+  const hasPromptRemnants = remnants.blueprintProseChapters.length > 0 || remnants.coreFields.length > 0
+  const ambiguousSingular = new Set(impact.skippedAmbiguousBlueprintChapters).size === 1
+
   return (
     <Notice
       tone={tone}
@@ -162,16 +165,22 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
       )}
     >
       {syncedChapters && (
-        <p>{text(
-          `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的「出场人物」与「视角人物」，新建草稿将直接使用新名。`,
-          `Updated Characters and Point of view in ${syncedChapters.inline} (${pairs}). New drafts will use the updated name.`,
-          `${pairs} に合わせて${syncedChapters.inline}のブループリントの「登場人物」と「視点人物」を更新しました。今後の新規草稿では新しい名前が使われます。`,
-        )}</p>
+        <p>{hasPromptRemnants
+          ? text(
+              `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的「出场人物」与「视角人物」；下方仍有剧情描述或大纲保留旧名，写新章前建议一并核对。`,
+              `Updated Characters and Point of view in ${syncedChapters.inline} (${pairs}). Descriptions or outlines below still keep the previous name; review them before drafting new chapters.`,
+              `${pairs} に合わせて${syncedChapters.inline}のブループリントの「登場人物」と「視点人物」を更新しました。下のあらすじやアウトラインには旧名が残っているため、新しい章を書く前にあわせてご確認ください。`,
+            )
+          : text(
+              `已按 ${pairs} 同步更新${syncedChapters.inline}蓝图的「出场人物」与「视角人物」，新建草稿将直接使用新名。`,
+              `Updated Characters and Point of view in ${syncedChapters.inline} (${pairs}). New drafts will use the updated name.`,
+              `${pairs} に合わせて${syncedChapters.inline}のブループリントの「登場人物」と「視点人物」を更新しました。今後の新規草稿では新しい名前が使われます。`,
+            )}</p>
       )}
       {ambiguousChapters && (
         <p>{text(
           `${ambiguousChapters.inline}蓝图存在同名角色，对应的同名引用未自动改写，请前往蓝图手动确认。`,
-          `${ambiguousChapters.inline} contain a name shared with another cast member, so the matching ambiguous references were left unchanged for you to review.`,
+          `${ambiguousChapters.inline} ${ambiguousSingular ? 'contains' : 'contain'} a name shared with another cast member, so the matching ambiguous references were left unchanged for you to review.`,
           `${ambiguousChapters.inline}のブループリントには同名の人物があるため、該当する同名参照は自動更新していません。ブループリントで手動確認してください。`,
         )}</p>
       )}

@@ -730,4 +730,24 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
     expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([1, 2, 3, 4])
     expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([1, 2, 4])
   })
+
+  it('蓝图 characters 列为 NULL 且仅 pov_character 命中改名时，仅更新 pov_character 而不把 NULL 覆写为 []', () => {
+    const f = createFixture()
+    f.db.prepare(`
+      INSERT INTO blueprints(chapter_number, title, role, purpose, key_events, characters, pov_character)
+      VALUES(5, '空人物列', 'rising', '', '', NULL, '陆九')
+    `).run()
+
+    const request = f.buildRequest('null-characters-col')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+    const receipt = f.save(request)
+
+    const row = f.db.prepare('SELECT characters, pov_character FROM blueprints WHERE chapter_number = 5').get() as {
+      characters: string | null
+      pov_character: string | null
+    }
+    expect(row.characters).toBeNull()
+    expect(row.pov_character).toBe('陆沉')
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toContain(5)
+  })
 })

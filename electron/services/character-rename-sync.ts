@@ -255,7 +255,7 @@ export function applyBlueprintStructuredRename(characters: readonly string[], po
 }
 
 function parseCharactersArray(raw: string | null): string[] | null {
-  if (!raw) return []
+  if (!raw || !raw.trim()) return null
   try {
     const parsed: unknown = JSON.parse(raw)
     return Array.isArray(parsed) && parsed.every(item => typeof item === 'string') ? parsed : null

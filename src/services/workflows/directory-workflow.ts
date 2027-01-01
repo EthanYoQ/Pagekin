@@ -1,4 +1,4 @@
-import { ignoreFailure, ignoreFailureSync } from '../../shared/ignore-failure'
+import { ignoreFailure } from '../../shared/ignore-failure'
 import type { DirectoryGenerationProgress } from '../../shared/generation-owner-contract'
 import { BLUEPRINT_CHARACTER_STATES_INPUT_ID } from '../../shared/blueprint-character-states'
 import { DEFAULT_PLANNING_TARGET_UNITS } from '../../shared/plot-outline-contract'
@@ -37,7 +37,6 @@ import { authorError, authorErrorOr, catalogNote, caughtFailure, errorCodeOf, fa
 import { AuthorError, failureCode, note, type AuthorNote } from '../../shared/failure'
 import {
   hasPendingBlueprintRenameRefresh,
-  onDirectoryBlueprintsLoadFailed,
   onDirectoryBlueprintsLoaded,
 } from '../../shared/blueprint-rename-refresh'
 import { planningRecoverable } from '../../shared/planning-recovery'
@@ -193,6 +192,7 @@ function assertBlueprintRenameRefreshSettled(
 ): void {
   if (!hasPendingBlueprintRenameRefresh(projectSession)) return
   throw authorError(interfaceLocale, {
+    code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED',
     note: note(
       '角色改名后蓝图尚未刷新，已暂停保存。请先重新加载蓝图。',
       'Blueprints have not refreshed after a character rename. Reload blueprints before saving.',
@@ -205,17 +205,9 @@ export async function loadDirectoryBlueprints(
   expectedProjectPath: string,
   projectSession: ProjectSessionContext,
 ): Promise<ChapterBlueprint[]> {
-  let sorted: ChapterBlueprint[]
-  try {
-    const blueprints = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', expectedProjectPath)
-    sorted = blueprints.sort((a, b) => a.chapterNumber - b.chapterNumber)
-  } catch (error) {
-    onDirectoryBlueprintsLoadFailed(projectSession)
-    throw error
-  }
-  ignoreFailureSync('blueprint rename ledger reconciliation failed', () => {
-    onDirectoryBlueprintsLoaded(projectSession, sorted)
-  })
+  const blueprints = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', expectedProjectPath)
+  const sorted = blueprints.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  onDirectoryBlueprintsLoaded(projectSession, sorted)
   return sorted
 }
 

@@ -241,7 +241,9 @@ export function reconcileBlueprintDraftForCharacterRename<T extends BlueprintStr
     a.length === b.length && a.every((name, index) => name === b[index])
   let nextCharacters = local.characters
   if (remote && saved && sameCharacters(local.characters, saved.characters)) {
-    nextCharacters = [...remote.characters]
+    nextCharacters = sameCharacters(local.characters, remote.characters)
+      ? local.characters
+      : [...remote.characters]
   } else if (byKey.size > 0) {
     let changed = false
     const mapped = local.characters.map(name => {
@@ -254,7 +256,7 @@ export function reconcileBlueprintDraftForCharacterRename<T extends BlueprintStr
   const povOf = (item: { povCharacter?: string }) => (item.povCharacter ?? '').trim()
   let nextPov = local.povCharacter
   if (remote && saved && povOf(local) === povOf(saved)) {
-    nextPov = remote.povCharacter
+    nextPov = povOf(local) === povOf(remote) ? local.povCharacter : remote.povCharacter
   } else if (byKey.size > 0 && typeof local.povCharacter === 'string' && local.povCharacter.trim()) {
     nextPov = mapName(local.povCharacter)
   }
