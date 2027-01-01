@@ -3,6 +3,8 @@ import { AuthorError, type AuthorNote } from '../../shared/failure'
 export interface ConfirmationPauseDetail {
   readonly kind: 'short_draft'
   readonly chapterNumber: number
+  readonly batchId?: string
+  readonly draftId?: number
   readonly notice: AuthorNote
 }
 

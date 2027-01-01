@@ -47,6 +47,10 @@ let host: HTMLDivElement | undefined
 let recoveryBatches: Array<{ batchId: string; shortDraftChapter?: number }>
 
 function parseRgba(raw: string): [number, number, number, number] {
+  const srgb = raw.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)/)
+  if (srgb) {
+    return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])]
+  }
   const match = raw.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/)
   if (!match) throw new Error(`Unable to parse color: ${raw}`)
   return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])]
@@ -85,9 +89,10 @@ function shortPausedRun(id = 'short', chapterNumber = 3): WorkflowRun {
       batchId: 'batch-short-3',
       draftId: 101,
       notice: note(
-        `第 ${chapterNumber} 章草稿偏短，已保存，待你确认后再继续自动定稿。`,
-        `Chapter ${chapterNumber} draft is short and saved. Confirm before resuming auto-finalization.`,
-        `第${chapterNumber}章の草稿は短めのため保存しました。確認してから自動確定を再開してください。`,
+        '第 {chapterNumber} 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+        'Chapter {chapterNumber} draft is short and saved. Confirm before resuming auto-finalization.',
+        '第{chapterNumber}章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+        { chapterNumber },
       ),
     },
   }

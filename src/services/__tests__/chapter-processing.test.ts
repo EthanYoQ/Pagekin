@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { shown } from '../../i18n/__tests__/shown-locale'
+import { failureText } from '../../i18n/app-errors'
 import { note } from '../../shared/failure'
-import { setActiveProjectSessionContext, type ProjectSessionContext } from '../../shared/project-session-context'
+import type { ProjectSessionContext } from '../../shared/ipc-channels'
+import { setActiveProjectSessionContext } from '../../shared/project-session-context'
 import { useProjectStore } from '../../stores/project-store'
 import { useWorkflowStore, workflowResourceKey, type WorkflowRun } from '../../stores/workflow-store'
 import { unfinishedProcessingNote, waitUntilChapterProcessed } from '../chapter-processing'
@@ -86,8 +89,10 @@ describe('waitUntilChapterProcessed', () => {
 
     const reason = await unfinishedProcessingNote(SESSION, 3, end === 'failed')
     expect(reason).not.toBeNull()
-    expect(reason?.zh).toContain('待你确认')
-    expect(reason?.zh).not.toMatch(/已取消|失败/u)
+    expect(failureText(shown('zh-CN'), { note: reason! })).toContain('第 3 章草稿偏短，待你确认，没有自动开写')
+    expect(failureText(shown('zh-CN'), { note: reason! })).not.toMatch(/已取消|失败/u)
+    expect(failureText(shown('en-US'), { note: reason! })).toContain('Chapter 3 draft is short and needs confirmation')
+    expect(failureText(shown('ja-JP'), { note: reason! })).toContain('第3章の草稿は短めで確認待ち')
   })
 
   it('正常完成、主动取消与失败仍按既有语义收敛', async () => {

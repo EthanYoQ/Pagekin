@@ -414,6 +414,7 @@ async function runOneBatchChapter(
 
   const existingFinalizationId = saved?.pendingFinalizationId ?? saved?.finalizationId
   if (!saved && countDraftUnits(draftContent) < draftTargetUnitRange(chapterWordsTarget).minimum) {
+    const draftId = Number(context.data.draftId)
     const pauseNotice = note(
       '第 {chapterNumber} 章草稿偏短，已保存，待你确认后再继续自动定稿。',
       'Chapter {chapterNumber} draft is short and saved. Confirm before resuming auto-finalization.',
@@ -422,7 +423,13 @@ async function runOneBatchChapter(
     )
     throw new WorkflowConfirmationPauseError(
       localeText(uiLocale, `第 ${chapterNumber} 章草稿偏短，已保存，待确认`, `Chapter ${chapterNumber} short draft saved; awaiting confirmation.`),
-      { kind: 'short_draft', chapterNumber, notice: pauseNotice },
+      {
+        kind: 'short_draft',
+        chapterNumber,
+        batchId: progress.batchId,
+        ...(Number.isSafeInteger(draftId) ? { draftId } : {}),
+        notice: pauseNotice,
+      },
     )
   }
   if (

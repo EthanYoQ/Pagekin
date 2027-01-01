@@ -34,7 +34,7 @@ export function waitUntilChapterProcessed(session: ProjectSessionContext, chapte
       if (active.length > 0) return
       const ended = history.filter(run => holders.has(run.id))
       if (ended.some(run => run.status === 'cancelled')) settle('cancelled')
-      else settle(ended.some(run => run.status === 'failed') ? 'failed' : 'processed')
+      else settle(ended.some(run => run.status === 'failed' || run.status === 'awaiting_confirmation') ? 'failed' : 'processed')
     }
     const abort = () => settle('stopped')
     signal.addEventListener('abort', abort)
@@ -59,6 +59,18 @@ export async function unfinishedProcessingNote(session: ProjectSessionContext, c
   if (status && !status.allCriticalPassed) return null
   const stepFailed = status ? Object.values(status.steps).some(step => !step.ok) : false
   if (!stepFailed && !runFailed) return null
+  const latestHolder = runFailed
+    ? useWorkflowStore.getState().history.find(run => holdsChapter(run, session.projectPath, chapterNumber))
+    : undefined
+  if (latestHolder?.status === 'awaiting_confirmation') {
+    const pauseChapter = latestHolder.confirmationPause?.chapterNumber ?? chapterNumber
+    return note(
+      '第 {pauseChapter} 章草稿偏短，待你确认，没有自动开写。',
+      'Chapter {pauseChapter} draft is short and needs confirmation, so writing did not start.',
+      '第{pauseChapter}章の草稿は短めで確認待ちのため、執筆は始めていません。',
+      { pauseChapter },
+    )
+  }
   return note(
     '第 {chapterNumber} 章的整理没全部完成，没有自动开写；仍要写就再点一次。',
     'Chapter {chapterNumber} was not fully processed, so writing did not start. Click again to write anyway.',

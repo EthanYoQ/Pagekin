@@ -19,6 +19,7 @@ import { RunCard, RunDetails } from './RunCard'
 import { RunDiagnostics } from './RunDiagnostics'
 import { RunRecoveryList } from './RunRecoveryList'
 import { clockTime } from './run-format'
+import { refreshShortDraftConfirmation, useShortDraftConfirmationState } from './use-short-draft-confirmation'
 
 const TABS: { id: RunSheetTab; label: [string, string, string] }[] = [
   { id: 'active', label: ['进行中', 'In progress', '進行中'] },
@@ -72,6 +73,12 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
   const rebuild = useKnowledgeRebuild()
   const ordered = [...runs].sort((a, b) => (ATTENTION[a.status] ?? 9) - (ATTENTION[b.status] ?? 9))
   const showLast = ordered.length === 0 && last !== undefined
+  const confirmationState = useShortDraftConfirmationState(showLast ? last : undefined)
+  useEffect(() => {
+    if (showLast && last.status === 'awaiting_confirmation' && recovery.generationError) {
+      refreshShortDraftConfirmation()
+    }
+  }, [showLast, last?.status, recovery.generationError])
   const primaryId = ordered[0]?.status === 'waiting' ? ordered[0].id : undefined
   const nothing = !tidy && !rebuild && ordered.length === 0 && !showLast && !recovery.entries.length && !recovery.generationError && !recovery.candidateError
   if (nothing) {
@@ -90,7 +97,7 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
       {tidy && <KnowledgeTidyCard progress={tidy} />}
       {ordered.map(run => <RunCard key={run.id} run={run} focused={run.id === focusRunId} primary={run.id === primaryId} />)}
       {rebuild && <KnowledgeRebuildCard progress={rebuild} />}
-      {showLast && <RunCard run={last} caption={text('上一次运行', 'Last run', '前回の実行')} primary />}
+      {showLast && <RunCard run={last} caption={text('上一次运行', 'Last run', '前回の実行')} primary confirmationActive={confirmationState !== 'inactive'} />}
       <RunRecoveryList recovery={recovery} liveRuns={runs} />
     </div>
   )

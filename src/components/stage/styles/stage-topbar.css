@@ -178,6 +178,11 @@
   color: var(--warn);
 }
 
+.stage-capsule[data-kind='gap'][aria-expanded='true'],
+.stage-capsule[data-kind='confirmation'][aria-expanded='true'] {
+  color: color-mix(in srgb, var(--warn) 80%, var(--ink));
+}
+
 .stage-capsule[data-kind='gap'] > svg,
 .stage-capsule[data-kind='confirmation'] > svg {
   flex: none;

@@ -55,7 +55,13 @@ function runMeta(run: WorkflowRun, model: string | undefined, text: LocalizedTex
   return [started, model, status].filter(Boolean).join(' · ')
 }
 
-export function RunCard({ run, caption, focused, primary = false }: { run: WorkflowRun; caption?: string; focused?: boolean; primary?: boolean }) {
+export function RunCard({ run, caption, focused, primary = false, confirmationActive = true }: {
+  run: WorkflowRun
+  caption?: string
+  focused?: boolean
+  primary?: boolean
+  confirmationActive?: boolean
+}) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
   const titleId = useId()
@@ -77,7 +83,7 @@ export function RunCard({ run, caption, focused, primary = false }: { run: Workf
           {caption && <p className="run-card-kicker">{caption}</p>}
           <div className="run-card-titleline">
             {confirmation && <span className="run-badge" data-tone="accent">{text('等你确认', 'Needs you', '確認待ち')}</span>}
-            {!confirmation && run.status === 'awaiting_confirmation' && (
+            {!confirmation && run.status === 'awaiting_confirmation' && confirmationActive && (
               <span className="run-badge" data-tone="warn">{text('待确认', 'Needs confirmation', '確認待ち')}</span>
             )}
             <h3 id={titleId} className="run-card-title">{run.title}</h3>
@@ -106,12 +112,12 @@ export function RunCard({ run, caption, focused, primary = false }: { run: Workf
         )}
       </header>
       {confirmation && <RunConfirmation confirmation={confirmation} primary={primary} text={text} />}
-      <RunDetails run={run} primary={primary} />
+      <RunDetails run={run} primary={primary} confirmationActive={confirmationActive} />
     </article>
   )
 }
 
-export function RunDetails({ run, primary = true }: { run: WorkflowRun; primary?: boolean }) {
+export function RunDetails({ run, primary = true, confirmationActive = true }: { run: WorkflowRun; primary?: boolean; confirmationActive?: boolean }) {
   const text = useLocaleStore(s => s.text)
   const gap = finalizationGap(run)
   const showImportOutcome = run.type === 'novel_import'
@@ -120,7 +126,7 @@ export function RunDetails({ run, primary = true }: { run: WorkflowRun; primary?
     <>
       <RunSteps run={run} live={ACTIVE_RUN_STATUSES.has(run.status)} text={text} />
       {run.status === 'failed' && <RunFailureNotice run={run} primary={primary} />}
-      {run.status === 'awaiting_confirmation' && run.confirmationPause && <RunConfirmationPauseNotice pause={run.confirmationPause} />}
+      {run.status === 'awaiting_confirmation' && confirmationActive && run.confirmationPause && <RunConfirmationPauseNotice pause={run.confirmationPause} />}
       {run.type === 'novel_import' && run.status === 'cancelled' && <RunCancelledImportNotice run={run} primary={primary} />}
       {showImportOutcome && <ImportSuggestions run={run} />}
       {gap && <FinalizationGapNotice gap={gap} text={text} />}
