@@ -1,4 +1,4 @@
-import { InBandReasoningStream, ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions } from './provider.interface'
+import { InBandReasoningStream, ILLMProvider, LLMGenerateOptions, LLMResponse, LLMStreamOptions, type ProviderUsageEvidence } from './provider.interface'
 import type { LLMFinishReason, ModelProfile, TokenUsage } from '../../src/shared/ipc-channels'
 import { VisibleStreamFilter } from './visible-stream'
 import { StreamTransportDiagnostics } from './transport-diagnostics'
@@ -40,15 +40,36 @@ interface GeminiUsageMetadata {
   totalTokenCount?: number
 }
 
+function geminiTokenCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
 function geminiTokenUsage(metadata: GeminiUsageMetadata): TokenUsage {
-  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-  const part = (value: unknown) => value === undefined ? 0 : count(value)
+  const part = (value: unknown) => value === undefined ? 0 : geminiTokenCount(value)
   const candidates = part(metadata.candidatesTokenCount), thoughts = part(metadata.thoughtsTokenCount)
   const reported = metadata.candidatesTokenCount !== undefined || metadata.thoughtsTokenCount !== undefined
   return {
-    promptTokens: count(metadata.promptTokenCount),
+    promptTokens: geminiTokenCount(metadata.promptTokenCount),
     completionTokens: reported && candidates !== null && thoughts !== null ? candidates + thoughts : null,
-    totalTokens: count(metadata.totalTokenCount),
+    totalTokens: geminiTokenCount(metadata.totalTokenCount),
+  }
+}
+
+function geminiUsageEvidence(metadata: GeminiUsageMetadata): ProviderUsageEvidence {
+  const reasoningTokens = geminiTokenCount(metadata.thoughtsTokenCount)
+  const completionTokens = metadata.candidatesTokenCount === undefined
+    ? (reasoningTokens !== null ? 0 : null)
+    : geminiTokenCount(metadata.candidatesTokenCount)
+  return {
+    usage: {
+      promptTokens: geminiTokenCount(metadata.promptTokenCount),
+      completionTokens,
+      totalTokens: geminiTokenCount(metadata.totalTokenCount),
+    },
+    reasoningTokens,
+    accounting: 'separately-billed',
+    totalIncludesReasoning: true,
+    protocol: 'gemini',
   }
 }
 
@@ -265,10 +286,7 @@ export class GeminiProvider implements ILLMProvider {
             const metadata = parsed.usageMetadata
             usage = geminiTokenUsage(metadata)
             visibleUsage = usage
-            opts.onUsageEvidence?.({ usage: { promptTokens: metadata.promptTokenCount ?? null,
-              completionTokens: metadata.candidatesTokenCount ?? null, totalTokens: metadata.totalTokenCount ?? null },
-            reasoningTokens: metadata.thoughtsTokenCount ?? null,
-            accounting: 'separately-billed', totalIncludesReasoning: true, protocol: 'gemini' })
+            opts.onUsageEvidence?.(geminiUsageEvidence(metadata))
           }
         } catch (error) {
           if (opts.visibleOnly) throw error

@@ -463,6 +463,57 @@ describe('Gemini thinking token usage', () => {
       .toMatchObject({ trusted: true, inputTokens: 20, completionTokens: 60, reasoningTokens: 830, actualTokens: 910 })
   })
 
+  it('normalizes omitted candidatesTokenCount to 0 when Gemini hidden thinking exhausts MAX_TOKENS without visible output', async () => {
+    const hiddenThinkingMetadata = { promptTokenCount: 900, thoughtsTokenCount: 4096, totalTokenCount: 4996 }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => sseReader(
+      `data: ${JSON.stringify({ candidates: [{ finishReason: 'MAX_TOKENS' }], usageMetadata: hiddenThinkingMetadata })}\n`,
+    ) } }))
+    const onDone = vi.fn(), onUsageEvidence = vi.fn(), onReasoning = vi.fn()
+    await new GeminiProvider().generateStream(model, [{ role: 'user', content: '推演章节蓝图' }], {
+      temperature: 0.2, maxTokens: 4096, signal: new AbortController().signal, visibleOnly: true,
+      onChunk: vi.fn(), onDone, onError: vi.fn(), onReasoning, onUsageEvidence,
+    })
+    expect(onReasoning).not.toHaveBeenCalled()
+    expect(onDone).toHaveBeenCalledWith('', { promptTokens: 900, completionTokens: 4096, totalTokens: 4996 }, 'length')
+    const evidence = onUsageEvidence.mock.calls.at(-1)![0]
+    expect(evidence).toEqual({
+      usage: { promptTokens: 900, completionTokens: 0, totalTokens: 4996 },
+      reasoningTokens: 4096,
+      accounting: 'separately-billed',
+      totalIncludesReasoning: true,
+      protocol: 'gemini',
+    })
+    for (const reasoningPolicy of ['separately-billed', 'unknown'] as const) {
+      expect(settleProviderUsage(
+        { ...evidence.usage, reasoningTokens: evidence.reasoningTokens, accounting: evidence.accounting, totalIncludesReasoning: evidence.totalIncludesReasoning, trusted: true },
+        { estimatorVersion: 'test', safetyMarginTokens: 0, reasoning: reasoningPolicy, canBoundTotalLiability: reasoningPolicy === 'separately-billed' },
+      )).toMatchObject({ trusted: true, inputTokens: 900, completionTokens: 0, reasoningTokens: 4096, actualTokens: 4996 })
+    }
+  })
+
+  it('keeps invalid or missing Gemini stream usage counts null instead of fabricating zeros in evidence', async () => {
+    for (const [usageMetadata, expectedUsage, expectedReasoning] of [
+      [{ promptTokenCount: 10 }, { promptTokens: 10, completionTokens: null, totalTokens: null }, null],
+      [{ promptTokenCount: '900', thoughtsTokenCount: -5, totalTokenCount: 1.5 }, { promptTokens: null, completionTokens: null, totalTokens: null }, null],
+      [{ promptTokenCount: 900, candidatesTokenCount: -1, thoughtsTokenCount: 4096, totalTokenCount: 4996 }, { promptTokens: 900, completionTokens: null, totalTokens: 4996 }, 4096],
+    ] as const) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, body: { getReader: () => sseReader(
+        `data: ${JSON.stringify({ candidates: [{ finishReason: 'STOP' }], usageMetadata })}\n`,
+      ) } }))
+      const onUsageEvidence = vi.fn()
+      await new GeminiProvider().generateStream(model, [{ role: 'user', content: '写正文' }], {
+        temperature: 0.2, maxTokens: 512, signal: new AbortController().signal, onChunk: vi.fn(), onDone: vi.fn(), onError: vi.fn(), onUsageEvidence,
+      })
+      expect(onUsageEvidence).toHaveBeenCalledWith({
+        usage: expectedUsage,
+        reasoningTokens: expectedReasoning,
+        accounting: 'separately-billed',
+        totalIncludesReasoning: true,
+        protocol: 'gemini',
+      })
+    }
+  })
+
   it('ignores usage counts that are not numbers', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify({
       candidates: [{ content: { parts: [{ text: '正文' }] }, finishReason: 'STOP' }],

@@ -557,4 +557,72 @@ describe('OpenAIResponsesProvider review round 1', () => {
     expect(callbacks.onChunk).not.toHaveBeenCalled()
     expect(callbacks.onDone).toHaveBeenCalledWith('', undefined, 'content_filter')
   })
+
+  it('records reasoning diagnostic evidence when response.incomplete carries output reasoning without deltas or usage', async () => {
+    const upstream = await listen((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end(event('response.incomplete', {
+        response: {
+          status: 'incomplete',
+          incomplete_details: { reason: 'max_output_tokens' },
+          output: [{ type: 'reasoning', summary: [] }],
+        },
+      }))
+    })
+    const callbacks = streamCallbacks()
+    const snapshots: import('../../../src/shared/generation-contract').GenerationTransportDiagnostics[] = []
+    await new OpenAIResponsesProvider().generateStream(profile(upstream.origin), [{ role: 'user', content: '推演蓝图' }], {
+      temperature: 0.7,
+      maxTokens: 256,
+      signal: new AbortController().signal,
+      visibleOnly: true,
+      onDiagnostics: snapshot => snapshots.push(snapshot),
+      ...callbacks,
+    })
+
+    expect(callbacks.onError).not.toHaveBeenCalled()
+    expect(callbacks.onReasoning).not.toHaveBeenCalled()
+    expect(callbacks.onDone).toHaveBeenCalledWith('', undefined, 'length')
+    expect(snapshots.at(-1)).toMatchObject({
+      phase: 'complete',
+      endReason: 'completed',
+      visibleEvents: 0,
+      reasoningEvents: 1,
+      lastOutputMs: null,
+    })
+  })
+
+  it('does not double-count reasoningEvents when reasoning deltas already streamed before a reasoning output item', async () => {
+    const upstream = await listen((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end([
+        event('response.output_item.added', { item: { type: 'reasoning', summary: [] } }),
+        event('response.reasoning_summary_text.delta', { delta: '先推演' }),
+        event('response.completed', {
+          response: {
+            status: 'completed',
+            output: [{ type: 'reasoning', summary: [] }, message('正文')],
+          },
+        }),
+      ].join(''))
+    })
+    const callbacks = streamCallbacks()
+    const snapshots: import('../../../src/shared/generation-contract').GenerationTransportDiagnostics[] = []
+    await new OpenAIResponsesProvider().generateStream(profile(upstream.origin), [{ role: 'user', content: '写正文' }], {
+      temperature: 0.7,
+      maxTokens: 256,
+      signal: new AbortController().signal,
+      visibleOnly: true,
+      onDiagnostics: snapshot => snapshots.push(snapshot),
+      ...callbacks,
+    })
+
+    expect(callbacks.onDone).toHaveBeenCalledWith('正文', undefined, 'stop')
+    expect(snapshots.at(-1)).toMatchObject({
+      phase: 'complete',
+      endReason: 'completed',
+      visibleEvents: 1,
+      reasoningEvents: 1,
+    })
+  })
 })

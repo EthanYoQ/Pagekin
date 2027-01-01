@@ -15,7 +15,7 @@ import { editorCanContinue, reviewCanResume } from '../../src/shared/recovery-ac
 import { isDraftVisibleTextVersion, splitDraftReply, splitsReply } from '../../src/shared/draft-visible-text'
 import { generationOutputContract, generationOutputFor, tightenMaterialBudget, type GenerationAuthorInput } from '../../src/shared/generation-owner-contract'
 import type { MainGenerationExecuteReceipt, MainGenerationRunHandle, MainGenerationRunSummary, MainGenerationRunView, MainGenerationSnapshot } from '../../src/services/generation/generation-runtime'
-import type { ModelProfile, ModelExecutionLeaseReceipt, LLMFinishReason } from '../../src/shared/ipc-channels'
+import type { ModelProfile, ModelExecutionLeaseReceipt, LLMFinishReason, TokenUsage } from '../../src/shared/ipc-channels'
 import type { CreativeStrategy, ProviderReasoningDirective } from '../../src/shared/reasoning-types'
 import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, transportTimedOut, type GenerationFailureCode } from '../../src/shared/generation-contract'
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
@@ -242,6 +242,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   const draftEffects = new GenerationDraftEffects(deps.database, repository)
   const runLeases = new Map<string, string>()
   const volatileReceipts = new Map<string, GenerationExecutionReceipt>()
+  const observedReasoningTokens = new Map<string, number>()
   const pending = new Map<string, { hash: string; operation: unknown; promise: Promise<MainGenerationExecuteReceipt> }>()
   const pendingRunIds = () => [...pending.keys()].flatMap(key => {
     const runId = parsePendingRunKey(key)
@@ -493,6 +494,11 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const { model, task } = event.providerRequest as ProviderRequest
     const usage = event.usage
     const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+    const observedReasoning = usage === null ? null : count(usage.reasoningTokens)
+    if (observedReasoning !== null && observedReasoning > 0) {
+      if (observedReasoningTokens.size >= 256) observedReasoningTokens.delete(observedReasoningTokens.keys().next().value!)
+      observedReasoningTokens.set(event.attemptId, observedReasoning)
+    }
     const completion = usage === null ? null : count(usage.completionTokens)
     const reasoning = usage?.accounting !== 'separately-billed' || usage.reasoningTokens === null ? 0 : count(usage.reasoningTokens)
     const completionTokens = completion === null || reasoning === null ? null : completion + reasoning
@@ -813,8 +819,24 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     const evidence = frozenModel.capabilityEvidence
     const safeFailureCode = receipt.failureCode === REASONING_REJECTED ? 'GENERATION_PROVIDER_FAILED'
       : GENERATION_FAILURE_CODES.find(code => code === receipt.failureCode)
+    const storedUsage = receipt.result?.usage
+    const trustedUsage = storedUsage?.trusted ? storedUsage : undefined
+    const observedReasoning = !receipt.failureCode && ['settled', 'unknown'].includes(receipt.attempt.status)
+      ? observedReasoningTokens.get(receipt.attempt.attemptId)
+      : undefined
+    const usage: TokenUsage | undefined = trustedUsage
+      ? {
+          promptTokens: trustedUsage.inputTokens ?? null,
+          completionTokens: trustedUsage.completionTokens ?? null,
+          totalTokens: trustedUsage.actualTokens ?? null,
+          ...(typeof trustedUsage.reasoningTokens === 'number' ? { reasoningTokens: trustedUsage.reasoningTokens } : {}),
+        }
+      : observedReasoning !== undefined
+        ? { promptTokens: null, completionTokens: null, totalTokens: null, reasoningTokens: observedReasoning }
+        : undefined
     const details: GenerationAttemptReceipt = { purpose: task.purpose,
       ...(receipt.diagnostics ? { diagnostics: receipt.diagnostics } : {}),
+      ...(usage ? { usage } : {}),
       ...(safeFailureCode ? { failureCode: safeFailureCode } : {}),
       ...(safeFailureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED' && learnedWindows.has(receipt.run.runId) ? { retryWithLearnedWindow: true as const } : {}),
       visibleArtifact: { artifactId: artifact.artifactId, attemptId: receipt.attempt.attemptId,
@@ -2337,6 +2359,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (!artifact || artifact.status === 'running') throw new Error('GENERATION_CANDIDATE_NOT_DISCARDABLE')
       service.discardCandidate(artifactId)
       volatileReceipts.delete(artifact.attemptId)
+      observedReasoningTokens.delete(artifact.attemptId)
       return viewOf(run)
     },
     hasActiveRunForModel: (modelId: string): boolean => {
@@ -2349,6 +2372,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     suspendForProjectClose: () => {
       preparations.clear()
+      observedReasoningTokens.clear()
       finalizedCharacters.close()
       reviewRevisions.close()
       if (closed) return

@@ -819,9 +819,9 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
   })
 
   it.each([
-    ['隐藏思考模型（outcomeOf 无 usage、reasoningEvents=0、budgetDiagnostics.actual.reasoning=3600）回填 usage 并命中思考超限文案', 3600, true],
-    ['非隐藏思考模型（outcomeOf 无 usage、reasoningEvents=0、budgetDiagnostics.actual.reasoning=0）走标准超限文案', 0, false],
-  ] as const)('从 receipt.run.budgetDiagnostics 回填 usage：%s', async (_label, actualReasoning, expectReasoning) => {
+    ['隐藏思考模型（outcomeOf 无 usage、reasoningEvents=0、budgetDiagnostics.actual 按 Gemini 分别计费为 completion=0, reasoning=4096, total=4996）回填 usage 并命中思考超限文案', 0, 4096, true],
+    ['非隐藏思考模型（outcomeOf 无 usage、reasoningEvents=0、budgetDiagnostics.actual 为 completion=4096, reasoning=0, total=4996）走标准超限文案', 4096, 0, false],
+  ] as const)('从 receipt.run.budgetDiagnostics 回填 usage：%s', async (_label, actualCompletion, actualReasoning, expectReasoning) => {
     const model = makeModel({
       id: 'gemini-2.5-flash',
       name: 'Gemini 2.5 Flash',
@@ -839,7 +839,7 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
     useLLMStore.setState({ models: [model], defaultModelId: model.id, stageModelIds: {} })
     const slot: ImportGenerationSlot = { runId: 'import-run-hidden-reasoning', stage: 'blueprints', batchId: '5-5-55555555' }
     const frozen = makeFrozenContext(slot, [{ number: 5, title: '暗涌', content: '第五章正文。' }])
-    const attemptReceipt = makeAttemptReceipt(0, '{"blueprints":[{"chapterNumber":5', 'length', {
+    const attemptReceipt = makeAttemptReceipt(0, actualCompletion === 0 ? '' : '{"blueprints":[{"chapterNumber":5', 'length', {
       modelId: model.id,
       maxRequestedOutputTokensPerAttempt: 4096,
       capabilityMaxOutputTokens: 8192,
@@ -856,9 +856,9 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
           reservedTokens: 4096,
           actual: {
             input: 900,
-            completion: 4096,
+            completion: actualCompletion,
             reasoning: actualReasoning,
-            total: 4996,
+            total: 900 + actualCompletion + actualReasoning,
           },
           actualState: 'settled' as const,
           finishReason: 'length',
