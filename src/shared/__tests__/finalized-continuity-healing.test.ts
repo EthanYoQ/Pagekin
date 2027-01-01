@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  FinalizedKeyItemFieldError,
   FinalizedKeyItemSeparatorError,
   applyKeyItemsDelta,
   parseKeyItemsDelta,
@@ -1127,6 +1128,254 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(reverseOrderConflict.rejected).toEqual([
       expect.objectContaining({ updateIndex: 1, characterId: 'char-lin', code: 'FINALIZED_CHARACTER_DUPLICATE_ID' }),
     ])
+  })
+
+  it('consume 拒收无显式数量的纯数字 detail，避免清空既有库存，同时保留合法消耗与定性说明', () => {
+    const content = '林岚服下两颗丹药。'
+    const ctx = makeContext(content)
+    let numDetailErr: unknown
+    try {
+      parseKeyItemsDelta([{ op: 'consume', item: 'pills', detail: 2 }], 0)
+    } catch (error) {
+      numDetailErr = error
+    }
+    expect(numDetailErr).toBeInstanceOf(FinalizedKeyItemFieldError)
+    expect(numDetailErr).toMatchObject({ field: 'keyItemsDelta[0].detail', detail: 'consume numeric detail requires explicit quantity or delta' })
+
+    expect(() => parseKeyItemsDelta([{ op: 'consume', item: 'pills', detail: '2' }], 0)).toThrow(FinalizedKeyItemFieldError)
+    expect(() => parseKeyItemsDelta([{ op: 'consume', item: 'pills', detail: '-2' }], 0)).toThrow(FinalizedKeyItemFieldError)
+
+    const diag = parseFinalizedCharacterStateResponseWithDiagnostics(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        keyItemsDelta: [{ op: 'consume', item: 'pills', detail: 2 }],
+        evidence: { text: content },
+      }],
+    }), ctx)
+    expect(diag.updates).toEqual([])
+    expect(diag.rejected).toEqual([
+      expect.objectContaining({
+        code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+        reasonKind: 'field-invalid',
+        field: 'keyItemsDelta[0].detail',
+        detail: 'consume numeric detail requires explicit quantity or delta',
+      }),
+    ])
+
+    expect(parseKeyItemsDelta([{ op: 'consume', item: 'pills', delta: -2 }], 0)).toEqual([
+      { op: 'consume', item: 'pills', delta: -2 },
+    ])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: 'pills', detail: '全部耗尽' }], 0)).toEqual([
+      { op: 'consume', item: 'pills', detail: '全部耗尽' },
+    ])
+  })
+
+  it('拒收冲突的角色标识别名（characterId/character_id/id 与 name/characterName），并隔离全部涉事角色', () => {
+    const content = '林岚进入北塔。周研站在渡口。'
+    const ctx = makeContext(content)
+
+    const aliasConflict = parseFinalizedCharacterStateResponseWithDiagnostics(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } },
+        { character_id: 'char-lin', id: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+      ],
+    }), ctx)
+    expect(aliasConflict.updates).toEqual([])
+    expect(aliasConflict.rejected).toEqual([
+      expect.objectContaining({
+        updateIndex: 1,
+        code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+        reasonKind: 'field-invalid',
+        field: 'characterId',
+        detail: 'conflicting character identity aliases',
+      }),
+    ])
+
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        character_id: 'char-zhou',
+        currentState: { location: '北塔' },
+        evidence: { text: '林岚进入北塔。' },
+      }],
+    }), ctx)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        name: '林岚',
+        characterName: '周研',
+        currentState: { location: '北塔' },
+        evidence: { text: '林岚进入北塔。' },
+      }],
+    }), ctx)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    const matchingAliases = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        character_id: 'char-lin',
+        id: 'char-lin',
+        name: '林岚',
+        characterName: '林岚',
+        currentState: { location: '北塔' },
+        evidence: { text: '林岚进入北塔。' },
+      }],
+    }), ctx)
+    expect(matchingAliases.updates).toHaveLength(1)
+    expect(matchingAliases.updates[0]!.characterId).toBe('char-lin')
+  })
+
+  it('拒收被截断的 JSON 数组包裹，防止静默吞掉后半截响应，同时保留正文普通方括号兼容', () => {
+    const content = '林岚进入北塔，拿到铜钥匙。'
+    const ctx = makeContext(content)
+    const truncatedArrays = [
+      '[{"updates":[]},',
+      `[{"updates":[{"characterId":"char-lin","currentState":{"location":"北塔"},"evidence":{"text":"${content}"}}]},`,
+      '[1, {"updates":[]},',
+      '["prefix", {"updates":[]},',
+      '[\n  {"updates":[]}\n',
+      '说明：\n[{"updates":[]},',
+      '[[[{"updates":[]},',
+    ]
+    for (const malformed of truncatedArrays) {
+      expect(() => parseFinalizedCharacterStateResponse(malformed, ctx), malformed).toThrow(SyntaxError)
+    }
+
+    const validWithProseBracket = `根据第[1]段（注意[无其他变化），结果如下：\n${JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: content } }],
+    })}`
+    expect(parseFinalizedCharacterStateResponse(validWithProseBracket, ctx).updates[0]!.currentState).toEqual({ location: '北塔' })
+  })
+
+  it('增补平面 Unicode 字母按完整码点保留词边界与精确 UTF-16 偏移映射', () => {
+    const supplementary = 'Lin read 𐐀 𐐁 aloud.'
+    const ctx = makeContext(supplementary)
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { recentEvents: 'read' }, evidence: { text: 'Lin read 𐐀𐐁 aloud.' } }],
+    }), ctx)).toThrow('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE')
+
+    const matched = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { recentEvents: 'read' }, evidence: { text: 'Lin read 𐐀   𐐁 aloud.' } }],
+    }), ctx)
+    expect(matched.updates[0]!.evidence).toEqual({ start: 0, end: supplementary.length, text: supplementary })
+
+    const mixedPlane = 'Lin read 𐐀 a aloud.'
+    const mixedCtx = makeContext(mixedPlane)
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { recentEvents: 'read' }, evidence: { text: 'Lin read 𐐀a aloud.' } }],
+    }), mixedCtx)).toThrow('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE')
+    expect(parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { recentEvents: 'read' }, evidence: { text: 'Lin read 𐐀  a aloud.' } }],
+    }), mixedCtx).updates[0]!.evidence).toEqual({ start: 0, end: mixedPlane.length, text: mixedPlane })
+  })
+
+  it('畸形深嵌套 JSON 与外层思考剥离受工作预算封顶，16KB 畸形输入极短时间拒绝且保留竞争信封检测', () => {
+    const content = '林岚进入北塔，拿到铜钥匙。'
+    const ctx = makeContext(content)
+    const deepNested = `${'['.repeat(8_000)}x${']'.repeat(8_000)}`
+    const deepNestedWithThink = `${deepNested}<think>notes</think>`
+    const deepUnclosed = '['.repeat(16_000)
+    const deepNestedEnvelope = `${'['.repeat(8_000)}{"updates":[]}${']'.repeat(8_000)}`
+
+    for (const payload of [deepNested, deepNestedWithThink, deepUnclosed, deepNestedEnvelope]) {
+      const startedAt = performance.now()
+      expect(() => parseFinalizedCharacterStateResponse(payload, ctx)).toThrow(SyntaxError)
+      expect(performance.now() - startedAt).toBeLessThan(500)
+    }
+
+    const competing = '{"updates":[]}\n{"updates":[]}'
+    expect(() => parseFinalizedCharacterStateResponse(competing, ctx)).toThrow(SyntaxError)
+  })
+
+  it('嵌套与顶层字段对比规范化后的值，允许等值字符串数组且保持显式空串与省略语义差异', () => {
+    const content = '林岚进入北塔，拿到铜钥匙。'
+    const ctx = makeContext(content)
+
+    const sameArray = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: ['北塔'] },
+        location: ['北塔'],
+        evidence: { text: content },
+      }],
+    }), ctx)
+    expect(sameArray.updates[0]!.currentState).toEqual({ location: '北塔' })
+
+    const arrayMatchesString = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: ['北塔'] },
+        location: '北塔',
+        evidence: { text: content },
+      }],
+    }), ctx)
+    expect(arrayMatchesString.updates[0]!.currentState).toEqual({ location: '北塔' })
+
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { keyItems: '' },
+        keyItems: [],
+        evidence: { text: content },
+      }],
+    }), ctx)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: ['北塔'] },
+        location: ['南门'],
+        evidence: { text: content },
+      }],
+    }), ctx)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
+
+  it('disambiguateSpans 使用移动段落游标并提前终止，大量重复句下准确消歧且无二次卡顿', () => {
+    const repeatedQuote = '钟声敲响三下后，密室石门缓缓开启。'
+    const paragraphs = Array.from({ length: 1_000 }, (_, idx) => {
+      if (idx === 500) return `林岚上前一步。${repeatedQuote}`
+      if (idx === 499 || idx === 501) return `第${idx}段过渡，四周寂静无声。`
+      return `第${idx}段背景。${repeatedQuote}`
+    })
+    const content = paragraphs.join('\n\n')
+    const ctx = makeContext(content)
+    const expectedStart = content.indexOf(repeatedQuote, content.indexOf('林岚上前一步。'))
+
+    const singleUnique = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: '密室' },
+        evidence: { text: repeatedQuote },
+      }],
+    }), ctx)
+    expect(singleUnique.updates).toHaveLength(1)
+    expect(singleUnique.updates[0]!.evidence).toEqual({
+      start: expectedStart,
+      end: expectedStart + repeatedQuote.length,
+      text: repeatedQuote,
+    })
+
+    const ambiguousParagraphs = Array.from({ length: 1_000 }, (_, idx) =>
+      idx === 0 || idx === 4 ? `林岚低声吩咐。${repeatedQuote}` : `第${idx}段背景。${repeatedQuote}`,
+    )
+    const ambiguousCtx = makeContext(ambiguousParagraphs.join('\n\n'))
+    const ambiguousPayload = JSON.stringify({
+      updates: Array.from({ length: 500 }, () => ({
+        characterId: 'char-lin',
+        currentState: { location: '密室' },
+        evidence: { text: repeatedQuote },
+      })),
+    })
+    const startedAt = performance.now()
+    const ambiguousDiag = parseFinalizedCharacterStateResponseWithDiagnostics(ambiguousPayload, ambiguousCtx)
+    const elapsedMs = performance.now() - startedAt
+    expect(ambiguousDiag.updates).toEqual([])
+    expect(ambiguousDiag.rejected).toHaveLength(500)
+    expect(ambiguousDiag.rejected[0]).toMatchObject({
+      code: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
+      reasonKind: 'multiple-exact-matches',
+    })
+    expect(elapsedMs).toBeLessThan(500)
   })
 })
 

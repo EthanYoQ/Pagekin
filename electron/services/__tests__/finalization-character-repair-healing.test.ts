@@ -322,4 +322,225 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
     expect(offsetPromptZh).toContain('原文中找不到逐字匹配')
     expect(offsetPromptZh).toContain('省略 start/end')
   })
+
+  it('buildFinalizationRepairTask 对 5 类 field-invalid 给出精准中英双语修复指引，英文路径零汉字', () => {
+    const f = makeOwnerFixture([])
+    const initialTask: GenerationTask = {
+      purpose: 'finalized-character-state',
+      output: 'structured-data',
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'user' },
+      ],
+    }
+    const quote = '林岚冷声说：\u3000「快把银票交出来……」'
+    const cases: Array<{
+      label: string
+      payload: unknown
+      zhMustContain: string[]
+      enMustContain: string[]
+    }> = [
+      {
+        label: 'unknown-state-field',
+        payload: {
+          updates: [{ characterId: 'char-lin', currentState: { location: '北塔', keyItemsDelta: [{ op: 'acquire', item: '银票' }] }, evidence: { text: quote } }],
+        },
+        zhMustContain: ['currentState.keyItemsDelta', 'location / powerLevel / physicalState / mentalState / keyItems / recentEvents', 'updates[0] 顶层'],
+        enMustContain: ['currentState.keyItemsDelta', 'location, powerLevel, physicalState, mentalState, keyItems, and recentEvents', 'top level of updates[0]'],
+      },
+      {
+        label: 'unknown-update-field',
+        payload: {
+          updates: [{ characterId: 'char-lin', aliases: ['阿岚'], currentState: { location: '北塔' }, evidence: { text: quote } }],
+        },
+        zhMustContain: ['updates[0].aliases', '删除不支持的多余字段'],
+        enMustContain: ['updates[0].aliases', 'remove unsupported extra keys'],
+      },
+      {
+        label: 'nested-flat-conflict',
+        payload: {
+          updates: [{ characterId: 'char-lin', currentState: { location: '南门' }, location: '北塔', evidence: { text: quote } }],
+        },
+        zhMustContain: ['currentState.location', '只保留 currentState 内的唯一字段值', '删去顶层重复字段'],
+        enMustContain: ['currentState.location', 'keep only one value inside currentState', 'remove the duplicate top-level field'],
+      },
+      {
+        label: 'identity-alias-conflict',
+        payload: {
+          updates: [{ character_id: 'char-lin', id: 'char-zhou', currentState: { location: '北塔' }, evidence: { text: quote } }],
+        },
+        zhMustContain: ['updates[0].characterId', '只保留一个', 'characterId'],
+        enMustContain: ['updates[0].characterId', 'keep only one exact characterId'],
+      },
+      {
+        label: 'consume-numeric-detail',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'consume', item: '银票', detail: 2 }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].detail', 'quantity', 'delta', '不要把消耗数量写进 detail'],
+        enMustContain: ['keyItemsDelta[0].detail', 'quantity or delta', 'instead of putting a number in detail'],
+      },
+      {
+        label: 'invalid-unit',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'acquire', item: '银票', quantity: 5, unit: '123两' }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].unit', '纯单位'],
+        enMustContain: ['keyItemsDelta[0].unit', 'plain unit'],
+      },
+      {
+        label: 'blank-numeric-string',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'consume', item: '银票', delta: ' ', unit: '两' }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].delta', '不留空数字串'],
+        enMustContain: ['keyItemsDelta[0].delta', 'never leave a blank numeric string'],
+      },
+    ]
+
+    for (const item of cases) {
+      const json = JSON.stringify(item.payload)
+      let err: Error | undefined
+      try { parseFinalizedCharacterStateResponse(json, f.prepared.context) } catch (e) { err = e as Error }
+      expect(err, item.label).toBeDefined()
+      const zhPrompt = buildFinalizationRepairTask(initialTask, 'zh-CN', json, 1, err).messages.at(-1)!.content
+      for (const token of item.zhMustContain) expect(zhPrompt, `${item.label} zh`).toContain(token)
+      const enPrompt = buildFinalizationRepairTask(initialTask, 'en-US', json, 1, err).messages.at(-1)!.content
+      for (const token of item.enMustContain) expect(enPrompt, `${item.label} en`).toContain(token)
+      expect(enPrompt, `${item.label} en zero Han`).not.toMatch(/\p{Script=Han}/u)
+    }
+  })
+
+  it('存量升级历史已封存产物与待审提议只读重放兼容未知键与顶层 updatedAtChapter，同时新运行首次提交仍严格拒收', async () => {
+    const cleanReply = JSON.stringify({
+      updates: [
+        {
+          characterId: 'char-lin',
+          name: '林岚',
+          currentState: { recentEvents: '逼问银票' },
+          evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+        },
+        {
+          name: '黑衣人',
+          currentState: { recentEvents: '守在北塔门前' },
+          evidence: { text: '周研握紧长剑守在北塔门前。' },
+        },
+      ],
+    })
+    const legacyReplyWithExtraKeys = JSON.stringify({
+      updates: [
+        {
+          characterId: 'char-lin',
+          name: '林岚',
+          aliases: ['阿岚'],
+          role: 'protagonist',
+          updatedAtChapter: 99,
+          currentState: { recentEvents: '逼问银票', mood: '警惕' },
+          evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+        },
+        {
+          name: '黑衣人',
+          aliases: ['影卫'],
+          currentState: { recentEvents: '守在北塔门前' },
+          evidence: { text: '周研握紧长剑守在北塔门前。' },
+        },
+      ],
+    })
+    const f = makeOwnerFixture(['第一章剧情要点：林岚在北塔门前逼问银票。', cleanReply, legacyReplyWithExtraKeys, legacyReplyWithExtraKeys])
+    const notesSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
+    const cardsSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+
+    const notesHandle = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' }).view.handle
+    const notesExec = await f.owner.executeFinalizationGeneration({ handle: notesHandle })
+    const notesArtifact = notesExec.run.artifacts.at(-1)!
+    f.owner.commitFinalizationGeneration({
+      handle: notesHandle,
+      artifact: { artifactId: notesArtifact.artifactId, revision: notesArtifact.revision, textHash: notesArtifact.textHash },
+    })
+
+    const cardsHandle = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' }).view.handle
+    const cardsExec = await f.owner.executeFinalizationGeneration({ handle: cardsHandle })
+    const cardsArtifact = cardsExec.run.artifacts.at(-1)!
+    const cardsReceipt = f.owner.commitFinalizationGeneration({
+      handle: cardsHandle,
+      artifact: { artifactId: cardsArtifact.artifactId, revision: cardsArtifact.revision, textHash: cardsArtifact.textHash },
+    })
+    expect(cardsReceipt.stepKey === 'character_cards' && cardsReceipt.proposalBatchId).toBeTruthy()
+    const oldBatchId = cardsReceipt.stepKey === 'character_cards' ? cardsReceipt.proposalBatchId! : ''
+
+    const legacyHash = textHash(legacyReplyWithExtraKeys)
+    const oldAttemptRow = f.db.prepare('SELECT attempt_id, usage_receipt_json FROM generation_attempts WHERE run_id=?').get(cardsHandle.runId) as {
+      attempt_id: string
+      usage_receipt_json: string
+    }
+    f.db.prepare("UPDATE generation_artifacts SET artifact_json=json_set(artifact_json,'$.text',?,'$.textHash',?) WHERE artifact_id=?")
+      .run(legacyReplyWithExtraKeys, legacyHash, cardsArtifact.artifactId)
+
+    const oldProposalRow = f.db.prepare('SELECT source_key, raw_value FROM character_identity_proposals WHERE proposal_id=?').get(oldBatchId) as {
+      source_key: string
+      raw_value: string
+    }
+    const oldEnvelope = JSON.parse(oldProposalRow.raw_value) as {
+      proof: { items: Array<{ rawValue: { rawValue: unknown } }>; sourceHash: string }
+      batch: { proposalBatchId: string; source: { kind: 'finalized-generation'; handle: unknown; artifact: { artifactId: string; revision: number; textHash: string } }; items: Array<{ rawValue: { rawValue: unknown } }> }
+    }
+    const legacyUnresolvedInput = (JSON.parse(legacyReplyWithExtraKeys) as { updates: unknown[] }).updates[1]
+    oldEnvelope.batch.source.artifact.textHash = legacyHash
+    oldEnvelope.proof.items[0]!.rawValue.rawValue = legacyUnresolvedInput
+    oldEnvelope.batch.items[0]!.rawValue.rawValue = legacyUnresolvedInput
+    oldEnvelope.proof.sourceHash = textHash(JSON.stringify([oldEnvelope.batch.source, oldEnvelope.proof.items]))
+    const newBatchId = `cpb:${textHash(JSON.stringify(['proj-1642', oldEnvelope.batch.source]))}`
+    oldEnvelope.batch.proposalBatchId = newBatchId
+    const newProposalRaw = JSON.stringify(oldEnvelope)
+    f.db.prepare('DELETE FROM character_identity_proposals WHERE proposal_id=?').run(oldBatchId)
+    f.db.prepare('INSERT INTO character_identity_proposals(proposal_id,owner_character_id,source_key,source_hash,raw_value,candidate_ids_json) VALUES(?,NULL,?,?,?,?)')
+      .run(newBatchId, oldProposalRow.source_key, textHash(newProposalRaw), newProposalRaw, '[]')
+
+    const usage = JSON.parse(oldAttemptRow.usage_receipt_json) as {
+      finalizationEffect: {
+        artifact: { textHash: string }
+        receipt: { proposalBatchId?: string; unresolved?: Array<{ rawValue: unknown }> }
+        receiptHash: string
+      }
+    }
+    usage.finalizationEffect.artifact.textHash = legacyHash
+    usage.finalizationEffect.receipt.proposalBatchId = newBatchId
+    usage.finalizationEffect.receipt.unresolved![0]!.rawValue = legacyUnresolvedInput
+    usage.finalizationEffect.receiptHash = textHash(JSON.stringify(usage.finalizationEffect.receipt))
+    f.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?')
+      .run(JSON.stringify(usage), oldAttemptRow.attempt_id)
+
+    const reopened = f.reopen()
+    const readCards = reopened.readFinalizationGeneration({ slot: cardsSlot })
+    expect(readCards.effect?.stepKey).toBe('character_cards')
+    const pendingList = reopened.characterProposals.listPendingFinalized()
+    expect(pendingList).toHaveLength(1)
+    expect(pendingList[0]!.proposalBatchId).toBe(newBatchId)
+    const pendingBatch = reopened.characterProposals.readPendingFinalized(newBatchId)
+    expect(pendingBatch.items.map(item => item.fields.name)).toEqual(['黑衣人'])
+    const approved = reopened.characterProposals.approve({
+      proposalBatchId: newBatchId,
+      expectedRevision: pendingBatch.revision,
+      operationId: 'op-approve-legacy-proposal',
+      selections: [{ selectionKey: pendingBatch.items[0]!.selectionKey, action: 'create' }],
+    })
+    expect(approved.created).toHaveLength(1)
+
+    const notesRefresh = reopened.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic', refreshMode: true })
+    expect(notesRefresh.view.handle.runId).toBeTruthy()
+    const cardsRefresh = reopened.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic', refreshMode: true })
+    expect(cardsRefresh.view.handle.runId).toBeTruthy()
+
+    const strictRefreshExec = await reopened.executeFinalizationGeneration({ handle: cardsRefresh.view.handle })
+    const strictArtifact = strictRefreshExec.run.artifacts.at(-1)!
+    expect(() => reopened.commitFinalizationGeneration({
+      handle: cardsRefresh.view.handle,
+      artifact: { artifactId: strictArtifact.artifactId, revision: strictArtifact.revision, textHash: strictArtifact.textHash },
+    })).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => reopened.characterProposals.stage({
+      kind: 'finalized-generation',
+      handle: cardsRefresh.view.handle,
+      artifact: { artifactId: strictArtifact.artifactId, revision: strictArtifact.revision, textHash: strictArtifact.textHash },
+    })).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
 })
