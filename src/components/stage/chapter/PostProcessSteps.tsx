@@ -119,7 +119,7 @@ export default function PostProcessSteps({
     locked,
     postProcessStatus === undefined,
   )
-  const { status, loading, steps } = postProcessStatus ?? fallbackPostStatus
+  const { status, loading, refreshing, steps } = postProcessStatus ?? fallbackPostStatus
   const missingCopy = useMissingFinalCopy(chapterNumber, draftId, !finalizing && Boolean(status?.steps.kb_import?.ok))
   const fallbackRegen = usePostProcessRegenerationState({
     chapterNumber,
@@ -184,7 +184,7 @@ export default function PostProcessSteps({
   const done = rows.filter(row => row.presentation === 'success').length
   const total = rows.filter(row => row.presentation !== 'retired').length
   const cardRetry = steps.some(row => row.presentation === 'failed' && plan.card.includes(row.key))
-  const checkingStatus = loading || missingCopy === 'checking'
+  const checkingStatus = loading || refreshing || missingCopy === 'checking'
   const summary = finalizing && steps.length === 0
     ? text('处理中', 'In progress', '処理中')
     : loading && !finalizing

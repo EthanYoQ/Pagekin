@@ -649,3 +649,102 @@ it('ChapterView 同会话切章换 filePath 时不复用旧章状态，新章元
   })
   expect(host!.textContent).toContain('有角色被删了')
 })
+
+it('由忙转闲刷新后处理状态期间保留旧计数并挂 aria-busy，回包或异常返回 null 后清除 aria-busy 并展示最新状态', async () => {
+  backend.state.postProcess = {
+    steps: [
+      { stepKey: 'kb_import', label: '导入知识库', ok: true, attemptCount: 1 },
+      { stepKey: 'chapter_notes', label: '章节剧情要点', ok: true, attemptCount: 1 },
+      { stepKey: 'character_cards', label: '角色状态更新', ok: false, attemptCount: 1, errorMsg: 'FINALIZED_CHARACTER_ID_RETIRED' },
+    ],
+  }
+  const refreshSuccessGate = createDeferred<void>()
+  const refreshFailureGate = createDeferred<void>()
+  onTestFinished(() => {
+    refreshSuccessGate.resolve()
+    refreshFailureGate.resolve()
+  })
+  let latestRunCalls = 0
+  let refreshSuccessEntered = false
+  let refreshFailureEntered = false
+
+  const base = backend.invoke.getMockImplementation()!
+  backend.invoke.mockImplementation(async (channel, ...args) => {
+    if (channel === 'db:post-process-get-latest-run') {
+      latestRunCalls += 1
+      if (latestRunCalls === 2) {
+        refreshSuccessEntered = true
+        await refreshSuccessGate.promise
+      } else if (latestRunCalls === 3) {
+        refreshFailureEntered = true
+        await refreshFailureGate.promise
+      }
+    }
+    return base(channel, ...args)
+  })
+
+  const show = (busy: boolean, postProcessStatus?: Parameters<typeof PostProcessSteps>[0]['postProcessStatus']) => act(async () => root!.render(
+    <PostProcessSteps
+      chapterNumber={3}
+      draftId={17}
+      publication="published"
+      busy={busy}
+      postProcessStatus={postProcessStatus}
+      onRetryStep={vi.fn()}
+      onRetryFailed={vi.fn()}
+      onRetryPublication={vi.fn()}
+    />,
+  ))
+
+  const section = () => host!.querySelector<HTMLElement>('.stage-ch-post')
+  const summary = () => host!.querySelector('.stage-ch-post-title small')?.textContent
+
+  await show(false)
+  await vi.waitFor(() => {
+    expect(summary()).toBe('3 / 4 完成')
+    expect(section()?.getAttribute('aria-busy')).toBeNull()
+  })
+
+  await show(true)
+  backend.state.postProcess = {
+    steps: [
+      { stepKey: 'kb_import', label: '导入知识库', ok: true, attemptCount: 1 },
+      { stepKey: 'chapter_notes', label: '章节剧情要点', ok: true, attemptCount: 1 },
+      { stepKey: 'character_cards', label: '角色状态更新', ok: true, attemptCount: 1 },
+    ],
+  }
+  await show(false)
+  await vi.waitFor(() => expect(refreshSuccessEntered).toBe(true))
+  expect(summary()).toBe('3 / 4 完成')
+  expect(section()?.getAttribute('aria-busy')).toBe('true')
+
+  await act(async () => {
+    refreshSuccessGate.resolve()
+    await flushMicrotasks()
+  })
+  await vi.waitFor(() => {
+    expect(summary()).toBe('4 / 4 完成')
+    expect(section()?.getAttribute('aria-busy')).toBeNull()
+  })
+
+  await show(true)
+  await show(false)
+  await vi.waitFor(() => expect(refreshFailureEntered).toBe(true))
+  expect(summary()).toBe('4 / 4 完成')
+  expect(section()?.getAttribute('aria-busy')).toBe('true')
+
+  await act(async () => {
+    refreshFailureGate.reject(new Error('POST_PROCESS_READ_FAILED'))
+    await flushMicrotasks()
+  })
+  await vi.waitFor(() => {
+    expect(summary()).toBe('1 / 1 完成')
+    expect(section()?.getAttribute('aria-busy')).toBeNull()
+  })
+  expect(host!.textContent).not.toContain('角色状态更新')
+
+  await show(false, { status: null, loading: false, refreshing: true, steps: [] })
+  expect(section()?.getAttribute('aria-busy')).toBe('true')
+  await show(false, { status: null, loading: false, refreshing: false, steps: [] })
+  expect(section()?.getAttribute('aria-busy')).toBeNull()
+})
