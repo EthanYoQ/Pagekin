@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   FinalizedKeyItemFieldError,
   FinalizedKeyItemSeparatorError,
@@ -1275,12 +1275,24 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     const deepNested = `${'['.repeat(8_000)}x${']'.repeat(8_000)}`
     const deepNestedWithThink = `${deepNested}<think>notes</think>`
     const deepUnclosed = '['.repeat(16_000)
-    const deepNestedEnvelope = `${'['.repeat(8_000)}{"updates":[]}${']'.repeat(8_000)}`
+    const deepTruncatedEnvelope = `${'['.repeat(8_000)}{"updates":[]},`
+    const deepValidNestedEnvelope = `${'['.repeat(8_000)}{"updates":[]}${']'.repeat(8_000)}`
 
-    for (const payload of [deepNested, deepNestedWithThink, deepUnclosed, deepNestedEnvelope]) {
-      const startedAt = performance.now()
-      expect(() => parseFinalizedCharacterStateResponse(payload, ctx)).toThrow(SyntaxError)
-      expect(performance.now() - startedAt).toBeLessThan(500)
+    for (const payload of [deepNested, deepNestedWithThink, deepUnclosed, deepTruncatedEnvelope]) {
+      const parseSpy = vi.spyOn(JSON, 'parse')
+      try {
+        expect(() => parseFinalizedCharacterStateResponse(payload, ctx)).toThrow(SyntaxError)
+        expect(parseSpy.mock.calls.length).toBeLessThanOrEqual(20)
+      } finally {
+        parseSpy.mockRestore()
+      }
+    }
+    const validDeepSpy = vi.spyOn(JSON, 'parse')
+    try {
+      expect(() => parseFinalizedCharacterStateResponse(deepValidNestedEnvelope, ctx)).toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+      expect(validDeepSpy.mock.calls.length).toBeLessThanOrEqual(4)
+    } finally {
+      validDeepSpy.mockRestore()
     }
 
     const competing = '{"updates":[]}\n{"updates":[]}'
@@ -1366,16 +1378,21 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
         evidence: { text: repeatedQuote },
       })),
     })
-    const startedAt = performance.now()
-    const ambiguousDiag = parseFinalizedCharacterStateResponseWithDiagnostics(ambiguousPayload, ambiguousCtx)
-    const elapsedMs = performance.now() - startedAt
+    const includesSpy = vi.spyOn(String.prototype, 'includes')
+    let ambiguousDiag: ReturnType<typeof parseFinalizedCharacterStateResponseWithDiagnostics>
+    try {
+      ambiguousDiag = parseFinalizedCharacterStateResponseWithDiagnostics(ambiguousPayload, ambiguousCtx)
+    } finally {
+      const callCount = includesSpy.mock.calls.length
+      includesSpy.mockRestore()
+      expect(callCount).toBeLessThan(10_000)
+    }
     expect(ambiguousDiag.updates).toEqual([])
     expect(ambiguousDiag.rejected).toHaveLength(500)
     expect(ambiguousDiag.rejected[0]).toMatchObject({
       code: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
       reasonKind: 'multiple-exact-matches',
     })
-    expect(elapsedMs).toBeLessThan(500)
   })
 })
 

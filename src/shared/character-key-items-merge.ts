@@ -326,7 +326,11 @@ function mergeDegradedUnit(detail: string | undefined, unit: string): string {
   return `${detail}${CJK_PATTERN.test(detail) || CJK_PATTERN.test(unit) ? '；' : '; '}${unit}`
 }
 
-export function parseKeyItemsDelta(raw: unknown, updateIndex?: number): CharacterKeyItemDelta[] | undefined {
+export function parseKeyItemsDelta(
+  raw: unknown,
+  updateIndex?: number,
+  options?: { legacySealedReplay?: boolean },
+): CharacterKeyItemDelta[] | undefined {
   if (raw === undefined || raw === null) return undefined
   if (!Array.isArray(raw) || raw.length > 200) failKeyItemField(updateIndex, -1, 'keyItemsDelta', 'must be an array of at most 200 entries')
   const deltas: CharacterKeyItemDelta[] = []
@@ -339,12 +343,6 @@ export function parseKeyItemsDelta(raw: unknown, updateIndex?: number): Characte
     const separator = item.match(FORBIDDEN_ITEM_CHARS)?.[0]
     if (separator && updateIndex !== undefined) throw new FinalizedKeyItemSeparatorError(updateIndex, itemIndex, separator)
     if (!item || separator) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].item`, 'item name is empty or contains a forbidden separator')
-    let detail: string | undefined
-    if (entry.detail !== undefined && entry.detail !== null) {
-      if (typeof entry.detail === 'number' && Number.isFinite(entry.detail)) detail = String(entry.detail)
-      else if (typeof entry.detail === 'string') { const trimmed = entry.detail.trim(); if (trimmed) detail = trimmed }
-      else failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'detail must be a string or finite number')
-    }
     let quantity: number | undefined
     const scaledQty = parseDeltaScaled(entry.quantity)
     if (scaledQty === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity must be a valid number in range')
@@ -359,8 +357,27 @@ export function parseKeyItemsDelta(raw: unknown, updateIndex?: number): Characte
       if (op === 'acquire' && scaledDelta <= 0n) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].delta`, 'delta is out of valid range')
       delta = Number(formatScaledQuantity(scaledDelta))
     }
-    let unit: string | undefined
     const hasNumericAmount = quantity !== undefined || delta !== undefined
+    let detail: string | undefined
+    if (entry.detail !== undefined && entry.detail !== null) {
+      if (typeof entry.detail === 'number' && Number.isFinite(entry.detail)) {
+        if (op === 'consume' && !hasNumericAmount) {
+          failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'consume numeric detail requires explicit quantity or delta')
+        }
+        detail = String(entry.detail)
+      } else if (typeof entry.detail === 'string') {
+        const trimmed = entry.detail.trim()
+        if (trimmed) {
+          if (op === 'consume' && !hasNumericAmount && !options?.legacySealedReplay && DECIMAL_NUMBER_PATTERN.test(trimmed)) {
+            failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'consume numeric detail requires explicit quantity or delta')
+          }
+          detail = trimmed
+        }
+      } else {
+        failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'detail must be a string or finite number')
+      }
+    }
+    let unit: string | undefined
     if (entry.unit !== undefined && entry.unit !== null) {
       if (typeof entry.unit !== 'string') failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'unit must be a string')
       const canonical = canonicalizeUnit(entry.unit)

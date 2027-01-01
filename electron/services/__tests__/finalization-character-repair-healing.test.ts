@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
 import { getProjectDb } from '../../database'
 import { FinalizationRepository } from '../../repositories/finalization-repository'
+import { refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
 import { textHash } from '../../repositories/generation-run-repository'
 import { createMainGenerationOwner } from '../main-generation-owner'
 import { ModelExecutionLeaseRegistry } from '../model-execution-lease'
@@ -511,8 +512,9 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       .run(JSON.stringify(usage), oldAttemptRow.attempt_id)
 
     const reopened = f.reopen()
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db)).immediate()
     const readCards = reopened.readFinalizationGeneration({ slot: cardsSlot })
-    expect(readCards.effect?.stepKey).toBe('character_cards')
+    expect(readCards?.effect?.stepKey).toBe('character_cards')
     const pendingList = reopened.characterProposals.listPendingFinalized()
     expect(pendingList).toHaveLength(1)
     expect(pendingList[0]!.proposalBatchId).toBe(newBatchId)

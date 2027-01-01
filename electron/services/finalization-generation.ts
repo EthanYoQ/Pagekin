@@ -502,7 +502,8 @@ export class FinalizationGeneration {
       || textHash(JSON.stringify(saved.receipt)) !== saved.receiptHash) throw new Error('GENERATION_FINALIZATION_EFFECT_INVALID')
     if (saved.receipt.stepKey === 'character_cards') {
       const proof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId,
-        { projectId: this.projectId, epoch: run.binding.epoch, rootActionId: run.rootActionId, runId: run.runId }, saved.artifact)
+        { projectId: this.projectId, epoch: run.binding.epoch, rootActionId: run.rootActionId, runId: run.runId }, saved.artifact,
+        { allowLegacySealedReplay: true })
       if (saved.receipt.proposalBatchId) {
         const batch = this.characters.readSealed(saved.receipt.proposalBatchId)
         if (!isDeepStrictEqual(batch.source, { kind: 'finalized-generation', handle: proof.sourceHandle, artifact: saved.artifact })) throw new Error('GENERATION_FINALIZATION_EFFECT_INVALID')
@@ -544,7 +545,7 @@ export class FinalizationGeneration {
         const blueprintUpdated = !authorEditedBlueprintNotes && BlueprintRepository.updateNotes(source.chapterNumber, chapterNotes, this.db)
         receipt = { success: true, stepKey: 'chapter_notes', chapterNotes, factCount: facts.length, blueprintUpdated }
       } else {
-        const characterProof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId, handle, reference)
+        const characterProof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId, handle, reference, { allowLegacySealedReplay: false })
         if (context.refreshMode) {
           const applied = SummaryRepository.commitRefreshedFinalizedCharacterStates(
             characterProof.context,

@@ -306,6 +306,7 @@ export interface FinalizedCharacterRejectedUpdate {
   rawSnippet: string
 }
 
+export interface FinalizedCharacterStateParseOptions { legacySealedReplay?: boolean }
 export interface FinalizedCharacterStateParseResult extends FinalizedCharacterStateResponse {
   rejected: FinalizedCharacterRejectedUpdate[]
 }
@@ -373,15 +374,20 @@ interface EvidenceLocatorCache { normalized?: NormalizedEvidenceMap; paragraphs?
 function normalizeEvidenceTextWithMap(raw: string): NormalizedEvidenceMap {
   const chars: string[] = [], starts: number[] = [], ends: number[] = []
   let pendingSpace: { start: number; end: number } | null = null
-  const emit = (ch: string, start: number, end: number) => {
+  let lastCodePoint = ''
+  const emit = (token: string, start: number, end: number) => {
     if (pendingSpace) {
-      const prev = chars.at(-1)
-      if (prev && isSpaceSeparatedWordChar(prev) && isSpaceSeparatedWordChar(ch)) {
+      if (lastCodePoint && isSpaceSeparatedWordChar(lastCodePoint) && isSpaceSeparatedWordChar(token)) {
         chars.push(' '); starts.push(pendingSpace.start); ends.push(pendingSpace.end)
       }
       pendingSpace = null
     }
-    chars.push(ch); starts.push(start); ends.push(end)
+    if (token.length === 2) {
+      chars.push(token[0]!, token[1]!); starts.push(start, start); ends.push(end, end)
+    } else {
+      chars.push(token); starts.push(start); ends.push(end)
+    }
+    lastCodePoint = token
   }
   for (let index = 0; index < raw.length;) {
     PARAGRAPH_BREAK_STICKY.lastIndex = index
@@ -389,7 +395,7 @@ function normalizeEvidenceTextWithMap(raw: string): NormalizedEvidenceMap {
     if (para) {
       const end = index + para[0].length
       pendingSpace = null
-      if (chars.length && chars.at(-1) !== '\n') { chars.push('\n'); starts.push(index); ends.push(end) }
+      if (chars.length && chars.at(-1) !== '\n') { chars.push('\n'); starts.push(index); ends.push(end); lastCodePoint = '\n' }
       index = end; continue
     }
     INLINE_WS_STICKY.lastIndex = index
@@ -406,8 +412,7 @@ function normalizeEvidenceTextWithMap(raw: string): NormalizedEvidenceMap {
     if (mapped !== undefined) { emit(mapped, index, index + 1); index += 1; continue }
     const code = raw.charCodeAt(index)
     if (code >= 0xD800 && code <= 0xDBFF && index + 1 < raw.length && raw.charCodeAt(index + 1) >= 0xDC00 && raw.charCodeAt(index + 1) <= 0xDFFF) {
-      pendingSpace = null
-      chars.push(ch, raw[index + 1]!); starts.push(index, index); ends.push(index + 2, index + 2)
+      emit(raw.slice(index, index + 2), index, index + 2)
       index += 2; continue
     }
     emit(ch, index, index + 1); index += 1
@@ -465,19 +470,24 @@ function disambiguateSpans(
     : (quote.match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []).length >= 3
   if (!names.length || !paragraphs.length || !longEnough) return undefined
   const matchers = names.map(buildNameMatcher)
-  const hits = spans.filter(span => {
-    let first = -1, last = -1
-    for (let i = 0; i < paragraphs.length; i += 1) {
-      const p = paragraphs[i]!
-      if (p.end <= span.start || p.start >= span.end) continue
-      if (first < 0) first = i
-      last = i
+  const nameHit = new Array<boolean | undefined>(paragraphs.length)
+  const hasName = (idx: number): boolean => (nameHit[idx] ??= matchers.some(matches => matches(paragraphs[idx]!.text)))
+  let matched: { start: number; end: number } | undefined
+  let cursor = 0
+  for (const span of spans) {
+    while (cursor < paragraphs.length && paragraphs[cursor]!.end <= span.start) cursor += 1
+    let last = -1
+    for (let i = cursor; i < paragraphs.length && paragraphs[i]!.start < span.end; i += 1) last = i
+    if (last < 0) continue
+    let qualifies = false
+    for (let p = Math.max(0, cursor - 1), end = Math.min(paragraphs.length - 1, last + 1); p <= end; p += 1) {
+      if (hasName(p)) { qualifies = true; break }
     }
-    if (first < 0) return false
-    return paragraphs.slice(Math.max(0, first - 1), Math.min(paragraphs.length, last + 2)).some(p =>
-      matchers.some(matches => matches(p.text)))
-  })
-  return hits.length === 1 ? hits[0] : undefined
+    if (!qualifies) continue
+    if (matched !== undefined) return undefined
+    matched = span
+  }
+  return matched
 }
 
 type EvidenceFailure = 'missing' | 'no-exact-match' | 'multiple-exact-matches' | 'offset-mismatch'
@@ -547,10 +557,18 @@ function stripTrailingCommas(jsonText: string): string {
   return out
 }
 
-function findBalancedJsonEnd(source: string, start: number): number | undefined {
+interface ScanWorkBudget { remaining: number; exceeded: boolean }
+function chargeScanBudget(budget: ScanWorkBudget, units: number): boolean {
+  if (budget.exceeded || budget.remaining < units) { budget.exceeded = true; budget.remaining = 0; return false }
+  budget.remaining -= units
+  return true
+}
+
+function findBalancedJsonEnd(source: string, start: number, budget: ScanWorkBudget): number | undefined {
   const closers: string[] = []
   let inString = false, escaped = false
   for (let i = start; i < source.length; i += 1) {
+    if (!chargeScanBudget(budget, 1)) return undefined
     const ch = source[i]!
     if (inString) {
       if (escaped) escaped = false
@@ -579,63 +597,66 @@ function tryParseJsonLoose(text: string): { ok: true; value: unknown } | { ok: f
 const normalizeEmptyEnvelope = (value: unknown): unknown =>
   Array.isArray(value) && value.length === 0 ? { updates: [] } : value
 
+const THINK_LEADING_STICKY = /\s*<think>[\s\S]*?<\/think>\s*/iuy
+const THINK_OPEN_LEADING_STICKY = /\s*<think>/iuy
 const THINK_OPEN_STICKY = /<think>/iuy
-const THINK_CLOSE_PATTERN = /<\/think>/iu
+const THINK_OPEN_GLOBAL = /<think>/giu
+const THINK_CLOSE_GLOBAL = /<\/think>/giu
+const STRUCTURAL_GLOBAL = /```|[{[]/gu
 
-function stripOuterThinking(text: string): string {
-  let current = text.trim()
+function stripOuterThinking(text: string, budget: ScanWorkBudget): string | undefined {
+  const trimmed = text.trim()
+  let offset = 0
   for (;;) {
-    const leading = /^\s*<think>[\s\S]*?<\/think>\s*/iu.exec(current)
-    if (leading) { current = current.slice(leading[0].length); continue }
-    if (/^\s*<think>/iu.test(current)) return ''
-    const closeMatch = THINK_CLOSE_PATTERN.exec(current)
+    THINK_LEADING_STICKY.lastIndex = offset
+    const leading = THINK_LEADING_STICKY.exec(trimmed)
+    if (leading) { offset += leading[0].length; continue }
+    THINK_OPEN_LEADING_STICKY.lastIndex = offset
+    if (THINK_OPEN_LEADING_STICKY.test(trimmed)) return ''
+    THINK_CLOSE_GLOBAL.lastIndex = offset
+    const closeMatch = THINK_CLOSE_GLOBAL.exec(trimmed)
     if (!closeMatch) break
-    const openIndex = current.search(/<think>/iu)
-    const structuralIndex = current.search(/```|[{[]/u)
-    if ((openIndex === -1 || closeMatch.index < openIndex)
-      && (structuralIndex === -1 || closeMatch.index < structuralIndex)) {
-      const suffix = current.slice(closeMatch.index + closeMatch[0].length).trim()
-      if (/[{[]/u.test(suffix)) { current = suffix; continue }
+    THINK_OPEN_GLOBAL.lastIndex = offset
+    const openMatch = THINK_OPEN_GLOBAL.exec(trimmed)
+    STRUCTURAL_GLOBAL.lastIndex = offset
+    const structuralMatch = STRUCTURAL_GLOBAL.exec(trimmed)
+    if ((!openMatch || closeMatch.index < openMatch.index) && (!structuralMatch || closeMatch.index < structuralMatch.index)) {
+      const nextOffset = closeMatch.index + closeMatch[0].length
+      if (/[{[]/u.test(trimmed.slice(nextOffset))) { offset = nextOffset; continue }
     }
     break
   }
+  const current = trimmed.slice(offset).trim()
+  if (!/<think>/iu.test(current)) return current
   let out = ''
   for (let i = 0; i < current.length;) {
     if (current.startsWith('```', i)) {
       const fenceEnd = current.indexOf('```', i + 3)
       if (fenceEnd === -1) { out += current.slice(i); break }
-      out += current.slice(i, fenceEnd + 3)
-      i = fenceEnd + 3
-      continue
+      out += current.slice(i, fenceEnd + 3); i = fenceEnd + 3; continue
     }
     const ch = current[i]!
     if (ch === '{' || ch === '[') {
-      const end = findBalancedJsonEnd(current, i)
+      const end = findBalancedJsonEnd(current, i, budget)
+      if (budget.exceeded) return undefined
       if (end === undefined) {
         if (ch === '{') { out += current.slice(i); break }
-        out += ch
-        i += 1
-        continue
+        out += ch; i += 1; continue
       }
+      if (ch === '{') { out += current.slice(i, end + 1); i = end + 1; continue }
+      if (!chargeScanBudget(budget, end - i + 1)) return undefined
       const slice = current.slice(i, end + 1)
-      if (tryParseJsonLoose(slice).ok || ch === '{') {
-        out += slice
-        i = end + 1
-        continue
-      }
-      out += ch
-      i += 1
-      continue
+      if (tryParseJsonLoose(slice).ok) { out += slice; i = end + 1; continue }
+      out += ch; i += 1; continue
     }
     THINK_OPEN_STICKY.lastIndex = i
     if (THINK_OPEN_STICKY.exec(current)) {
-      const close = THINK_CLOSE_PATTERN.exec(current.slice(i + 7))
+      THINK_CLOSE_GLOBAL.lastIndex = i + 7
+      const close = THINK_CLOSE_GLOBAL.exec(current)
       if (!close) break
-      i += 7 + close.index + close[0].length
-      continue
+      i = close.index + close[0].length; continue
     }
-    out += ch
-    i += 1
+    out += ch; i += 1
   }
   return out.trim()
 }
@@ -647,43 +668,41 @@ const isShortPrimitiveArray = (value: unknown): value is Array<number | string> 
 
 const JSON_LIKE_OBJECT_TOKEN = /[":]/u
 const JSON_CONTAINER_CHAR = /[{[]/u
+interface LooseJsonValue { value: unknown; start: number; end: number }
+type LooseJsonScanResult = { ok: true; found: LooseJsonValue[]; unclosedBrackets: number[] } | { ok: false }
 
-function scanLooseJsonValues(source: string): {
-  found: unknown[]
-  sawUnclosedObject: boolean
-  sawInvalidObject: boolean
-  sawUnclosedBracket: boolean
-} {
-  const found: unknown[] = []
-  let sawUnclosedBracket = false
+function scanLooseJsonValues(source: string, budget: ScanWorkBudget): LooseJsonScanResult {
+  const found: LooseJsonValue[] = [], unclosedBrackets: number[] = []
   for (let from = 0; from < source.length;) {
+    if (budget.exceeded || budget.remaining <= 0) { budget.exceeded = true; return { ok: false } }
     const o = source.indexOf('{', from), a = source.indexOf('[', from)
     const start = a === -1 ? o : o === -1 ? a : Math.min(o, a)
     if (start === -1) break
-    const end = findBalancedJsonEnd(source, start)
+    const end = findBalancedJsonEnd(source, start, budget)
+    if (budget.exceeded) return { ok: false }
     if (end === undefined) {
-      if (source[start] === '{') return { found, sawUnclosedObject: true, sawInvalidObject: false, sawUnclosedBracket }
-      sawUnclosedBracket = true
-      from = start + 1
-      continue
+      if (source[start] === '{') return { ok: false }
+      let nextNonWs = start + 1
+      while (nextNonWs < source.length && /\s/u.test(source[nextNonWs]!)) nextNonWs += 1
+      if (source[nextNonWs] === '{' || source[nextNonWs] === '[') return { ok: false }
+      unclosedBrackets.push(start); from = start + 1; continue
     }
+    if (!chargeScanBudget(budget, end - start + 1)) return { ok: false }
     const slice = source.slice(start, end + 1)
     const parsed = tryParseJsonLoose(slice)
-    if (parsed.ok) { found.push(parsed.value); from = end + 1; continue }
+    if (parsed.ok) { found.push({ value: parsed.value, start, end }); from = end + 1; continue }
     if (source[start] === '{') {
-      if (JSON_LIKE_OBJECT_TOKEN.test(slice)) {
-        return { found, sawUnclosedObject: false, sawInvalidObject: true, sawUnclosedBracket }
-      }
+      if (JSON_LIKE_OBJECT_TOKEN.test(slice)) return { ok: false }
       from = end + 1
-    } else {
-      from = start + 1
-    }
+    } else from = start + 1
   }
-  return { found, sawUnclosedObject: false, sawInvalidObject: false, sawUnclosedBracket }
+  return { ok: true, found, unclosedBrackets }
 }
 
-function extractEnvelopeCandidates(source: string): { ok: true; value: unknown } | { ok: false; error: unknown } {
-  const direct = tryParseJsonLoose(source)
+function extractEnvelopeCandidates(
+  source: string, budget: ScanWorkBudget, directFailure?: { ok: false; error: unknown },
+): { ok: true; value: unknown } | { ok: false; error: unknown } {
+  const direct = directFailure ?? tryParseJsonLoose(source)
   if (direct.ok) return { ok: true, value: normalizeEmptyEnvelope(direct.value) }
   const fencedCandidates: Array<{ value: unknown; start: number; end: number }> = []
   for (const fence of source.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/giu)) {
@@ -696,34 +715,37 @@ function extractEnvelopeCandidates(source: string): { ok: true; value: unknown }
   if (fencedCandidates.length > 1) return { ok: false, error: direct.error }
   if (fencedCandidates.length === 1) {
     const onlyFence = fencedCandidates[0]!
-    const outside = `${source.slice(0, onlyFence.start)}\n${source.slice(onlyFence.end)}`
-    const outsideScan = scanLooseJsonValues(outside)
-    if (outsideScan.sawUnclosedObject || outsideScan.sawInvalidObject) return { ok: false, error: direct.error }
+    const outsideScan = scanLooseJsonValues(`${source.slice(0, onlyFence.start)}\n${source.slice(onlyFence.end)}`, budget)
+    if (!outsideScan.ok) return { ok: false, error: direct.error }
     const isUpdatesEnvelope = record(onlyFence.value) && Array.isArray(onlyFence.value.updates)
     const outsideHarmless = isUpdatesEnvelope
-      ? outsideScan.found.every(isShortPrimitiveArray)
-      : !outsideScan.sawUnclosedBracket && outsideScan.found.every(item => isShortPrimitiveArray(item) && item.length > 0)
-    if (!outsideHarmless) return { ok: false, error: direct.error }
-    return { ok: true, value: normalizeEmptyEnvelope(onlyFence.value) }
+      ? outsideScan.found.every(item => isShortPrimitiveArray(item.value))
+      : !outsideScan.unclosedBrackets.length && outsideScan.found.every(item => isShortPrimitiveArray(item.value) && item.value.length > 0)
+    return outsideHarmless ? { ok: true, value: normalizeEmptyEnvelope(onlyFence.value) } : { ok: false, error: direct.error }
   }
-  const { found, sawUnclosedObject, sawInvalidObject, sawUnclosedBracket } = scanLooseJsonValues(source)
-  if (sawUnclosedObject || sawInvalidObject) return { ok: false, error: direct.error }
-  const objects = found.filter(record)
-  if (sawUnclosedBracket) {
-    if (objects.length === 1 && Array.isArray(objects[0]!.updates) && found.every(item => item === objects[0] || isShortPrimitiveArray(item))) {
-      return { ok: true, value: objects[0] }
+  const scan = scanLooseJsonValues(source, budget)
+  if (!scan.ok) return { ok: false, error: direct.error }
+  const objects = scan.found.filter((entry): entry is LooseJsonValue & { value: Record<string, unknown> } => record(entry.value))
+  if (scan.unclosedBrackets.length > 0) {
+    if (objects.length !== 1) return { ok: false, error: direct.error }
+    const only = objects[0]!
+    if (!Array.isArray(only.value.updates) || !scan.found.every(item => item === only || isShortPrimitiveArray(item.value))) {
+      return { ok: false, error: direct.error }
     }
-    return { ok: false, error: direct.error }
+    const leadingBrackets = scan.unclosedBrackets.filter(pos => pos < only.start)
+    if (leadingBrackets.length > 0 && /^\s*,/u.test(source.slice(only.end + 1))) return { ok: false, error: direct.error }
+    for (const bracketPos of leadingBrackets) {
+      if (!chargeScanBudget(budget, only.end - bracketPos + 1) || tryParseJsonLoose(`${source.slice(bracketPos, only.end + 1)}]`).ok) {
+        return { ok: false, error: direct.error }
+      }
+    }
+    return { ok: true, value: only.value }
   }
-  if (found.length === 1) return record(found[0]) ? { ok: true, value: found[0] } : { ok: false, error: direct.error }
+  if (scan.found.length === 1) return record(scan.found[0]!.value) ? { ok: true, value: scan.found[0]!.value } : { ok: false, error: direct.error }
   if (objects.length === 1) {
     const only = objects[0]!
-    if (Array.isArray(only.updates) && found.every(item => item === only || isShortPrimitiveArray(item))) {
-      return { ok: true, value: only }
-    }
-    if (Object.keys(only).length === 0 && found.every(item => item === only || (isShortPrimitiveArray(item) && item.length > 0))) {
-      return { ok: true, value: only }
-    }
+    if (Array.isArray(only.value.updates) && scan.found.every(item => item === only || isShortPrimitiveArray(item.value))) return { ok: true, value: only.value }
+    if (Object.keys(only.value).length === 0 && scan.found.every(item => item === only || (isShortPrimitiveArray(item.value) && item.value.length > 0))) return { ok: true, value: only.value }
   }
   return { ok: false, error: direct.error }
 }
@@ -732,15 +754,20 @@ function extractFinalizedCharacterEnvelope(content: string): unknown {
   const trimmed = content.trim()
   const direct = tryParseJsonLoose(trimmed)
   if (direct.ok) return normalizeEmptyEnvelope(direct.value)
-  const outer = stripOuterThinking(trimmed)
-  const extracted = extractEnvelopeCandidates(outer)
-  if (extracted.ok) return extracted.value
-  throw direct.error
+  const budget: ScanWorkBudget = { remaining: Math.max(65_536, trimmed.length * 8), exceeded: false }
+  const outer = stripOuterThinking(trimmed, budget)
+  if (outer !== undefined && !budget.exceeded) {
+    const extracted = extractEnvelopeCandidates(outer, budget, outer === trimmed ? direct : undefined)
+    if (extracted.ok) return extracted.value
+  }
+  throw direct.error instanceof SyntaxError ? direct.error : new SyntaxError('Malformed finalized character JSON')
 }
 
 function rejectedSnippetOf(value: unknown): string {
   let raw: string
-  try { raw = JSON.stringify(value) ?? String(value) } catch { raw = String(value) }
+  try { raw = JSON.stringify(value) ?? String(value) } catch {
+    try { raw = String(value) } catch { raw = '[unserializable]' }
+  }
   const collapsed = raw.replace(/[\r\n\t]+/gu, ' ').trim()
   const chars = [...collapsed]
   return chars.length <= 240 ? collapsed : `${chars.slice(0, 240).join('')}…`
@@ -753,37 +780,67 @@ function normalizeEvidenceObject(input: Record<string, unknown>): Record<string,
   return typeof raw.text !== 'string' && typeof raw.quote === 'string' ? { ...raw, text: raw.quote } : raw
 }
 
-function readAliasedString(input: Record<string, unknown>, primary: string, aliases: readonly string[]): string {
-  if (Object.hasOwn(input, primary) && input[primary] != null) return typeof input[primary] === 'string' ? input[primary] : ''
-  for (const alias of aliases) if (typeof input[alias] === 'string') return input[alias]
-  return ''
+type AliasedStringResult = { ok: true; value: string } | { ok: false; values: string[] }
+function readAliasedString(input: Record<string, unknown>, primary: string, aliases: readonly string[]): AliasedStringResult {
+  let firstRaw: string | undefined, firstTrimmed: string | undefined
+  const distinct: string[] = []
+  for (const key of [primary, ...aliases]) {
+    if (!Object.hasOwn(input, key) || typeof input[key] !== 'string') continue
+    const trimmed = input[key].trim()
+    if (!trimmed) continue
+    if (firstTrimmed === undefined) { firstRaw = input[key]; firstTrimmed = trimmed; distinct.push(trimmed) }
+    else if (trimmed !== firstTrimmed && !distinct.includes(trimmed)) distinct.push(trimmed)
+  }
+  if (distinct.length > 1) return { ok: false, values: distinct }
+  if (firstRaw !== undefined) return { ok: true, value: firstRaw }
+  return { ok: true, value: Object.hasOwn(input, primary) && typeof input[primary] === 'string' ? input[primary] : '' }
 }
 
-type RawCurrentStateResult =
-  | { ok: true; state: Record<string, unknown> }
-  | { ok: false; kind: 'missing' | 'invalid' }
-  | { ok: false; kind: 'conflict'; field: CharacterStateTextField }
-
-function extractRawCurrentState(input: Record<string, unknown>): RawCurrentStateResult {
-  if (record(input.currentState)) {
-    let merged: Record<string, unknown> | undefined
-    for (const field of CHARACTER_STATE_TEXT_FIELDS) {
-      if (!Object.hasOwn(input, field) || input[field] == null) continue
-      const nested = Object.hasOwn(input.currentState, field) ? input.currentState[field] : undefined
-      if (nested != null) {
-        if (nested !== input[field]) return { ok: false, kind: 'conflict', field }
-        continue
-      }
-      merged ??= { ...input.currentState }
-      merged[field] = input[field]
-    }
-    return { ok: true, state: merged ?? input.currentState }
+type NormalizedStateField = { ok: true; kind: 'omit' } | { ok: true; kind: 'value'; value: string } | { ok: false }
+function normalizeStateFieldValue(field: CharacterStateTextField, rawValue: unknown): NormalizedStateField {
+  if (rawValue == null) return { ok: true, kind: 'omit' }
+  if (typeof rawValue === 'string') return { ok: true, kind: 'value', value: rawValue }
+  if (Array.isArray(rawValue) && rawValue.every(item => typeof item === 'string')) {
+    const parts = rawValue.map(item => item.trim()).filter(Boolean)
+    if (!parts.length) return { ok: true, kind: 'omit' }
+    const zh = parts.some(part => CJK_SCRIPT.test(part))
+    return { ok: true, kind: 'value', value: parts.join(field === 'keyItems' ? (zh ? '、' : ', ') : (zh ? '；' : '; ')) }
   }
-  if (input.currentState != null) return { ok: false, kind: 'invalid' }
-  const flat: Record<string, unknown> = {}
-  for (const field of CHARACTER_STATE_TEXT_FIELDS) if (Object.hasOwn(input, field)) flat[field] = input[field]
-  if (Object.keys(flat).length) return { ok: true, state: flat }
-  return input.keyItemsDelta != null ? { ok: true, state: {} } : { ok: false, kind: 'missing' }
+  return { ok: false }
+}
+
+type ExtractedCurrentState =
+  | { ok: true; currentState: FinalizedCharacterStateValues; rawState: Record<string, unknown> }
+  | { ok: false; kind: 'missing' | 'invalid' }
+  | { ok: false; kind: 'conflict' | 'invalid-field'; field: CharacterStateTextField }
+
+function extractNormalizedCurrentState(input: Record<string, unknown>, legacySealedReplay: boolean): ExtractedCurrentState {
+  const nestedSource = record(input.currentState) ? input.currentState : undefined
+  if (!nestedSource && input.currentState != null) return { ok: false, kind: 'invalid' }
+  const entries: Array<[CharacterStateTextField, string]> = []
+  let hasFlatField = false
+  for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+    const nestedRaw = nestedSource && Object.hasOwn(nestedSource, field) ? nestedSource[field] : undefined
+    const hasFlatKey = !legacySealedReplay && Object.hasOwn(input, field)
+    if (hasFlatKey) hasFlatField = true
+    const flatRaw = hasFlatKey ? input[field] : undefined
+    if (nestedRaw == null && flatRaw == null) continue
+    const nestedNorm = nestedRaw != null ? normalizeStateFieldValue(field, nestedRaw) : undefined
+    if (nestedNorm && !nestedNorm.ok) return { ok: false, kind: 'invalid-field', field }
+    const flatNorm = flatRaw != null ? normalizeStateFieldValue(field, flatRaw) : undefined
+    if (flatNorm && !flatNorm.ok) return { ok: false, kind: 'invalid-field', field }
+    if (nestedNorm && flatNorm) {
+      if (nestedNorm.kind !== flatNorm.kind || (nestedNorm.kind === 'value' && flatNorm.kind === 'value' && nestedNorm.value !== flatNorm.value)) {
+        return { ok: false, kind: 'conflict', field }
+      }
+      if (nestedNorm.kind === 'value') entries.push([field, nestedNorm.value])
+      continue
+    }
+    const chosen = nestedNorm ?? flatNorm!
+    if (chosen.kind === 'value') entries.push([field, chosen.value])
+  }
+  if (!nestedSource && !hasFlatField && input.keyItemsDelta == null) return { ok: false, kind: 'missing' }
+  return { ok: true, currentState: Object.fromEntries(entries) as FinalizedCharacterStateValues, rawState: nestedSource ?? {} }
 }
 
 const isMatchingChapter = (value: unknown, expected: number): boolean =>
@@ -933,7 +990,12 @@ function isPopulatedUnknownValue(value: unknown): boolean {
   return true
 }
 
-export function parseFinalizedCharacterStateResponseWithDiagnostics(content: string, context: FinalizedCharacterContext): FinalizedCharacterStateParseResult {
+export function parseFinalizedCharacterStateResponseWithDiagnostics(
+  content: string,
+  context: FinalizedCharacterContext,
+  options?: FinalizedCharacterStateParseOptions,
+): FinalizedCharacterStateParseResult {
+  const legacySealedReplay = options?.legacySealedReplay === true
   const parsed = extractFinalizedCharacterEnvelope(content)
   if (!record(parsed) || !Array.isArray(parsed.updates) || parsed.updates.length > 1_000) {
     const detail = !record(parsed) ? 'root must be a JSON object' : !Array.isArray(parsed.updates) ? 'updates must be an array' : 'updates exceeds maximum length'
@@ -954,66 +1016,71 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
     }
 
     if (!record(input)) { pushRejected('FINALIZED_CHARACTER_UPDATE_INVALID', 'update-invalid', { detail: 'update entry must be an object' }); continue }
-    const characterId = readAliasedString(input, 'characterId', ['character_id', 'id'])
-    const originalText = readAliasedString(input, 'name', ['characterName', 'character_name'])
+    let characterId = typeof input.characterId === 'string' ? input.characterId : ''
+    let originalText = typeof input.name === 'string' ? input.name : ''
+    if (!legacySealedReplay) {
+      const idResult = readAliasedString(input, 'characterId', ['character_id', 'id'])
+      const nameResult = readAliasedString(input, 'name', ['characterName', 'character_name'])
+      if (!idResult.ok) {
+        for (const conflictingId of idResult.values) rejectedCharacterIds.add(conflictingId)
+        const hintName = nameResult.ok ? nameResult.value.trim() || undefined : undefined
+        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(hintName ? { characterName: hintName } : {}), field: 'characterId', detail: 'conflicting character identity aliases' })
+        continue
+      }
+      characterId = idResult.value
+      if (!nameResult.ok) {
+        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(characterId ? { characterId } : {}), field: 'name', detail: 'conflicting character name aliases' })
+        continue
+      }
+      originalText = nameResult.value
+    }
     const character = context.identityStatus === 'bound' ? context.characters.find(item => item.characterId === characterId) : undefined
     const sharedLabel = Boolean(character && context.characters.filter(item => item.displayNameSnapshot === character.displayNameSnapshot).length > 1)
     const resolvedName = (character && !sharedLabel ? character.displayNameSnapshot : originalText.trim() || character?.displayNameSnapshot) || undefined
     const idMeta = { ...(characterId ? { characterId } : {}), ...(resolvedName ? { characterName: resolvedName } : {}) }
 
-    const extractedState = extractRawCurrentState(input)
+    const extractedState = extractNormalizedCurrentState(input, legacySealedReplay)
     if (!extractedState.ok) {
       if (extractedState.kind === 'conflict') {
         pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${extractedState.field}`, detail: `conflicting nested and flat "${extractedState.field}"` })
+      } else if (extractedState.kind === 'invalid-field') {
+        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${extractedState.field}`, detail: 'invalid field value type' })
       } else {
         pushRejected('FINALIZED_CHARACTER_UPDATE_INVALID', 'update-invalid', { ...idMeta, field: 'currentState', detail: extractedState.kind === 'missing' ? 'missing currentState' : 'currentState must be an object' })
       }
       continue
     }
-    const rawState = extractedState.state
-    const currentState: FinalizedCharacterStateValues = {}
-    let badField: string | undefined
-    for (const field of CHARACTER_STATE_TEXT_FIELDS) {
-      if (!Object.hasOwn(rawState, field) || rawState[field] == null) continue
-      const rawValue = rawState[field]
-      if (typeof rawValue === 'string') currentState[field] = rawValue
-      else if (Array.isArray(rawValue) && rawValue.every(item => typeof item === 'string')) {
-        const parts = rawValue.map(item => item.trim()).filter(Boolean)
-        if (parts.length) {
-          const zh = parts.some(part => CJK_SCRIPT.test(part))
-          currentState[field] = parts.join(field === 'keyItems' ? (zh ? '、' : ', ') : (zh ? '；' : '; '))
-        }
-      } else { badField = `currentState.${field}`; break }
-    }
-    if (badField) { pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: badField, detail: 'invalid field value type' }); continue }
+    const { currentState, rawState } = extractedState
 
     if (Object.hasOwn(rawState, 'updatedAtChapter') && rawState.updatedAtChapter != null
       && !isMatchingChapter(rawState.updatedAtChapter, context.source.chapterNumber)) {
       pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: 'currentState.updatedAtChapter', detail: `updatedAtChapter must equal ${context.source.chapterNumber}` })
       continue
     }
-    if (Object.hasOwn(input, 'updatedAtChapter') && input.updatedAtChapter != null
+    if (!legacySealedReplay && Object.hasOwn(input, 'updatedAtChapter') && input.updatedAtChapter != null
       && !isMatchingChapter(input.updatedAtChapter, context.source.chapterNumber)) {
       pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: 'updatedAtChapter', detail: `updatedAtChapter must equal ${context.source.chapterNumber}` })
       continue
     }
 
     let keyItemsDelta: CharacterKeyItemDelta[] | undefined
-    try { keyItemsDelta = parseKeyItemsDelta(input.keyItemsDelta, index) } catch (error) {
+    try { keyItemsDelta = parseKeyItemsDelta(input.keyItemsDelta, index, legacySealedReplay ? { legacySealedReplay: true } : undefined) } catch (error) {
       if (error instanceof FinalizedKeyItemSeparatorError) pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'separator-forbidden', { ...idMeta, field: `keyItemsDelta[${error.itemIndex}].item`, itemIndex: error.itemIndex, separator: error.separator, detail: `forbidden separator ${JSON.stringify(error.separator)}` })
       else if (error instanceof FinalizedKeyItemFieldError) pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: error.field, ...(error.itemIndex >= 0 ? { itemIndex: error.itemIndex } : {}), detail: error.detail })
       else pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: 'keyItemsDelta', detail: 'invalid keyItemsDelta' })
       continue
     }
-    const unknownStateKey = Object.keys(rawState).find(key => !KNOWN_RAW_STATE_KEYS.has(key) && isPopulatedUnknownValue(rawState[key]))
-    if (unknownStateKey) {
-      pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${unknownStateKey}`, detail: `unsupported state field "${unknownStateKey}"` })
-      continue
-    }
-    const unknownInputKey = Object.keys(input).find(key => !KNOWN_UPDATE_KEYS.has(key) && isPopulatedUnknownValue(input[key]))
-    if (unknownInputKey) {
-      pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: unknownInputKey, detail: `unsupported update field "${unknownInputKey}"` })
-      continue
+    if (!legacySealedReplay) {
+      const unknownStateKey = Object.keys(rawState).find(key => !KNOWN_RAW_STATE_KEYS.has(key) && isPopulatedUnknownValue(rawState[key]))
+      if (unknownStateKey) {
+        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${unknownStateKey}`, detail: `unsupported state field "${unknownStateKey}"` })
+        continue
+      }
+      const unknownInputKey = Object.keys(input).find(key => !KNOWN_UPDATE_KEYS.has(key) && isPopulatedUnknownValue(input[key]))
+      if (unknownInputKey) {
+        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: unknownInputKey, detail: `unsupported update field "${unknownInputKey}"` })
+        continue
+      }
     }
     if (!Object.keys(currentState).length && !keyItemsDelta) continue
 
@@ -1082,8 +1149,10 @@ function buildStrictParseError(rejected: readonly FinalizedCharacterRejectedUpda
   return error
 }
 
-export function parseFinalizedCharacterStateResponse(content: string, context: FinalizedCharacterContext): FinalizedCharacterStateResponse {
-  const parsed = parseFinalizedCharacterStateResponseWithDiagnostics(content, context)
+export function parseFinalizedCharacterStateResponse(
+  content: string, context: FinalizedCharacterContext, options?: FinalizedCharacterStateParseOptions,
+): FinalizedCharacterStateResponse {
+  const parsed = parseFinalizedCharacterStateResponseWithDiagnostics(content, context, options)
   if (parsed.rejected.length > 0) throw buildStrictParseError(parsed.rejected)
   return { updates: parsed.updates, unresolved: parsed.unresolved, relations: parsed.relations }
 }

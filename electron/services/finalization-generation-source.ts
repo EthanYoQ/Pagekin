@@ -108,9 +108,54 @@ function formatRejectedTarget(item: FinalizedCharacterRejectedUpdate, english: b
   return !label ? base : english ? `${base} (${label})` : `${base}（${label}）`
 }
 
+function describeFieldInvalidIssue(fieldPath: string, target: string, item: FinalizedCharacterRejectedUpdate, english: boolean): string {
+  const detail = item.detail ?? '', field = item.field ?? '', head = english ? `${fieldPath} (${target})` : `${fieldPath}（${target}）`
+  const updateRef = item.updateIndex >= 0 ? `updates[${item.updateIndex}]` : 'updates[i]'
+  if (detail.startsWith('unsupported state field')) {
+    return english
+      ? `${head} is not a supported currentState field; currentState only allows location, powerLevel, physicalState, mentalState, keyItems, and recentEvents, and keyItemsDelta must be placed at the top level of ${updateRef}.`
+      : `${head}不是受支持的 currentState 字段；currentState 仅支持 location / powerLevel / physicalState / mentalState / keyItems / recentEvents，且 keyItemsDelta 必须放在 ${updateRef} 顶层。`
+  }
+  if (detail.startsWith('unsupported update field')) {
+    return english
+      ? `${head} is not a supported top-level update field; remove unsupported extra keys or move the value to a supported field such as currentState.* or keyItemsDelta.`
+      : `${head}不是受支持的更新顶层字段，请删除不支持的多余字段或改写至合法键名（如 currentState.* 或 keyItemsDelta）。`
+  }
+  if (detail.startsWith('conflicting nested and flat')) {
+    return english
+      ? `${head} conflicts with the top-level field of the same name; keep only one value inside currentState and remove the duplicate top-level field.`
+      : `${head}与顶层同名字段取值冲突，请只保留 currentState 内的唯一字段值并删去顶层重复字段。`
+  }
+  if (detail.startsWith('conflicting character name aliases')) {
+    return english ? `${head} has conflicting character name aliases; keep only one accurate name field on this update entry.` : `${head}存在冲突的角色姓名别名，同一更新项请只保留一个准确的 name 字段。`
+  }
+  if (detail.startsWith('conflicting character identity aliases')) {
+    return english ? `${head} has conflicting character identity aliases; keep only one exact characterId from the frozen list on this update entry.` : `${head}存在冲突的角色标识别名，同一更新项请只保留一个准确的 characterId。`
+  }
+  if (detail.includes('consume numeric detail')) {
+    return english
+      ? `${head} puts a numeric consumption amount in detail without quantity or delta; move the consumed amount to numeric quantity or delta (with a plain unit if applicable) instead of putting a number in detail.`
+      : `${head}在 consume 上将消耗数量写进了 detail；请将消耗数值改写至纯数字 quantity 或 delta（可配纯 unit），不要把消耗数量写进 detail。`
+  }
+  if (field.startsWith('keyItemsDelta') && (field.endsWith('.unit') || detail.includes('unit'))) {
+    return english ? `${head} has an invalid unit; use a plain unit without digits, forbidden separators, or unbalanced delimiters (put extra notes in detail).` : `${head}的 unit 不合法，请填写不含数字、禁止分隔符或未闭合括号的纯单位（补充说明放进 detail）。`
+  }
+  if (field.startsWith('keyItemsDelta') && (field.endsWith('.quantity') || field.endsWith('.delta') || detail.includes('quantity') || detail.includes('delta'))) {
+    return english ? `${head} has an invalid numeric quantity or delta; use a valid finite number in range (at most 6 decimal places, positive for acquire) and never leave a blank numeric string.` : `${head}的数值不合法，请为 quantity 或 delta 填写合法纯数字（至多 6 位小数，acquire 须大于 0），不留空数字串。`
+  }
+  if (field.startsWith('keyItemsDelta')) {
+    return english ? `${head} has an invalid keyItemsDelta entry; use a supported op (acquire/consume/update/remove), a non-empty item name, valid numeric quantity/delta without blank strings, and a plain unit.` : `${head}的 keyItemsDelta 不合法，请使用合法 op（acquire/consume/update/remove）、非空 item、合法纯数字 quantity/delta（不留空数字串）与纯单位。`
+  }
+  if (field === 'updatedAtChapter' || field === 'currentState.updatedAtChapter') {
+    return english ? `${head} has a mismatched updatedAtChapter; omit updatedAtChapter or match the current chapter number.` : `${head}的 updatedAtChapter 与本章章号不匹配，请删除该字段或改为本章章号。`
+  }
+  return english ? `${head} has an invalid format or value; use strings for state fields, valid op/number values for keyItemsDelta, and omit mismatched updatedAtChapter.` : `${head}格式或取值不合法，请将状态栏改为字符串、keyItemsDelta 使用合法 op 与数值，并删除不匹配的 updatedAtChapter。`
+}
+
 function describeRejectedIssue(item: FinalizedCharacterRejectedUpdate, english: boolean): string {
   const target = formatRejectedTarget(item, english)
-  const fieldPath = item.updateIndex >= 0 && item.field ? `updates[${item.updateIndex}].${item.field}` : target
+  const safeField = item.field && (!english || !/\p{Script=Han}/u.test(item.field)) ? item.field : undefined
+  const fieldPath = item.updateIndex >= 0 && safeField ? `updates[${item.updateIndex}].${safeField}` : target
   switch (item.reasonKind) {
     case 'separator-forbidden': {
       const path = `updates[${item.updateIndex}].keyItemsDelta[${item.itemIndex ?? 0}].item`
@@ -134,7 +179,7 @@ function describeRejectedIssue(item: FinalizedCharacterRejectedUpdate, english: 
     case 'update-invalid':
       return english ? `${target} is missing a valid currentState object (or is not an object); provide currentState or keyItemsDelta.` : `${target} 缺少合法的 currentState 对象（或该项不是对象），请补齐 currentState 或 keyItemsDelta。`
     case 'field-invalid':
-      return english ? `${fieldPath} (${target}) has an invalid format or value; use strings for state fields, valid op/number values for keyItemsDelta, and omit mismatched updatedAtChapter.` : `${fieldPath}（${target}）格式或取值不合法，请将状态栏改为字符串、keyItemsDelta 使用合法 op 与数值，并删除不匹配的 updatedAtChapter。`
+      return describeFieldInvalidIssue(fieldPath, target, item, english)
     case 'identity-required':
       return english ? `${target} is missing character identity; provide the exact characterId from the frozen list or name for a new character.` : `${target} 缺少角色标识，现有角色请填冻结名单中的精确 characterId，新人物请填 name。`
     case 'duplicate-id':

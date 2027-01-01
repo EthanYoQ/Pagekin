@@ -4,20 +4,55 @@ import type { MainGenerationRunHandle } from '../../src/services/generation/gene
 import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-character-generation'
 import type { FinalizationGenerationContext } from '../../src/shared/finalization-generation'
 import type { CharacterProposalSource } from '../../src/shared/character-proposal'
-import { parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
+import { FinalizedCharacterValidationError, parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
 import type { GenerationAuthorInput } from '../../src/shared/generation-owner-contract'
 import type { SafeGenerationModelReceipt } from './generation-source-binding'
 import { GenerationRunRepository, textHash } from '../repositories/generation-run-repository'
 
-function parseCharacterArtifact(text: string, context: FinalizedCharacterContext) {
+function parseCharacterArtifact(text: string, context: FinalizedCharacterContext, allowLegacySealedReplay = false) {
   try { return parseFinalizedCharacterStateResponse(text, context) } catch (error) {
+    if (allowLegacySealedReplay && error instanceof FinalizedCharacterValidationError && error.code === 'FINALIZED_CHARACTER_FIELD_INVALID') {
+      return parseFinalizedCharacterStateResponse(text, context, { legacySealedReplay: true })
+    }
     if (error instanceof SyntaxError) throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
     throw error
   }
 }
 
+function hasSealedFinalizationEffect(
+  db: Database.Database, attemptId: string, reference: FinalizedCharacterArtifact, manifest: Record<string, unknown>, dedicated: boolean,
+): boolean {
+  const usageJson = db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(attemptId) as string | undefined
+  if (!usageJson) return false
+  let effect: Record<string, unknown> | undefined
+  try {
+    const raw = (JSON.parse(usageJson) as { finalizationEffect?: unknown }).finalizationEffect
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) effect = raw as Record<string, unknown>
+  } catch { return false }
+  const receipt = effect?.receipt as { stepKey?: unknown; success?: unknown } | undefined
+  return Boolean(effect && effect.version === 1 && isDeepStrictEqual(effect.artifact, reference)
+    && receipt?.stepKey === 'character_cards' && receipt.success === true
+    && textHash(JSON.stringify(receipt)) === effect.receiptHash
+    && (!dedicated || effect.contextHash === manifest.finalizationGenerationContextHash))
+}
+
+function hasPersistedFinalizedProposal(
+  db: Database.Database, projectId: string, sourceHandle: MainGenerationRunHandle, reference: FinalizedCharacterArtifact,
+): boolean {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name='character_identity_proposals'").get()) return false
+  const proposalBatchId = `cpb:${textHash(JSON.stringify([projectId, {
+    kind: 'finalized-generation', handle: sourceHandle,
+    artifact: { artifactId: reference.artifactId, revision: reference.revision, textHash: reference.textHash },
+  }]))}`
+  const row = db.prepare('SELECT source_key,source_hash,raw_value FROM character_identity_proposals WHERE proposal_id=?').get(proposalBatchId) as {
+    source_key: string; source_hash: string; raw_value: string
+  } | undefined
+  return Boolean(row && row.source_key === `character-proposal-v1:${projectId}` && textHash(row.raw_value) === row.source_hash)
+}
+
 export function proveFinalizedCharacterGeneration(db: Database.Database, runs: GenerationRunRepository,
-  projectId: string, handle: MainGenerationRunHandle, reference: FinalizedCharacterArtifact) {
+  projectId: string, handle: MainGenerationRunHandle, reference: FinalizedCharacterArtifact,
+  options?: { allowLegacySealedReplay?: boolean }) {
   if (!handle || Object.keys(handle).some(key => !['projectId', 'epoch', 'rootActionId', 'runId'].includes(key)))
     throw new Error('CHARACTER_PROPOSAL_SOURCE_INVALID')
   const run = runs.get(handle.runId)
@@ -61,10 +96,14 @@ export function proveFinalizedCharacterGeneration(db: Database.Database, runs: G
     || textHash(artifact.text) !== reference.textHash || receipt.failureCode
     || !['settled', 'unknown'].includes(receipt.attempt.status) || receipt.result?.finishReason !== 'stop')
     throw new Error('CHARACTER_PROPOSAL_ARTIFACT_INVALID')
-  const response = parseCharacterArtifact(artifact.text, context)
+  const sourceHandle = dedicated ? { ...currentHandle, epoch: context.epoch } : currentHandle
+  const allowLegacyReplay = options?.allowLegacySealedReplay === true
+    || (options?.allowLegacySealedReplay === undefined
+      && (hasSealedFinalizationEffect(db, row.attempt_id, reference, manifest, dedicated)
+        || hasPersistedFinalizedProposal(db, projectId, sourceHandle, reference)))
+  const response = parseCharacterArtifact(artifact.text, context, allowLegacyReplay)
   const model = run.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt
   if (!model || !/^[a-f0-9]{64}$/u.test(model.modelRevision)) throw new Error('CHARACTER_PROPOSAL_PROVENANCE_REQUIRED')
-  const sourceHandle = dedicated ? { ...currentHandle, epoch: context.epoch } : currentHandle
   return { context, response, model, run, artifact, currentHandle, sourceHandle, stableFinalizationSource: dedicated }
 }
 

@@ -88,7 +88,7 @@ export class FinalizedCharacterGeneration {
       throw new Error('GENERATION_CHARACTER_CONTEXT_REQUIRED')
     return this.db.transaction(() => {
       assertSources(request.handle)
-      const proof = proveFinalizedCharacterGeneration(this.db, this.runs, this.scope.projectId, request.handle, request.artifact)
+      const proof = proveFinalizedCharacterGeneration(this.db, this.runs, this.scope.projectId, request.handle, request.artifact, { allowLegacySealedReplay: false })
       if (!isDeepStrictEqual(proof.context, context)) throw new Error('GENERATION_CHARACTER_CONTEXT_MISMATCH')
       const receipt = SummaryRepository.commitFinalizedCharacterStates(context, proof.response, this.db, this.transferOrigin())
       const batch = proof.response.unresolved.some(item => item.displayName.trim())
