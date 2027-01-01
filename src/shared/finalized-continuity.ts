@@ -982,12 +982,30 @@ const KNOWN_UPDATE_KEYS: ReadonlySet<string> = new Set<string>([
   ...CHARACTER_STATE_TEXT_FIELDS,
 ])
 
-function isPopulatedUnknownValue(value: unknown): boolean {
-  if (value == null) return false
-  if (typeof value === 'string') return value.trim().length > 0
-  if (Array.isArray(value)) return value.length > 0
-  if (record(value)) return Object.values(value).some(isPopulatedUnknownValue)
-  return true
+const UNKNOWN_VALUE_MAX_DEPTH = 64
+const UNKNOWN_VALUE_MAX_NODES = 1_024
+type UnknownValueInspection = 'empty' | 'populated' | 'limit-exceeded'
+
+function inspectUnknownValue(root: unknown): UnknownValueInspection {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: root, depth: 0 }]
+  let visited = 0
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!
+    if (value == null) continue
+    if (typeof value === 'string') { if (value.trim().length > 0) return 'populated'; continue }
+    if (Array.isArray(value)) { if (value.length > 0) return 'populated'; continue }
+    if (record(value)) {
+      const entries = Object.values(value)
+      if (!entries.length) continue
+      if (depth >= UNKNOWN_VALUE_MAX_DEPTH) return 'limit-exceeded'
+      visited += entries.length
+      if (visited > UNKNOWN_VALUE_MAX_NODES) return 'limit-exceeded'
+      for (const entry of entries) stack.push({ value: entry, depth: depth + 1 })
+      continue
+    }
+    return 'populated'
+  }
+  return 'empty'
 }
 
 export function parseFinalizedCharacterStateResponseWithDiagnostics(
@@ -1071,12 +1089,12 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(
       continue
     }
     if (!legacySealedReplay) {
-      const unknownStateKey = Object.keys(rawState).find(key => !KNOWN_RAW_STATE_KEYS.has(key) && isPopulatedUnknownValue(rawState[key]))
+      const unknownStateKey = Object.keys(rawState).find(key => !KNOWN_RAW_STATE_KEYS.has(key) && inspectUnknownValue(rawState[key]) !== 'empty')
       if (unknownStateKey) {
         pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${unknownStateKey}`, detail: `unsupported state field "${unknownStateKey}"` })
         continue
       }
-      const unknownInputKey = Object.keys(input).find(key => !KNOWN_UPDATE_KEYS.has(key) && isPopulatedUnknownValue(input[key]))
+      const unknownInputKey = Object.keys(input).find(key => !KNOWN_UPDATE_KEYS.has(key) && inspectUnknownValue(input[key]) !== 'empty')
       if (unknownInputKey) {
         pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: unknownInputKey, detail: `unsupported update field "${unknownInputKey}"` })
         continue

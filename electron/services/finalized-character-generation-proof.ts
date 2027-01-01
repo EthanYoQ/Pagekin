@@ -4,14 +4,63 @@ import type { MainGenerationRunHandle } from '../../src/services/generation/gene
 import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-character-generation'
 import type { FinalizationGenerationContext } from '../../src/shared/finalization-generation'
 import type { CharacterProposalSource } from '../../src/shared/character-proposal'
-import { FinalizedCharacterValidationError, parseFinalizedCharacterStateResponse, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
+import {
+  FinalizedCharacterValidationError,
+  parseFinalizedCharacterStateResponse,
+  type FinalizedCharacterContext,
+  type FinalizedCharacterStateResponse,
+} from '../../src/shared/finalized-continuity'
 import type { GenerationAuthorInput } from '../../src/shared/generation-owner-contract'
 import type { SafeGenerationModelReceipt } from './generation-source-binding'
 import { GenerationRunRepository, textHash } from '../repositories/generation-run-repository'
 
-function parseCharacterArtifact(text: string, context: FinalizedCharacterContext, allowLegacySealedReplay = false) {
-  try { return parseFinalizedCharacterStateResponse(text, context) } catch (error) {
-    if (allowLegacySealedReplay && error instanceof FinalizedCharacterValidationError && error.code === 'FINALIZED_CHARACTER_FIELD_INVALID') {
+type FinalizedProposalSource = Extract<CharacterProposalSource, { kind: 'finalized-generation' }>
+interface PersistedFinalizedProposalProof { canonicalSource: FinalizedProposalSource; sourceHash: string }
+
+function computeFinalizedProposalSourceHash(
+  canonicalSource: FinalizedProposalSource,
+  finalizationId: string,
+  artifactId: string,
+  unresolved: FinalizedCharacterStateResponse['unresolved'],
+): string {
+  const items = unresolved.filter(item => item.displayName.trim()).map(item => ({
+    selectionKey: item.selectionKey,
+    sourceId: `${finalizationId}:${artifactId}:${item.selectionKey}`,
+    fields: item.reason !== 'ambiguous' && item.newCharacterProfile ? { name: item.displayName, ...item.newCharacterProfile } : { name: item.displayName },
+    relationships: [],
+    rawValue: item,
+  }))
+  return textHash(JSON.stringify([canonicalSource, items]))
+}
+
+function parseCharacterArtifact(
+  text: string,
+  context: FinalizedCharacterContext,
+  allowLegacySealedReplay = false,
+  persistedProposal: PersistedFinalizedProposalProof | null = null,
+) {
+  try {
+    const strict = parseFinalizedCharacterStateResponse(text, context)
+    if (allowLegacySealedReplay && persistedProposal) {
+      const strictHash = computeFinalizedProposalSourceHash(
+        persistedProposal.canonicalSource, context.source.finalizationId, persistedProposal.canonicalSource.artifact.artifactId, strict.unresolved,
+      )
+      if (strictHash !== persistedProposal.sourceHash) {
+        try {
+          const legacy = parseFinalizedCharacterStateResponse(text, context, { legacySealedReplay: true })
+          const legacyHash = computeFinalizedProposalSourceHash(
+            persistedProposal.canonicalSource, context.source.finalizationId, persistedProposal.canonicalSource.artifact.artifactId, legacy.unresolved,
+          )
+          if (legacyHash === persistedProposal.sourceHash) return legacy
+        } catch {
+          return strict
+        }
+      }
+    }
+    return strict
+  } catch (error) {
+    if (allowLegacySealedReplay && error instanceof FinalizedCharacterValidationError
+      && (error.code === 'FINALIZED_CHARACTER_FIELD_INVALID' || error.code === 'FINALIZED_CHARACTER_DUPLICATE_ID')) {
       return parseFinalizedCharacterStateResponse(text, context, { legacySealedReplay: true })
     }
     if (error instanceof SyntaxError) throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
@@ -36,18 +85,24 @@ function hasSealedFinalizationEffect(
     && (!dedicated || effect.contextHash === manifest.finalizationGenerationContextHash))
 }
 
-function hasPersistedFinalizedProposal(
+function readPersistedFinalizedProposalProof(
   db: Database.Database, projectId: string, sourceHandle: MainGenerationRunHandle, reference: FinalizedCharacterArtifact,
-): boolean {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name='character_identity_proposals'").get()) return false
-  const proposalBatchId = `cpb:${textHash(JSON.stringify([projectId, {
+): PersistedFinalizedProposalProof | null {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name='character_identity_proposals'").get()) return null
+  const canonicalSource: FinalizedProposalSource = {
     kind: 'finalized-generation', handle: sourceHandle,
     artifact: { artifactId: reference.artifactId, revision: reference.revision, textHash: reference.textHash },
-  }]))}`
+  }
+  const proposalBatchId = `cpb:${textHash(JSON.stringify([projectId, canonicalSource]))}`
   const row = db.prepare('SELECT source_key,source_hash,raw_value FROM character_identity_proposals WHERE proposal_id=?').get(proposalBatchId) as {
     source_key: string; source_hash: string; raw_value: string
   } | undefined
-  return Boolean(row && row.source_key === `character-proposal-v1:${projectId}` && textHash(row.raw_value) === row.source_hash)
+  if (!row || row.source_key !== `character-proposal-v1:${projectId}` || textHash(row.raw_value) !== row.source_hash) return null
+  let parsed: { version?: unknown; projectId?: unknown; batch?: { proposalBatchId?: unknown; source?: unknown }; proof?: { sourceHash?: unknown } }
+  try { parsed = JSON.parse(row.raw_value) as typeof parsed } catch { return null }
+  if (parsed?.version !== 1 || parsed.projectId !== projectId || parsed.batch?.proposalBatchId !== proposalBatchId
+    || typeof parsed.proof?.sourceHash !== 'string' || !isDeepStrictEqual(parsed.batch.source, canonicalSource)) return null
+  return { canonicalSource: parsed.batch.source as FinalizedProposalSource, sourceHash: parsed.proof.sourceHash }
 }
 
 export function proveFinalizedCharacterGeneration(db: Database.Database, runs: GenerationRunRepository,
@@ -97,11 +152,14 @@ export function proveFinalizedCharacterGeneration(db: Database.Database, runs: G
     || !['settled', 'unknown'].includes(receipt.attempt.status) || receipt.result?.finishReason !== 'stop')
     throw new Error('CHARACTER_PROPOSAL_ARTIFACT_INVALID')
   const sourceHandle = dedicated ? { ...currentHandle, epoch: context.epoch } : currentHandle
+  const persistedProposal = options?.allowLegacySealedReplay === false
+    ? null
+    : readPersistedFinalizedProposalProof(db, projectId, sourceHandle, reference)
   const allowLegacyReplay = options?.allowLegacySealedReplay === true
     || (options?.allowLegacySealedReplay === undefined
       && (hasSealedFinalizationEffect(db, row.attempt_id, reference, manifest, dedicated)
-        || hasPersistedFinalizedProposal(db, projectId, sourceHandle, reference)))
-  const response = parseCharacterArtifact(artifact.text, context, allowLegacyReplay)
+        || persistedProposal !== null))
+  const response = parseCharacterArtifact(artifact.text, context, allowLegacyReplay, persistedProposal)
   const model = run.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt
   if (!model || !/^[a-f0-9]{64}$/u.test(model.modelRevision)) throw new Error('CHARACTER_PROPOSAL_PROVENANCE_REQUIRED')
   return { context, response, model, run, artifact, currentHandle, sourceHandle, stableFinalizationSource: dedicated }

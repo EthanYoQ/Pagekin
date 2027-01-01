@@ -683,6 +683,28 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
         expectedCurrentState: { recentEvents: '守在北塔门前' },
       },
       {
+        name: 'empty-character-id-with-bound-id-alias',
+        legacyReply: JSON.stringify({
+          updates: [
+            {
+              characterId: 'char-lin',
+              currentState: { recentEvents: '逼问银票' },
+              evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+            },
+            {
+              characterId: '',
+              id: 'char-lin',
+              name: '黑衣人',
+              currentState: { recentEvents: '守在北塔门前' },
+              evidence: { text: '周研握紧长剑守在北塔门前。' },
+            },
+          ],
+        }),
+        approveBeforeUpgrade: false,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { recentEvents: '守在北塔门前' },
+      },
+      {
         name: 'conflicting-bound-id-duplicate-id',
         legacyReply: duplicateStrictReply,
         approveBeforeUpgrade: false,
@@ -715,6 +737,7 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       const oldBatchId = cardsReceipt.stepKey === 'character_cards' ? cardsReceipt.proposalBatchId! : ''
 
       if (scenario.approveBeforeUpgrade) {
+        f.db.transaction(() => refreshCharacterIdentityProjection(f.db)).immediate()
         const beforeUpgradeBatch = f.owner.characterProposals.readPendingFinalized(oldBatchId)
         f.owner.characterProposals.approve({
           proposalBatchId: oldBatchId,

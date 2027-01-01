@@ -104,12 +104,14 @@ function replacedFinalRestatement(context: FinalizationGenerationContext, origin
 function formatRejectedTarget(item: FinalizedCharacterRejectedUpdate, english: boolean): string {
   const base = item.updateIndex >= 0 ? `updates[${item.updateIndex}]` : 'updates'
   const safeName = item.characterName && (!english || !/\p{Script=Han}/u.test(item.characterName)) ? item.characterName : undefined
-  const label = [safeName, item.characterId].filter(Boolean).join(' / ')
+  const safeId = item.characterId && (!english || !/\p{Script=Han}/u.test(item.characterId)) ? item.characterId : undefined
+  const label = [safeName, safeId].filter(Boolean).join(' / ')
   return !label ? base : english ? `${base} (${label})` : `${base}（${label}）`
 }
 
 function describeFieldInvalidIssue(fieldPath: string, target: string, item: FinalizedCharacterRejectedUpdate, english: boolean): string {
-  const detail = item.detail ?? '', field = item.field ?? '', head = english ? `${fieldPath} (${target})` : `${fieldPath}（${target}）`
+  const detail = item.detail ?? '', field = item.field ?? ''
+  const head = fieldPath === target ? target : english ? `${fieldPath} (${target})` : `${fieldPath}（${target}）`
   const updateRef = item.updateIndex >= 0 ? `updates[${item.updateIndex}]` : 'updates[i]'
   if (detail.startsWith('unsupported state field')) {
     return english
