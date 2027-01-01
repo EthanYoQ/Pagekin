@@ -5,6 +5,8 @@ import type { StoreApi } from 'zustand'
 import '../../../styles/paper-ink/tokens.css'
 import '../styles/stage-topbar.css'
 
+import { ipc } from '../../../services/ipc-client'
+import type { MainGenerationRunHandle } from '../../../services/generation/generation-runtime'
 import type { ProjectData, ProjectSessionContext } from '../../../shared/ipc-channels'
 import { globalEventBus } from '../../../shared/event-bus'
 import { showKnowledgeRebuild, useKnowledgeRebuildStore } from '../../../stores/knowledge-rebuild-store'
@@ -44,7 +46,9 @@ const restores = [
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
-let recoveryBatches: Array<{ batchId: string; shortDraftChapter?: number }>
+let recoveryBatches: Array<{ batchId: string; shortDraftChapter?: number; rootHandle?: MainGenerationRunHandle }>
+let recoveryPartial = false
+let invokeSpy: ReturnType<typeof vi.fn<(channel: string, ...args: unknown[]) => Promise<unknown>>>
 
 function parseRgba(raw: string): [number, number, number, number] {
   const srgb = raw.match(/color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)/)
@@ -115,13 +119,15 @@ async function set(state: Partial<{ activeRuns: WorkflowRun[]; history: Workflow
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   recoveryBatches = []
+  recoveryPartial = false
+  invokeSpy = vi.fn(async (channel: string) => {
+    if (channel === 'generation:list-recovery') {
+      return { planning: [], editors: [], reviews: [], drafts: [], batches: recoveryBatches, partial: recoveryPartial }
+    }
+    return undefined
+  })
   ;(window as unknown as { aiNovelAPI?: unknown }).aiNovelAPI = {
-    invoke: vi.fn(async (channel: string) => {
-      if (channel === 'generation:list-recovery') {
-        return { planning: [], editors: [], reviews: [], drafts: [], batches: recoveryBatches, partial: false }
-      }
-      return undefined
-    }),
+    invoke: invokeSpy,
     on: vi.fn(() => () => {}),
     once: vi.fn(),
   }
@@ -367,6 +373,141 @@ describe('运行胶囊', () => {
     const label = button.querySelector<HTMLElement>('.stage-capsule-label')!
     expect(label.textContent).toBe('Confirm Ch. 128 draft')
     expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth)
+  })
+
+  it('单次保存仅发一次恢复查询且撤回原稿再保存时对称广播恢复变化', async () => {
+    const original = '雾钟比往常早响了一刻。'
+    const edited = '雾钟比往常早响了一刻，林岚沿着石阶走下北堤。'
+    recoveryBatches = [{ batchId: 'batch-short-3', shortDraftChapter: 3 }]
+    await act(async () => {
+      useDraftStore.setState({
+        draftsByChapter: { 3: [{ id: 101, version: 1, status: 'draft', wordCount: 11 } as never] },
+        dataProjectKey: HERE,
+        dataProjectSession: HERE_SESSION,
+      })
+      useEditorStore.setState({
+        tabs: [{
+          id: 'ai-novel://draft/101',
+          name: '第3章',
+          type: 'chapter',
+          chapterNumber: 3,
+          draftId: 101,
+          filePath: 'ai-novel://draft/101',
+          projectKey: HERE,
+          content: original,
+          savedContent: original,
+          contentRevision: 1,
+          dirty: false,
+        }],
+        activeTabId: 'ai-novel://draft/101',
+      })
+    })
+    await set({ activeRuns: [], history: [shortPausedRun()] })
+    expect(capsule()).toBe('第 3 章草稿偏短 · 待确认')
+
+    const listCalls = () => invokeSpy.mock.calls.filter(([channel]) => channel === 'generation:list-recovery').length
+    const planningEvents = vi.fn()
+    const offPlanning = globalEventBus.on('PLANNING_RECOVERY_CHANGED', planningEvents)
+    try {
+      const beforeEditSave = listCalls()
+      recoveryBatches = []
+      await act(async () => {
+        useDraftStore.getState().updateCachedDraftWordCount(101, 22, HERE_SESSION)
+        useEditorStore.getState().settleTabSave('ai-novel://draft/101', {
+          content: edited,
+          contentRevision: 2,
+        })
+      })
+      expect(capsule()).toBeNull()
+      expect(planningEvents).toHaveBeenCalledTimes(1)
+      expect(listCalls() - beforeEditSave).toBe(1)
+
+      const beforeRevertSave = listCalls()
+      recoveryBatches = [{ batchId: 'batch-short-3', shortDraftChapter: 3 }]
+      await act(async () => {
+        useDraftStore.getState().updateCachedDraftWordCount(101, 11, HERE_SESSION)
+        useEditorStore.getState().settleTabSave('ai-novel://draft/101', {
+          content: original,
+          contentRevision: 3,
+        })
+      })
+      expect(capsule()).toBe('第 3 章草稿偏短 · 待确认')
+      expect(planningEvents).toHaveBeenCalledTimes(2)
+      expect(listCalls() - beforeRevertSave).toBe(1)
+    } finally {
+      offPlanning()
+    }
+  })
+
+  it('修改当前作品设定等非会话字段时，待确认胶囊不卸载闪烁也不重查主进程', async () => {
+    recoveryBatches = [{ batchId: 'batch-short-3', shortDraftChapter: 3 }]
+    await set({ activeRuns: [], history: [shortPausedRun()] })
+    const buttonBefore = host!.querySelector<HTMLButtonElement>('.stage-capsule[data-kind="confirmation"]')!
+    expect(buttonBefore).not.toBeNull()
+
+    const listCalls = () => invokeSpy.mock.calls.filter(([channel]) => channel === 'generation:list-recovery').length
+    const beforeCalls = listCalls()
+    let detached = false
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        if ([...record.removedNodes].includes(buttonBefore)) detached = true
+      }
+    })
+    observer.observe(host!, { childList: true, subtree: true })
+    try {
+      await act(async () => {
+        useProjectStore.setState(state => ({
+          currentProject: {
+            ...state.currentProject!,
+            novelConfig: { ...state.currentProject!.novelConfig, chapterWordsTarget: 2000 },
+          },
+        }))
+      })
+    } finally {
+      observer.disconnect()
+    }
+    expect(detached).toBe(false)
+    expect(host!.querySelector('.stage-capsule[data-kind="confirmation"]')).toBe(buttonBefore)
+    expect(listCalls()).toBe(beforeCalls)
+  })
+
+  it('恢复列表 partial 为 true 时，放弃特定短稿批次仍立即收起胶囊且撤销后恢复', async () => {
+    const shortHandle: MainGenerationRunHandle = {
+      projectId: HERE_SESSION.projectId,
+      epoch: HERE_SESSION.leaseId,
+      rootActionId: 'root-short-3',
+      runId: 'batch-run-3',
+    }
+    const otherHandle: MainGenerationRunHandle = {
+      projectId: HERE_SESSION.projectId,
+      epoch: HERE_SESSION.leaseId,
+      rootActionId: 'root-other',
+      runId: 'other-run',
+    }
+    recoveryPartial = true
+    recoveryBatches = [{ batchId: 'batch-short-3', shortDraftChapter: 3, rootHandle: shortHandle }]
+    await set({ activeRuns: [], history: [shortPausedRun()] })
+    expect(capsule()).toBe('第 3 章草稿偏短 · 待确认')
+
+    await act(async () => {
+      await ipc.invokeWithProjectSession(HERE_SESSION, 'generation:set-recovery-abandoned', { handle: otherHandle, abandoned: true })
+      globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: HERE_SESSION })
+    })
+    expect(capsule()).toBe('第 3 章草稿偏短 · 待确认')
+
+    recoveryBatches = []
+    await act(async () => {
+      await ipc.invokeWithProjectSession(HERE_SESSION, 'generation:set-recovery-abandoned', { handle: shortHandle, abandoned: true })
+      globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: HERE_SESSION })
+    })
+    expect(capsule()).toBeNull()
+
+    recoveryBatches = [{ batchId: 'batch-short-3', shortDraftChapter: 3, rootHandle: shortHandle }]
+    await act(async () => {
+      await ipc.invokeWithProjectSession(HERE_SESSION, 'generation:set-recovery-abandoned', { handle: shortHandle, abandoned: false })
+      globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: HERE_SESSION })
+    })
+    expect(capsule()).toBe('第 3 章草稿偏短 · 待确认')
   })
 
   it('作者主动取消的运行不显示待确认胶囊', async () => {
