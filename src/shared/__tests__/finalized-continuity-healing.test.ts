@@ -18,6 +18,7 @@ import {
   finalizedCharacterOutputContract,
   getFinalizedCharacterRejectedUpdates,
   parseFinalizedCharacterStateResponse,
+  parseFinalizedCharacterStateResponsePartial,
   parseFinalizedCharacterStateResponseWithDiagnostics,
   type FinalizedCharacterContext,
 } from '../finalized-continuity'
@@ -624,6 +625,156 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(thrown).toBeInstanceOf(Error)
     expect((thrown as Error).message).toBe('FINALIZED_CHARACTER_EVIDENCE_MISSING')
     expect(getFinalizedCharacterRejectedUpdates(thrown)).toEqual(diagnostic.rejected)
+  })
+
+  it('parseFinalizedCharacterStateResponsePartial 分离合法与失败项、全失败返回错误，并按 rejected characterId 精确过滤同名共享标签 unresolved', () => {
+    const content = '林岚进入北塔。周研站在渡口。王五提灯巡夜。另一位王五在库房清点账册。陌生掌柜在门前迎客。'
+    const ctx = makeContext(content, [
+      { characterId: 'char-wang-1', displayNameSnapshot: '王五', aliases: [], fields: [] },
+      { characterId: 'char-wang-2', displayNameSnapshot: '王五', aliases: [], fields: [] },
+    ])
+
+    const cleanRaw = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } }],
+    })
+    const cleanPartial = parseFinalizedCharacterStateResponsePartial(cleanRaw, ctx)
+    expect(cleanPartial.ok).toBe(true)
+    if (!cleanPartial.ok) throw new Error('expected ok')
+    expect(cleanPartial.rejectedItems).toEqual([])
+    expect(cleanPartial.response).toEqual(parseFinalizedCharacterStateResponse(cleanRaw, ctx))
+
+    const emptyPartial = parseFinalizedCharacterStateResponsePartial('{"updates":[]}', ctx)
+    expect(emptyPartial).toEqual({ ok: true, response: { updates: [], unresolved: [], relations: [] }, rejectedItems: [] })
+
+    const mixedRaw = JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' } },
+        { name: '周研', currentState: { recentEvents: '在渡口停留' }, evidence: { text: '周研站在渡口。' } },
+        { characterId: 'char-wang-1', currentState: { recentEvents: '提灯巡夜' }, evidence: { text: '王五提灯巡夜。' } },
+        { characterId: 'char-wang-2', currentState: { recentEvents: '清点账册' }, evidence: { text: '另一位王五在库房清点账册。' } },
+        { characterId: 'char-wang-2', currentState: { location: { bad: true } }, evidence: { text: '另一位王五在库房清点账册。' } },
+        { name: '陌生掌柜', currentState: { location: '门前' }, evidence: { text: '陌生掌柜在门前迎客。' } },
+      ],
+      relations: [
+        { source: 'char-lin', target: 'char-zhou', relation: '对峙', evidence: { text: '林岚进入北塔。' } },
+      ],
+    })
+    const partial = parseFinalizedCharacterStateResponsePartial(mixedRaw, ctx)
+    expect(partial.ok).toBe(true)
+    if (!partial.ok) throw new Error('expected partial ok')
+    expect(partial.response.updates.map(item => item.characterId)).toEqual(['char-lin'])
+    expect(partial.response.relations).toEqual([])
+    expect(partial.response.unresolved.map(item => item.selectionKey)).toEqual(['update:3', 'update:6'])
+    expect(partial.response.unresolved.map(item => item.displayName)).toEqual(['王五', '陌生掌柜'])
+    expect(partial.rejectedItems.map(item => ({ characterId: item.characterId, code: item.code }))).toEqual([
+      { characterId: 'char-zhou', code: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' },
+      { characterId: 'char-wang-2', code: 'FINALIZED_CHARACTER_FIELD_INVALID' },
+    ])
+
+    const allFailed = parseFinalizedCharacterStateResponsePartial(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' } },
+        { characterId: 'char-zhou', currentState: { location: { bad: true } }, evidence: { text: '周研站在渡口。' } },
+      ],
+    }), ctx)
+    expect(allFailed.ok).toBe(false)
+    if (!allFailed.ok) expect(allFailed.error.message).toBe('FINALIZED_CHARACTER_EVIDENCE_MISSING')
+
+    const syntaxBroken = parseFinalizedCharacterStateResponsePartial('{"updates": [', ctx)
+    expect(syntaxBroken.ok).toBe(false)
+    if (!syntaxBroken.ok) expect(syntaxBroken.error).toBeInstanceOf(SyntaxError)
+
+    const missingUpdates = parseFinalizedCharacterStateResponsePartial('{}', ctx)
+    expect(missingUpdates.ok).toBe(false)
+    if (!missingUpdates.ok) expect(missingUpdates.error.message).toBe('FINALIZED_CHARACTER_UPDATES_INVALID')
+  })
+
+  it('parseFinalizedCharacterStateResponsePartial 禁止仅含空白 displayName 的未知 ID 撑起空壳部分提交', () => {
+    const content = '林岚进入北塔。周研站在渡口。'
+    const ctx = makeContext(content)
+    const shellOnly = parseFinalizedCharacterStateResponsePartial(JSON.stringify({
+      updates: [
+        { characterId: 'char-zhou', currentState: { location: '渡口' } },
+        { characterId: 'unknown-ghost', name: '   ', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } },
+      ],
+    }), ctx)
+    expect(shellOnly.ok).toBe(false)
+    if (!shellOnly.ok) expect(shellOnly.error.message).toBe('FINALIZED_CHARACTER_EVIDENCE_MISSING')
+
+    const cleanEmpty = parseFinalizedCharacterStateResponsePartial('{"updates":[]}', ctx)
+    expect(cleanEmpty).toEqual({ ok: true, response: { updates: [], unresolved: [], relations: [] }, rejectedItems: [] })
+  })
+
+  it('parseFinalizedCharacterStateResponsePartial 仅对已知 ID 走显式短路，被拒角色套未知 ID 仍按 candidateIds 拦截且不误杀同名他角', () => {
+    const content = '林岚进入北塔。周研站在渡口。王五提灯巡夜。另一位王五清点账册。'
+    const ctx = makeContext(content, [
+      { characterId: 'char-wang-1', displayNameSnapshot: '王五', aliases: [], fields: [] },
+      { characterId: 'char-wang-2', displayNameSnapshot: '王五', aliases: [], fields: [] },
+    ])
+    const forgedUnknownId = parseFinalizedCharacterStateResponsePartial(JSON.stringify({
+      updates: [
+        { characterId: 'char-zhou', currentState: { location: '渡口' } },
+        { characterId: 'unknown-zhou-alias', name: '周研', currentState: { recentEvents: '在渡口停留' }, evidence: { text: '周研站在渡口。' } },
+      ],
+    }), ctx)
+    expect(forgedUnknownId.ok).toBe(false)
+    if (!forgedUnknownId.ok) expect(forgedUnknownId.error.message).toBe('FINALIZED_CHARACTER_EVIDENCE_MISSING')
+
+    const keepSameNameKnown = parseFinalizedCharacterStateResponsePartial(JSON.stringify({
+      updates: [
+        { characterId: 'char-zhou', currentState: { location: '渡口' } },
+        { characterId: 'unknown-zhou-alias', name: '周研', currentState: { recentEvents: '在渡口停留' }, evidence: { text: '周研站在渡口。' } },
+        { characterId: 'char-wang-1', currentState: { recentEvents: '提灯巡夜' }, evidence: { text: '王五提灯巡夜。' } },
+        { characterId: 'char-wang-2', currentState: { location: { bad: true } }, evidence: { text: '另一位王五清点账册。' } },
+      ],
+    }), ctx)
+    expect(keepSameNameKnown.ok).toBe(true)
+    if (!keepSameNameKnown.ok) throw new Error('expected ok')
+    expect(keepSameNameKnown.response.unresolved.map(item => item.selectionKey)).toEqual(['update:2'])
+  })
+
+  it('parseFinalizedCharacterStateResponsePartial 在 characterId/id 别名冲突时不连坐无辜角色的合法关系与更新', () => {
+    const content = '林岚进入北塔。周研站在渡口。王五提灯巡夜。'
+    const ctx = makeContext(content, [
+      { characterId: 'char-wang', displayNameSnapshot: '王五', aliases: [], fields: [] },
+    ])
+    const namedConflict = parseFinalizedCharacterStateResponsePartial(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } },
+        { characterId: 'char-zhou', id: 'char-lin', name: '周研', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+        { characterId: 'char-wang', currentState: { location: '南门' }, evidence: { text: '王五提灯巡夜。' } },
+      ],
+      relations: [
+        { source: 'char-lin', target: 'char-wang', relation: '同行', evidence: { text: '林岚进入北塔。' } },
+        { source: 'char-zhou', target: 'char-wang', relation: '对峙', evidence: { text: '周研站在渡口。' } },
+      ],
+    }), ctx)
+    expect(namedConflict.ok).toBe(true)
+    if (!namedConflict.ok) throw new Error('expected ok')
+    expect(namedConflict.response.updates.map(item => item.characterId)).toEqual(['char-lin', 'char-wang'])
+    expect(namedConflict.response.relations).toEqual([
+      expect.objectContaining({ sourceId: 'char-lin', targetId: 'char-wang', relation: '同行' }),
+    ])
+    expect(namedConflict.rejectedItems).toEqual([
+      expect.objectContaining({ updateIndex: 1, characterId: 'char-zhou', characterName: '周研', code: 'FINALIZED_CHARACTER_FIELD_INVALID' }),
+    ])
+
+    const unnamedConflict = parseFinalizedCharacterStateResponsePartial(JSON.stringify({
+      updates: [
+        { character_id: 'char-zhou', id: 'char-lin', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+        { characterId: 'char-wang', currentState: { location: '南门' }, evidence: { text: '王五提灯巡夜。' } },
+      ],
+      relations: [
+        { source: 'char-lin', target: 'char-wang', relation: '同行', evidence: { text: '林岚进入北塔。' } },
+      ],
+    }), ctx)
+    expect(unnamedConflict.ok).toBe(true)
+    if (!unnamedConflict.ok) throw new Error('expected ok')
+    expect(unnamedConflict.response.updates.map(item => item.characterId)).toEqual(['char-wang'])
+    expect(unnamedConflict.response.relations).toEqual([
+      expect.objectContaining({ sourceId: 'char-lin', targetId: 'char-wang', relation: '同行' }),
+    ])
   })
 
   it('STATE_OUTPUT_CONTRACT 明确要求只返回 evidence.text，不再诱发手算 start/end', () => {

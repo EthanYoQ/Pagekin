@@ -199,3 +199,97 @@ describe('finalization:commit 乐观正文哈希校验边界与竞态防护 (#16
     expect(DraftRepository.getFull(draftId)).toMatchObject({ status: 'finalized', content: unsavedEditorBody })
   })
 })
+
+describe('finalization:character-repairs-* 持久待修清单 IPC (#1642)', () => {
+  it('校验会话上下文并完成待修项登记、列表读取与幂等标记已处理', async () => {
+    const body = '林岚推开北塔铁门。'
+    const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: body, wordCount: body.length })
+    const committed = await commitIpc({
+      tabId: `ai-novel://draft/${draftId}`,
+      projectPath: session.projectPath,
+      projectSession: { ...session },
+      draftId,
+      chapterNumber: 1,
+      chapterTitle: '北塔铁门',
+      content: body,
+      contentRevision: 1,
+    })
+    const finalizationId = committed.finalizationId!
+
+    await expect(handlers.get('finalization:character-repairs-list')!({}, null))
+      .rejects.toThrow('PROJECT_SESSION_REQUIRED')
+    await expect(handlers.get('finalization:character-repairs-record')!({}, { invalid: true }, { ...session }))
+      .rejects.toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+    expect(console.error).not.toHaveBeenCalled()
+
+    await expect(handlers.get('finalization:character-repairs-record')!({}, {
+      finalizationId,
+      draftId,
+      chapterNumber: 1,
+      chapterTitle: '北塔铁门',
+      kind: 'partial',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '部分失败但无失败明细',
+      failedItems: [],
+      appliedCharacterNames: [],
+    }, { ...session })).rejects.toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+
+    await expect(handlers.get('finalization:character-repairs-record')!({}, {
+      finalizationId: `${finalizationId}-mismatch`,
+      draftId,
+      chapterNumber: 1,
+      chapterTitle: '北塔铁门',
+      kind: 'circuit-broken',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '错配定稿ID',
+      failedItems: [],
+      appliedCharacterNames: [],
+    }, { ...session })).rejects.toThrow('GENERATION_FINALIZATION_SOURCE_CHANGED')
+    expect(console.error).not.toHaveBeenCalled()
+
+    const recorded = await handlers.get('finalization:character-repairs-record')!({}, {
+      finalizationId,
+      draftId,
+      chapterNumber: 1,
+      chapterTitle: '北塔铁门',
+      kind: 'circuit-broken',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '已自动暂停后续章节角色提取',
+      failedItems: [],
+      appliedCharacterNames: [],
+    }, { ...session })
+    expect(recorded).toMatchObject({
+      version: 1,
+      finalizationId,
+      draftId,
+      chapterNumber: 1,
+      kind: 'circuit-broken',
+      status: 'open',
+    })
+
+    await expect(handlers.get('finalization:character-repairs-record')!({}, {
+      finalizationId,
+      draftId,
+      chapterNumber: 2,
+      chapterTitle: '北塔铁门',
+      kind: 'circuit-broken',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '错配章号不得覆盖合法待修记录',
+      failedItems: [],
+      appliedCharacterNames: [],
+    }, { ...session })).rejects.toThrow('GENERATION_FINALIZATION_SOURCE_CHANGED')
+
+    const listed = await handlers.get('finalization:character-repairs-list')!({}, { ...session })
+    expect(listed).toEqual([recorded])
+
+    for (const invalidId of ['', '   ', null, 123]) {
+      await expect(handlers.get('finalization:character-repairs-mark-handled')!({}, invalidId, { ...session }))
+        .rejects.toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+    }
+    expect(console.error).not.toHaveBeenCalled()
+
+    const handled = await handlers.get('finalization:character-repairs-mark-handled')!({}, finalizationId, { ...session })
+    expect(handled).toMatchObject({ handled: true, record: { finalizationId, status: 'handled' } })
+    expect(await handlers.get('finalization:character-repairs-list')!({}, { ...session })).toEqual([])
+  })
+})

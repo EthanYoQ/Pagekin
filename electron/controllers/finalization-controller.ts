@@ -1,7 +1,13 @@
 import { handle } from '../ipc/handle'
-import { getCurrentProjectPath } from '../database'
+import { getCurrentProjectPath, getProjectDb } from '../database'
 import { projectAccess } from '../services/project-access'
 import { FinalizationService, type FinalizationIpcResult, type FinalizationResult } from '../services/finalization-service'
+import {
+  isFinalizedCharacterRepairRecordInput,
+  listOpenFinalizedCharacterRepairs,
+  markFinalizedCharacterRepairHandled,
+  upsertFinalizedCharacterRepair,
+} from '../services/finalized-character-repair-store'
 import { IPC_HANDLER_FAILED, registeredErrorCode } from '../../src/i18n/app-errors'
 import type { FailureCode } from '../../src/shared/failure'
 import type { ProjectSessionContext } from '../../src/shared/ipc-channels'
@@ -97,5 +103,39 @@ export function registerFinalizationController(): void {
     } catch (error) {
       return publicResult('finalization:retry', { success: false, committed: false, error: String(error) })
     }
+  })
+
+  const requireAuthorizedProjectDb = (context: unknown) => {
+    if (!isProjectSessionContext(context)) {
+      throw new Error('PROJECT_SESSION_REQUIRED')
+    }
+    projectAccess.assertCurrentProjectContext(context, getCurrentProjectPath())
+    const db = getProjectDb()
+    if (!db) {
+      throw new Error('PROJECT_NOT_OPEN')
+    }
+    return db
+  }
+
+  handle('finalization:character-repairs-list', async (_event, context: unknown) => {
+    const db = requireAuthorizedProjectDb(context)
+    return listOpenFinalizedCharacterRepairs(db)
+  })
+
+  handle('finalization:character-repairs-record', async (_event, input: unknown, context: unknown) => {
+    const db = requireAuthorizedProjectDb(context)
+    if (!isFinalizedCharacterRepairRecordInput(input)) {
+      throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
+    }
+    return upsertFinalizedCharacterRepair(db, input)
+  })
+
+  handle('finalization:character-repairs-mark-handled', async (_event, finalizationId: unknown, context: unknown) => {
+    const db = requireAuthorizedProjectDb(context)
+    if (typeof finalizationId !== 'string' || !finalizationId.trim()) {
+      throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
+    }
+    const record = markFinalizedCharacterRepairHandled(db, finalizationId)
+    return { handled: record !== null, record }
   })
 }

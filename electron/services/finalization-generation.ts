@@ -10,13 +10,25 @@ import type {
   FinalizationGenerationRunSnapshot,
   FinalizationGenerationSlot,
 } from '../../src/shared/finalization-generation'
-import { FINALIZATION_CONTENT_FILTERED, POST_PROCESS_INTERRUPTED } from '../../src/shared/finalization-step-error'
+import {
+  FINALIZATION_CONTENT_FILTERED,
+  POST_PROCESS_INTERRUPTED,
+  describeFinalizedCharacterRejectionReason,
+} from '../../src/shared/finalization-step-error'
+import {
+  finalizedCharacterRepairProposalId,
+  truncateFinalizedCharacterRepairExcerpt,
+  type FinalizedCharacterPartialRepairSummary,
+  type FinalizedCharacterRepairFailedItem,
+} from '../../src/shared/finalization-character-repair'
 import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-character-generation'
 import {
   parseFinalizedCharacterStateResponse,
   type FinalizedCharacterContext,
+  type FinalizedCharacterRejectedItem,
   type FinalizedSourceIdentity,
 } from '../../src/shared/finalized-continuity'
+import { characterRosterIdentityKey } from '../../src/shared/character-roster'
 import type { MainGenerationRunHandle, MainGenerationRunView } from '../../src/services/generation/generation-runtime'
 import type { GenerationTask } from '../../src/services/generation/generation-harness'
 import {
@@ -39,7 +51,15 @@ import { BlueprintRepository } from '../repositories/blueprint-repository'
 import { parseDependencies } from '../repositories/draft-repository'
 import { reopenedFinal } from '../../src/shared/chapter-reopen'
 import { buildFinalizedContinuityFacts } from '../../src/shared/finalized-continuity-facts'
-import { proveFinalizedCharacterGeneration } from './finalized-character-generation-proof'
+import {
+  proveFinalizedCharacterGeneration,
+  withPartialFinalizedCharacterCommitScope,
+} from './finalized-character-generation-proof'
+import {
+  clearFinalizedCharacterRepair,
+  hasOpenFinalizedCharacterRepair,
+  upsertFinalizedCharacterRepair,
+} from './finalized-character-repair-store'
 import type { CharacterProposalService } from './character-proposal-service'
 
 export function characterContractFailure(text: string, identity: FinalizedCharacterContext): Error | undefined {
@@ -313,6 +333,35 @@ export class FinalizationGeneration {
     return { ...snapshot, state: 'failed', failureCode }
   }
 
+  private hasReusablePendingRefreshCandidate(
+    prior: DurableGenerationRun,
+    priorContext: FinalizationGenerationContext,
+    notesStatus: ReturnType<typeof readFinalizedNotesStatus>,
+    helpers: FinalizationBeginPlanHelpers,
+  ): boolean {
+    const priorBudget = this.runs.budget(prior.rootActionId)
+    const priorBlocked = Boolean(priorBudget.blockedCode)
+    const priorCurrent = ignoreFailureSync(
+      `Failed to check finalization refresh candidate reuse for run ${prior.runId}, opening a fresh run`,
+      () => helpers.finishedResultCurrent(prior),
+    ) ?? false
+    const priorView = helpers.viewOf(prior)
+    const priorReceipt = helpers.latestReceipt(prior)
+    const priorContinuityStale = priorContext.slot.stepKey === 'character_cards'
+      && (notesStatus.kind !== 'current' || notesStatus.row.projectionGeneration !== priorContext.identity.projectionGeneration)
+    return !priorBlocked
+      && priorBudget.root.status !== 'cancelled'
+      && prior.status !== 'cancelled'
+      && !this.retryable(prior)
+      && !helpers.finalizationPromptOutdated(prior)
+      && priorCurrent
+      && !priorContinuityStale
+      && helpers.attemptCount(prior.runId) > 0
+      && hasLatestCompletedCandidate(priorView, priorReceipt)
+      && !helpers.finalizationRetriesWithNewRun(prior)
+      && !this.characterFieldConflict(prior, priorContext, priorReceipt)
+  }
+
   planBegin(
     request: FinalizationGenerationChannels['finalization-generation:begin']['args'][0],
     helpers: FinalizationBeginPlanHelpers,
@@ -322,7 +371,6 @@ export class FinalizationGeneration {
       || Object.keys(request).some(key => !['slot', 'modelId', 'parentRootActionId', 'retryRunId', 'refreshMode'].includes(key))
       || (request.refreshMode !== undefined && typeof request.refreshMode !== 'boolean')
     ) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
-    if (request.refreshMode === true && request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
     const { slot } = request
     const slotKey = finalizationSlotKey(slot)
     const slotState = this.inspect(slot)
@@ -333,8 +381,10 @@ export class FinalizationGeneration {
     const explicitRetry = prior !== undefined && request.retryRunId === prior.runId
     if (request.refreshMode === false && explicitRetry && priorIsPendingRefresh) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
     const refreshMode = request.refreshMode === true || (explicitRetry && priorIsPendingRefresh)
+    if (refreshMode && request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
     const siblingState = this.inspect({ source: slot.source, stepKey: slot.stepKey === 'chapter_notes' ? 'character_cards' : 'chapter_notes' })
     const sibling = siblingState.latestInForce ?? siblingState.latestNonRefresh
+    const hasOpenRepair = slot.stepKey === 'character_cards' && hasOpenFinalizedCharacterRepair(this.db, slot.source.finalizationId)
 
     if (refreshMode) {
       if (!request.modelId) throw new Error('GENERATION_MODEL_REQUIRED')
@@ -347,6 +397,7 @@ export class FinalizationGeneration {
         if (notesStatus.kind !== 'current') throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
         if (
           slot.stepKey === 'character_cards'
+          && !hasOpenRepair
           && (siblingState.latestNonRefresh !== undefined || !legacyPostProcessStepSucceeded(this.db, slot.source, 'character_cards'))
         ) {
           throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
@@ -356,39 +407,29 @@ export class FinalizationGeneration {
         uiActionNonce = `finalization:${slotKey}:refresh:${prior.runId}`
       } else if (
         !priorIsRefresh
+        && slot.stepKey === 'character_cards'
+        && !slotState.hasSealed
+        && notesStatus.kind === 'current'
+      ) {
+        const priorInFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
+        const priorFailed = this.retryable(prior) || helpers.finalizationRetriesWithNewRun(prior)
+        if (priorInFlight || (!hasOpenRepair && !priorFailed)) {
+          throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
+        }
+        uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
+      } else if (
+        !priorIsRefresh
         || this.sealedEffect(prior)
-        || ((slotState.latestNonRefresh !== undefined || slotState.hasSealed) && !slotState.latestInForce)
+        || (slotState.hasSealed && !slotState.latestInForce)
+        || (slot.stepKey !== 'character_cards' && slotState.latestNonRefresh !== undefined && !slotState.latestInForce)
         || notesStatus.kind === 'stale'
       ) {
         throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
       } else {
         const inFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
         if (inFlight) return { kind: 'reuse', run: prior }
-        if (!explicitRetry) {
-          const priorBudget = this.runs.budget(prior.rootActionId)
-          const priorBlocked = Boolean(priorBudget.blockedCode)
-          const priorCurrent = ignoreFailureSync(
-            `Failed to check finalization refresh candidate reuse for run ${prior.runId}, opening a fresh run`,
-            () => helpers.finishedResultCurrent(prior),
-          ) ?? false
-          const priorView = helpers.viewOf(prior)
-          const priorReceipt = helpers.latestReceipt(prior)
-          const priorContinuityStale = priorContext!.slot.stepKey === 'character_cards'
-            && (notesStatus.kind !== 'current' || notesStatus.row.projectionGeneration !== priorContext!.identity.projectionGeneration)
-          const hasCommittableCandidate = !priorBlocked
-            && priorBudget.root.status !== 'cancelled'
-            && prior.status !== 'cancelled'
-            && !this.retryable(prior)
-            && !helpers.finalizationPromptOutdated(prior)
-            && priorCurrent
-            && !priorContinuityStale
-            && helpers.attemptCount(prior.runId) > 0
-            && hasLatestCompletedCandidate(priorView, priorReceipt)
-            && !this.characterFieldConflict(prior, priorContext!, priorReceipt)
-            && !helpers.finalizationRetriesWithNewRun(prior)
-          if (hasCommittableCandidate) {
-            return { kind: 'reuse', run: prior }
-          }
+        if (!explicitRetry && this.hasReusablePendingRefreshCandidate(prior, priorContext!, notesStatus, helpers)) {
+          return { kind: 'reuse', run: prior }
         }
         uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
       }
@@ -404,22 +445,71 @@ export class FinalizationGeneration {
     if (slotState.latestInForce) {
       return { kind: 'reuse', run: slotState.latestInForce, latestPendingRefresh: slotState.latestPendingRefresh }
     }
+    if (priorIsPendingRefresh) {
+      const priorInFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
+      if (priorInFlight) return { kind: 'reuse', run: prior }
+      const notesStatus = readFinalizedNotesStatus(this.db, slot.source.draftId)
+      if (!explicitRetry && this.hasReusablePendingRefreshCandidate(prior, priorContext!, notesStatus, helpers)) {
+        return { kind: 'reuse', run: prior }
+      }
+      if (hasOpenRepair) {
+        if (request.refreshMode === false) throw new Error('GENERATION_FINALIZATION_SLOT_INVALID')
+        if (request.parentRootActionId !== undefined) throw new Error('GENERATION_FINALIZATION_PARENT_INVALID')
+        if (!request.modelId) throw new Error('GENERATION_MODEL_REQUIRED')
+        if (slot.stepKey === 'character_cards' && ((sibling && !this.effectInForce(sibling)) || notesStatus.kind !== 'current')) {
+          throw new Error('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
+        }
+        return {
+          kind: 'begin',
+          refreshMode: true,
+          uiActionNonce: `finalization:${slotKey}:retry:${prior.runId}`,
+          selectedModelId: request.modelId,
+          parentRootActionId: undefined,
+        }
+      }
+    }
     const nonRefreshPrior = prior && !priorIsRefresh ? prior : undefined
+    const priorNotInFlight = nonRefreshPrior !== undefined
+      && helpers.finalizationOpen(nonRefreshPrior)
+      && !helpers.pendingRunIds().includes(nonRefreshPrior.runId)
+    const priorIsBatch = nonRefreshPrior !== undefined
+      && this.runs.budget(nonRefreshPrior.rootActionId).root.operation === 'batch-chapters'
     const authorRetry = explicitRetry && nonRefreshPrior !== undefined
       && (helpers.finalizationRetriesWithNewRun(nonRefreshPrior) || (helpers.finalizationOpen(nonRefreshPrior) && helpers.finalizationPromptOutdated(nonRefreshPrior)))
     const unsentModelRemoved = Boolean(nonRefreshPrior) && helpers.attemptCount(nonRefreshPrior!.runId) === 0 && helpers.modelRemoved(nonRefreshPrior!)
-    if (nonRefreshPrior && !authorRetry && !this.retryable(nonRefreshPrior) && !unsentModelRemoved) {
+    const switchedModelOnFailedPrior = request.parentRootActionId === undefined
+      && nonRefreshPrior !== undefined
+      && !priorIsBatch
+      && priorNotInFlight
+      && (helpers.finalizationRetriesWithNewRun(nonRefreshPrior) || this.retryable(nonRefreshPrior))
+      && (!this.sealedEffect(nonRefreshPrior) || hasOpenRepair)
+      && Boolean(request.modelId)
+      && request.modelId !== helpers.modelIdOf(nonRefreshPrior)
+    if (nonRefreshPrior && !authorRetry && !this.retryable(nonRefreshPrior) && !unsentModelRemoved && !switchedModelOnFailedPrior) {
       return { kind: 'reuse', run: nonRefreshPrior }
     }
     const predecessor = nonRefreshPrior ?? slotState.latestNonRefresh ?? siblingState.latestNonRefresh
+    const predecessorIsBatch = predecessor !== undefined
+      && this.runs.budget(predecessor.rootActionId).root.operation === 'batch-chapters'
     const modelReplaced = request.parentRootActionId === undefined && Boolean(predecessor) && helpers.replaceableModelRemoved(predecessor!)
+    const predecessorCanSwitchModel = predecessor !== undefined
+      && !predecessorIsBatch
+      && (
+        ((predecessor === nonRefreshPrior || predecessor === slotState.latestNonRefresh) && !this.sealedEffect(predecessor))
+        || hasOpenRepair
+      )
+    const modelSwitched = request.parentRootActionId === undefined
+      && predecessorCanSwitchModel
+      && Boolean(request.modelId)
+      && request.modelId !== helpers.modelIdOf(predecessor!)
     let parentRootActionId = predecessor && this.runs.budget(predecessor.rootActionId).root.status !== 'cancelled' ? predecessor.rootActionId : undefined
-    let selectedModelId = predecessor && !explicitRetry && !modelReplaced ? helpers.modelIdOf(predecessor) : request.modelId
+    let selectedModelId = predecessor && !explicitRetry && !modelReplaced && !modelSwitched ? helpers.modelIdOf(predecessor) : request.modelId
     if (request.parentRootActionId !== undefined) {
       const validated = helpers.validateExplicitBatchParent(request.parentRootActionId, slot, parentRootActionId)
       parentRootActionId = validated.parentRootActionId
       selectedModelId = validated.selectedModelId
     }
+    if (modelSwitched) parentRootActionId = undefined
     const target = (authorRetry || modelReplaced || unsentModelRemoved) && parentRootActionId ? this.runs.budget(parentRootActionId) : undefined
     const blockedCode = target && (target.blockedCode ?? (rootBudgetExhausted(target.policy, target.attempts, target.activeElapsedMs) ? 'ROOT_BUDGET_EXHAUSTED' : null))
     if (blockedCode) throw new Error(blockedCode)
@@ -503,7 +593,7 @@ export class FinalizationGeneration {
     if (saved.receipt.stepKey === 'character_cards') {
       const proof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId,
         { projectId: this.projectId, epoch: run.binding.epoch, rootActionId: run.rootActionId, runId: run.runId }, saved.artifact,
-        { allowLegacySealedReplay: true })
+        { allowLegacySealedReplay: true, allowPartial: Boolean(saved.receipt.partialRepair) })
       if (saved.receipt.proposalBatchId) {
         const batch = this.characters.readSealed(saved.receipt.proposalBatchId)
         if (!isDeepStrictEqual(batch.source, { kind: 'finalized-generation', handle: proof.sourceHandle, artifact: saved.artifact })) throw new Error('GENERATION_FINALIZATION_EFFECT_INVALID')
@@ -518,7 +608,85 @@ export class FinalizationGeneration {
     if (this.find(readFinalizationGenerationContext(run).slot)?.runId !== run.runId) throw new Error('GENERATION_FINALIZATION_SUPERSEDED')
   }
 
-  commit(handle: MainGenerationRunHandle, reference: FinalizedCharacterArtifact, characters: CharacterProposalService, assertSources: (run: DurableGenerationRun) => void): FinalizationGenerationEffect {
+  private buildPartialRepairPayload(
+    context: FinalizationGenerationContext,
+    appliedCharacterIds: readonly string[],
+    rejected: readonly FinalizedCharacterRejectedItem[],
+    rawArtifactText: string,
+  ): {
+    summary: FinalizedCharacterPartialRepairSummary
+    recordInput: {
+      finalizationId: string
+      draftId: number
+      chapterNumber: number
+      chapterTitle: string
+      kind: 'partial'
+      failureCode: string
+      summary: string
+      failedItems: FinalizedCharacterRepairFailedItem[]
+      appliedCharacterNames: string[]
+      rawExcerpt?: string
+    }
+  } {
+    const english = context.writingLanguage === 'en-US'
+    const localize = (zhText: string, enText: string) => english ? enText : zhText
+    const byId = new Map(context.identity.characters.map(item => [item.characterId, item.displayNameSnapshot]))
+    const failedItems: FinalizedCharacterRepairFailedItem[] = rejected.map(item => {
+      const characterName = item.characterName?.trim()
+        || (item.characterId ? byId.get(item.characterId) : undefined)
+        || item.characterId
+        || localize('未识别角色', 'Unidentified character')
+      return {
+        ...(item.characterId ? { characterId: item.characterId } : {}),
+        characterName,
+        code: item.code,
+        ...(item.field ? { field: item.field } : {}),
+        reason: describeFinalizedCharacterRejectionReason(item.code, item.reasonKind, localize),
+      }
+    })
+    const appliedCharacterNames = [...new Set(
+      appliedCharacterIds.map(id => byId.get(id)?.trim()).filter((name): name is string => Boolean(name)),
+    )]
+    const summaryText = appliedCharacterNames.length > 0
+      ? localize(
+        `已更新 ${appliedCharacterNames.length} 位角色，另有 ${failedItems.length} 项待补修`,
+        `Updated ${appliedCharacterNames.length} character(s); ${failedItems.length} item(s) still need repair`,
+      )
+      : localize(
+        `已保留有效部分，暂无新增字段变更，另有 ${failedItems.length} 项待补修`,
+        `Saved valid entries with no new field changes; ${failedItems.length} item(s) still need repair`,
+      )
+    const rawExcerpt = truncateFinalizedCharacterRepairExcerpt(rawArtifactText)
+    const finalizationId = context.slot.source.finalizationId
+    return {
+      summary: {
+        recordId: finalizedCharacterRepairProposalId(finalizationId),
+        failedCount: failedItems.length,
+        failedItems,
+      },
+      recordInput: {
+        finalizationId,
+        draftId: context.slot.source.draftId,
+        chapterNumber: context.slot.source.chapterNumber,
+        chapterTitle: context.chapterTitle,
+        kind: 'partial',
+        failureCode: rejected[0]!.code,
+        summary: summaryText,
+        failedItems,
+        appliedCharacterNames,
+        ...(rawExcerpt !== undefined ? { rawExcerpt } : {}),
+      },
+    }
+  }
+
+  commit(
+    handle: MainGenerationRunHandle,
+    reference: FinalizedCharacterArtifact,
+    characters: CharacterProposalService,
+    assertSources: (run: DurableGenerationRun) => void,
+    options?: { allowPartialCommit?: boolean },
+  ): FinalizationGenerationEffect {
+    const allowPartialCommit = options?.allowPartialCommit === true
     return this.db.transaction(() => {
       const run = this.require(handle), context = readFinalizationGenerationContext(run), proof = this.artifact(run, reference)
       const usage = JSON.parse(this.db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(proof.attemptId) as string) as Record<string, unknown>
@@ -545,7 +713,20 @@ export class FinalizationGeneration {
         const blueprintUpdated = !authorEditedBlueprintNotes && BlueprintRepository.updateNotes(source.chapterNumber, chapterNotes, this.db)
         receipt = { success: true, stepKey: 'chapter_notes', chapterNotes, factCount: facts.length, blueprintUpdated }
       } else {
-        const characterProof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId, handle, reference, { allowLegacySealedReplay: false })
+        const characterProof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId, handle, reference, {
+          allowLegacySealedReplay: false,
+          allowPartial: allowPartialCommit,
+        })
+        const hasPartialRejections = characterProof.rejected.length > 0
+        const hasStageableUnresolved = characterProof.response.unresolved.some(item => item.displayName.trim())
+        const stageProposals = () => {
+          if (!hasStageableUnresolved) return undefined
+          const stage = () => characters.stage({ kind: 'finalized-generation', handle: characterProof.currentHandle, artifact: reference })
+          return hasPartialRejections
+            ? withPartialFinalizedCharacterCommitScope(this.db, run.runId, reference, stage)
+            : stage()
+        }
+        let partialRepair: FinalizedCharacterPartialRepairSummary | undefined
         if (context.refreshMode) {
           const applied = SummaryRepository.commitRefreshedFinalizedCharacterStates(
             characterProof.context,
@@ -553,19 +734,89 @@ export class FinalizationGeneration {
             this.db,
             this.transferOrigin(),
             `${run.runId}:${proof.attemptId}`,
+            hasPartialRejections ? { preserveUnmentionedCharacters: true } : undefined,
           )
-          const cancelledProposals = characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
-          const batch = characterProof.response.unresolved.some(item => item.displayName.trim())
-            ? characters.stage({ kind: 'finalized-generation', handle: characterProof.currentHandle, artifact: reference }) : undefined
+          let cancelledProposals = false
+          if (!hasPartialRejections) {
+            cancelledProposals = characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
+          } else if (hasStageableUnresolved) {
+            const replacedGroupKeys = new Set(
+              characterProof.response.unresolved
+                .map(item => characterRosterIdentityKey(item.displayName))
+                .filter(Boolean),
+            )
+            if (replacedGroupKeys.size > 0) {
+              const revision = characters.identitySnapshot().revision
+              for (const group of characters.listPendingFinalizedGroups()) {
+                if (!replacedGroupKeys.has(group.groupKey)) continue
+                const items = group.occurrences
+                  .filter(occurrence => occurrence.finalizationId === context.slot.source.finalizationId)
+                  .map(occurrence => ({
+                    proposalBatchId: occurrence.proposalBatchId,
+                    selectionKey: occurrence.selectionKey,
+                  }))
+                if (!items.length) continue
+                try {
+                  characters.resolveFinalizedGroup({
+                    action: 'reject',
+                    expectedRevision: revision,
+                    operationId: `partial-refresh-replace:${textHash(JSON.stringify([run.runId, proof.attemptId, group.groupKey]))}`,
+                    items,
+                  })
+                  cancelledProposals = true
+                } catch (error) {
+                  if (!(error instanceof Error) || error.message !== 'CHARACTER_PROPOSAL_SOURCE_CHANGED') throw error
+                }
+              }
+            }
+          }
+          const batch = stageProposals()
           if ((cancelledProposals || batch !== undefined) && applied.applied === 0) {
             refreshCharacterStateProjection(this.db)
           }
-          receipt = { success: true, stepKey: 'character_cards', ...applied, unresolved: structuredClone(characterProof.response.unresolved), ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}) }
+          if (hasPartialRejections) {
+            const payload = this.buildPartialRepairPayload(
+              context,
+              applied.appliedCharacterIds ?? [],
+              characterProof.rejected,
+              characterProof.artifact.text,
+            )
+            upsertFinalizedCharacterRepair(this.db, payload.recordInput)
+            partialRepair = payload.summary
+          } else {
+            clearFinalizedCharacterRepair(this.db, context.slot.source.finalizationId)
+          }
+          receipt = {
+            success: true,
+            stepKey: 'character_cards',
+            ...applied,
+            unresolved: structuredClone(characterProof.response.unresolved),
+            ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}),
+            ...(partialRepair ? { partialRepair } : {}),
+          }
         } else {
           const applied = SummaryRepository.commitFinalizedCharacterStates(characterProof.context, characterProof.response, this.db, this.transferOrigin())
-          const batch = characterProof.response.unresolved.some(item => item.displayName.trim())
-            ? characters.stage({ kind: 'finalized-generation', handle: characterProof.currentHandle, artifact: reference }) : undefined
-          receipt = { success: true, stepKey: 'character_cards', ...applied, unresolved: structuredClone(characterProof.response.unresolved), ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}) }
+          const batch = stageProposals()
+          if (hasPartialRejections) {
+            const payload = this.buildPartialRepairPayload(
+              context,
+              applied.appliedCharacterIds ?? [],
+              characterProof.rejected,
+              characterProof.artifact.text,
+            )
+            upsertFinalizedCharacterRepair(this.db, payload.recordInput)
+            partialRepair = payload.summary
+          } else {
+            clearFinalizedCharacterRepair(this.db, context.slot.source.finalizationId)
+          }
+          receipt = {
+            success: true,
+            stepKey: 'character_cards',
+            ...applied,
+            unresolved: structuredClone(characterProof.response.unresolved),
+            ...(batch ? { proposalBatchId: batch.proposalBatchId } : {}),
+            ...(partialRepair ? { partialRepair } : {}),
+          }
         }
       }
       const effect: SavedEffect = { version: 1, artifact: structuredClone(reference), contextHash: textHash(JSON.stringify(context)), receipt, receiptHash: textHash(JSON.stringify(receipt)) }
