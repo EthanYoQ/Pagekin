@@ -1853,4 +1853,50 @@ describe('批量自动定稿偏短草稿待确认暂停状态展示（#1611）',
     expect(detail.querySelector('[data-tone="danger"]')).toBeNull()
     expect(detail.textContent).not.toMatch(forbidden)
   })
+
+  it('偏短草稿暂停后在恢复区点击不再恢复，上一次运行卡收起待确认指引而历史仍保留待确认，撤销后同步恢复', async () => {
+    useWorkflowStore.setState({ activeRuns: [], history: [pausedBatchRun('zh-CN')] })
+    let abandoned = false
+    const shortBatch = {
+      batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 2, endChapter: 4 }, completedChapters: [{ chapterNumber: 2, draftId: 100, version: 1, finalizationId: 'f2', postProcessComplete: true }, { chapterNumber: 3, draftId: 101, version: 1 }],
+      nextChapterNumber: 3, shortDraftChapter: 3, sourceCurrent: true,
+      rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' },
+    }
+    const fallback = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'generation:set-recovery-abandoned') {
+        const request = args.find(arg => typeof arg === 'object' && arg !== null && 'abandoned' in arg) as { abandoned: boolean }
+        abandoned = request.abandoned
+        return undefined
+      }
+      if (channel === 'generation:list-recovery') {
+        return { planning: [], editors: [], reviews: [], drafts: [], batches: abandoned ? [] : [shortBatch], partial: false }
+      }
+      return fallback(channel, ...args)
+    })
+
+    await render({ kind: 'run', tab: 'active' })
+    await vi.waitFor(() => expect(button('不再恢复')).toBeTruthy())
+    expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).not.toBeNull()
+
+    await click('不再恢复')
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).toBeNull())
+    expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .run-badge[data-tone="warn"]')).toBeNull()
+
+    await click('历史')
+    const row = host!.querySelector<HTMLButtonElement>('.run-history-row')!
+    expect(row.querySelector('.run-history-meta')?.textContent).toContain('待确认')
+
+    await click('进行中')
+    const undoToast = [...document.querySelectorAll('.pi-toast:not([data-exiting])')].find(node => node.textContent?.includes('已不再恢复'))
+    expect(undoToast).toBeTruthy()
+    await act(async () => [...undoToast!.querySelectorAll('button')].find(item => item.textContent === '撤销')!.click())
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).not.toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('article.run-card[data-state="awaiting_confirmation"] .pi-notice')).not.toBeNull())
+    for (const close of document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button[aria-label="关闭通知"]')) {
+      await act(async () => close.click())
+    }
+  })
 })

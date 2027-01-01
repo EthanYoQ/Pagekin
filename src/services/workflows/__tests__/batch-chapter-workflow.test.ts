@@ -219,6 +219,12 @@ describe('batch chapter workflow limits', () => {
     expect(useWorkflowStore.getState().getResourceConflict(workflow)).toBeNull()
     const paused = useWorkflowStore.getState().history[0]
     expect(paused?.status).toBe('awaiting_confirmation')
+    expect(paused?.confirmationPause).toMatchObject({
+      kind: 'short_draft',
+      chapterNumber: 1,
+      batchId: doubles.batch!.batchId,
+      draftId: 101,
+    })
     expect(paused?.failure).toBeUndefined()
     expect(paused?.steps[0]?.status).toBe('awaiting_confirmation')
     expect(paused?.steps[0]?.failure).toBeUndefined()

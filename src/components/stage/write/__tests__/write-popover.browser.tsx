@@ -997,6 +997,29 @@ describe('写作此章弹层', () => {
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 
+  it('排队等待的批次因偏短草稿进入待确认暂停：不绕过确认自动开写，且提示待确认而非已取消', async () => {
+    processingChapterFour()
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" />)
+    await act(async () => page.getByRole('button', { name: '写第 5 章' }).click())
+    await expect.element(queuedNote()).toBeVisible()
+
+    previousPostProcess = null
+    await act(async () => useWorkflowStore.setState({
+      activeRuns: [],
+      history: [{
+        ...FINALIZE_FOUR,
+        status: 'awaiting_confirmation',
+        confirmationPause: { kind: 'short_draft', chapterNumber: 4, notice: { zh: '第 4 章草稿偏短，已保存，待你确认后再继续自动定稿。', en: 'Chapter 4 draft is short and saved.', ja: '第4章の草稿は短めです。' } },
+      } as never],
+    }))
+
+    const alert = page.getByRole('dialog', { name: '本次写作选项' }).getByRole('alert')
+    await expect.element(alert).toHaveTextContent('待你确认，没有自动开写')
+    expect(alert.element().textContent).not.toMatch(/已取消|失败/u)
+    await expect.element(queuedNote()).not.toBeInTheDocument()
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
   it('批量创作：打开对话框后起始章变了，点开始时停下显示新的起始章', async () => {
     await render(<BatchWriteDialog isOpen startChapterNumber={5} onClose={vi.fn()} />)
     const dialog = page.getByRole('dialog', { name: '批量创作' })
