@@ -52,13 +52,15 @@ export class ImportGeneration {
   private readAttemptReasoning(run: DurableGenerationRun): {
     reasoning: ProviderReasoningDirective | null
     reasoningStage?: GenerationReasoningStage
+    reasoningTokens: number | null
   } | null {
     const budget = this.runs.budget(run.rootActionId)
     const attemptIds = this.attemptIds(run)
     for (let index = attemptIds.length - 1; index >= 0; index -= 1) {
       const attemptId = attemptIds[index]!
+      let receipt
       try {
-        const receipt = this.runs.receipt(attemptId, budget)
+        receipt = this.runs.receipt(attemptId, budget)
         if (receipt.attempt.supersededByCompatibilityRetry) continue
       } catch {
         continue
@@ -77,33 +79,86 @@ export class ImportGeneration {
       const parsedStage = row?.stage && REASONING_STAGES.includes(row.stage as GenerationReasoningStage)
         ? row.stage as GenerationReasoningStage
         : undefined
-      return { reasoning: parsedReasoning, reasoningStage: parsedStage }
+      const reasoningTokens = typeof receipt.result?.usage?.reasoningTokens === 'number'
+        ? receipt.result.usage.reasoningTokens
+        : null
+      return { reasoning: parsedReasoning, reasoningStage: parsedStage, reasoningTokens }
     }
     return null
   }
   private reasoningEvidenceFor(run: DurableGenerationRun): {
     previousReasoning: ProviderReasoningDirective | null
+    previousReasoningTokens: number | null
+    previousReasoningObserved: boolean
     reasoningStage: GenerationReasoningStage
   } {
     const slot = this.context(run).slot
-    const defaultStage: GenerationReasoningStage = slot.stage === 'style' ? 'drafting' : 'planning'
+    const defaultStage: GenerationReasoningStage = slot.stage === 'blueprints'
+      ? 'extraction'
+      : slot.stage === 'style'
+        ? 'review'
+        : 'planning'
     const direct = this.readAttemptReasoning(run)
     if (direct) {
-      return { previousReasoning: direct.reasoning, reasoningStage: direct.reasoningStage ?? defaultStage }
+      return {
+        previousReasoning: direct.reasoning,
+        previousReasoningTokens: direct.reasoningTokens,
+        previousReasoningObserved: true,
+        reasoningStage: direct.reasoningStage ?? defaultStage,
+      }
     }
     const targetReceipt = run.binding.sourceManifest.modelReceipt as { modelId?: string; modelRevision?: string } | undefined
+    const sameModelRevision = (prior: DurableGenerationRun): boolean => {
+      const priorReceipt = prior.binding.sourceManifest.modelReceipt as { modelId?: string; modelRevision?: string } | undefined
+      return priorReceipt?.modelId === targetReceipt?.modelId
+        && priorReceipt?.modelRevision === targetReceipt?.modelRevision
+    }
+    const checked = new Set<string>([run.runId])
     const chain = this.findChain(slot)
     for (let index = chain.length - 1; index >= 0; index -= 1) {
       const prior = chain[index]!
-      if (prior.runId === run.runId) continue
-      const priorReceipt = prior.binding.sourceManifest.modelReceipt as { modelId?: string; modelRevision?: string } | undefined
-      if (priorReceipt?.modelId !== targetReceipt?.modelId || priorReceipt?.modelRevision !== targetReceipt?.modelRevision) continue
+      if (checked.has(prior.runId)) continue
+      checked.add(prior.runId)
+      if (!sameModelRevision(prior)) continue
       const found = this.readAttemptReasoning(prior)
       if (found) {
-        return { previousReasoning: found.reasoning, reasoningStage: found.reasoningStage ?? defaultStage }
+        return {
+          previousReasoning: found.reasoning,
+          previousReasoningTokens: found.reasoningTokens,
+          previousReasoningObserved: true,
+          reasoningStage: found.reasoningStage ?? defaultStage,
+        }
       }
     }
-    return { previousReasoning: null, reasoningStage: defaultStage }
+    const rootRunIds = this.db.prepare('SELECT run_id FROM generation_runs WHERE root_action_id=? ORDER BY rowid')
+      .pluck().all(run.rootActionId) as string[]
+    for (let index = rootRunIds.length - 1; index >= 0; index -= 1) {
+      const priorId = rootRunIds[index]!
+      if (checked.has(priorId)) continue
+      checked.add(priorId)
+      const prior = this.runs.get(priorId)
+      if (!IMPORT_OPERATIONS.has(String(prior.binding.sourceManifest.operation))
+        || !prior.binding.sourceManifest.importSlot
+        || typeof prior.binding.sourceManifest.importSlotKey !== 'string'
+        || !sameModelRevision(prior)) continue
+      const priorSlot = this.context(prior).slot
+      if (priorSlot.runId !== slot.runId || priorSlot.stage !== slot.stage) continue
+      const found = this.readAttemptReasoning(prior)
+      if (found) {
+        return {
+          previousReasoning: found.reasoning,
+          previousReasoningTokens: found.reasoningTokens,
+          previousReasoningObserved: true,
+          reasoningStage: found.reasoningStage ?? defaultStage,
+        }
+      }
+    }
+    return {
+      previousReasoning: null,
+      previousReasoningTokens: null,
+      previousReasoningObserved: false,
+      reasoningStage: defaultStage,
+    }
   }
   modelTransition(
     run: DurableGenerationRun,
@@ -113,14 +168,16 @@ export class ImportGeneration {
     if (!this.loadModel) {
       return this.modelRemoved(run) ? { kind: 'previous-model-removed' } : { kind: 'unchanged' }
     }
-    const { previousReasoning, reasoningStage } = this.reasoningEvidenceFor(run)
+    const evidence = this.reasoningEvidenceFor(run)
     return evaluateImportModelTransition({
       previousRun: run,
       candidateModelId,
       allowModelSwitch,
       loadModel: this.loadModel,
-      previousReasoning,
-      reasoningStage,
+      previousReasoning: evidence.previousReasoning,
+      previousReasoningTokens: evidence.previousReasoningTokens,
+      previousReasoningObserved: evidence.previousReasoningObserved,
+      reasoningStage: evidence.reasoningStage,
       creativeStrategy: this.creativeStrategy(),
     })
   }
@@ -318,6 +375,11 @@ export class ImportGeneration {
       ? (existing.runId === latest?.runId ? latestTransition : this.modelTransition(existing, selection.modelId, true))
       : { kind: 'unchanged' as const }
     const unlockedByModelOrCapacity = latestTransition.kind === 'switched-model' || latestTransition.kind === 'capacity-upgraded'
+    const unlockedModelId = latestTransition.kind === 'switched-model'
+      ? latestTransition.nextModelId
+      : latestTransition.kind === 'capacity-upgraded'
+        ? latestTransition.modelId
+        : undefined
     const resetCompactSingle = existingTransition.kind !== 'unchanged' || latestTransition.kind !== 'unchanged'
     if (splitLineage && lineage) {
       const budget = this.runs.budget(lineage.rootActionId)
@@ -328,7 +390,7 @@ export class ImportGeneration {
         throw new Error(budget.blockedCode)
       }
       if (unlockedByModelOrCapacity) {
-        return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
+        return { retryOf: existing, modelId: unlockedModelId, chapterCount: totalChapters, resetCompactSingle: true }
       }
       if (!['active', 'paused'].includes(budget.root.status) || budget.blockedCode
         || rootBudgetExhausted(budget.policy, budget.attempts, budget.activeElapsedMs)) {
@@ -345,7 +407,7 @@ export class ImportGeneration {
       }
     }
     if (unlockedByModelOrCapacity || latestTransition.kind === 'previous-model-removed') {
-      return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
+      return { retryOf: existing, modelId: unlockedModelId, chapterCount: totalChapters, resetCompactSingle: true }
     }
     const parentRootActionId = selection.parentRootActionId
       ?? (lineage && this.rootCanDispatch(lineage.rootActionId) ? lineage.rootActionId : undefined)

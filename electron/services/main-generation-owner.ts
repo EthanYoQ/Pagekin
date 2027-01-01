@@ -693,7 +693,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (selection.importSlot) {
         const existing = imports.find(selection.importSlot)
         if (existing && imports.splitRetired(existing)) throw new Error('GENERATION_IMPORT_SLOT_SPLIT')
-        if (existing && !imports.retryable(existing, selection.modelId)) return existing
+        if (existing && !imports.retryable(existing, selection.modelId)) {
+          if (selection.modelId !== modelReceipt(existing.binding).modelId) throw new Error('GENERATION_IMPORT_MODEL_CHANGED')
+          return existing
+        }
       }
       if (selection.finalizationGenerationSlot) {
         const slotKey = finalizationSlotKey(selection.finalizationGenerationSlot)
@@ -721,13 +724,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (continuation?.continuationHandle && continuation.continuationHandle.runId !== next.runId) throw new Error('GENERATION_DIRECTORY_CONTINUATION_EXISTS')
       if (batch?.currentChapterRunHandle && !superseding && batch.currentChapterRunHandle.runId !== next.runId) throw new Error('GENERATION_BATCH_RECOVERY_REQUIRED')
       if (continuation && !continuation.continuationHandle) repository.bindDirectoryContinuation(continuation.operationId, handleOf(next))
-      const inheritCompactSingle = importAdmission?.retryOf !== undefined
-        && !importAdmission.resetCompactSingle
-        && !repository.importRetired(importAdmission.retryOf.runId)
-        && repository.importBlueprintRetryMode(importAdmission.retryOf.runId) === 'compact-single'
-        && (importAdmission.retryOf.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId === selection.modelId
-      if (importAdmission?.retryOf && (selection.importBlueprintRetryMode === 'compact-single' || inheritCompactSingle)) {
-        repository.recordImportBlueprintRetryModeWithinTransaction(next.runId, 'compact-single')
+      if (importAdmission?.retryOf && !importAdmission.resetCompactSingle) {
+        const inheritCompactSingle = !repository.importRetired(importAdmission.retryOf.runId)
+          && repository.importBlueprintRetryMode(importAdmission.retryOf.runId) === 'compact-single'
+          && (importAdmission.retryOf.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId === selection.modelId
+        if (selection.importBlueprintRetryMode === 'compact-single' || inheritCompactSingle) {
+          repository.recordImportBlueprintRetryModeWithinTransaction(next.runId, 'compact-single')
+        }
       }
       return next
       }).immediate()
