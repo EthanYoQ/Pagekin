@@ -97,7 +97,7 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
 }
 
 function HistoryIcon({ status, gap }: { status: WorkflowRun['status']; gap: boolean }) {
-  if (gap) return <TriangleAlert className="run-step-icon" data-tone="warn" size={16} aria-hidden />
+  if (gap || status === 'awaiting_confirmation') return <TriangleAlert className="run-step-icon" data-tone="warn" size={16} aria-hidden />
   if (status === 'completed') return <CircleCheck className="run-step-icon" data-tone="ok" size={16} aria-hidden />
   if (status === 'cancelled') return <CircleMinus className="run-step-icon" data-tone="todo" size={16} aria-hidden />
   return <CircleX className="run-step-icon" data-tone="danger" size={16} aria-hidden />
@@ -105,6 +105,7 @@ function HistoryIcon({ status, gap }: { status: WorkflowRun['status']; gap: bool
 
 function historyOutcome(status: WorkflowRun['status'], text: LocalizedText): string {
   if (status === 'completed') return text('已完成，', 'Complete, ', '完了、')
+  if (status === 'awaiting_confirmation') return text('待确认，', 'Needs confirmation, ', '確認待ち、')
   if (status === 'cancelled') return text('已取消，', 'Cancelled, ', 'キャンセル済み、')
   return text('未完成，', 'Did not finish, ', '未完了、')
 }
@@ -139,7 +140,9 @@ function RunHistory({ runs, focusRunId, text }: { runs: WorkflowRun[]; focusRunI
               <HistoryIcon status={run.status} gap={gap !== null} />
               <span className="run-history-title">{run.title}</span>
               <span className="run-history-meta">
-                {gap ? finalizationGapLabel(gap, text) : <><span className="run-visually-hidden">{historyOutcome(run.status, text)}</span>{done}/{run.steps.length}</>}
+                {gap ? finalizationGapLabel(gap, text)
+                  : run.status === 'awaiting_confirmation' ? text('待确认', 'Needs confirmation', '確認待ち')
+                    : <><span className="run-visually-hidden">{historyOutcome(run.status, text)}</span>{done}/{run.steps.length}</>}
                 {' · '}{clockTime(run.createdAt, locale)}
               </span>
               <ChevronRight className="run-step-chevron" size={14} aria-hidden />

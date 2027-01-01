@@ -7,7 +7,12 @@ import type { ProjectData } from '../../../shared/ipc-channels'
 import { showKnowledgeRebuild, useKnowledgeRebuildStore } from '../../../stores/knowledge-rebuild-store'
 import { showKnowledgeTidy, useKnowledgeTidyStore } from '../../../stores/knowledge-tidy-store'
 import { useProjectStore } from '../../../stores/project-store'
+import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
+import { useLocaleStore } from '../../../stores/locale-store'
+import { copyLocale } from '../../../i18n/core'
+import type { InterfaceLocale } from '../../../i18n/types'
+import { note } from '../../../shared/failure'
 import RunCapsule from '../RunCapsule'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -20,7 +25,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [snapshot(useProjectStore), snapshot(useWorkflowStore), snapshot(useKnowledgeTidyStore), snapshot(useKnowledgeRebuildStore)]
+const restores = [snapshot(useProjectStore), snapshot(useWorkflowStore), snapshot(useKnowledgeTidyStore), snapshot(useKnowledgeRebuildStore), snapshot(useStageStore), snapshot(useLocaleStore)]
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
@@ -147,6 +152,42 @@ describe('运行胶囊', () => {
     expect(capsule()).toContain('运行 a')
     await act(async () => useProjectStore.setState({ currentProject: { id: 'there', sessionLease: 'l', name: '那里', path: THERE, novelConfig: {} } as unknown as ProjectData }))
     await act(async () => vi.advanceTimersByTime(10))
+    expect(capsule()).toBeNull()
+  })
+
+  it.each<[InterfaceLocale, string]>([
+    ['zh-CN', '第 3 章草稿偏短 · 待确认'],
+    ['en-US', 'Chapter 3 short draft · Needs confirmation'],
+    ['ja-JP', '第3章の草稿は短め・確認待ち'],
+  ])('批量自动定稿因偏短草稿待确认暂停时显示非失败待确认胶囊并点击打开进行中侧页（%s）', async (interfaceLocale, expected) => {
+    await act(async () => useLocaleStore.setState({ interfaceLocale, locale: copyLocale(interfaceLocale) }))
+    const paused: WorkflowRun = {
+      ...run('short', 'awaiting_confirmation'),
+      type: 'batch_generate',
+      confirmationPause: {
+        kind: 'short_draft',
+        chapterNumber: 3,
+        notice: note(
+          '第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+          'Chapter 3 draft is short and saved. Confirm before resuming auto-finalization.',
+          '第3章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+        ),
+      },
+    }
+    await set({ activeRuns: [], history: [paused] })
+    const button = host!.querySelector<HTMLButtonElement>('.stage-capsule')
+    expect(button?.textContent).toBe(expected)
+    expect(button?.getAttribute('data-tone')).toBe('warn')
+    expect(button?.getAttribute('data-kind')).toBe('confirmation')
+    await act(async () => vi.advanceTimersByTime(60_000))
+    expect(capsule()).toBe(expected)
+
+    await act(async () => button!.click())
+    expect(useStageStore.getState().sheet).toEqual({ kind: 'run', tab: 'active', runId: undefined })
+  })
+
+  it('作者主动取消的运行不显示待确认胶囊', async () => {
+    await set({ activeRuns: [], history: [run('cancel', 'cancelled')] })
     expect(capsule()).toBeNull()
   })
 })

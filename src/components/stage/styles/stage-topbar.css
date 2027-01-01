@@ -172,12 +172,14 @@
   stroke: var(--warn);
 }
 
-.stage-capsule[data-kind='gap'] {
+.stage-capsule[data-kind='gap'],
+.stage-capsule[data-kind='confirmation'] {
   padding-left: 10px;
   color: var(--warn);
 }
 
-.stage-capsule[data-kind='gap'] > svg {
+.stage-capsule[data-kind='gap'] > svg,
+.stage-capsule[data-kind='confirmation'] > svg {
   flex: none;
 }
 

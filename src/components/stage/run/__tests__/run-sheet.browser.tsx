@@ -1777,3 +1777,80 @@ describe('按审稿意见修稿实时视图不展示原始 JSON 补丁（#1351�
     expect(host!.querySelector('.run-output')?.textContent).toContain('未改动正文（审稿意见均已跳过）')
   })
 })
+
+describe('批量自动定稿偏短草稿待确认暂停状态展示（#1611）', () => {
+  const shortPauseNote = note(
+    '第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+    'Chapter 3 draft is short and saved. Confirm before resuming auto-finalization.',
+    '第3章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+  )
+
+  function pausedBatchRun(locale: Locale): WorkflowRun {
+    return run('short-batch', 'awaiting_confirmation', {
+      type: 'batch_generate',
+      title: locale === 'en-US' ? 'Batch auto-finalize · Chapters 2–4' : '批量自动定稿 · 第 2 至 4 章',
+      uiLocale: locale,
+      currentStepIndex: 1,
+      completedAt: '2026-10-12T08:20:00.000Z',
+      confirmationPause: { kind: 'short_draft', chapterNumber: 3, notice: shortPauseNote },
+      steps: [
+        { id: 'c2', name: { key: 'batch.auto-finalize', params: { chapter: 2 } }, status: 'completed', logs: [], startedAt: '2026-10-12T08:10:00.000Z', completedAt: '2026-10-12T08:15:00.000Z' },
+        { id: 'c3', name: { key: 'batch.auto-finalize', params: { chapter: 3 } }, status: 'awaiting_confirmation', logs: [], startedAt: '2026-10-12T08:15:00.000Z', completedAt: '2026-10-12T08:20:00.000Z', result: '她关上灯，回家了。', confirmationNote: shortPauseNote },
+        { id: 'c4', name: { key: 'batch.auto-finalize', params: { chapter: 4 } }, status: 'pending', logs: [] },
+      ],
+    })
+  }
+
+  it.each<[InterfaceLocale, string, string, string, string, RegExp]>([
+    ['zh-CN', '历史', '待确认', '第 3 章草稿偏短，待确认', '第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。', /已取消|失败|未完成/u],
+    ['en-US', 'History', 'Needs confirmation', 'Chapter 3 short draft needs confirmation', 'Chapter 3 draft is short and saved. Confirm before resuming auto-finalization.', /Cancelled|Failed|Did not finish/i],
+    ['ja-JP', '履歴', '確認待ち', '第3章の草稿は短めのため確認待ち', '第3章の草稿は短めのため保存しました。確認してから自動確定を再開してください。', /キャンセル済み|失敗|未完了/u],
+  ])('运行卡主状态、步骤行、提示与历史列表统一展示非失败待确认态，绝不显示已取消或失败（%s）', async (interfaceLocale, historyTab, statusLabel, noticeTitle, noticeBody, forbidden) => {
+    const copyLoc = copyLocale(interfaceLocale)
+    useLocaleStore.setState({ interfaceLocale, locale: copyLoc })
+    useWorkflowStore.setState({ activeRuns: [], history: [pausedBatchRun(copyLoc)] })
+    batches = [{
+      batchId: '批次', mode: 'auto_finalize', models: { drafting: '甲', finalization: '甲' }, targetUnits: 900,
+      range: { startChapter: 2, endChapter: 4 }, completedChapters: [{ chapterNumber: 2, draftId: 100, version: 1, finalizationId: 'f2', postProcessComplete: true }, { chapterNumber: 3, draftId: 101, version: 1 }],
+      nextChapterNumber: 3, shortDraftChapter: 3, sourceCurrent: true,
+      rootHandle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: '根', runId: '批量' },
+    }]
+    await render({ kind: 'run', tab: 'active' })
+
+    const card = host!.querySelector<HTMLElement>('article.run-card[data-state="awaiting_confirmation"]')!
+    expect(card).not.toBeNull()
+    expect(card.querySelector('.run-badge[data-tone="warn"]')?.textContent).toBe(statusLabel)
+    expect(card.querySelector('.run-card-meta')?.textContent).toContain(statusLabel)
+    expect(card.querySelector('[data-tone="danger"]')).toBeNull()
+    expect(card.textContent).not.toMatch(forbidden)
+
+    const pausedStep = card.querySelector<HTMLElement>('li.run-step[data-status="awaiting_confirmation"]')!
+    expect(pausedStep).not.toBeNull()
+    expect(pausedStep.querySelector('.run-step-icon')?.getAttribute('data-tone')).toBe('warn')
+    expect(pausedStep.querySelector('.run-step-meta')?.textContent).toBe(statusLabel)
+    await act(async () => pausedStep.querySelector<HTMLButtonElement>('.run-step-row')!.click())
+    expect(pausedStep.querySelector('.run-step-error')).toBeNull()
+    expect(pausedStep.querySelector('.run-output')?.textContent).toContain('她关上灯，回家了。')
+    expect(pausedStep.textContent).toContain(noticeBody)
+
+    const notice = card.querySelector('.pi-notice')!
+    expect(notice.getAttribute('data-tone')).toBe('warn')
+    expect(notice.querySelector('.pi-notice-title')?.textContent).toBe(noticeTitle)
+    expect(notice.textContent).toContain(noticeBody)
+
+    await vi.waitFor(() => expect(host!.querySelector('.run-recovery article')).not.toBeNull())
+
+    await click(historyTab)
+    const row = host!.querySelector<HTMLButtonElement>('.run-history-row')!
+    expect(row.querySelector('.run-step-icon')?.getAttribute('data-tone')).toBe('warn')
+    expect(row.querySelector('.run-history-meta')?.textContent).toContain(statusLabel)
+    expect(row.textContent).not.toMatch(forbidden)
+
+    await act(async () => row.click())
+    const detail = host!.querySelector('.run-history-detail')!
+    expect(detail.querySelector('li.run-step[data-status="awaiting_confirmation"] .run-step-meta')?.textContent).toBe(statusLabel)
+    expect(detail.querySelector('.pi-notice[data-tone="warn"] .pi-notice-title')?.textContent).toBe(noticeTitle)
+    expect(detail.querySelector('[data-tone="danger"]')).toBeNull()
+    expect(detail.textContent).not.toMatch(forbidden)
+  })
+})

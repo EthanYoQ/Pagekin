@@ -72,6 +72,18 @@ export default function RunCapsule() {
         </button>
       )
     }
+    if (lastEnded?.status === 'awaiting_confirmation') {
+      const chapter = lastEnded.confirmationPause?.chapterNumber
+      const label = chapter !== undefined
+        ? text(`第 ${chapter} 章草稿偏短 · 待确认`, `Chapter ${chapter} short draft · Needs confirmation`, `第${chapter}章の草稿は短め・確認待ち`)
+        : text('草稿偏短 · 待确认', 'Short draft · Needs confirmation', '草稿が短め・確認待ち')
+      return (
+        <button type="button" className="stage-capsule" data-kind="confirmation" data-tone="warn" title={label} aria-expanded={sheetOpen} onClick={() => toggle()}>
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span className="stage-capsule-label">{label}</span>
+        </button>
+      )
+    }
     return doneUntil ? <DoneCapsule key={doneUntil} until={doneUntil} expanded={sheetOpen} onToggle={() => toggle()} /> : null
   }
 
