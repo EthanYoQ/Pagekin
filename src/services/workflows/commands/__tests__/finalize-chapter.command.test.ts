@@ -668,6 +668,7 @@ describe('RunFinalizePostProcessCommand 模型解粘与 allowPartialCommit (#164
       stepKeys: ['character_cards'],
     }).execute({ step: {}, context: sharedContext, callbacks: callbacks() })
 
+    useLLMStore.setState({ stageModelIds: { finalization: 'model-c' } })
     await new RunFinalizePostProcessCommand({
       project: { path: SESSION.projectPath },
       chapterNumber: 3,
@@ -676,11 +677,62 @@ describe('RunFinalizePostProcessCommand 模型解粘与 allowPartialCommit (#164
       sourceLabel: '第3章定稿',
       finalizedSource: SOURCE,
       skipBlueprintStateCheck: true,
-      overrideModelId: 'model-c',
       stepKeys: ['character_cards'],
     }).execute({ step: {}, context: sharedContext, callbacks: callbacks() })
 
     expect(observedModels).toEqual(['model-a', 'model-b', 'model-c'])
+  })
+
+  it('skipStepReasons 创建真实 character_cards 步骤行、跳过模型调用并标失败，同时关键步骤照常通过', async () => {
+    const markedFailed: Array<[string, string, string]> = []
+    let createdSteps: Array<{ key: string }> = []
+    const stepsState: Array<{ stepKey: string; label: string; critical: boolean; ok: boolean; errorMsg?: string; attemptCount: number }> = []
+    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation((async (_session: unknown, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:continuity-read-source') return { status: 'valid', snapshot: { source: SOURCE, content: '正文', projectionGeneration: 1 } }
+      if (channel === 'db:draft-list') return []
+      if (channel === 'db:post-process-get-latest-run') return null
+      if (channel === 'db:post-process-create-run') {
+        const payload = args[0] as { steps: Array<{ key: string; label: string; critical: boolean }> }
+        createdSteps = payload.steps
+        stepsState.splice(0, stepsState.length, ...payload.steps.map(s => ({ stepKey: s.key, label: s.label, critical: s.critical, ok: false, attemptCount: 0 })))
+        return { success: true, id: 'run-cb' }
+      }
+      if (channel === 'db:post-process-get-steps') return [...stepsState]
+      if (channel === 'db:post-process-mark-step-ok') {
+        const row = stepsState.find(s => s.stepKey === args[1])
+        if (row) row.ok = true
+        return { success: true }
+      }
+      if (channel === 'db:post-process-mark-step-failed') {
+        markedFailed.push([String(args[0]), String(args[1]), String(args[2])])
+        const row = stepsState.find(s => s.stepKey === args[1])
+        if (row) { row.ok = false; row.errorMsg = String(args[2]) }
+        return { success: true }
+      }
+      if (channel === 'kb:import-text') return { success: true, chunkCount: 1, docId: 'doc-1' }
+      if (channel === 'db:finalization-link-knowledge-document') return { success: true }
+      return undefined
+    }) as never)
+    mocks.runFinalizationGeneration.mockResolvedValue({ success: true, stepKey: 'chapter_notes', chapterNotes: '要点', factCount: 1, blueprintUpdated: true })
+
+    const status = await new RunFinalizePostProcessCommand({
+      project: { path: SESSION.projectPath },
+      chapterNumber: 4,
+      chapterTitle: '第四章',
+      draftId: 10,
+      sourceLabel: '第4章作者原稿定稿',
+      finalizedSource: SOURCE,
+      stopOnFailure: true,
+      skipBlueprintStateCheck: true,
+      skipStepReasons: { character_cards: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' },
+    }).execute({ step: {}, context: contextOf(), callbacks: callbacks() })
+
+    expect(createdSteps.map(s => s.key)).toEqual(['kb_import', 'chapter_notes', 'character_cards'])
+    expect(mocks.runFinalizationGeneration).toHaveBeenCalledTimes(1)
+    expect(mocks.runFinalizationGeneration.mock.calls[0]?.[0]).toMatchObject({ slot: { stepKey: 'chapter_notes' } })
+    expect(markedFailed).toEqual([['run-cb', 'character_cards', 'FINALIZED_CHARACTER_EVIDENCE_MISSING']])
+    expect(status.allCriticalPassed).toBe(true)
+    expect(status.steps.character_cards?.ok).toBe(false)
   })
 
   it('allowPartialCommit 仅透传给 character_cards，记录人话部分完成日志并触发回调；默认调用不开启', async () => {

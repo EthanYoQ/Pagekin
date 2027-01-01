@@ -104,7 +104,7 @@ function ActiveRuns({ runs, last, recovery, focusRunId, hasHistory, text }: {
       {tidy && <KnowledgeTidyCard progress={tidy} />}
       {ordered.map(run => <RunCard key={run.id} run={run} focused={run.id === focusRunId} primary={run.id === primaryId} />)}
       {rebuild && <KnowledgeRebuildCard progress={rebuild} />}
-      {repairs.records.length > 0 && <CharacterRepairCard repairs={repairs} primary={!primaryId && !lastHoldsPrimary} />}
+      {repairs.records.length > 0 && <CharacterRepairCard repairs={repairs} primary={!primaryId && !lastHoldsPrimary && ordered.length === 0} />}
       {showLast && <RunCard run={last} caption={text('上一次运行', 'Last run', '前回の実行')} primary confirmationActive={confirmationState !== 'inactive'} />}
       <RunRecoveryList recovery={recovery} liveRuns={runs} />
     </div>

@@ -40,7 +40,7 @@ import { promptLanguageText } from '../prompt-language'
 import { retryDirectoryCharacterSync } from './directory-character-sync-recovery'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { countDraftUnits } from '../../shared/draft-units'
-import { AuthorError, note, type AuthorNote, type Failure } from '../../shared/failure'
+import { note, type AuthorNote, type Failure } from '../../shared/failure'
 import { authorError, catalogNote, errorCodeOf, resultFailure, titledFallback } from '../../i18n/app-errors'
 import { errorLocaleForRun } from '../../i18n/core'
 import { FINALIZATION_SHARED_WRITE_RESOURCE_KINDS } from '../../shared/workflow-resource-claims'
@@ -54,102 +54,17 @@ import { routeModelId } from '../model-routing'
 import { getBuiltinPromptTemplate, resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
 import { planImportBlueprintBatches, resolveBlueprintModelBatchProfile } from './blueprint-inference-task'
 import {
-  truncateFinalizedCharacterRepairExcerpt,
-  type FinalizedCharacterRepairFailedItem,
-} from '../../shared/finalization-character-repair'
-import { latestFinalizationCandidate } from '../../shared/finalization-generation'
-import {
-  describeFinalizedCharacterRejectionReason,
-  finalizationStepErrorCode,
-} from '../../shared/finalization-step-error'
-import {
-  parseFinalizedCharacterStateResponseWithDiagnostics,
-  type FinalizedCharacterContext,
-  type FinalizedCharacterValidationErrorCode,
-  type FinalizedSourceIdentity,
+  CIRCUIT_BREAKER_FALLBACK_CODE,
+  recordCharacterFailedRepair,
+  whitelistedCharacterValidationCode,
+} from './character-repair-diagnostics'
+import type {
+  FinalizedCharacterValidationErrorCode,
+  FinalizedSourceIdentity,
 } from '../../shared/finalized-continuity'
 import { globalEventBus } from '../../shared/event-bus'
 
-const AUTHOR_IMPORT_CHARACTER_VALIDATION_WHITELIST: ReadonlySet<FinalizedCharacterValidationErrorCode> = new Set([
-  'FINALIZED_CHARACTER_UPDATES_INVALID',
-  'FINALIZED_CHARACTER_UPDATE_INVALID',
-  'FINALIZED_CHARACTER_EVIDENCE_MISSING',
-  'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
-  'FINALIZED_CHARACTER_EVIDENCE_INVALID',
-  'FINALIZED_CHARACTER_FIELD_INVALID',
-  'FINALIZED_CHARACTER_DUPLICATE_ID',
-])
 const AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD = 3
-const CIRCUIT_BREAKER_FALLBACK_CODE: FinalizedCharacterValidationErrorCode = 'FINALIZED_CHARACTER_UPDATES_INVALID'
-
-function whitelistedAuthorCharacterFailureCode(error: unknown): FinalizedCharacterValidationErrorCode | null {
-  const raw = error instanceof Error
-    ? [
-      error instanceof AuthorError ? error.code ?? '' : '',
-      typeof error.cause === 'string' ? error.cause : error.cause instanceof Error ? error.cause.message : '',
-      error.message,
-    ]
-    : typeof error === 'string' ? [error] : []
-  for (const candidate of raw) {
-    if (!candidate) continue
-    const normalized = finalizationStepErrorCode(candidate) ?? candidate
-    if (AUTHOR_IMPORT_CHARACTER_VALIDATION_WHITELIST.has(normalized as FinalizedCharacterValidationErrorCode)) {
-      return normalized as FinalizedCharacterValidationErrorCode
-    }
-  }
-  return null
-}
-
-function isCharacterContextSnapshot(value: unknown): value is FinalizedCharacterContext {
-  if (!value || typeof value !== 'object') return false
-  const c = value as Record<string, unknown>
-  return typeof c.content === 'string' && Array.isArray(c.characters)
-    && (c.identityStatus === 'bound' || c.identityStatus === 'legacy')
-    && Boolean(c.source) && typeof c.source === 'object' && typeof (c.source as Record<string, unknown>).chapterNumber === 'number'
-}
-
-async function buildChapterFailedRepairDetails(
-  session: ProjectSessionContext,
-  finalizedSource: FinalizedSourceIdentity,
-  code: FinalizedCharacterValidationErrorCode,
-  runLocale: ImportRunSnapshot['locale'],
-): Promise<{ summary: string; failedItems: FinalizedCharacterRepairFailedItem[]; rawExcerpt?: string }> {
-  const localText = (zhCNText: string, enUSText: string) => textForLocale(runLocale, zhCNText, enUSText)
-  const fallbackReason = describeFinalizedCharacterRejectionReason(code, undefined, localText)
-  const fallbackItem: FinalizedCharacterRepairFailedItem = {
-    characterName: localText(`第 ${finalizedSource.chapterNumber} 章`, `Chapter ${finalizedSource.chapterNumber}`),
-    code,
-    reason: fallbackReason,
-  }
-  const recovery = await ipc.invokeWithProjectSession(session, 'finalization-generation:read', {
-    slot: { source: finalizedSource, stepKey: 'character_cards' },
-  }).catch(() => null)
-  const candidateText = recovery ? latestFinalizationCandidate(recovery.view)?.text : undefined
-  const rawExcerpt = truncateFinalizedCharacterRepairExcerpt(candidateText)
-  const excerptField = rawExcerpt ? { rawExcerpt } : {}
-  if (!candidateText || !recovery || !isCharacterContextSnapshot(recovery.context.identity)) {
-    return { summary: fallbackReason, failedItems: [fallbackItem], ...excerptField }
-  }
-  try {
-    const parsed = parseFinalizedCharacterStateResponseWithDiagnostics(candidateText, recovery.context.identity)
-    if (parsed.rejected.length === 0) return { summary: fallbackReason, failedItems: [fallbackItem], ...excerptField }
-    const byId = new Map(recovery.context.identity.characters.map(item => [item.characterId, item.displayNameSnapshot]))
-    const failedItems: FinalizedCharacterRepairFailedItem[] = parsed.rejected.map(item => ({
-      ...(item.characterId ? { characterId: item.characterId } : {}),
-      characterName: item.characterName?.trim() || (item.characterId ? byId.get(item.characterId) : undefined) || item.characterId || fallbackItem.characterName,
-      code: item.code,
-      ...(item.field ? { field: item.field } : {}),
-      reason: describeFinalizedCharacterRejectionReason(item.code, item.reasonKind, localText),
-    }))
-    return {
-      summary: describeFinalizedCharacterRejectionReason(parsed.rejected[0]!.code, parsed.rejected[0]!.reasonKind, localText),
-      failedItems,
-      ...excerptField,
-    }
-  } catch {
-    return { summary: fallbackReason, failedItems: [fallbackItem], ...excerptField }
-  }
-}
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -487,6 +402,36 @@ function productionDependencies(
   let consecutiveCharacterFailures = 0
   let lastCharacterFailureCode: FinalizedCharacterValidationErrorCode | null = null
   let characterCircuitBroken = false
+  let circuitStateInitialized = false
+  const restoreAuthorCircuitState = async (run: ImportRunSnapshot): Promise<void> => {
+    if (circuitStateInitialized) return
+    circuitStateInitialized = true
+    const completedChapters = (run.completedBatches['author-postprocess'] ?? [])
+      .map(id => /^chapter:(\d+)$/u.exec(id)?.[1])
+      .filter((v): v is string => v !== undefined)
+      .map(Number)
+      .filter(n => Number.isSafeInteger(n) && n > 0)
+      .sort((a, b) => a - b)
+    if (completedChapters.length === 0) return
+    const list = await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-list').catch(() => [])
+    if (!Array.isArray(list) || list.length === 0) return
+    const byChapter = new Map(list.map(item => [item.chapterNumber, item]))
+    const broken = completedChapters.map(n => byChapter.get(n)).find(item => item?.kind === 'circuit-broken')
+    if (broken) {
+      characterCircuitBroken = true
+      lastCharacterFailureCode = whitelistedCharacterValidationCode(broken.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+      return
+    }
+    let trailingFailed = 0
+    for (let i = completedChapters.length - 1; i >= 0; i -= 1) {
+      const repair = byChapter.get(completedChapters[i]!)
+      if (repair?.kind !== 'chapter-failed') break
+      trailingFailed += 1
+      lastCharacterFailureCode ??= whitelistedCharacterValidationCode(repair.failureCode) ?? CIRCUIT_BREAKER_FALLBACK_CODE
+    }
+    consecutiveCharacterFailures = trailingFailed
+    if (trailingFailed >= AUTHOR_IMPORT_CIRCUIT_BREAKER_THRESHOLD) characterCircuitBroken = true
+  }
   return {
     interfaceLocale: context.interfaceLocale,
     getRun: runId => ipc.invokeWithProjectSession(session, 'db:import-run-get', runId, projectPath),
@@ -789,6 +734,7 @@ function productionDependencies(
       if (!current || !sameProjectSessionContext(session, projectSessionContextFromProject(current))) {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.importProjectChangedBeforeContinuity') })
       }
+      await restoreAuthorCircuitState(run)
       const { RunFinalizePostProcessCommand } = await import('./commands/finalize-chapter.command')
       const finalizedSource: FinalizedSourceIdentity = {
         draftId: draft.draftId,
@@ -810,11 +756,12 @@ function productionDependencies(
         onStepStart: (label: string) => callbacks.setActivityText?.(textForLocale(run.locale, `第 ${chapter.number} 章 · ${label}`, `Chapter ${chapter.number} · ${label}`)),
       }
       if (characterCircuitBroken) {
-        const status = await new RunFinalizePostProcessCommand({ ...baseParams, stepKeys: ['kb_import', 'chapter_notes'] }).execute({ step: {} as never, context, callbacks })
+        const failureCode = lastCharacterFailureCode ?? CIRCUIT_BREAKER_FALLBACK_CODE
+        const status = await new RunFinalizePostProcessCommand({ ...baseParams, skipStepReasons: { character_cards: failureCode } }).execute({ step: {} as never, context, callbacks })
         if (!status.allCriticalPassed) throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
         await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-record', {
           finalizationId: draft.finalizationId, draftId: draft.draftId, chapterNumber: chapter.number, chapterTitle: chapter.title,
-          kind: 'circuit-broken', failureCode: lastCharacterFailureCode ?? CIRCUIT_BREAKER_FALLBACK_CODE,
+          kind: 'circuit-broken', failureCode,
           summary: textForLocale(run.locale, '已连续 3 章角色状态提取失败，本章已自动跳过角色提取以节省调用，结束后可在待修清单切换模型补修', 'Skipped character extraction after 3 consecutive failures to save calls; switch models in the repair list afterward.'),
           failedItems: [],
         })
@@ -823,20 +770,27 @@ function productionDependencies(
         return
       }
       try {
-        const status = await new RunFinalizePostProcessCommand({ ...baseParams, allowPartialCommit: true }).execute({ step: {} as never, context, callbacks })
+        const status = await new RunFinalizePostProcessCommand({
+          ...baseParams,
+          allowPartialCommit: true,
+          onCharacterPartialRepair: () => {
+            globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
+          },
+        }).execute({ step: {} as never, context, callbacks })
         if (!status.allCriticalPassed) throw authorError(context.interfaceLocale, { note: catalogNote('error.importContinuityIncomplete', { number: chapter.number }) })
         consecutiveCharacterFailures = 0
         lastCharacterFailureCode = null
       } catch (error) {
         if (context.cancelled) throw error
-        const failureCode = whitelistedAuthorCharacterFailureCode(error)
+        const failureCode = whitelistedCharacterValidationCode(error)
         if (!failureCode) throw error
-        const details = await buildChapterFailedRepairDetails(session, finalizedSource, failureCode, run.locale)
-        await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-record', {
-          finalizationId: draft.finalizationId, draftId: draft.draftId, chapterNumber: chapter.number, chapterTitle: chapter.title,
-          kind: 'chapter-failed', failureCode, summary: details.summary, failedItems: details.failedItems,
-          ...(details.rawExcerpt ? { rawExcerpt: details.rawExcerpt } : {}),
-        })
+        const details = await recordCharacterFailedRepair(
+          session,
+          finalizedSource,
+          chapter.title,
+          failureCode,
+          (zhCNText, enUSText) => textForLocale(run.locale, zhCNText, enUSText),
+        )
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath, projectSession: session })
         consecutiveCharacterFailures += 1
         lastCharacterFailureCode = failureCode

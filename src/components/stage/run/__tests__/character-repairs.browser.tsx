@@ -22,7 +22,9 @@ import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
-import { useWorkflowStore } from '../../../../stores/workflow-store'
+import { useWorkflowStore, type WorkflowRun } from '../../../../stores/workflow-store'
+import { globalEventBus } from '../../../../shared/event-bus'
+import { toast } from '../../../ui/Toast'
 import RunCapsule from '../../RunCapsule'
 import RunSheet from '../RunSheet'
 import StageCharacters from '../../characters/StageCharacters'
@@ -91,6 +93,18 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboardWrite } })
   invokeSpy = vi.fn(async (channel: string, ...args: unknown[]) => {
     if (channel === 'finalization:character-repairs-list') return [...openRepairs]
+    if (channel === 'finalization:character-repairs-record') {
+      const payload = args[0] as Omit<FinalizedCharacterRepairRecord, 'version' | 'status' | 'createdAt' | 'updatedAt'>
+      const next: FinalizedCharacterRepairRecord = {
+        version: 1,
+        status: 'open',
+        createdAt: '2027-01-01T00:00:00.000Z',
+        updatedAt: '2027-01-01T00:00:00.000Z',
+        ...payload,
+      }
+      openRepairs = [...openRepairs.filter(item => item.finalizationId !== next.finalizationId), next]
+      return next
+    }
     if (channel === 'finalization:character-repairs-mark-handled') {
       const id = String(args[0])
       const target = openRepairs.find(item => item.finalizationId === id) ?? null
@@ -297,7 +311,19 @@ describe('持久角色状态待修清单三处联动界面 (#1642)', () => {
     expect(useStageStore.getState().sheet).toEqual({ kind: 'run', tab: 'active', runId: undefined })
   })
 
-  it('PostProcessSteps 对存在未闭环 partial 待修的章节不显假全绿，显警示态、补修按钮与折叠诊断', async () => {
+  it('PostProcessSteps 对存在未闭环 partial 待修的章节不显假全绿，显警示态、补修按钮与折叠诊断；重算失败原因与待修诊断并存且补修后刷新叠加态', async () => {
+    let cardsOverlay: { latestRefresh: { state: 'failed'; failureCode: string | null; view: { handle: { runId: string } } } } | null = {
+      latestRefresh: { state: 'failed', failureCode: 'GENERATION_PROVIDER_AUTH_FAILED', view: { handle: { runId: 'r-fail' } } },
+    }
+    const baseInvoke = invokeSpy.getMockImplementation()!
+    invokeSpy.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'finalization-generation:read') {
+        const req = args[0] as { slot: { stepKey: string } }
+        return req.slot.stepKey === 'character_cards' ? cardsOverlay : null
+      }
+      return baseInvoke(channel, ...args)
+    })
+
     await act(async () => root!.render(
       <PostProcessSteps
         chapterNumber={2}
@@ -309,15 +335,189 @@ describe('持久角色状态待修清单三处联动界面 (#1642)', () => {
         onRetryPublication={vi.fn()}
       />,
     ))
-    await vi.waitFor(() => expect(host!.querySelector('.stage-ch-post-step[data-state="warn"]')).not.toBeNull())
+    await vi.waitFor(() => expect(host!.querySelector('.stage-ch-post-step[data-state="warn"][data-refresh="failed"]')).not.toBeNull())
     expect(host!.textContent).toContain('3 / 4 完成')
-    expect(host!.textContent).toContain('部分完成 · 有待修项（1 项）')
     expect(findButton('补修此章')).toBeTruthy()
-    const details = host!.querySelector<HTMLDetailsElement>('.stage-ch-post-reason')!
-    expect(details).not.toBeNull()
-    expect(details.open).toBe(false)
+    expect(host!.querySelectorAll('details.stage-ch-post-reason')).toHaveLength(2)
+    expect(host!.textContent).toContain('查看原因')
+    expect(host!.textContent).toContain('查看诊断信息')
+
+    cardsOverlay = null
+    await act(async () => {
+      globalEventBus.emit('POST_PROCESS_UPDATED', { projectPath: SESSION.projectPath, projectSession: SESSION, scope: 'chapter_2_finalize' })
+    })
+    await vi.waitFor(() => expect(host!.querySelector('.stage-ch-post-step[data-refresh="failed"]')).toBeNull())
+    expect(host!.textContent).toContain('部分完成 · 有待修项（1 项）')
+    const details = host!.querySelector<HTMLDetailsElement>('details.stage-ch-post-reason')!
     await act(async () => details.querySelector('summary')!.click())
     expect(details.textContent).toContain('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE')
     expect(findButton('复制诊断信息')).toBeTruthy()
+  })
+
+  it('repairAll 遇非白名单错误立即 fail-closed 中止；8 码白名单失败则刷新 fcr: 诊断且透出失败章号', async () => {
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => {})
+    const warnSpy = vi.spyOn(toast, 'warning').mockImplementation(() => {})
+    openRepairs = [
+      makeRepair({ chapterNumber: 1, kind: 'circuit-broken', failedItems: [], rawExcerpt: undefined }),
+      makeRepair({ chapterNumber: 2, kind: 'circuit-broken', failedItems: [], rawExcerpt: undefined }),
+    ]
+    genMocks.runFinalizationGeneration.mockRejectedValueOnce(new Error('NETWORK_ERROR'))
+
+    await act(async () => root!.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(findButton('一键补修全部')).toBeTruthy())
+    await act(async () => findButton('一键补修全部')!.click())
+    await vi.waitFor(() => expect(errorSpy).toHaveBeenCalled())
+    expect(genMocks.runFinalizationGeneration).toHaveBeenCalledTimes(1)
+
+    genMocks.runFinalizationGeneration.mockReset()
+    genMocks.runFinalizationGeneration
+      .mockRejectedValueOnce(new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED'))
+      .mockImplementationOnce(async () => {
+        openRepairs = openRepairs.filter(item => item.chapterNumber !== 2)
+        return { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] }
+      })
+    await act(async () => findButton('一键补修全部')!.click())
+    await vi.waitFor(() => expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('第 1 章补修失败')))
+    expect(openRepairs.find(item => item.chapterNumber === 1)?.kind).toBe('chapter-failed')
+    expect(openRepairs.find(item => item.chapterNumber === 1)?.failureCode).toBe('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
+  })
+
+  it('存在运行中项目工作流时禁用补修入口并取消主按钮高亮；补修运行中 RunCapsule 展示实时进度', async () => {
+    useWorkflowStore.setState({
+      activeRuns: [{
+        id: 'import-run-1', projectPath: SESSION.projectPath, projectSession: SESSION, status: 'running',
+        title: '导入小说', currentStepIndex: 0, uiLocale: 'zh-CN', writingLanguage: 'zh-CN', type: 'novel_import',
+        createdAt: '2027-01-01T00:00:00.000Z', steps: [],
+      } as unknown as WorkflowRun],
+    })
+    await act(async () => root!.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(host!.querySelector('article[data-state="character-repairs"]')).not.toBeNull())
+    const repairAllBtn = findButton('一键补修全部') as HTMLButtonElement
+    expect(repairAllBtn.disabled).toBe(true)
+    expect(repairAllBtn.className).not.toContain('pi-btn--primary')
+    expect(host!.textContent).toContain('当前有正在进行的任务，完成后即可补修')
+
+    useWorkflowStore.setState({ activeRuns: [] })
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    genMocks.runFinalizationGeneration.mockImplementation(async () => {
+      await gate
+      openRepairs = []
+      return { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] }
+    })
+    await act(async () => root!.render(<>
+      <RunCapsule />
+      <RunSheet sheet={{ kind: 'run', tab: 'active' }} />
+    </>))
+    await vi.waitFor(() => expect((findButton('一键补修全部') as HTMLButtonElement).disabled).toBe(false))
+    await act(async () => { findButton('一键补修全部')!.click() })
+    await vi.waitFor(() => {
+      const runningCap = host!.querySelector('.stage-capsule[data-kind="character-repairs-running"]')
+      expect(runningCap).not.toBeNull()
+      expect(runningCap!.textContent).toContain('正在补修角色状态')
+      expect(runningCap!.textContent).toContain('1/2')
+    })
+    await act(async () => release())
+    await vi.waitFor(() => expect(host!.querySelector('.stage-capsule[data-kind="character-repairs-running"]')).toBeNull())
+  })
+
+  it('fetchRepairs 失败保留缓存并提供重新加载；mark-step-ok 失败不误报成功；支持全部标记已处理', async () => {
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => {})
+    const successSpy = vi.spyOn(toast, 'success').mockImplementation(() => {})
+    let failList = false
+    let failStepSync = false
+    const baseInvoke = invokeSpy.getMockImplementation()!
+    invokeSpy.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'finalization:character-repairs-list' && failList) throw new Error('DB_BUSY')
+      if (channel === 'db:post-process-get-steps') {
+        return [
+          { stepKey: 'kb_import', label: '导入知识库', critical: true, ok: true, attemptCount: 1 },
+          { stepKey: 'chapter_notes', label: '章节剧情要点', critical: true, ok: true, attemptCount: 1 },
+          { stepKey: 'character_cards', label: '角色状态更新', critical: false, ok: false, attemptCount: 1 },
+        ]
+      }
+      if (channel === 'db:post-process-mark-step-ok' && failStepSync) return { success: false }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => root!.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(host!.querySelectorAll('.run-repair-item')).toHaveLength(2))
+
+    failList = true
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath: SESSION.projectPath, projectSession: SESSION })
+    })
+    await vi.waitFor(() => expect(findButton('重新加载')).toBeTruthy())
+    expect(host!.querySelectorAll('.run-repair-item')).toHaveLength(2)
+
+    failList = false
+    await act(async () => findButton('重新加载')!.click())
+    await vi.waitFor(() => expect(findButton('重新加载')).toBeUndefined())
+
+    failStepSync = true
+    const firstMark = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.trim() === '标记已处理')!
+    await act(async () => firstMark.click())
+    await act(async () => findButton('确认已处理')!.click())
+    await vi.waitFor(() => expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('步骤状态同步失败')))
+    expect(successSpy).not.toHaveBeenCalledWith(expect.stringContaining('标记为已处理'))
+
+    failStepSync = false
+    openRepairs = [makeRepair({ chapterNumber: 2 }), makeRepair({ chapterNumber: 5, kind: 'circuit-broken' })]
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath: SESSION.projectPath, projectSession: SESSION })
+    })
+    await vi.waitFor(() => expect(findButton('全部标记已处理')).toBeTruthy())
+    await act(async () => findButton('全部标记已处理')!.click())
+    const confirmAll = findButton('确认全部已处理')!
+    await act(async () => confirmAll.click())
+    await vi.waitFor(() => expect(host!.querySelector('article[data-state="character-repairs"]')).toBeNull())
+    expect(successSpy).toHaveBeenCalledWith('已将 2 章全部标记为已处理')
+  })
+
+  it('跨项目切换时旧项目的 repairAll finally 不会清空或解锁新项目正在执行的批次', async () => {
+    let resolveProjectA!: () => void
+    const gateA = new Promise<void>(resolve => { resolveProjectA = resolve })
+    let resolveProjectB!: () => void
+    const gateB = new Promise<void>(resolve => { resolveProjectB = resolve })
+    const sessionB: ProjectSessionContext = { projectId: 'p-other', leaseId: 'lease-other', projectPath: 'C:/novels/p-other' }
+    const repairsB = [makeRepair({ chapterNumber: 1, finalizationId: 'fin-b-1', draftId: 201 })]
+    const baseInvoke = invokeSpy.getMockImplementation()!
+    invokeSpy.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      const maybeSession = args.at(-1) as ProjectSessionContext | undefined
+      if (maybeSession?.projectId === sessionB.projectId) {
+        if (channel === 'finalization:character-repairs-list') return [...repairsB]
+        if (channel === 'db:continuity-read-source') {
+          return { status: 'valid', snapshot: { source: { draftId: 201, finalizationId: 'fin-b-1', chapterNumber: 1, contentHash: 'b'.repeat(64) }, chapterTitle: 'B1', content: '正文', projectionGeneration: 1 } }
+        }
+      }
+      return baseInvoke(channel, ...args)
+    })
+    genMocks.runFinalizationGeneration.mockImplementation(async (options: { session: ProjectSessionContext }) => {
+      if (options.session.projectId === SESSION.projectId) await gateA
+      else await gateB
+      return { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] }
+    })
+
+    await act(async () => root!.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(findButton('一键补修全部')).toBeTruthy())
+    await act(async () => { findButton('一键补修全部')!.click() })
+    await vi.waitFor(() => expect(findButton('暂停补修')).toBeTruthy())
+
+    await act(async () => {
+      setActiveProjectSessionContext(sessionB)
+      useProjectStore.setState({
+        currentProject: { id: sessionB.projectId, path: sessionB.projectPath, sessionLease: sessionB.leaseId, name: '新书', novelConfig: {} } as unknown as ProjectData,
+      })
+    })
+    await vi.waitFor(() => expect(findButton('一键补修全部')).toBeTruthy())
+    await act(async () => { findButton('一键补修全部')!.click() })
+    await vi.waitFor(() => expect(findButton('暂停补修')).toBeTruthy())
+
+    await act(async () => resolveProjectA())
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(findButton('暂停补修')).toBeTruthy()
+
+    await act(async () => resolveProjectB())
+    await vi.waitFor(() => expect(findButton('一键补修全部')).toBeTruthy())
   })
 })

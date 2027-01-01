@@ -26,7 +26,7 @@ import { useWorkflowStore } from '../../../stores/workflow-store'
 import { Button } from '../../ui/Button'
 import { usePostProcessStatus, type PostProcessStatusSnapshot } from '../../ui/use-post-process-status'
 import { RepairDiagnosticsDetails } from '../run/CharacterRepairCard'
-import { repairKindLabel, useCharacterRepairs } from '../run/use-character-repairs'
+import { hasRunningProjectWorkflow, repairKindLabel, useCharacterRepairs } from '../run/use-character-repairs'
 import { isChapterFinalizing } from './chapter-lifecycle'
 import { usePostProcessRegenerationState, type StepRefreshOverlay } from './use-post-process-regeneration'
 
@@ -130,6 +130,7 @@ export default function PostProcessSteps({
   const locale = useLocaleStore(activeInterfaceLocale)
   const projectPath = useProjectStore(s => s.currentProject?.path)
   const finalizing = useWorkflowStore(s => isChapterFinalizing(s.activeRuns, projectPath, chapterNumber))
+  const workflowBusy = useWorkflowStore(s => hasRunningProjectWorkflow(s.activeRuns, projectPath))
   const locked = busy || finalizing
   const fallbackPostStatus = usePostProcessStatus(
     getChapterFinalizeScope(chapterNumber),
@@ -148,7 +149,7 @@ export default function PostProcessSteps({
     item => item.chapterNumber === chapterNumber && (draftId === undefined || item.draftId === draftId),
   )
   const repairingThisChapter = chapterRepair !== undefined && repairs.activeFinalizationId === chapterRepair.finalizationId
-  const repairBusy = repairs.batchRunning || repairs.activeFinalizationId !== null || repairs.handlingFinalizationId !== null
+  const repairBusy = repairs.batchRunning || repairs.batchHandling || repairs.activeFinalizationId !== null || repairs.handlingFinalizationId !== null
   const section = useRef<HTMLElement>(null)
   const requested = useStageStore(s => s.postProcessRequest?.chapterNumber === chapterNumber)
   const hasRows = publication !== undefined || steps.length > 0 || chapterRepair !== undefined
@@ -290,7 +291,8 @@ export default function PostProcessSteps({
                 <Button
                   variant="text"
                   size="sm"
-                  disabled={locked || repairBusy}
+                  disabled={locked || repairBusy || workflowBusy}
+                  title={workflowBusy ? text('当前有正在进行的任务，完成后即可补修', 'Another task is running; repair is available once it finishes.', '実行中のタスクがあります。完了後に補修できます') : undefined}
                   aria-busy={repairingThisChapter || undefined}
                   onClick={() => void repairs.repairOne(repair)}
                 >
@@ -323,7 +325,7 @@ export default function PostProcessSteps({
                   )}
                 />
               )}
-              {!repair && refresh?.state === 'failed' && (
+              {refresh?.state === 'failed' && (
                 <details className="stage-ch-post-reason">
                   <summary className="pi-focusable">
                     <ChevronRight size={13} aria-hidden />

@@ -362,9 +362,9 @@ export interface RunFinalizePostProcessParams {
   onlyFailed?: boolean
   retryInvalidResult?: boolean
   stepKeys?: readonly string[]
+  skipStepReasons?: Readonly<Record<string, string>>
   chapterEntities?: readonly string[]
   allowPartialCommit?: boolean
-  overrideModelId?: string
   onCharacterPartialRepair?: (partialRepair: FinalizedCharacterPartialRepairSummary) => void
 }
 
@@ -435,8 +435,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
             slot: { source: this.params.finalizedSource, stepKey },
             modelId: () => {
               const models = useLLMStore.getState().models
-              const resolved = availableGenerationModelId(models, this.params.overrideModelId)
-                ?? generationContext.generationModelId
+              const resolved = generationContext.generationModelId
                 ?? (generationContext.data.generationBatchId
                   ? availableGenerationModelId(models, generationContext.data.finalizationModelId as string | undefined)
                   : null)
@@ -510,6 +509,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
         stopOnFailure: this.params.stopOnFailure,
         onlyFailed: this.params.onlyFailed,
         rerun: stepKeys,
+        skipStepReasons: this.params.skipStepReasons,
         finalizedSource: this.params.finalizedSource,
         cancellation: context,
         projectSession,

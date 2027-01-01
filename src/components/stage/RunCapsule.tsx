@@ -67,6 +67,19 @@ export default function RunCapsule() {
   }
 
   if (runs.length === 0) {
+    if (repairs.batchRunning || repairs.activeFinalizationId !== null) {
+      const label = text('正在补修角色状态', 'Repairing character states', '人物状態を補修中')
+      const progress = repairs.progress
+      const ratio = progress && progress.total > 0 ? progress.completed / progress.total : 0
+      const stepLabel = progress && progress.total > 0 ? `${Math.min(progress.completed + 1, progress.total)}/${progress.total}` : undefined
+      return (
+        <button type="button" className="stage-capsule" data-kind="character-repairs-running" title={label} aria-expanded={sheetOpen} onClick={() => toggle()}>
+          <ProgressRing size={18} stroke={2} ratio={ratio} />
+          <span className="stage-capsule-label">{label}</span>
+          {stepLabel && <b className="stage-capsule-value">{stepLabel}</b>}
+        </button>
+      )
+    }
     const gap = lastEnded && finalizationGap(lastEnded)
     if (gap) {
       const label = finalizationGapLabel(gap, text)

@@ -70,16 +70,11 @@ export const I1642_SCENARIOS = {
             artifact: { artifactId: notesArt.artifactId, revision: notesArt.revision, textHash: notesArt.textHash },
           }, session)
           assert.equal(notesCommit.stepKey, 'chapter_notes')
-          const steps = chapterNumber === 1
-            ? [
-                { key: 'kb_import', label: '导入知识库', critical: true },
-                { key: 'chapter_notes', label: '章节剧情要点', critical: true },
-                { key: 'character_cards', label: '角色状态更新', critical: false },
-              ]
-            : [
-                { key: 'kb_import', label: '导入知识库', critical: true },
-                { key: 'chapter_notes', label: '章节剧情要点', critical: true },
-              ]
+          const steps = [
+            { key: 'kb_import', label: '导入知识库', critical: true },
+            { key: 'chapter_notes', label: '章节剧情要点', critical: true },
+            { key: 'character_cards', label: '角色状态更新', critical: false },
+          ]
           const run = await invoke(page, 'db:post-process-create-run', {
             triggerSourceType: 'chapter_finalize',
             triggerSourceId: String(chapterNumber),
@@ -89,7 +84,11 @@ export const I1642_SCENARIOS = {
           }, projectPath, session)
           assert.equal(run.success, true)
           for (const step of steps) {
-            assert.equal((await invoke(page, 'db:post-process-mark-step-ok', run.id, step.key, projectPath, session)).success, true)
+            if (chapterNumber === 2 && step.key === 'character_cards') {
+              assert.equal((await invoke(page, 'db:post-process-mark-step-failed', run.id, step.key, 'FINALIZED_CHARACTER_EVIDENCE_MISSING', projectPath, session)).success, true)
+            } else {
+              assert.equal((await invoke(page, 'db:post-process-mark-step-ok', run.id, step.key, projectPath, session)).success, true)
+            }
           }
           const repairInput = chapterNumber === 1
             ? {
@@ -143,11 +142,18 @@ export const I1642_SCENARIOS = {
       assert.equal(capsuleText, '2 章角色待补修')
 
       await stage.chapterButton(page, 1).click()
-      const warnStep = page.locator('.stage-ch-post-step[data-state="warn"]')
+      const postSection = page.locator('.stage-ch-post')
+      await postSection.waitFor({ state: 'visible', timeout: 15_000 })
+      await page.locator('.stage-ch-post:not([aria-busy="true"])').waitFor({ state: 'visible', timeout: 15_000 })
+      const warnStep = postSection.locator('.stage-ch-post-step[data-state="warn"]')
       await warnStep.waitFor({ state: 'visible', timeout: 15_000 })
-      const postProcessTitle = await page.locator('.stage-ch-post-title').innerText()
-      assert.doesNotMatch(postProcessTitle, /3 \/ 3 完成|4 \/ 4 完成/u)
+      const postProcessTitle = (await postSection.locator('.stage-ch-post-title').innerText()).replace(/\s+/g, ' ').trim()
+      assert.equal(postProcessTitle, '定稿后处理2 / 3 完成')
       assert.match(await warnStep.innerText(), /部分完成 · 有待修项（1 项）/u)
+      await warnStep.locator('details.stage-ch-post-reason summary').click()
+      await warnStep.locator('.run-repair-diag-code').waitFor({ state: 'visible' })
+      await page.waitForTimeout(150)
+      await shoot('i1642-post-process-1440')
 
       await architecture.open(page)
       await architecture.openCast(page)
@@ -186,16 +192,27 @@ export const I1642_SCENARIOS = {
       await page.setViewportSize({ width: 1440, height: 900 })
       await page.waitForFunction(() => window.innerWidth === 1440)
 
+      const rosterBefore = await invoke(page, 'db:character-roster-read', context.samplePath, session)
+      const linLanBefore = rosterBefore.entries.find(entry => entry.name === '林岚')
+      assert.notEqual(linLanBefore?.currentState?.location, '旧港石阶')
+
       await card.locator('select').selectOption(context.i1642BackupModel.id)
       await card.locator('.run-repair-item').first().getByRole('button', { name: '补修此章', exact: true }).click()
       await card.locator('.run-repair-item').nth(1).waitFor({ state: 'detached', timeout: 30_000 })
       assert.equal(await card.locator('.run-repair-item').count(), 1)
       assert.ok(fake.chats.some(chat => chat.kind === 'character-state' && chat.model === context.i1642BackupModel.modelName), '应使用临时切换的备用模型完成单章补修')
 
+      const rosterAfter = await invoke(page, 'db:character-roster-read', context.samplePath, session)
+      const linLanAfter = rosterAfter.entries.find(entry => entry.name === '林岚')
+      assert.equal(linLanAfter?.currentState?.location, '旧港石阶')
+      assert.equal(linLanAfter?.currentState?.recentEvents, '林岚沿旧港石阶核对灯塔位置')
+
       await card.locator('.run-repair-item').first().getByRole('button', { name: '标记已处理', exact: true }).click()
       const inlineConfirm = card.locator('.pi-inline-confirm')
       await inlineConfirm.waitFor({ state: 'visible', timeout: 5_000 })
       const inlineConfirmStyle = await assertFrameless(inlineConfirm, '标记已处理 InlineConfirm')
+      await page.waitForTimeout(150)
+      await shoot('i1642-inline-confirm-1440')
       await inlineConfirm.getByRole('button', { name: '确认已处理', exact: true }).click()
 
       await card.waitFor({ state: 'detached', timeout: 10_000 })
@@ -203,6 +220,9 @@ export const I1642_SCENARIOS = {
       await castNotice.waitFor({ state: 'detached', timeout: 10_000 })
       const remainingRepairs = await invoke(page, 'finalization:character-repairs-list', session)
       assert.deepEqual(remainingRepairs, [])
+      const ch2Run = await invoke(page, 'db:post-process-get-latest-run', 'chapter_finalize', '2', context.samplePath, session)
+      const ch2Steps = await invoke(page, 'db:post-process-get-steps', ch2Run.id, context.samplePath, session)
+      assert.equal(ch2Steps.find(step => step.stepKey === 'character_cards')?.ok, true, '第 2 章标记已处理后应同步步骤为已完成以保持日后可重抽')
       await page.waitForTimeout(200)
       await shoot('i1642-cleared-1440')
 
@@ -215,6 +235,8 @@ export const I1642_SCENARIOS = {
         overflow1280,
         remainingRepairsCount: remainingRepairs.length,
         repairedWithBackupModel: true,
+        repairedLocation: linLanAfter.currentState.location,
+        ch2StepSyncedOk: true,
       }
     },
   },

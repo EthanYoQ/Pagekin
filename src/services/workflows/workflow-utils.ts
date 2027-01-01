@@ -209,6 +209,7 @@ export interface PipelineOptions {
   onlyFailed?: boolean
   rerun?: readonly string[]
   stopOnFailure?: boolean
+  skipStepReasons?: Readonly<Record<string, string>>
   cancellation?: WorkflowContext
   projectSession?: ProjectSessionContext
 }
@@ -292,6 +293,17 @@ export async function runPostProcessPipeline(
           `  ${step.label} — 已成功，跳过`,
           `  ${step.label} already succeeded; skipping`,
         ))
+        continue
+      }
+
+      const skipReason = options?.skipStepReasons?.[step.key]
+      if (skipReason !== undefined) {
+        completedSteps[step.key] = { ok: false, error: skipReason }
+        const markResult = await invokeForProjectSession(projectSession, 'db:post-process-mark-step-failed', runId, step.key, skipReason, projectPath)
+        if (!markResult.success) {
+          throw authorError(interfaceLocale, titledFallback(note('后处理进度没记下', 'The progress after finalization was not recorded.', '定稿後処理の進み具合を記録できませんでした。'), resultFailure(markResult)))
+        }
+        globalEventBus.emit('POST_PROCESS_UPDATED', { projectPath, projectSession, scope })
         continue
       }
 

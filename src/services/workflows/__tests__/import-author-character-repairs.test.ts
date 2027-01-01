@@ -25,6 +25,7 @@ import { IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION, type ImportRunSnapshot } from
 import type { StepCallbacks, WorkflowContext } from '../../../stores/workflow-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { shown } from '../../../i18n/__tests__/shown-locale'
+import { globalEventBus } from '../../../shared/event-bus'
 import { AuthorError, note } from '../../../shared/failure'
 
 const SESSION = { projectId: 'proj-1642', leaseId: 'lease-1642', projectPath: 'C:\\proj-1642' }
@@ -70,8 +71,15 @@ function makeContext(overrides: Partial<WorkflowContext> = {}): WorkflowContext 
   }
 }
 
-function setupAuthorPostprocessIpc(totalChapters: number) {
+function setupAuthorPostprocessIpc(totalChapters: number, options?: { completedChapters?: number[]; initialRepairs?: Array<Record<string, unknown>> }) {
   let snapshot = authorRun(totalChapters)
+  if (options?.completedChapters?.length) {
+    snapshot = {
+      ...snapshot,
+      completedBatches: { 'author-postprocess': options.completedChapters.map(n => `chapter:${n}`) },
+    }
+  }
+  const initialRepairs = options?.initialRepairs ?? []
   const execution = { owner: OWNER, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
   const chapters = Array.from({ length: totalChapters }, (_, index) => ({
     number: index + 1,
@@ -131,6 +139,8 @@ function setupAuthorPostprocessIpc(totalChapters: number) {
           },
           context: { identity: null },
         }
+      case 'finalization:character-repairs-list':
+        return [...initialRepairs]
       case 'finalization:character-repairs-record': {
         const input = args[0] as Record<string, unknown>
         repairRecords.push(input)
@@ -172,6 +182,7 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
     'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
     'FINALIZED_CHARACTER_EVIDENCE_INVALID',
     'FINALIZED_CHARACTER_FIELD_INVALID',
+    'FINALIZED_CHARACTER_IDENTITY_REQUIRED',
     'FINALIZED_CHARACTER_DUPLICATE_ID',
   ] as const
 
@@ -214,10 +225,12 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
     'NETWORK_ERROR',
     'GENERATION_PROVIDER_AUTH_FAILED',
     'GENERATION_PROVIDER_NO_BALANCE',
+    'GENERATION_STORAGE_FAILED',
+    'GENERATION_CONTEXT_LENGTH_EXCEEDED',
     'FINALIZATION_GENERATION_CONTENT_FILTERED',
     'ROOT_BUDGET_EXHAUSTED',
     'FINALIZATION_GENERATION_SOURCE_CHANGED',
-    'FINALIZED_CHARACTER_IDENTITY_REQUIRED',
+    'FINALIZED_CHARACTER_CONTEXT_CHANGED',
   ] as const)('非白名单错误码 %s 保持 fail-closed 立即中止导入且不登记待修', async code => {
     const { snapshot, repairRecords } = setupAuthorPostprocessIpc(3)
     mocks.executePostProcess.mockImplementation(async () => {
@@ -239,11 +252,11 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
     expect(repairRecords).toHaveLength(0)
   })
 
-  it('连续 3 章白名单失败后触发步骤级熔断：剩余章节 0 次 character_cards 调用且登记 circuit-broken', async () => {
+  it('连续 3 章白名单失败后触发步骤级熔断：剩余章节创建真实行并用 skipStepReasons 跳过模型调用且登记 circuit-broken', async () => {
     const { snapshot, repairRecords } = setupAuthorPostprocessIpc(5)
-    mocks.executePostProcess.mockImplementation(async (params: { chapterNumber: number; stepKeys?: string[] }) => {
-      if (params.stepKeys) {
-        return { allCriticalPassed: true, steps: { kb_import: { ok: true }, chapter_notes: { ok: true } } }
+    mocks.executePostProcess.mockImplementation(async (params: { chapterNumber: number; skipStepReasons?: Record<string, string> }) => {
+      if (params.skipStepReasons?.character_cards) {
+        return { allCriticalPassed: true, steps: { kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: { ok: false, error: params.skipStepReasons.character_cards } } }
       }
       throw new AuthorError({ note: note('失败', 'Failed', '失敗') }, '校验失败', { cause: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' })
     })
@@ -259,10 +272,10 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
     const callbacks: StepCallbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }
     await postprocessStep.executor({} as never, makeContext(), callbacks)
 
-    expect(mocks.recordedParams.slice(0, 3).map(p => p.stepKeys)).toEqual([undefined, undefined, undefined])
-    expect(mocks.recordedParams.slice(3).map(p => p.stepKeys)).toEqual([
-      ['kb_import', 'chapter_notes'],
-      ['kb_import', 'chapter_notes'],
+    expect(mocks.recordedParams.slice(0, 3).map(p => p.skipStepReasons)).toEqual([undefined, undefined, undefined])
+    expect(mocks.recordedParams.slice(3).map(p => p.skipStepReasons)).toEqual([
+      { character_cards: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' },
+      { character_cards: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' },
     ])
     expect(repairRecords.map(r => [r.chapterNumber, r.kind, r.failureCode])).toEqual([
       [1, 'chapter-failed', 'FINALIZED_CHARACTER_EVIDENCE_MISSING'],
@@ -275,10 +288,13 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
       .toContain('已连续 3 章角色状态提取失败，已自动暂停后续章节的角色卡提取以节省调用')
   })
 
-  it('第 3 章部分提交成功重置连续失败计数，后续单章失败不误触发熔断', async () => {
+  it('第 3 章部分提交成功重置连续失败计数并广播刷新，后续单章失败不误触发熔断', async () => {
     const { snapshot, repairRecords } = setupAuthorPostprocessIpc(6)
-    mocks.executePostProcess.mockImplementation(async (params: { chapterNumber: number }) => {
+    const refreshed = vi.fn()
+    const off = globalEventBus.on('REFRESH_RESOURCE', refreshed)
+    mocks.executePostProcess.mockImplementation(async (params: { chapterNumber: number; onCharacterPartialRepair?: (s: unknown) => void }) => {
       if (params.chapterNumber === 3) {
+        params.onCharacterPartialRepair?.({ recordId: 'fcr:fin-3', failedCount: 1, failedItems: [] })
         return { allCriticalPassed: true, steps: { kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: { ok: true } } }
       }
       if (params.chapterNumber === 6) {
@@ -297,13 +313,84 @@ describe('import-workflow author-postprocess 白名单放行与连续 3 章步�
     const postprocessStep = workflow.steps.find(step => step.name.key === 'import.author-postprocess')!
     const callbacks: StepCallbacks = { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() }
     await postprocessStep.executor({} as never, makeContext(), callbacks)
+    off()
 
-    expect(mocks.recordedParams.every(p => p.stepKeys === undefined)).toBe(true)
+    expect(mocks.recordedParams.every(p => p.skipStepReasons === undefined)).toBe(true)
+    expect(refreshed).toHaveBeenCalled()
     expect(repairRecords.map(r => [r.chapterNumber, r.kind])).toEqual([
       [1, 'chapter-failed'],
       [2, 'chapter-failed'],
       [4, 'chapter-failed'],
       [5, 'chapter-failed'],
+    ])
+  })
+
+  it('导入中断续跑时根据已完成章与 fcr: 记录零迁移还原熔断状态，不再重复烧 3 次角色调用', async () => {
+    const { snapshot, repairRecords } = setupAuthorPostprocessIpc(5, {
+      completedChapters: [1, 2, 3],
+      initialRepairs: [1, 2, 3].map(n => ({
+        chapterNumber: n,
+        finalizationId: `fin-${n}`,
+        kind: 'chapter-failed',
+        failureCode: 'FINALIZED_CHARACTER_IDENTITY_REQUIRED',
+      })),
+    })
+    mocks.executePostProcess.mockResolvedValue({ allCriticalPassed: true, steps: { kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: { ok: false } } })
+
+    const workflow = createImportWorkflow({
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      run: snapshot,
+      executionOwner: OWNER,
+      authorChapterNumbers: [1, 2, 3, 4, 5],
+    })
+    const postprocessStep = workflow.steps.find(step => step.name.key === 'import.author-postprocess')!
+    await postprocessStep.executor({} as never, makeContext(), { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })
+
+    expect(mocks.recordedParams.map(p => [p.chapterNumber, p.skipStepReasons])).toEqual([
+      [4, { character_cards: 'FINALIZED_CHARACTER_IDENTITY_REQUIRED' }],
+      [5, { character_cards: 'FINALIZED_CHARACTER_IDENTITY_REQUIRED' }],
+    ])
+    expect(repairRecords.map(r => [r.chapterNumber, r.kind, r.failureCode])).toEqual([
+      [4, 'circuit-broken', 'FINALIZED_CHARACTER_IDENTITY_REQUIRED'],
+      [5, 'circuit-broken', 'FINALIZED_CHARACTER_IDENTITY_REQUIRED'],
+    ])
+  })
+
+  it('导入中断续跑时前 2 章 chapter-failed 恢复计数为 2，第 3 章再败即熔断第 4 章', async () => {
+    const { snapshot, repairRecords } = setupAuthorPostprocessIpc(4, {
+      completedChapters: [1, 2],
+      initialRepairs: [1, 2].map(n => ({
+        chapterNumber: n,
+        finalizationId: `fin-${n}`,
+        kind: 'chapter-failed',
+        failureCode: 'FINALIZED_CHARACTER_FIELD_INVALID',
+      })),
+    })
+    mocks.executePostProcess.mockImplementation(async (params: { chapterNumber: number; skipStepReasons?: Record<string, string> }) => {
+      if (params.skipStepReasons?.character_cards) {
+        return { allCriticalPassed: true, steps: { kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: { ok: false } } }
+      }
+      throw new AuthorError({ note: note('失败', 'Failed', '失敗') }, '校验失败', { cause: 'FINALIZED_CHARACTER_FIELD_INVALID' })
+    })
+
+    const workflow = createImportWorkflow({
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      run: snapshot,
+      executionOwner: OWNER,
+      authorChapterNumbers: [1, 2, 3, 4],
+    })
+    const postprocessStep = workflow.steps.find(step => step.name.key === 'import.author-postprocess')!
+    await postprocessStep.executor({} as never, makeContext(), { log: vi.fn(), setProgress: vi.fn(), appendText: vi.fn() })
+
+    expect(mocks.recordedParams.map(p => [p.chapterNumber, p.skipStepReasons])).toEqual([
+      [3, undefined],
+      [4, { character_cards: 'FINALIZED_CHARACTER_FIELD_INVALID' }],
+    ])
+    expect(repairRecords.map(r => [r.chapterNumber, r.kind])).toEqual([
+      [3, 'chapter-failed'],
+      [4, 'circuit-broken'],
     ])
   })
 })
