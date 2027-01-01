@@ -577,9 +577,9 @@ function findOutlineEndOffset(
   const afterFirstLine = firstBreak === -1 ? afterHeader.length : firstBreak + 1
   let scannedH1 = 0
   let sawOutlineH1 = false
-  let provisional: { offset: number; firstNumber: number } | undefined
-  let fallback: { offset: number; firstNumber: number } | undefined
-  let candidate: { offset: number; firstNumber: number; run: number; prevNum: number; repeated: boolean } | undefined
+  let outlineCompact = false
+  let fallback: { offset: number; firstNumber: number; blankAfter: boolean; afterOutlineH1: boolean } | undefined
+  let candidate: { offset: number; firstNumber: number; run: number; prevNum: number; repeated: boolean; broken: boolean } | undefined
   let prevNum = -1
   let consumed = 0
   for (const match of afterHeader.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
@@ -596,19 +596,11 @@ function findOutlineEndOffset(
     if (entryNum === undefined) continue
     const hasRuleBefore = ruleSeparatorStart(afterHeader, 0, match.index) !== -1
     if (level > 1 && !hasRuleBefore) continue
+    const blankAfter = hasBlankLineAfter(afterHeader, match.index + match[0].length)
     scannedH1++
-    if (provisional) {
-      if (!hasRuleBefore && level === 1 && entryNum > provisional.firstNumber) {
-        sawOutlineH1 = true
-        prevNum = entryNum
-        provisional = undefined
-        continue
-      }
-      return provisional
-    }
     if (!hasRuleBefore) {
       if (level === 1 && entryNum > 0) {
-        if (!sawOutlineH1) { sawOutlineH1 = true; prevNum = entryNum }
+        if (!sawOutlineH1) { sawOutlineH1 = true; outlineCompact = !blankAfter; prevNum = entryNum }
         else if (!candidate && entryNum > prevNum) { fallback = undefined; prevNum = entryNum }
         else if (candidate && candidate.run === 1 && entryNum > candidate.prevNum) {
           fallback = undefined; candidate = undefined; prevNum = entryNum
@@ -616,16 +608,16 @@ function findOutlineEndOffset(
       }
     } else if (!sawOutlineH1) {
       if (hasContentBeforeRule(afterHeader, afterFirstLine, match.index)) {
-        provisional = { offset: match.index, firstNumber: entryNum }
-      } else {
-        sawOutlineH1 = true
-        fallback = { offset: match.index, firstNumber: entryNum }
-        prevNum = entryNum
+        return { offset: match.index, firstNumber: entryNum }
       }
+      sawOutlineH1 = true
+      outlineCompact = !blankAfter
+      fallback = { offset: match.index, firstNumber: entryNum, blankAfter, afterOutlineH1: false }
+      prevNum = entryNum
     } else if (!candidate) {
-      fallback ??= { offset: match.index, firstNumber: entryNum }
+      fallback ??= { offset: match.index, firstNumber: entryNum, blankAfter, afterOutlineH1: true }
       if (entryNum <= prevNum) {
-        candidate = { offset: match.index, firstNumber: entryNum, run: 1, prevNum: entryNum, repeated: entryNum === prevNum }
+        candidate = { offset: match.index, firstNumber: entryNum, run: 1, prevNum: entryNum, repeated: entryNum === prevNum, broken: false }
         prevNum = entryNum
       } else if (entryNum > prevNum + 1) break
       else prevNum = entryNum
@@ -635,15 +627,21 @@ function findOutlineEndOffset(
       prevNum = entryNum
       if (candidate.run >= 2) break
     } else if (candidate.run === 1 && entryNum === candidate.prevNum) {
-      candidate = { offset: match.index, firstNumber: entryNum, run: 1, prevNum: entryNum, repeated: true }
+      candidate = { offset: match.index, firstNumber: entryNum, run: 1, prevNum: entryNum, repeated: true, broken: false }
       prevNum = entryNum
-    } else break
+    } else {
+      candidate.broken = true
+      break
+    }
     if (scannedH1 >= maxH1Scan) break
   }
-  if (provisional) return provisional
-  return candidate && (candidate.run >= 2 || candidate.repeated)
-    ? { offset: candidate.offset, firstNumber: candidate.firstNumber }
+  const keepFlashbackFallback = Boolean(
+    fallback?.afterOutlineH1 && fallback.blankAfter && (outlineCompact || candidate?.broken),
+  )
+  const chosen = candidate && (candidate.run >= 2 || candidate.repeated || !keepFlashbackFallback)
+    ? candidate
     : fallback
+  return chosen ? { offset: chosen.offset, firstNumber: chosen.firstNumber } : undefined
 }
 
 function stripPagekinExportFrontMatter(

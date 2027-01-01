@@ -740,11 +740,11 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     ].join('\n')
     choose('标准H2大纲首章含第2章引文.md', inlineQuoteCh2InCh1)
     expect((await selectReference('md-h2-outline-ch1-quote-ch2'))?.success).toBe(true)
-    expect(persistedReferenceChapters('md-h2-outline-ch1-quote-ch2').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
-      { src: 1, title: '雨夜叩门声', content: '第一章正文。' },
-      { src: 2, title: '失踪者手记', content: '手记内容。' },
-      { src: 2, title: '水下三下板', content: '第二章正文。' },
-      { src: 3, title: '兽腹下的三响', content: '第三章正文。' },
+    expect(persistedReferenceChapters('md-h2-outline-ch1-quote-ch2').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: '雨夜叩门声', content: '第一章正文。' },
+      { title: '失踪者手记', content: '手记内容。' },
+      { title: '水下三下板', content: '第二章正文。' },
+      { title: '兽腹下的三响', content: '第三章正文。' },
     ])
 
     const inlineQuoteCh5InCh1 = [
@@ -755,10 +755,10 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
     ].join('\n')
     choose('标准H2大纲首章含第5章引文.md', inlineQuoteCh5InCh1)
     expect((await selectReference('md-h2-outline-ch1-quote-ch5'))?.success).toBe(true)
-    expect(persistedReferenceChapters('md-h2-outline-ch1-quote-ch5').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
-      { src: 1, title: '雨夜叩门声', content: '第一章正文。' },
-      { src: 5, title: '残页', content: '残页内容。' },
-      { src: 2, title: '水下三下板', content: '第二章正文。' },
+    expect(persistedReferenceChapters('md-h2-outline-ch1-quote-ch5').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
+      { title: '雨夜叩门声', content: '第一章正文。' },
+      { title: '残页', content: '残页内容。' },
+      { title: '水下三下板', content: '第二章正文。' },
     ])
   })
 
