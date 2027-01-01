@@ -6871,3 +6871,31 @@ describe('reasoning readiness before dispatch', () => {
     expect(readiness.invalidateNegativeCache).toHaveBeenCalledExactlyOnceWith(f.model.id, resolveAutoProbeFingerprint(f.model), f.model.apiKey)
   })
 })
+
+describe('readContext model reasoning capability (#1652)', () => {
+  it('exposes frozen model reasoning capability in readContext across non-reasoning, reasoning, unverified, and legacy records', () => {
+    const f = fixture()
+    const unverifiedRun = f.owner.begin({ ...f.begin, uiActionNonce: 'unverified-reasoning' })
+    expect(f.owner.readContext(unverifiedRun.handle).modelReasoning).toBeNull()
+
+    const resolveCapabilities = providerPresets.resolveModelProfileCapabilities
+    const nonReasoningSpy = vi.spyOn(providerPresets, 'resolveModelProfileCapabilities').mockImplementation(profile =>
+      profile.modelName === 'gpt-4.1'
+        ? { contextWindowTokens: 1_047_576, maxOutputTokens: 32_768, reasoning: false, structuredOutput: true, usage: true }
+        : resolveCapabilities(profile))
+    cleanups.push(() => nonReasoningSpy.mockRestore())
+    const nonReasoningRun = f.owner.begin({ ...f.begin, uiActionNonce: 'non-reasoning' })
+    expect(f.owner.readContext(nonReasoningRun.handle).modelReasoning).toBe(false)
+    nonReasoningSpy.mockRestore()
+
+    Object.assign(f.model, { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', modelName: 'deepseek-v4-flash' })
+    const reasoningRun = f.owner.begin({ ...f.begin, uiActionNonce: 'verified-reasoning' })
+    expect(f.owner.readContext(reasoningRun.handle).modelReasoning).toBe(true)
+
+    const row = f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').get(reasoningRun.handle.runId) as { binding_json: string }
+    const legacyBinding = JSON.parse(row.binding_json) as { sourceManifest: { modelReceipt: { capabilityEvidence?: Record<string, unknown> } } }
+    delete legacyBinding.sourceManifest.modelReceipt.capabilityEvidence?.reasoning
+    f.db.prepare('UPDATE generation_runs SET binding_json=? WHERE run_id=?').run(JSON.stringify(legacyBinding), reasoningRun.handle.runId)
+    expect(f.reopen().readContext(reasoningRun.handle).modelReasoning).toBeNull()
+  })
+})

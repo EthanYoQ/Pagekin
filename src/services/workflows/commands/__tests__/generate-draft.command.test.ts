@@ -5903,6 +5903,81 @@ ${headingPrefix}第3章：潮门
     expectNoDraftPersistence(invoke)
   })
 
+  describe('draft recovery reasoning capability parity (#1652)', () => {
+    function setupShortTruncatedRecovery(modelReasoning: boolean | null | undefined, includeField: boolean) {
+      const handle: MainGenerationRunHandle = { projectId: 'generation-runtime', epoch: 'lease-generation-runtime', rootActionId: '原根', runId: '原短截断' }
+      const f = setup({ runtime: fakeOutcomes(), mainDefault: true, resumeHandle: handle, wordsTarget: 900 })
+      f.context.generationModelId = '合成模型'
+      const seed = Array.from({ length: 4 }, (_, index) => `雾钟第${index + 1}次提前响起，林岚记下潮位。`).join('')
+      const addition = `${'灯塔钟声再次响起，林岚顺着湿滑石阶走入雾中。'.repeat(15)}`
+      const expected = composeDraftVisibleContinuation(seed, addition, DRAFT_VISIBLE_TEXT_VERSION)
+      const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+      const view: MainGenerationRunView = { handle, status: 'running', nonReplayable: false, artifacts: [] }
+      const original = f.invoke.getMockImplementation()!
+      f.invoke.mockImplementation(async (channel, ...args) => {
+        if (channel === 'generation:read') return view
+        if (channel === 'generation:read-context') return {
+          draftSave: { kind: 'absent' },
+          modelId: '合成模型',
+          ...(includeField ? { modelReasoning } : {}),
+          handle,
+          operation: 'chapter-draft',
+          chapterNumber: 1,
+          authorInputs: [
+            { id: 'draft:chapter-info', text: JSON.stringify({ chapterNumber: 1, title: '第一章', role: '开端', purpose: '建立冲突', characters: [], keyEvents: '开端' }) },
+            { id: 'draft:author-config', text: JSON.stringify(useProjectStore.getState().currentProject!.novelConfig) },
+            { id: 'draft:target-units', text: '900' },
+          ],
+          selectedDraftIds: [],
+          selectedFinalizedDraftIds: [],
+          selectedBlueprintChapterNumbers: [1, 2, 3, 4, 5, 6],
+          knowledgeSnapshot: { version: 1, state: 'empty', storageState: 'absent', query: '第一章 开端', topK: 5, canonicalRevision: null, documentsRevision: null, items: [] },
+          composition: { algorithm: DRAFT_VISIBLE_TEXT_VERSION, text: seed, textHash: hash(seed), artifactIds: ['原短片'], sources: [] },
+          lastCompositionFinishReason: 'length',
+          attemptedPurposes: ['chapter-draft'],
+        }
+        if (channel === 'generation:execute') {
+          expect((args[0] as { task: GenerationTask }).task.purpose).toBe('chapter-draft-continuation')
+          const result = outcome(addition, 'stop')
+          result.receipt.visibleArtifact = { artifactId: '续片', attemptId: '续请求', revision: 1, textHash: hash(addition) }
+          return { outcome: result, run: view }
+        }
+        if (channel === 'generation:compose-visible') {
+          expect(args[1]).toEqual(['原短片', '续片'])
+          return { algorithm: DRAFT_VISIBLE_TEXT_VERSION, artifactIds: ['原短片', '续片'], text: expected, textHash: hash(expected), sources: [] }
+        }
+        if (channel === 'generation:commit-draft') return { success: true, id: 19, version: 1, content: expected, contentHash: hash(expected) }
+        return original(channel, ...args)
+      })
+      return { f, expected }
+    }
+
+    it('continues a short truncated draft when recovering a non-reasoning model', async () => {
+      const { f, expected } = setupShortTruncatedRecovery(false, true)
+      await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
+      expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:execute')).toHaveLength(1)
+      expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:commit-draft')).toHaveLength(1)
+    })
+
+    it('refuses to continue a short truncated draft when recovering a reasoning model', async () => {
+      const { f } = setupShortTruncatedRecovery(true, true)
+      await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks }))
+        .rejects.toThrow('思考用光了输出额度')
+      expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:execute')).toHaveLength(0)
+      expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:commit-draft')).toHaveLength(0)
+    })
+
+    it.each([
+      ['missing field', undefined, false],
+      ['null capability', null, true],
+    ] as const)('continues a short truncated draft safely when recovery context has %s', async (_label, value, includeField) => {
+      const { f, expected } = setupShortTruncatedRecovery(value, includeField)
+      await expect(f.command.execute({ step: {}, context: f.context, callbacks: f.callbacks })).resolves.toBe(expected)
+      expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:execute')).toHaveLength(1)
+      expect(f.invoke.mock.calls.filter(([channel]) => channel === 'generation:commit-draft')).toHaveLength(1)
+    })
+  })
+
   it('aborts a cancelled run before any database version query or commit', async () => {
     let resolveAttempt: ((value: GenerationOutcome) => void) | undefined
     const runtime = fakeRuntime(() => new Promise<GenerationOutcome>(resolve => {
