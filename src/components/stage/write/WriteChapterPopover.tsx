@@ -97,8 +97,8 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   useEffect(() => {
     if (writeRequest?.chapterNumber !== chapterNumber) return
     useStageStore.setState({ writeRequest: null })
-    show()
-  }, [writeRequest, chapterNumber, show])
+    if (!disabled) show()
+  }, [writeRequest, chapterNumber, disabled, show])
 
   useEffect(() => {
     if (!open) return
@@ -239,7 +239,7 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
     </span>
   )
   const threadHint = queued || taskCount > 0 && (
-    <Button variant="text" size="sm" onClick={show}>
+    <Button variant="text" size="sm" disabled={disabled} onClick={show}>
       {text(`本章要处理 ${taskCount} 条线索`, `${taskCount} ${pluralEn(taskCount, 'thread')} to handle here`, `この章で扱う伏線は${taskCount}件`)}
     </Button>
   )

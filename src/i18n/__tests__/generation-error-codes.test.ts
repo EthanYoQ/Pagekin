@@ -653,6 +653,7 @@ const UNREGISTERED: Record<string, readonly string[]> = {
     'IMPORT_SOURCE_SIZE_INVALID',
     'DRAFT_NOT_EDITABLE',
   ],
+  selfLocalizedAuthorError: ['BLUEPRINT_RENAME_REFRESH_REQUIRED'],
 }
 
 const sourceFiles = () => ['electron', 'src'].flatMap(dir => repoSourceFiles(dir))

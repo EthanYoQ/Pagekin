@@ -3,12 +3,13 @@ import { resolveStateEffectiveChapter } from '../../src/shared/character-continu
 import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { CHARACTER_ROSTER_SCHEMA_VERSION, CHARACTER_STATE_TEXT_FIELDS, DEFAULT_CHARACTER_CONTEXT_INCLUSION,
-  type CharacterRosterCommitRequest, type CharacterRosterCommitReceipt, type CharacterRosterEntry,
+  type CharacterRenameRecord, type CharacterRosterCommitRequest, type CharacterRosterCommitReceipt, type CharacterRosterEntry,
   type CharacterRosterCharacterState, type CharacterStateFieldProvenance } from '../../src/shared/character-roster'
 import { CharacterRosterRepository, commitCharacterIdentities, normalizeAuthorRosterEntry,
   refreshCharacterIdentityProjection, type CharacterIdentityCommitRequest } from '../repositories/character-roster-repository'
 import { hasCharacterIdentitySchema } from '../repositories/character-repository'
 import { deleteCharacterRelationship, readStateChapterRange, writeCharacterStateField } from '../repositories/character-continuity-repository'
+import { readPreCommitCharacterAliases, syncRenamedCharactersInBlueprintsAndScanImpact } from './character-rename-sync'
 
 const fields = ['name', 'role', 'gender', 'age', 'appearance', 'personality', 'background', 'abilities', 'motivation', 'arc', 'notes'] as const
 const draftId = /^draft:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/iu
@@ -129,6 +130,14 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
       identity.relationships.push({ ...(draftId.test(entry.characterId) ? { sourceSelectionKey: entry.characterId } : { sourceCharacterId: entry.characterId }),
         ...(draftId.test(relation.targetCharacterId!) ? { targetSelectionKey: relation.targetCharacterId } : { targetCharacterId: relation.targetCharacterId }), relation: relation.relation })
     }
+    const renames: CharacterRenameRecord[] = []
+    for (const entry of request.entries) {
+      const before = original.get(entry.characterId)
+      if (before && before.name !== entry.name) {
+        renames.push({ characterId: entry.characterId, previousName: before.name, newName: entry.name })
+      }
+    }
+    const preAllAliases = renames.length > 0 ? readPreCommitCharacterAliases(db) : []
     const committed = commitCharacterIdentities(db, identity, () => { assertCurrent(); return true })
     const created = new Map(committed.created.map(item => [item.selectionKey, item.characterId]))
     const chapterRange = readStateChapterRange(db)
@@ -158,6 +167,22 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
         }
       }
     }
+    const renameImpact = renames.length > 0
+      ? syncRenamedCharactersInBlueprintsAndScanImpact(db, {
+          renames,
+          preActiveCharacters: current.entries.map(entry => ({
+            characterId: entry.characterId!,
+            name: entry.name,
+            aliases: entry.aliases,
+          })),
+          preAllAliases,
+          postActiveCharacters: request.entries.map(entry => ({
+            characterId: created.get(entry.characterId) ?? entry.characterId,
+            name: entry.name,
+            aliases: entry.aliases,
+          })),
+        })
+      : undefined
     refreshCharacterIdentityProjection(db)
     const snapshot = CharacterRosterRepository.read(db)
     if (snapshot.identityRevision !== committed.revision || snapshot.revision !== current.revision + 1
@@ -174,7 +199,8 @@ export function commitAuthorCharacterRoster(db: Database.Database, candidate: Ch
       if (expectedState && (!observed.currentState || CHARACTER_STATE_TEXT_FIELDS.some(field => observed.currentState![field] !== expectedState[field]))) throw new Error('CHARACTER_AUTHOR_READBACK_FAILED')
     }
     const receipt: CharacterRosterCommitReceipt = JSON.parse(JSON.stringify({ operationId: request.operationId, payloadHash: requestHash,
-      revision: snapshot.revision, idempotent: false, snapshot, created: committed.created }))
+      revision: snapshot.revision, idempotent: false, snapshot, created: committed.created,
+      ...(renameImpact ? { renameImpact } : {}) }))
     const approval = db.prepare('SELECT payload_hash,receipt_json FROM character_identity_approvals WHERE operation_id=?').get(approvalId) as { payload_hash: string; receipt_json: string }
     const saved: Envelope = { version: 1, kind: 'author-roster', requestHash, receipt, receiptHash: hash(JSON.stringify(receipt)),
       approvalId, approvalPayloadHash: approval.payload_hash, approvalReceiptHash: hash(approval.receipt_json) }

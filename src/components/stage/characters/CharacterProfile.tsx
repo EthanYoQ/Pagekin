@@ -13,6 +13,7 @@ import { authorStateEdit, CHARACTER_STATE_FIELDS, stateFieldView } from '../../e
 import RelationshipGraph from '../../editor/RelationshipGraph'
 import { useCharacterAvatar } from '../../editor/use-character-avatar'
 import { useCharacterProfile } from '../../editor/use-character-profile'
+import { CharacterRenameImpactNotice } from '../../characters/CharacterRenameImpactNotice'
 import { Button } from '../../ui/Button'
 import { DangerConfirm } from '../../ui/DangerConfirm'
 import { EmptyState } from '../../ui/EmptyState'
@@ -248,6 +249,7 @@ export default function CharacterProfile({ projectKey }: { projectKey: string })
       </div>
 
       <div className="cast-profile-body">
+        <CharacterRenameImpactNotice projectKey={projectKey} />
         {view === 'graph' ? (
           <div className="cast-graph">
             <RelationshipGraph

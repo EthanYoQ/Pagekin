@@ -35,6 +35,7 @@ import { requireWorkflowProjectSession } from './workflow-project-session'
 import { specificWriteFailure } from '../specific-write-failure'
 import { authorError, authorErrorOr, catalogNote, caughtFailure, errorCodeOf, failureText, resultFailure, titledFallback } from '../../i18n/app-errors'
 import { AuthorError, failureCode, note, type AuthorNote } from '../../shared/failure'
+import { isBlueprintRenameSaveBlocked, onDirectoryBlueprintsLoaded } from '../../shared/blueprint-rename-refresh'
 import { planningRecoverable } from '../../shared/planning-recovery'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
 
@@ -189,12 +190,29 @@ export function parseTextBlueprintsStrict(
   }
 }
 
+export function blueprintRenameRefreshRequiredError(interfaceLocale: ErrorDisplayLocale) {
+  return authorError(interfaceLocale, {
+    code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED',
+    note: note(
+      '角色改名后蓝图尚未刷新，已暂停保存。请先重新加载蓝图。',
+      'Blueprints have not refreshed after a character rename. Reload blueprints before saving.',
+      '人物名変更後の再読み込みが未完了です。先にブループリントを再読み込みしてください。',
+    ),
+  })
+}
+
+function assertBlueprintRenameRefreshSettled(projectSession: ProjectSessionContext, interfaceLocale: ErrorDisplayLocale): void {
+  if (isBlueprintRenameSaveBlocked(projectSession)) throw blueprintRenameRefreshRequiredError(interfaceLocale)
+}
+
 export async function loadDirectoryBlueprints(
   expectedProjectPath: string,
   projectSession: ProjectSessionContext,
 ): Promise<ChapterBlueprint[]> {
   const blueprints = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-get-all', expectedProjectPath)
-  return blueprints.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  const sorted = blueprints.sort((a, b) => a.chapterNumber - b.chapterNumber)
+  onDirectoryBlueprintsLoaded(projectSession, sorted)
+  return sorted
 }
 
 export async function saveChapterBlueprint(
@@ -203,6 +221,7 @@ export async function saveChapterBlueprint(
   projectSession: ProjectSessionContext,
   interfaceLocale: ErrorDisplayLocale,
 ): Promise<void> {
+  assertBlueprintRenameRefreshSettled(projectSession, interfaceLocale)
   const result = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-upsert', blueprint, expectedProjectPath)
   if (!result.success) {
     throw authorErrorOr(interfaceLocale, resultFailure(result), catalogNote('error.blueprintWriteFailed'))
@@ -215,6 +234,7 @@ export async function saveAllBlueprints(
   projectSession: ProjectSessionContext,
   interfaceLocale: ErrorDisplayLocale,
 ): Promise<void> {
+  assertBlueprintRenameRefreshSettled(projectSession, interfaceLocale)
   const result = await ipc.invokeWithProjectSession(projectSession, 'db:blueprint-upsert-many', blueprints, expectedProjectPath)
   if (!result.success) {
     throw authorErrorOr(interfaceLocale, resultFailure(result), catalogNote('error.blueprintWriteFailed'))

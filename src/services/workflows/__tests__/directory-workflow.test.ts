@@ -5,6 +5,7 @@ import {
   resolveDirectoryContinuation,
   terminalDirectoryProgress,
   commitDirectoryBlueprintRange,
+  loadDirectoryBlueprints,
   parseTextBlueprints,
   parseTextBlueprintsStrict,
   createDirectoryWorkflow,
@@ -12,6 +13,14 @@ import {
   saveChapterBlueprint,
   type ChapterBlueprint,
 } from '../directory-workflow'
+import {
+  clearPendingBlueprintRenameSync,
+  getPendingBlueprintRenameRefreshSnapshot,
+  isBlueprintRenameSaveBlocked,
+  onDirectoryBlueprintsLoaded,
+  recordBlueprintRenameRefreshRequired,
+  registerMountedBlueprintEditor,
+} from '../../../shared/blueprint-rename-refresh'
 import { useProjectStore } from '../../../stores/project-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
@@ -394,6 +403,97 @@ describe('blueprint persistence helpers', () => {
       session,
       shown('en-US'),
     )).rejects.toThrow(/^The blueprints were not saved\. Something unexpected went wrong\. Try again\.$/u)
+  })
+
+  it('蓝图数据库读取成功后若改名账本协调抛出异常：不伪装成远端加载失败，保留失败项并隔离后续项执行', async () => {
+    stubIpcInvoke([blueprint])
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const editor = registerMountedBlueprintEditor(session)
+    let firstAttempt = 0
+    const secondReconciler = vi.fn()
+    try {
+      recordBlueprintRenameRefreshRequired(session, () => {
+        firstAttempt += 1
+        if (firstAttempt === 1) throw new Error('LEDGER_PERSIST_FAILED')
+      }, { keepWhenUnmounted: true })
+      recordBlueprintRenameRefreshRequired(session, secondReconciler, { keepWhenUnmounted: true })
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(secondReconciler).toHaveBeenCalledTimes(1)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        projectSession: session,
+        hasStaleMountedEditor: true,
+      })
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.size).toBe(0)
+      expect(warnSpy).toHaveBeenCalled()
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(firstAttempt).toBe(2)
+      expect(secondReconciler).toHaveBeenCalledTimes(1)
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(firstAttempt).toBe(2)
+    } finally {
+      editor.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('蓝图页已卸载时完成改名：后台退出保存被 BLUEPRINT_RENAME_REFRESH_REQUIRED 拦截，无挂载读不解锁，重挂载加载后恢复保存', async () => {
+    const invoke = stubIpcInvoke({ success: true })
+    invoke.mockImplementation(async (channel: string) => (channel === 'db:blueprint-get-all' ? [blueprint] : { success: true }))
+    let editor: ReturnType<typeof registerMountedBlueprintEditor> | null = null
+    try {
+      recordBlueprintRenameRefreshRequired(session)
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+      await expect(saveChapterBlueprint(blueprint, 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+      expect(invoke.mock.calls.some(([ch]) => ch === 'db:blueprint-upsert' || ch === 'db:blueprint-upsert-many')).toBe(false)
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+
+      editor = registerMountedBlueprintEditor(session)
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN'))).resolves.toBeUndefined()
+      expect(invoke).toHaveBeenCalledWith('db:blueprint-upsert-many', [blueprint], 'C:/NovelA', session)
+    } finally {
+      editor?.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('蓝图页改名时已挂载但未重载即卸载：残留退出保存仍被拦截，直到重新挂载加载最新蓝图后才解除', async () => {
+    const invoke = stubIpcInvoke({ success: true })
+    const initialEditor = registerMountedBlueprintEditor(session)
+    let remountedEditor: ReturnType<typeof registerMountedBlueprintEditor> | null = null
+    try {
+      recordBlueprintRenameRefreshRequired(session)
+      initialEditor.unregister()
+
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+      expect(invoke).not.toHaveBeenCalled()
+
+      onDirectoryBlueprintsLoaded(session, [blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+      remountedEditor = registerMountedBlueprintEditor(session)
+      onDirectoryBlueprintsLoaded(session, [blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN'))).resolves.toBeUndefined()
+    } finally {
+      initialEditor.unregister()
+      remountedEditor?.unregister()
+      clearPendingBlueprintRenameSync()
+    }
   })
 })
 

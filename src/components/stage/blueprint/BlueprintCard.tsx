@@ -22,6 +22,7 @@ interface BlueprintCardProps {
   previous: ChapterBlueprint | undefined
   row: ChapterRow | undefined
   saving: boolean
+  locked?: boolean
   notices?: ReactNode
   onField: <K extends EditableChapterBlueprintField>(key: K, value: ChapterBlueprint[K]) => void
   onSave: () => void
@@ -49,6 +50,7 @@ export default function BlueprintCard({
   previous,
   row,
   saving,
+  locked = false,
   notices,
   onField,
   onSave,
@@ -85,7 +87,7 @@ export default function BlueprintCard({
         mode={currentValue.trim() ? 'patch' : 'expand'}
         fieldLabel={label}
         currentValue={currentValue}
-        disabled={saving}
+        disabled={saving || locked}
         triggerLabelMode="sr-only"
         onGenerate={async (instruction, modelId, signal) => {
           const result = await onPatchField(field, instruction, modelId, signal)
@@ -103,13 +105,14 @@ export default function BlueprintCard({
   }
 
   const addPeople = () => {
+    if (locked) return
     const names = [...new Set(splitNames(person))].filter(name => !blueprint.characters.includes(name))
     setPerson('')
     if (names.length > 0) onField('characters', [...blueprint.characters, ...names])
   }
 
   const onPersonKey = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isComposing({ isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })) return
+    if (locked || isComposing({ isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })) return
     if (['Enter', ',', '，', '、', ';', '；'].includes(event.key)) {
       event.preventDefault()
       addPeople()
@@ -127,11 +130,11 @@ export default function BlueprintCard({
           <span className="stage-bp-card-status">{text('正文', 'Manuscript', '本文')} · {text(...status)}</span>
           <span className="stage-bp-card-gap" />
           {!row?.hasFinal && onRipplePatch && (
-            <Button variant="text" size="sm" disabled={saving} onClick={onRipplePatch}>
+            <Button variant="text" size="sm" disabled={saving || locked} onClick={onRipplePatch}>
               <WandSparkles size={13} aria-hidden />{text('按指令微调本章…', 'Patch this chapter…', 'この章を指示で微調整…')}
             </Button>
           )}
-          <Button variant="secondary" size="sm" disabled={saving} aria-busy={saving || undefined} onClick={onSave}>
+          <Button variant="secondary" size="sm" disabled={saving || locked} aria-busy={saving || undefined} onClick={onSave}>
             {saving ? text('保存中…', 'Saving…', '保存中…') : text('保存此章', 'Save chapter', 'この章を保存')}
           </Button>
           <Menu
@@ -139,7 +142,7 @@ export default function BlueprintCard({
             icon={<MoreHorizontal size={16} aria-hidden />}
             align="end"
             groups={[{ id: 'danger', tone: 'danger', label: text('危险', 'Danger', '危険な操作'), items: [
-              { id: 'delete', label: text('删除此章…', 'Delete chapter…', 'この章を削除…'), onSelect: onDelete },
+              { id: 'delete', label: text('删除此章…', 'Delete chapter…', 'この章を削除…'), disabled: saving || locked, onSelect: onDelete },
             ] }]}
           />
         </div>
@@ -150,12 +153,13 @@ export default function BlueprintCard({
             className="stage-bp-title"
             aria-label={text('章节标题', 'Chapter title', '章のタイトル')}
             value={blueprint.title}
+            disabled={locked}
             placeholder={text('给这一章起个名字', 'Name this chapter', 'この章のタイトルを入力')}
             onChange={event => onField('title', event.target.value)}
           />
           <label className="stage-bp-role">
             <span className="stage-bp-sr">{text('章节定位', 'Chapter role', '章の役割')}</span>
-            <select value={chapterRoleSelectValue(blueprint.role)} onChange={event => onField('role', event.target.value)}>
+            <select value={chapterRoleSelectValue(blueprint.role)} disabled={locked} onChange={event => onField('role', event.target.value)}>
               {chapterRoleOptions(blueprint.role).map(({ value, labels }) => (
                 <option key={value} value={value}>{labels ? text(labels.zhCN, labels.enUS, labels.jaJP) : value}</option>
               ))}
@@ -187,6 +191,7 @@ export default function BlueprintCard({
                 <Button
                   variant="icon"
                   size="sm"
+                  disabled={locked}
                   aria-label={text(`移除 ${name}`, `Remove ${name}`, `${name}を削除`)}
                   onClick={() => onField('characters', blueprint.characters.filter((_, at) => at !== index))}
                 >
@@ -198,6 +203,7 @@ export default function BlueprintCard({
               id={ids.person}
               className="stage-bp-person-input"
               value={person}
+              disabled={locked}
               placeholder={text('添加人物，回车确认', 'Add a name, press Enter', '人物を追加し、Enterで確定')}
               onChange={event => setPerson(event.target.value)}
               onKeyDown={onPersonKey}
@@ -211,7 +217,7 @@ export default function BlueprintCard({
             <label htmlFor={ids.purpose}>{text('主角小目标', 'Protagonist goal', '主人公の小目標')} <em>{text('本章最想解决的事', 'The main thing to resolve in this chapter', 'この章で最も解決したいこと')}</em></label>
             {renderFieldPatch('purpose', text('主角小目标', 'Protagonist goal', '主人公の小目標'), blueprint.purpose, patchedText => onField('purpose', patchedText))}
           </div>
-          <textarea id={ids.purpose} className="stage-bp-ctl" rows={1} value={blueprint.purpose}
+          <textarea id={ids.purpose} className="stage-bp-ctl" rows={1} value={blueprint.purpose} disabled={locked}
             placeholder={text('这一章主角最想办成什么', 'What the protagonist most wants here', '主人公がこの章で一番成し遂げたいこと')} onChange={event => onField('purpose', event.target.value)} />
         </div>
 
@@ -220,7 +226,7 @@ export default function BlueprintCard({
             <label htmlFor={ids.conflict}>{text('冲突与转折', 'Conflict and turn', '対立と転機')}</label>
             {renderFieldPatch('keyEvents', text('冲突与转折', 'Conflict and turn', '対立と転機'), blueprint.keyEvents, patchedText => onField('keyEvents', patchedText))}
           </div>
-          <textarea id={ids.conflict} className="stage-bp-ctl" rows={1} value={blueprint.keyEvents}
+          <textarea id={ids.conflict} className="stage-bp-ctl" rows={1} value={blueprint.keyEvents} disabled={locked}
             placeholder={text('谁挡了路，局面在哪里转了', 'Who stands in the way, and where it turns', '誰が行く手を阻み、どこで状況が変わるか')} onChange={event => onField('keyEvents', event.target.value)} />
         </div>
 
@@ -229,7 +235,7 @@ export default function BlueprintCard({
             <label htmlFor={ids.hook}>{text('悬念钩子', 'Suspense hook', '次への引き')}</label>
             {renderFieldPatch('suspenseHook', text('悬念钩子', 'Suspense hook', '次への引き'), blueprint.suspenseHook, patchedText => onField('suspenseHook', patchedText))}
           </div>
-          <textarea id={ids.hook} className="stage-bp-ctl" rows={1} value={blueprint.suspenseHook}
+          <textarea id={ids.hook} className="stage-bp-ctl" rows={1} value={blueprint.suspenseHook} disabled={locked}
             placeholder={text('结尾留下什么，让人想看下一章', 'What makes the reader turn to the next chapter', '次の章が気になるように、結末に何を残すか')} onChange={event => onField('suspenseHook', event.target.value)} />
         </div>
 
@@ -237,6 +243,7 @@ export default function BlueprintCard({
           key={`bridge:${blueprint.chapterNumber}`}
           blueprint={blueprint}
           previous={previous}
+          locked={locked}
           onField={onField}
           renderFieldPatch={canPatchField ? renderFieldPatch : undefined}
         />
@@ -248,12 +255,13 @@ export default function BlueprintCard({
             className="stage-bp-ctl"
             rows={1}
             value={blueprint.userGuidance}
+            disabled={locked}
             placeholder={text('不填则完全按蓝图写。', 'Leave blank to follow the blueprint exactly.', '空欄ならブループリントどおりに執筆します。')}
             onChange={event => onField('userGuidance', event.target.value)}
           />
         </div>
 
-        <Notes key={blueprint.chapterNumber} blueprint={blueprint} id={ids.notes} onChange={value => onField('notes', value)} />
+        <Notes key={blueprint.chapterNumber} blueprint={blueprint} id={ids.notes} locked={locked} onChange={value => onField('notes', value)} />
       </div>
     </section>
   )
@@ -262,9 +270,10 @@ export default function BlueprintCard({
 function BridgeFields({
   blueprint,
   previous,
+  locked = false,
   onField,
   renderFieldPatch,
-}: Pick<BlueprintCardProps, 'blueprint' | 'previous' | 'onField'> & {
+}: Pick<BlueprintCardProps, 'blueprint' | 'previous' | 'locked' | 'onField'> & {
   renderFieldPatch?: (
     field: BlueprintRippleField,
     label: string,
@@ -300,7 +309,7 @@ function BridgeFields({
               )}
             </div>
             {field.key === 'povCharacter' ? (
-              <select id={`${id}-${field.key}`} className="stage-bp-pov" value={pov} onChange={event => onField('povCharacter', event.target.value)}>
+              <select id={`${id}-${field.key}`} className="stage-bp-pov" value={pov} disabled={locked} onChange={event => onField('povCharacter', event.target.value)}>
                 <option value="">{say(field.placeholder)}</option>
                 {blueprint.characters.map((name, index) => <option key={`${index}:${name}`} value={name}>{name}</option>)}
                 {pov && !blueprint.characters.includes(pov) && (
@@ -308,11 +317,11 @@ function BridgeFields({
                 )}
               </select>
             ) : (
-              <textarea id={`${id}-${field.key}`} className="stage-bp-ctl" rows={1} value={blueprint[field.key] ?? ''}
+              <textarea id={`${id}-${field.key}`} className="stage-bp-ctl" rows={1} value={blueprint[field.key] ?? ''} disabled={locked}
                 placeholder={say(field.placeholder)} onChange={event => onField(field.key, event.target.value)} />
             )}
             {field.key === 'startState' && carried && (
-              <Button variant="text" size="sm" className="stage-bp-carry" onClick={() => onField('startState', carried.endState)}>
+              <Button variant="text" size="sm" className="stage-bp-carry" disabled={locked} onClick={() => onField('startState', carried.endState)}>
                 {text(`沿用第 ${carried.chapterNumber} 章的终点`, `Use the end of chapter ${carried.chapterNumber}`, `第${carried.chapterNumber}章の終わりを引き継ぐ`)}
               </Button>
             )}
@@ -323,7 +332,7 @@ function BridgeFields({
   )
 }
 
-function Notes({ blueprint, id, onChange }: { blueprint: ChapterBlueprint; id: string; onChange: (value: string) => void }) {
+function Notes({ blueprint, id, locked = false, onChange }: { blueprint: ChapterBlueprint; id: string; locked?: boolean; onChange: (value: string) => void }) {
   const text = useLocaleStore(s => s.text)
   const locale = useLocaleStore(s => s.locale)
   const [editingNotes, setEditingNotes] = useState(false)
@@ -331,7 +340,7 @@ function Notes({ blueprint, id, onChange }: { blueprint: ChapterBlueprint; id: s
   const editing = editingNotes || !hasNotes
   const input = useRef<HTMLTextAreaElement>(null)
   useEffect(() => { if (editingNotes) input.current?.focus() }, [editingNotes])
-  const toggle = () => setEditingNotes(!editingNotes)
+  const toggle = () => { if (!locked) setEditingNotes(!editingNotes) }
 
   return (
     <div className="stage-bp-field stage-bp-notes">
@@ -343,14 +352,14 @@ function Notes({ blueprint, id, onChange }: { blueprint: ChapterBlueprint; id: s
             : text('定稿后自动生成，也可以先手写给 AI 参考', 'Generated after finalization; you can also write them first for reference', '定稿後に自動生成します。先に手書きしてAIの参考にもできます。')}</em>
         </label>
         {hasNotes && (
-          <Button variant="text" size="sm" aria-label={editingNotes ? text('完成编辑章节要点', 'Finish editing chapter notes', '章の要点の編集を完了') : text('编辑章节要点', 'Edit chapter notes', '章の要点を編集')} onClick={toggle}>
+          <Button variant="text" size="sm" disabled={locked} aria-label={editingNotes ? text('完成编辑章节要点', 'Finish editing chapter notes', '章の要点の編集を完了') : text('编辑章节要点', 'Edit chapter notes', '章の要点を編集')} onClick={toggle}>
             {editingNotes ? <Check size={13} aria-hidden /> : <Pencil size={13} aria-hidden />}
             {editingNotes ? text('完成', 'Done', '完了') : text('编辑', 'Edit', '編集')}
           </Button>
         )}
       </div>
       {editing
-        ? <textarea ref={input} id={id} className="stage-bp-ctl" rows={1} value={blueprint.notes}
+        ? <textarea ref={input} id={id} className="stage-bp-ctl" rows={1} value={blueprint.notes} disabled={locked}
             placeholder={text('还没有要点，支持 Markdown', 'No notes yet. Markdown works here', '要点はまだありません。Markdownを使えます。')} onChange={event => {
               if (!editingNotes) setEditingNotes(true)
               onChange(event.target.value)
