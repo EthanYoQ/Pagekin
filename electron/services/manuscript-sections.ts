@@ -36,6 +36,7 @@ interface Section {
   prefix?: string
   separator?: AuthorImportChoice
   start?: AuthorImportChoice
+  pagekinTxtExport?: true
 }
 
 const lineBreak = /\r\n|\r|\n/gu
@@ -138,18 +139,26 @@ function excerpt(text: string) {
   return text.length <= 220 ? text : text.slice(0, 160) + '…' + text.slice(-55)
 }
 
-function pagekinTxtOutlineEnd(page: ManuscriptPage): number | undefined {
-  if (page.page !== undefined || page.headings?.length) return undefined
+function inspectPagekinTxtExport(page: ManuscriptPage): { isExport: boolean; outlineEnd?: number } {
+  if (page.page !== undefined || page.headings?.length) return { isExport: false }
   const txtBanner = PAGEKIN_TXT_BANNER.exec(page.content)
-  if (!txtBanner) return undefined
+  if (!txtBanner) return { isExport: false }
   const rawTitle = txtBanner[1]!
   const bookTitle = rawTitle.trim()
   const equals = txtBanner[2]!
-  if (!bookTitle || /^=+$/u.test(bookTitle)) return undefined
+  if (!bookTitle || /^=+$/u.test(bookTitle)) return { isExport: false }
+  if (equals.length !== bookTitle.length * 2 && equals.length !== rawTitle.length * 2) {
+    return { isExport: false }
+  }
   const afterBanner = page.content.slice(txtBanner[0].length)
   const headerHeading = parseReferenceHeadingLine(bookTitle)
   const afterOutline = stripPagekinTxtOutline(afterBanner, equals, bookTitle, rawTitle, headerHeading)
-  return afterOutline === undefined ? undefined : page.content.length - afterOutline.length
+  if (afterOutline !== undefined) {
+    return { isExport: true, outlineEnd: page.content.length - afterOutline.length }
+  }
+  const direct = inspectPlainChapterStart(afterBanner)
+  const allowedHeader = headerHeading === undefined || direct.secondLine === ''
+  return { isExport: direct.valid && allowedHeader }
 }
 
 export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Section[] {
@@ -157,32 +166,32 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
   let id = 0
   const scanned = pages.map(page => {
     const headings: Boundary[] = []
-    const outlineEnd = pagekinTxtOutlineEnd(page)
-    if (outlineEnd !== undefined) {
-      const prefixLines = lines(page.content.slice(0, outlineEnd))
-      for (const entry of boundaries({ ...page, content: page.content.slice(outlineEnd) })) {
+    const pagekinTxt = inspectPagekinTxtExport(page)
+    if (pagekinTxt.outlineEnd !== undefined) {
+      const prefixLines = lines(page.content.slice(0, pagekinTxt.outlineEnd))
+      for (const entry of boundaries({ ...page, content: page.content.slice(pagekinTxt.outlineEnd) })) {
         if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
         headings.push({
           ...entry,
           line: entry.line + prefixLines,
-          offset: entry.offset + outlineEnd,
-          body: entry.body + outlineEnd,
+          offset: entry.offset + pagekinTxt.outlineEnd,
+          body: entry.body + pagekinTxt.outlineEnd,
         })
       }
-      if (headings.length > 0) return { page, headings, hasPagekinOutline: true }
+      if (headings.length > 0) return { page, headings, isPagekinTxtExport: true }
     }
     for (const entry of boundaries(page)) {
       if (++id > MAX_IMPORT_CHAPTERS + MAX_IMPORT_SOURCE_FILES) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
       headings.push(entry)
     }
-    return { page, headings, hasPagekinOutline: false }
+    return { page, headings, isPagekinTxtExport: pagekinTxt.isExport }
   })
   const numbered = scanned.some(({ headings, page }) => headings.some(h => h.number > 0) || (page.number ?? 0) > 0)
   let chapterCount = 0
   const withFront = new Set<number>()
   const withChapter = new Set<number>()
   id = 0
-  for (const { page, headings, hasPagekinOutline } of scanned) {
+  for (const { page, headings, isPagekinTxtExport } of scanned) {
     const { sourceIndex, content, title } = page
     const position = { sourceIndex, ...(page.page && { page: page.page }) }
     const fallback = {
@@ -205,12 +214,12 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
     const first = headings[0]
     const prefix = content.slice(0, first?.offset)
     const unmarked = !first && !lead && page.number === undefined
-    const embedded = !hasPagekinOutline && headings.length === 1 && !first.level && first.number > 0 && prefix.trim().length > 0
+    const embedded = !isPagekinTxtExport && headings.length === 1 && !first.level && first.number > 0 && prefix.trim().length > 0
       && (Boolean(page.number) || (first.weak && !/^(?:#\s+|《)/u.test(prefix)))
     const front = first ? !embedded && prefix.trim().length > 0
       : page.number === 0 || (unmarked && numbered && !chapterCount)
     if (front) {
-      const zero = !hasPagekinOutline && page.number === 0
+      const zero = !isPagekinTxtExport && page.number === 0
       if (zero) withChapter.delete(sourceIndex)
       else withFront.add(sourceIndex)
       const attachTo = !zero && chapterCount > 0
@@ -278,7 +287,11 @@ export function manuscriptSections(pages: ManuscriptPage[], legacy = false): Sec
         selected: zero ? undefined : suggestedKeep ? 'keep' : 'split',
       }
       if (!Number.isSafeInteger(h.number)) choice.problem = Number.isNaN(h.number) ? 'invalid' : 'limit'
-      const entry: Section = { choice, source, title: h.title, body, fallback, prefix: embedded ? prefix : undefined }
+      const entry: Section = {
+        choice, source, title: h.title, body, fallback,
+        prefix: embedded ? prefix : undefined,
+        ...(isPagekinTxtExport && { pagekinTxtExport: true as const }),
+      }
       if (!zero && withFront.has(sourceIndex) && withChapter.has(sourceIndex)) {
         entry.start = { ...choice, id: ++id, kind: 'start', actions: ['start'], selected: undefined, problem: undefined }
       }
@@ -339,14 +352,24 @@ export function composeManuscript(
     starts.set(start.sourceIndex, choice.id)
     choice.selected = 'split'
   }
-  let current: { title: string; parts: string[]; choice: AuthorImportChoice; keepSeparator: boolean; gap?: string; restored?: boolean } | undefined
+  let current: {
+    title: string
+    parts: string[]
+    choice: AuthorImportChoice
+    keepSeparator: boolean
+    gap?: string
+    restored?: boolean
+    trimEnd?: boolean
+  } | undefined
+  let pageSplits = 0
+  let pageKey: { sourceIndex: number; page?: number } | undefined
   const finish = (beforeHeading: boolean) => {
     if (!current) return
-    const { choice, parts, title, keepSeparator: currentSeparator } = current
+    const { choice, parts, title, keepSeparator: currentSeparator, trimEnd } = current
     current = undefined
     const { sourceIndex, number } = choice
     let content = parts.join('')
-    if (beforeHeading && !currentSeparator) content = content.replace(/(?:\r\n|\r|\n){1,2}$/u, '')
+    if ((beforeHeading || trimEnd) && !currentSeparator) content = content.replace(/(?:\r\n|\r|\n){1,2}$/u, '')
     if (!number || !Number.isSafeInteger(number) || title.length > 500) choice.problem ??= 'limit'
     else if (!content.trim()) choice.problem = 'empty'
     else if (seen.has(number)) choice.problem = 'duplicate'
@@ -359,7 +382,7 @@ export function composeManuscript(
       })
     }
   }
-  for (const { choice, title, source, body, separator, prefix, fallback } of entries) {
+  for (const { choice, title, source, body, separator, prefix, fallback, pagekinTxtExport } of entries) {
     const start = starts.get(choice.sourceIndex)
     const same = current && current.choice.sourceIndex === choice.sourceIndex && current.choice.page === choice.page
     const appendPrevious = Boolean(current && choice.attachTo === 'previous' && current.choice.sourceIndex === choice.sourceIndex)
@@ -392,6 +415,11 @@ export function composeManuscript(
       continue
     }
     if (start && choice.id < start) {
+      if (choice.selected !== 'keep') {
+        const samePage = pageKey?.sourceIndex === choice.sourceIndex && pageKey.page === choice.page
+        pageSplits = samePage ? pageSplits + 1 : 1
+        pageKey = { sourceIndex: choice.sourceIndex, page: choice.page }
+      }
       choice.problem = undefined
       continue
     }
@@ -412,10 +440,16 @@ export function composeManuscript(
         current.gap = gap
       }
     } else {
+      const samePage = pageKey?.sourceIndex === choice.sourceIndex && pageKey.page === choice.page
+      pageSplits = samePage ? pageSplits + 1 : 1
+      pageKey = { sourceIndex: choice.sourceIndex, page: choice.page }
       const parts = current?.restored ? [...current.parts, current.gap ?? ''] : []
       if (!current?.restored) finish(true)
       parts.push(...nextPrefixes.splice(0), prefix ?? '', raw.slice(body))
-      current = { choice, title, parts, keepSeparator, gap }
+      current = {
+        choice, title, parts, keepSeparator, gap,
+        trimEnd: Boolean(pagekinTxtExport || pageSplits > 1),
+      }
     }
   }
   finish(false)
