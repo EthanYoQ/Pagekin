@@ -2888,3 +2888,149 @@ it('#1651 CodeRabbit r5115578717 cancelled-before-dispatch 尝试不计入已执
   const soloImports = new ImportGeneration(fSoloCancelled.db, soloRepo, soloStored.binding.projectId, () => true, () => false, only(soloThinker))
   expect(soloImports.modelTransition(soloStored, soloThinker.id, true)).toEqual({ kind: 'unchanged' })
 }, 60_000)
+
+it('#1651 CodeRabbit r5115578719 有预算蓝图 length 槽位先 read 再 begin 支持新模型与同 ID 升级，并保留完整 stop 零网络重放', async () => {
+  const fNewModel = importGenerationFixture(cleanup, 1)
+  const oldModel: ModelProfile = structuredClone(model)
+  const large = makeLargeModel({ id: 'large-pending-length-r6' })
+  const ownerNew = fNewModel.openOwner('epoch-r6-pending-length-new', only(oldModel, large))
+  fNewModel.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlotNew = blueprintSlot(RUN, fNewModel.chapters)
+  fNewModel.current.dispatch = lengthTruncated
+
+  const nExec1 = ImportRunRepository.startOrResume(RUN, '单章length换新模型').execution
+  const firstNew = beginImport(ownerNew, singleSlotNew, nExec1, oldModel.id)
+  await ownerNew.executeImportGeneration({ execution: nExec1, handle: firstNew.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, nExec1)
+
+  expect(readWithPreferred(ownerNew, singleSlotNew, { recoverPendingBlueprintSplit: true, preferredModelId: oldModel.id })?.view.handle.runId)
+    .toBe(firstNew.handle.runId)
+  expect(readWithPreferred(ownerNew, singleSlotNew, { recoverPendingBlueprintSplit: true, preferredModelId: large.id }))
+    .toBeNull()
+
+  fNewModel.spy.mockClear()
+  fNewModel.current.dispatch = stop
+  const nExec2 = ImportRunRepository.startOrResume(RUN, '换新模型直接begin开新根').execution
+  const switchedNew = beginImport(ownerNew, singleSlotNew, nExec2, large.id)
+  expect(switchedNew.handle.runId).not.toBe(firstNew.handle.runId)
+  expect(switchedNew.handle.rootActionId).not.toBe(firstNew.handle.rootActionId)
+  expect(rootBudget(fNewModel, switchedNew.handle.rootActionId).maxOutputPerRequest).toBe(8192)
+  await ownerNew.executeImportGeneration({ execution: nExec2, handle: switchedNew.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(fNewModel)).toHaveLength(1)
+  expect(providerCalls(fNewModel)[0]!.model.id).toBe(large.id)
+
+  const fSameIdMax = importGenerationFixture(cleanup, 3)
+  const mutableModel: ModelProfile = structuredClone(model)
+  const owner1 = fSameIdMax.openOwner('epoch-r6-pending-length-max', only(mutableModel))
+  fSameIdMax.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const multiSlot = blueprintSlot(RUN, fSameIdMax.chapters)
+  fSameIdMax.current.dispatch = lengthTruncated
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, '多章length待恢复').execution
+  const firstRun1 = beginImport(owner1, multiSlot, exec1, mutableModel.id)
+  await owner1.executeImportGeneration({ execution: exec1, handle: firstRun1.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  expect(readWithPreferred(owner1, multiSlot, { recoverPendingBlueprintSplit: true, preferredModelId: mutableModel.id })?.view.handle.runId)
+    .toBe(firstRun1.handle.runId)
+
+  mutableModel.maxTokens = 8192
+  mutableModel.capabilities = { ...mutableModel.capabilities!, maxOutputTokens: 8192 }
+  expect(readWithPreferred(owner1, multiSlot, { recoverPendingBlueprintSplit: true, preferredModelId: mutableModel.id }))
+    .toBeNull()
+
+  fSameIdMax.spy.mockClear()
+  fSameIdMax.current.dispatch = stop
+  const exec2 = ImportRunRepository.startOrResume(RUN, '同ID调大上限开新根').execution
+  const upgradedSameId = beginImport(owner1, multiSlot, exec2, mutableModel.id)
+  expect(upgradedSameId.handle.runId).not.toBe(firstRun1.handle.runId)
+  expect(upgradedSameId.handle.rootActionId).not.toBe(firstRun1.handle.rootActionId)
+  expect(rootBudget(fSameIdMax, upgradedSameId.handle.rootActionId).maxOutputPerRequest).toBe(8192)
+  await owner1.executeImportGeneration({ execution: exec2, handle: upgradedSameId.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(fSameIdMax)).toHaveLength(1)
+  expect(providerCalls(fSameIdMax)[0]!.plan.options.maxTokens).toBe(8192)
+
+  const fSameRev = importGenerationFixture(cleanup, 1)
+  const relayAuto: ModelProfile = {
+    ...model,
+    id: 'relay-pending-length-same-rev-r6',
+    name: '不变revision降思考模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'qwen3-32b',
+    baseUrl: 'https://relay-same-rev-r6.invalid/v1',
+    maxTokens: 8192,
+    reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const owner2 = fSameRev.openOwner('epoch-r6-pending-length-same-rev', only(relayAuto))
+  fSameRev.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot2 = blueprintSlot(RUN, fSameRev.chapters)
+  fSameRev.current.dispatch = lengthTruncated
+
+  const rExec1 = ImportRunRepository.startOrResume(RUN, '同revision单章length').execution
+  const firstRun2 = beginImport(owner2, singleSlot2, rExec1, relayAuto.id)
+  await owner2.executeImportGeneration({ execution: rExec1, handle: firstRun2.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, rExec1)
+
+  expect(readWithPreferred(owner2, singleSlot2, { recoverPendingBlueprintSplit: true, preferredModelId: relayAuto.id })?.view.handle.runId)
+    .toBe(firstRun2.handle.runId)
+
+  relayAuto.reasoningAutoProbe = {
+    version: 2,
+    status: 'probed',
+    mapping: {
+      adapter: 'openai-thinking-budget',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 0, low: 1024 },
+    },
+    probedFor: resolveAutoProbeFingerprint(relayAuto)!,
+    probedAt: new Date().toISOString(),
+  }
+  expect(readWithPreferred(owner2, singleSlot2, { recoverPendingBlueprintSplit: true, preferredModelId: relayAuto.id }))
+    .toBeNull()
+
+  fSameRev.spy.mockClear()
+  fSameRev.current.dispatch = stop
+  const rExec2 = ImportRunRepository.startOrResume(RUN, '同revision降思考开新根').execution
+  const upgradedSameRev = beginImport(owner2, singleSlot2, rExec2, relayAuto.id)
+  expect(upgradedSameRev.handle.runId).not.toBe(firstRun2.handle.runId)
+  expect(upgradedSameRev.handle.rootActionId).not.toBe(firstRun2.handle.rootActionId)
+  await owner2.executeImportGeneration({ execution: rExec2, handle: upgradedSameRev.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(fSameRev)[0]!.plan.options.reasoning).toEqual({
+    adapter: 'openai-thinking-budget',
+    thinkingBudget: 0,
+  })
+
+  const fStopControl = importGenerationFixture(cleanup, 1)
+  const stopOld: ModelProfile = structuredClone(model)
+  const stopLarge = makeLargeModel({ id: 'large-stop-control-r6' })
+  const owner3 = fStopControl.openOwner('epoch-r6-stop-replay-control', only(stopOld, stopLarge))
+  fStopControl.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot3 = blueprintSlot(RUN, fStopControl.chapters)
+  fStopControl.current.dispatch = stop
+
+  const sExec1 = ImportRunRepository.startOrResume(RUN, '完整stop未提交对照').execution
+  const completedRun = beginImport(owner3, singleSlot3, sExec1, stopOld.id)
+  const completedExec = await owner3.executeImportGeneration({
+    execution: sExec1,
+    handle: completedRun.handle,
+    ordinal: 0,
+    task: blueprintTask,
+  })
+  expect(completedExec.outcome.status).toBe('completed')
+
+  fStopControl.spy.mockClear()
+  expect(readWithPreferred(owner3, singleSlot3, { recoverPendingBlueprintSplit: true, preferredModelId: stopLarge.id })?.view.handle.runId)
+    .toBe(completedRun.handle.runId)
+  expect(() => beginImport(owner3, singleSlot3, sExec1, stopLarge.id)).toThrow('GENERATION_IMPORT_MODEL_CHANGED')
+  expect(beginImport(owner3, singleSlot3, sExec1, stopOld.id).handle.runId).toBe(completedRun.handle.runId)
+  const replayed = await owner3.executeImportGeneration({
+    execution: sExec1,
+    handle: completedRun.handle,
+    ordinal: 0,
+    task: blueprintTask,
+  })
+  expect(replayed.outcome.status).toBe('completed')
+  expect(fStopControl.spy).not.toHaveBeenCalled()
+}, 60_000)

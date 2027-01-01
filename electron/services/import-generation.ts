@@ -128,7 +128,7 @@ export class ImportGeneration {
         if (parsedReasoning) pushUniqueDirective(rejectedDirectives, parsedReasoning)
         continue
       }
-      if (receipt.attempt.supersededByCompatibilityRetry) {
+      if (receipt.attempt.supersededByCompatibilityRetry || receipt.attempt.status === 'cancelled-before-dispatch') {
         continue
       }
       const reasoningTokens = typeof receipt.result?.usage?.reasoningTokens === 'number' ? receipt.result.usage.reasoningTokens : null
