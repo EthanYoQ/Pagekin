@@ -15,7 +15,7 @@ const deleteChapter3Drafts = async ({ invoke, page, path: projectPath, session }
 async function leaveDraftCandidate(context) {
   const { fake } = context
   fake.stopAtLength(() => true)
-  fake.streamProse({ chunks: Array.from({ length: 4 }, (_, index) => `雾钟第${index + 1}次提前响起，林岚沿着潮湿的石阶记下潮位与风向。`), intervalMs: 1500 })
+  fake.streamProse({ chunks: Array.from({ length: 4 }, (_, index) => `雾钟第${index + 1}次提前响起，林岚记下潮位。`), intervalMs: 1500 })
   await blueprint.open(context.page)
   await blueprint.writeNext(context.page)
   for (const deadline = Date.now() + 60_000; fake.streamLog.length < 4; await context.page.waitForTimeout(100))
