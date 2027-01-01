@@ -776,6 +776,8 @@ export async function timeSplitExport(context, finalized) {
   await stage.openWorkMenuItem(page, BOOK, '导出…')
   const dialog = page.getByRole('dialog', { name: '导出项目' })
   await dialog.getByText('分章 Markdown', { exact: true }).click()
+  const outline = dialog.getByRole('checkbox', { name: '包含故事大纲' })
+  if (await outline.isChecked()) await outline.uncheck()
   const startedAt = Date.now()
   await dialog.getByRole('button', { name: '选择目录并导出', exact: true }).click()
   await dialog.getByRole('status').or(dialog.getByRole('alert'))

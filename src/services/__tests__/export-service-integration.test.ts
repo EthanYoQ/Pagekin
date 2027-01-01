@@ -25,6 +25,8 @@ import { registerExternalFileGrantController } from '../../../electron/controlle
 import { closeProjectDatabase, getProjectDb } from '../../../electron/database'
 import { openCanonicalProjectFixture as initProjectDatabase } from '../../../test/helpers/canonical-project-fixture'
 import { FinalizationRepository } from '../../../electron/repositories/finalization-repository'
+import { ProjectCoreRepository } from '../../../electron/repositories/project-core-repository'
+import { parseReferenceChapters, splitReferenceText } from '../../../electron/services/manuscript-sections'
 import { ExternalFileGrantService } from '../../../electron/services/external-file-grant-service'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
 import { createWindowsSafeFileSystem } from '../../../electron/security/windows-safe-file-system'
@@ -337,6 +339,150 @@ describe('authoritative finalized export integration', () => {
       }
     },
   )
+
+  it('三种格式按 includeOutline 落盘输出故事大纲，且保留目标目录已有同名文件', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-export-outline-'))
+    temporaryRoots.push(root)
+    const projectPath = path.join(root, 'project')
+    const exportPath = path.join(root, 'export')
+    fs.mkdirSync(projectPath)
+    fs.mkdirSync(exportPath)
+    initProjectDatabase(projectPath, Buffer.alloc(32, 9))
+
+    const synopsis = '# 情节大纲\n\n## 第1章：雨夜残拓\n沈砚收到半块**断碑**拓片。\n\n## 第2章：水下三响\n潜入旧闸口寻找暗格。'
+    ProjectCoreRepository.init('断碑录', 'zh-CN')
+    ProjectCoreRepository.update({ synopsis })
+    const db = getProjectDb()
+    if (!db) throw new Error('Expected project database')
+    const insertContent = db.prepare('INSERT INTO contents (body) VALUES (?)')
+    const insertDraft = db.prepare(`
+      INSERT INTO drafts_all (chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, 'draft', ?, 0)
+    `)
+    const chapters = [
+      { chapterNumber: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。' },
+      { chapterNumber: 2, title: '水下三下板', content: '水底浑浊不堪。' },
+    ]
+    for (const ch of chapters) {
+      const contentId = Number(insertContent.run('draft').lastInsertRowid)
+      const draftId = Number(insertDraft.run(ch.chapterNumber, 1, contentId).lastInsertRowid)
+      FinalizationRepository.commit({
+        finalizationId: `fin-${ch.chapterNumber}`,
+        draftId,
+        chapterNumber: ch.chapterNumber,
+        chapterTitle: ch.title,
+        content: ch.content,
+        contentHash: sha256(ch.content),
+        contentRevision: 1,
+        targetFileName: `第${ch.chapterNumber}章 ${ch.title}.txt`,
+      })
+    }
+
+    const existingMd = path.join(exportPath, '断碑录.md')
+    const existingTxt = path.join(exportPath, '断碑录.txt')
+    fs.writeFileSync(existingMd, '旧版合并原稿', 'utf8')
+    fs.writeFileSync(existingTxt, '旧版纯文本原稿', 'utf8')
+
+    const grants = new ExternalFileGrantService()
+    const grant = grants.issueDirectory({
+      webContentsId: 17,
+      directoryPath: exportPath,
+      operations: ['write', 'create'],
+      ttlMs: 60_000,
+      maxUses: 30,
+    })
+    registerExternalFileGrantController(
+      grants,
+      process.platform === 'win32' ? createWindowsSafeFileSystem() : nodeTestSecureFileSystem,
+    )
+    const projectSession: ProjectSessionContext = { projectId: 'proj-outline', leaseId: 'lease-outline', projectPath }
+    setActiveProjectSessionContext(projectSession)
+    const event = { sender: { id: 17, once: vi.fn() } }
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        invoke: async (channel: string, ...args: unknown[]) => {
+          if (channel === 'db:draft-export-snapshot') return FinalizationRepository.listAuthoritativeForExport()
+          if (channel === 'db:draft-export-authority-current') {
+            return FinalizationRepository.matchesAuthoritativeExportReceipt(args[0] as never)
+          }
+          if (channel === 'db:project-core-get') return ProjectCoreRepository.get()
+          const ipcHandler = electronMocks.handlers.get(channel)
+          if (!ipcHandler) throw new Error(`Missing IPC handler: ${channel}`)
+          return ipcHandler(event, ...args)
+        },
+      },
+    })
+    const snapshot = {
+      id: projectSession.projectId,
+      sessionLease: projectSession.leaseId,
+      path: projectPath,
+      name: '断碑录',
+      novelConfig: { genre: '悬疑', targetAudience: '全龄', writingLanguage: 'zh-CN' as const },
+    }
+
+    const mergedWith = await exportNovel({ format: 'merged-md', grantId: grant.grantId, includeOutline: true }, snapshot, projectSession)
+    expect(mergedWith).toMatchObject({ success: true, path: expect.stringMatching(/^断碑录-.+\.md$/u) })
+    expect(fs.readFileSync(existingMd, 'utf8')).toBe('旧版合并原稿')
+    expect(fs.readFileSync(path.join(exportPath, mergedWith.path!), 'utf8')).toContain(synopsis)
+
+    const splitWith = await exportNovel({ format: 'split-md', grantId: grant.grantId, includeOutline: true }, snapshot, projectSession)
+    expect(splitWith).toMatchObject({ success: true })
+    expect(fs.readdirSync(path.join(exportPath, splitWith.path!)).sort()).toEqual([
+      '00_故事大纲.md', 'chapter_1.md', 'chapter_2.md',
+    ])
+    expect(fs.readFileSync(path.join(exportPath, splitWith.path!, '00_故事大纲.md'), 'utf8')).toBe(synopsis)
+
+    const splitWithout = await exportNovel({ format: 'split-md', grantId: grant.grantId, includeOutline: false }, snapshot, projectSession)
+    expect(splitWithout).toMatchObject({ success: true })
+    expect(fs.readdirSync(path.join(exportPath, splitWithout.path!)).sort()).toEqual([
+      'chapter_1.md', 'chapter_2.md',
+    ])
+
+    const txtWith = await exportNovel({ format: 'txt', grantId: grant.grantId, includeOutline: true }, snapshot, projectSession)
+    expect(txtWith).toMatchObject({ success: true, path: expect.stringMatching(/^断碑录-.+\.txt$/u) })
+    expect(fs.readFileSync(existingTxt, 'utf8')).toBe('旧版纯文本原稿')
+    const txtWithContent = fs.readFileSync(path.join(exportPath, txtWith.path!), 'utf8')
+    expect(txtWithContent).toBe([
+      '断碑录',
+      '======',
+      '',
+      '情节大纲',
+      '',
+      '第1章：雨夜残拓',
+      '沈砚收到半块断碑拓片。',
+      '',
+      '第2章：水下三响',
+      '潜入旧闸口寻找暗格。',
+      '',
+      '======',
+      '',
+      '第1章 雨夜叩门声',
+      '',
+      '雨点砸在青石瓦片上。',
+      '',
+      '第2章 水下三下板',
+      '',
+      '水底浑浊不堪。',
+      '',
+      '',
+    ].join('\n'))
+
+    const txtWithout = await exportNovel({ format: 'txt', grantId: grant.grantId, includeOutline: false }, snapshot, projectSession)
+    expect(txtWithout).toMatchObject({ success: true, path: expect.stringMatching(/^断碑录-.+\.txt$/u) })
+    expect(fs.readFileSync(path.join(exportPath, txtWithout.path!), 'utf8')).toBe(
+      '断碑录\n======\n\n第1章 雨夜叩门声\n\n雨点砸在青石瓦片上。\n\n第2章 水下三下板\n\n水底浑浊不堪。\n\n',
+    )
+
+    const roundtripped = splitReferenceText(txtWithContent, 10, true)
+    expect(roundtripped.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。' },
+      { number: 2, title: '水下三下板', content: '水底浑浊不堪。' },
+    ])
+    expect(parseReferenceChapters(txtWithContent, '断碑录.txt', 10, { sourceKind: 'text' }).map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。' },
+      { number: 2, title: '水下三下板', content: '水底浑浊不堪。' },
+    ])
+  })
 })
 
 const globalEnvironmentKeys = ['AI_NOVEL_APP_DATA_HOME', 'AI_NOVEL_LEGACY_SOURCE_HOME', 'AI_NOVEL_VELA_HOME'] as const

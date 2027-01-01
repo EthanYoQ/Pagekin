@@ -245,7 +245,13 @@ export const I1593_SCENARIOS = {
       const txtPath = path.join(exportDir, `${SOURCE_BOOK.name}.txt`)
       const mdPath = path.join(exportDir, `${SOURCE_BOOK.name}.md`)
       const epubPath = path.join(exportDir, `${SOURCE_BOOK.name}.epub`)
-      assert.ok(fs.readFileSync(txtPath, 'utf8').startsWith(`${SOURCE_BOOK.name}\n${'='.repeat(SOURCE_BOOK.name.length * 2)}\n\n第1章`), 'TXT 必须含书名与 ====== 分隔线')
+      const exportedTxt = fs.readFileSync(txtPath, 'utf8')
+      assert.ok(
+        exportedTxt.startsWith(`${SOURCE_BOOK.name}\n${'='.repeat(SOURCE_BOOK.name.length * 2)}\n\n`)
+          && exportedTxt.includes('情节大纲')
+          && exportedTxt.includes('第1章 雨夜叩门声'),
+        'TXT 必须含书名、====== 分隔线、前置大纲与正文',
+      )
       const exportedMd = fs.readFileSync(mdPath, 'utf8')
       assert.ok(exportedMd.includes('# 情节大纲') && exportedMd.includes('## 第1章：雨夜残拓') && exportedMd.includes('# 第1章 雨夜叩门声'), '合并 Markdown 必须含前置大纲与正文')
       buildStandardEpubFile(epubPath)

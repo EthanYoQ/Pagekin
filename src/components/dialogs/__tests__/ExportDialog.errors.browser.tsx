@@ -122,10 +122,13 @@ describe('导出格式', () => {
     await act(async () => userEvent.keyboard('{ArrowDown}'))
     await expect.element(split).toHaveFocus()
     await expect.element(split).toBeChecked()
-    expect(outline.query()).toBeNull()
+    await expect.element(outline).toBeVisible()
+    await expect.element(outline).not.toBeChecked()
     await act(async () => userEvent.keyboard('{ArrowRight}'))
     await expect.element(txt).toHaveFocus()
     await expect.element(txt).toBeChecked()
+    await expect.element(outline).toBeVisible()
+    await expect.element(outline).not.toBeChecked()
     await act(async () => userEvent.keyboard('{ArrowRight}'))
     await expect.element(merged).toHaveFocus()
     await expect.element(outline).not.toBeChecked()
@@ -133,9 +136,11 @@ describe('导出格式', () => {
     await act(async () => userEvent.keyboard(' '))
     await expect.element(txt).toBeChecked()
     await userEvent.tab()
+    await expect.element(outline).toHaveFocus()
+    await userEvent.tab()
     await expect.element(page.getByRole('button', { name: '选择目录并导出' })).toHaveFocus()
     await act(async () => userEvent.keyboard('{Enter}'))
-    expectExport({ format: 'txt', grantId: 'export-grant' })
+    expectExport({ format: 'txt', grantId: 'export-grant', includeOutline: false })
   })
 
   it('写出期间锁定格式和大纲，写完后恢复', async () => {
@@ -178,36 +183,55 @@ describe('导出格式', () => {
 
 describe('导出故事大纲', () => {
   it.each([
-    ['分章 Markdown', 'split-md'],
-    ['纯文本 TXT', 'txt'],
-  ] as const)('%s 不显示或提交大纲选项', async (label, format) => {
-    mockSuccessfulExport('测试大纲')
-    await renderDialog()
-    await act(async () => page.getByText(label).click())
-    expect.soft(page.getByRole('checkbox', { name: '包含故事大纲' }).query()).toBeNull()
-
-    await act(async () => page.getByRole('button', { name: '选择目录并导出' }).click())
-    const content = invoke.mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3]
-    expect(content).toContain('正文')
-    expect(content).not.toContain('测试大纲')
-    expectExport({ format, grantId: 'export-grant' })
-  })
-
-  it.each([true, false])('切回合并 Markdown 后保留并使用大纲选择 %s', async includeOutline => {
-    mockSuccessfulExport('测试大纲')
+    ['合并 Markdown', 'merged-md', true],
+    ['合并 Markdown', 'merged-md', false],
+    ['分章 Markdown', 'split-md', true],
+    ['分章 Markdown', 'split-md', false],
+    ['纯文本 TXT', 'txt', true],
+    ['纯文本 TXT', 'txt', false],
+  ] as const)('%s 始终显示并透传包含故事大纲 %s', async (label, format, includeOutline) => {
+    mockSuccessfulExport('# 情节大纲\n\n测试大纲')
     await renderDialog()
     const outline = page.getByRole('checkbox', { name: '包含故事大纲' })
+    await expect.element(outline).toBeVisible()
     await expect.element(outline).toBeChecked()
     if (!includeOutline) await act(async () => outline.click())
-    await act(async () => page.getByText('纯文本 TXT').click())
-    await act(async () => page.getByText('合并 Markdown').click())
+    await act(async () => page.getByText(label, { exact: true }).click())
+    await expect.element(outline).toBeVisible()
     await expect.element(outline).toHaveProperty('checked', includeOutline)
 
     await act(async () => page.getByRole('button', { name: '选择目录并导出' }).click())
-    const content = invoke.mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3]
+    const writes = invoke.mock.calls.filter(([channel]) => channel === 'fs:grant-write-file')
+    expectExport({ format, grantId: 'export-grant', includeOutline })
+    if (format === 'split-md') {
+      const outlineWrite = writes.find(([, , filePath]) => String(filePath).endsWith('/00_故事大纲.md'))
+      expect(Boolean(outlineWrite)).toBe(includeOutline)
+      if (includeOutline) expect(outlineWrite?.[3]).toContain('测试大纲')
+      const chapterWrite = writes.find(([, , filePath]) => String(filePath).endsWith('/chapter_1.md'))
+      expect(chapterWrite?.[3]).toContain('正文')
+    } else {
+      const content = String(writes[0]?.[3] ?? '')
+      expect(content).toContain('正文')
+      expect(content.includes('测试大纲')).toBe(includeOutline)
+    }
+  })
+
+  it.each([true, false])('在三种格式间来回切换时保留大纲勾选状态 %s', async includeOutline => {
+    mockSuccessfulExport('三幕结构梗概')
+    await renderDialog()
+    const outline = page.getByRole('checkbox', { name: '包含故事大纲' })
+    if (!includeOutline) await act(async () => outline.click())
+    for (const label of ['分章 Markdown', '纯文本 TXT', '合并 Markdown', '纯文本 TXT'] as const) {
+      await act(async () => page.getByText(label, { exact: true }).click())
+      await expect.element(outline).toBeVisible()
+      await expect.element(outline).toHaveProperty('checked', includeOutline)
+    }
+
+    await act(async () => page.getByRole('button', { name: '选择目录并导出' }).click())
+    const content = String(invoke.mock.calls.find(([channel]) => channel === 'fs:grant-write-file')?.[3] ?? '')
     expect(content).toContain('正文')
-    expect(content.includes('测试大纲')).toBe(includeOutline)
-    expectExport({ format: 'merged-md', grantId: 'export-grant', includeOutline })
+    expect(content.includes('三幕结构梗概')).toBe(includeOutline)
+    expectExport({ format: 'txt', grantId: 'export-grant', includeOutline })
   })
 })
 
