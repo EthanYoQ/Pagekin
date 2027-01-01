@@ -202,8 +202,8 @@ export function buildFinalizationRepairTask(
         : `（另有 ${omittedCount} 条未展开的问题项，请一并逐条核对并修正其余所有不合规条目，同时保留已通过校验的角色更新。）`)
     } else if (rejected.some(item => item.updateIndex >= 0)) {
       parts.push(english
-        ? 'Keep the other valid character updates from the preceding response and fix only the listed issues.'
-        : '请保留本轮已通过校验的其余角色更新，仅修正上述问题项。')
+        ? 'Keep the other valid character updates from the preceding response; for each listed rejected update, recheck and fix all of its fields (not only the first listed error).'
+        : '请保留本轮已通过校验的其余角色更新；对上述每条问题更新，请重新核对并修正该条更新的全部字段（不仅限于列出的首项错误）。')
     }
     problem = parts.join(english ? ' ' : '')
   } else {

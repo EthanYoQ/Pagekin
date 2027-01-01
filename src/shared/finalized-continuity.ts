@@ -8,7 +8,6 @@ import {
 import { KEY_ITEM_NAME_RULE } from './key-item-name-rule'
 import { tryNormalizeCharacterRole, type CharacterRole } from './character-role'
 import { decideDerivedPatch, type CharacterFieldSnapshot, type DerivedSourceOrder } from './character-identity'
-import { stripDraftThinkingTags } from './draft-visible-text'
 import { isFinalizedSourceIdentity, type ProjectEpoch } from './source-ref'
 import type { WritingLanguage } from './writing-language'
 
@@ -338,7 +337,7 @@ const EVIDENCE_PUNCT_MAP: Readonly<Record<string, string>> = {
   '（': '(', '(': '(', '）': ')', ')': ')', '～': '~', '~': '~',
 }
 const MULTI_CHAR_PUNCT: ReadonlyArray<readonly [string, string]> = [
-  ['……', '\u2026'], ['...', '\u2026'], ['…', '\u2026'], ['——', '\u2014'], ['--', '\u2014'], ['—', '\u2014'],
+  ['……', '\u2026'], ['......', '\u2026'], ['...', '\u2026'], ['…', '\u2026'], ['——', '\u2014'], ['--', '\u2014'], ['—', '\u2014'],
 ]
 const OUTER_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['"', '"'], ["'", "'"], ['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』'],
@@ -347,7 +346,9 @@ const PARAGRAPH_BREAK_STICKY = /[ \t\u3000]*\r?\n(?:[ \t\u3000]*\r?\n)+[ \t\u300
 const PARAGRAPH_BREAK_ANYWHERE = /\r?\n[ \t\u3000]*\r?\n/u
 const INLINE_WS_STICKY = /(?:[ \t\u3000]+|\r?\n)/uy
 const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
-const ASCII_WORD = /^[A-Za-z0-9]$/u
+const NO_SPACE_CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
+const SPACE_SEPARATED_WORD_CHAR = /^[\p{L}\p{N}\p{M}]$/u
+const isSpaceSeparatedWordChar = (ch: string): boolean => SPACE_SEPARATED_WORD_CHAR.test(ch) && !NO_SPACE_CJK.test(ch)
 const LATIN_WORD_EDGE_START = /^[\p{Script=Latin}0-9_]/u
 const LATIN_WORD_EDGE_END = /[\p{Script=Latin}0-9_]$/u
 const HAS_LATIN_OR_DIGIT = /[\p{Script=Latin}0-9]/u
@@ -375,7 +376,7 @@ function normalizeEvidenceTextWithMap(raw: string): NormalizedEvidenceMap {
   const emit = (ch: string, start: number, end: number) => {
     if (pendingSpace) {
       const prev = chars.at(-1)
-      if (prev && ASCII_WORD.test(prev) && ASCII_WORD.test(ch)) {
+      if (prev && isSpaceSeparatedWordChar(prev) && isSpaceSeparatedWordChar(ch)) {
         chars.push(' '); starts.push(pendingSpace.start); ends.push(pendingSpace.end)
       }
       pendingSpace = null
@@ -461,7 +462,7 @@ function disambiguateSpans(
 ): { start: number; end: number } | undefined {
   const longEnough = CJK_SCRIPT.test(quote)
     ? [...quote.replace(/[^\p{L}\p{N}]/gu, '')].length >= 8
-    : (quote.match(/[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*/gu) ?? []).length >= 3
+    : (quote.match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? []).length >= 3
   if (!names.length || !paragraphs.length || !longEnough) return undefined
   const matchers = names.map(buildNameMatcher)
   const hits = spans.filter(span => {
@@ -485,11 +486,11 @@ function locateEvidence(
   options: { cache?: EvidenceLocatorCache; characterNames?: readonly string[] } = {},
 ): FinalizedCharacterEvidence | EvidenceFailure {
   const { start, end, text } = evidence
+  if (typeof text !== 'string' || !text.trim()) return 'missing'
   if (typeof start === 'number' && typeof end === 'number' && Number.isSafeInteger(start) && Number.isSafeInteger(end)
-    && start >= 0 && end > start && end <= content.length && typeof text === 'string' && text.length > 0 && content.slice(start, end) === text) {
+    && start >= 0 && end > start && end <= content.length && content.slice(start, end) === text) {
     return { start, end, text }
   }
-  if (typeof text !== 'string' || !text.trim()) return 'missing'
   const hasOffsets = (Object.hasOwn(evidence, 'start') && start != null) || (Object.hasOwn(evidence, 'end') && end != null)
   const names = (options.characterNames ?? []).map(n => n.trim()).filter(Boolean)
   const paragraphs = () => options.cache ? (options.cache.paragraphs ??= splitContentParagraphs(content)) : splitContentParagraphs(content)
@@ -573,7 +574,10 @@ function tryParseJsonLoose(text: string): { ok: true; value: unknown } | { ok: f
 }
 
 const normalizeEmptyEnvelope = (value: unknown): unknown =>
-  (Array.isArray(value) && value.length === 0) || (record(value) && Object.keys(value).length === 0) ? { updates: [] } : value
+  Array.isArray(value) && value.length === 0 ? { updates: [] } : value
+
+const THINK_OPEN_STICKY = /<think>/iuy
+const THINK_CLOSE_PATTERN = /<\/think>/iu
 
 function stripOuterThinking(text: string): string {
   let current = text.trim()
@@ -581,34 +585,64 @@ function stripOuterThinking(text: string): string {
     const leading = /^\s*<think>[\s\S]*?<\/think>\s*/iu.exec(current)
     if (leading) { current = current.slice(leading[0].length); continue }
     if (/^\s*<think>/iu.test(current)) return ''
-    const closeMatch = /<\/think>/iu.exec(current)
+    const closeMatch = THINK_CLOSE_PATTERN.exec(current)
+    if (!closeMatch) break
     const openIndex = current.search(/<think>/iu)
-    if (closeMatch && (openIndex === -1 || closeMatch.index < openIndex)) {
+    const structuralIndex = current.search(/```|[{[]/u)
+    if ((openIndex === -1 || closeMatch.index < openIndex)
+      && (structuralIndex === -1 || closeMatch.index < structuralIndex)) {
       const suffix = current.slice(closeMatch.index + closeMatch[0].length).trim()
       if (/[{[]/u.test(suffix)) { current = suffix; continue }
     }
     break
   }
-  for (;;) {
-    const trailing = /\s*<think>[\s\S]*?<\/think>\s*$/iu.exec(current)
-    if (!trailing) break
-    current = current.slice(0, trailing.index)
+  let out = ''
+  for (let i = 0; i < current.length;) {
+    if (current.startsWith('```', i)) {
+      const fenceEnd = current.indexOf('```', i + 3)
+      if (fenceEnd === -1) { out += current.slice(i); break }
+      out += current.slice(i, fenceEnd + 3)
+      i = fenceEnd + 3
+      continue
+    }
+    const ch = current[i]!
+    if (ch === '{' || ch === '[') {
+      const end = findBalancedJsonEnd(current, i)
+      if (end === undefined) {
+        if (ch === '{') { out += current.slice(i); break }
+        out += ch
+        i += 1
+        continue
+      }
+      const slice = current.slice(i, end + 1)
+      if (tryParseJsonLoose(slice).ok || ch === '{') {
+        out += slice
+        i = end + 1
+        continue
+      }
+      out += ch
+      i += 1
+      continue
+    }
+    THINK_OPEN_STICKY.lastIndex = i
+    if (THINK_OPEN_STICKY.exec(current)) {
+      const close = THINK_CLOSE_PATTERN.exec(current.slice(i + 7))
+      if (!close) break
+      i += 7 + close.index + close[0].length
+      continue
+    }
+    out += ch
+    i += 1
   }
-  return current.trim()
+  return out.trim()
 }
 
-function extractEnvelopeCandidates(source: string): { ok: true; value: unknown } | { ok: false; error: unknown } {
-  const direct = tryParseJsonLoose(source)
-  if (direct.ok) return { ok: true, value: normalizeEmptyEnvelope(direct.value) }
-  const fencedCandidates: unknown[] = []
-  for (const fence of source.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/giu)) {
-    const body = fence[1]?.trim()
-    if (!body) continue
-    const parsed = tryParseJsonLoose(body)
-    if (parsed.ok) fencedCandidates.push(parsed.value)
-  }
-  if (fencedCandidates.length === 1) return { ok: true, value: normalizeEmptyEnvelope(fencedCandidates[0]) }
-  if (fencedCandidates.length > 1) return { ok: false, error: direct.error }
+const isShortPrimitiveArray = (value: unknown): value is Array<number | string> =>
+  Array.isArray(value)
+  && value.length <= 8
+  && value.every(item => typeof item === 'number' || (typeof item === 'string' && item.length <= 32))
+
+function scanLooseJsonValues(source: string): { found: unknown[]; sawUnclosedObject: boolean; sawUnclosedBracket: boolean } {
   const found: unknown[] = []
   let sawUnclosedBracket = false
   for (let from = 0; from < source.length;) {
@@ -617,7 +651,7 @@ function extractEnvelopeCandidates(source: string): { ok: true; value: unknown }
     if (start === -1) break
     const end = findBalancedJsonEnd(source, start)
     if (end === undefined) {
-      if (source[start] === '{') return { ok: false, error: direct.error }
+      if (source[start] === '{') return { found, sawUnclosedObject: true, sawUnclosedBracket }
       sawUnclosedBracket = true
       from = start + 1
       continue
@@ -626,17 +660,49 @@ function extractEnvelopeCandidates(source: string): { ok: true; value: unknown }
     if (parsed.ok) { found.push(parsed.value); from = end + 1 }
     else from = source[start] === '{' ? end + 1 : start + 1
   }
+  return { found, sawUnclosedObject: false, sawUnclosedBracket }
+}
+
+function extractEnvelopeCandidates(source: string): { ok: true; value: unknown } | { ok: false; error: unknown } {
+  const direct = tryParseJsonLoose(source)
+  if (direct.ok) return { ok: true, value: normalizeEmptyEnvelope(direct.value) }
+  const fencedCandidates: Array<{ value: unknown; start: number; end: number }> = []
+  for (const fence of source.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/giu)) {
+    const body = fence[1]?.trim()
+    if (!body) continue
+    const parsed = tryParseJsonLoose(body)
+    if (parsed.ok) fencedCandidates.push({ value: parsed.value, start: fence.index, end: fence.index + fence[0].length })
+  }
+  if (fencedCandidates.length > 1) return { ok: false, error: direct.error }
+  if (fencedCandidates.length === 1) {
+    const onlyFence = fencedCandidates[0]!
+    const outside = `${source.slice(0, onlyFence.start)}\n${source.slice(onlyFence.end)}`
+    const outsideScan = scanLooseJsonValues(outside)
+    if (outsideScan.sawUnclosedObject) return { ok: false, error: direct.error }
+    const isUpdatesEnvelope = record(onlyFence.value) && Array.isArray(onlyFence.value.updates)
+    const outsideHarmless = isUpdatesEnvelope
+      ? outsideScan.found.every(isShortPrimitiveArray)
+      : !outsideScan.sawUnclosedBracket && outsideScan.found.every(item => isShortPrimitiveArray(item) && item.length > 0)
+    if (!outsideHarmless) return { ok: false, error: direct.error }
+    return { ok: true, value: normalizeEmptyEnvelope(onlyFence.value) }
+  }
+  const { found, sawUnclosedObject, sawUnclosedBracket } = scanLooseJsonValues(source)
+  if (sawUnclosedObject) return { ok: false, error: direct.error }
   const objects = found.filter(record)
   if (sawUnclosedBracket) {
-    if (objects.length === 1 && Array.isArray(objects[0]!.updates)) return { ok: true, value: objects[0] }
+    if (objects.length === 1 && Array.isArray(objects[0]!.updates) && found.every(item => item === objects[0] || isShortPrimitiveArray(item))) {
+      return { ok: true, value: objects[0] }
+    }
     return { ok: false, error: direct.error }
   }
   if (found.length === 1) return { ok: true, value: normalizeEmptyEnvelope(found[0]) }
   if (objects.length === 1) {
     const only = objects[0]!
-    if (Array.isArray(only.updates)) return { ok: true, value: only }
-    if (Object.keys(only).length === 0 && found.every(item => item === only || (Array.isArray(item) && item.length > 0))) {
-      return { ok: true, value: normalizeEmptyEnvelope(only) }
+    if (Array.isArray(only.updates) && found.every(item => item === only || isShortPrimitiveArray(item))) {
+      return { ok: true, value: only }
+    }
+    if (Object.keys(only).length === 0 && found.every(item => item === only || (isShortPrimitiveArray(item) && item.length > 0))) {
+      return { ok: true, value: only }
     }
   }
   return { ok: false, error: direct.error }
@@ -649,11 +715,6 @@ function extractFinalizedCharacterEnvelope(content: string): unknown {
   const outer = stripOuterThinking(trimmed)
   const extracted = extractEnvelopeCandidates(outer)
   if (extracted.ok) return extracted.value
-  const fallback = stripDraftThinkingTags(trimmed)
-  if (fallback !== outer) {
-    const retry = extractEnvelopeCandidates(fallback)
-    if (retry.ok) return retry.value
-  }
   throw direct.error
 }
 
@@ -690,30 +751,56 @@ function extractRawCurrentState(input: Record<string, unknown>): Record<string, 
   return input.keyItemsDelta != null ? {} : 'missing'
 }
 
+function splitRecentEventClauses(value: string): string[] {
+  return value.split(/[；;。]+/u).map(part => part.trim()).filter(Boolean)
+}
+
+function normalizeRecentEventClause(clause: string): string {
+  return clause.replace(/[.]+$/u, '').replace(/\s+/gu, ' ').trim()
+}
+
 function mergeRecentEvents(previous: string, incoming: string): string {
   const a = previous.trim(), b = incoming.trim()
   if (!a) return incoming
-  if (!b || a.includes(b)) return previous
-  if (a === b || b.includes(a)) return incoming
+  if (!b) return previous
+  const prevClauses = splitRecentEventClauses(a)
+  const nextClauses = splitRecentEventClauses(b)
+  const seen = new Set(prevClauses.map(normalizeRecentEventClause))
+  const additions = nextClauses.filter(clause => {
+    const key = normalizeRecentEventClause(clause)
+    if (!key || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  if (!additions.length) return previous
   const left = a.replace(/[；;。.]+$/u, '')
-  return `${left}${CJK_SCRIPT.test(left) || CJK_SCRIPT.test(b) ? '；' : '; '}${b}`
+  const sep = CJK_SCRIPT.test(left) || CJK_SCRIPT.test(b) ? '；' : '; '
+  const right = additions.length === nextClauses.length ? b : additions.join(sep)
+  return left ? `${left}${sep}${right}` : right
+}
+
+function hasOverlappingFieldConflict(
+  priorEntries: readonly FinalizedCharacterStateUpdate[],
+  incoming: FinalizedCharacterStateUpdate,
+): boolean {
+  for (const prior of priorEntries) {
+    if (incoming.evidence.start >= prior.evidence.end || prior.evidence.start >= incoming.evidence.end) continue
+    for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+      if (field === 'recentEvents') continue
+      const a = prior.currentState[field]?.trim(), b = incoming.currentState[field]?.trim()
+      if (a && b && a !== b) return true
+    }
+  }
+  return false
 }
 
 function mergePairSameChapterUpdates(
   earlier: FinalizedCharacterStateUpdate,
   later: FinalizedCharacterStateUpdate,
-  overlapsEarlier: boolean,
 ): FinalizedCharacterStateUpdate | null {
   const earlierHasItems = Object.hasOwn(earlier.currentState, 'keyItems') || Boolean(earlier.keyItemsDelta?.length)
   const laterHasItems = Object.hasOwn(later.currentState, 'keyItems') || Boolean(later.keyItemsDelta?.length)
   if (earlierHasItems && laterHasItems) return null
-  if (overlapsEarlier) {
-    for (const field of CHARACTER_STATE_TEXT_FIELDS) {
-      if (field === 'recentEvents') continue
-      const a = earlier.currentState[field]?.trim(), b = later.currentState[field]?.trim()
-      if (a && b && a !== b) return null
-    }
-  }
   const mergedState: FinalizedCharacterStateValues = { ...earlier.currentState }
   for (const field of CHARACTER_STATE_TEXT_FIELDS) {
     if (!Object.hasOwn(later.currentState, field)) continue
@@ -732,13 +819,12 @@ function mergePairSameChapterUpdates(
 function mergeSameChapterGroup(entries: readonly FinalizedCharacterStateUpdate[]): FinalizedCharacterStateUpdate | null {
   const ordered = [...entries].sort((left, right) => left.evidence.start - right.evidence.start || left.evidence.end - right.evidence.end)
   let acc = ordered[0]!
-  let maxEnd = acc.evidence.end
   for (let i = 1; i < ordered.length; i += 1) {
     const incoming = ordered[i]!
-    const next = mergePairSameChapterUpdates(acc, incoming, incoming.evidence.start < maxEnd)
+    if (hasOverlappingFieldConflict(ordered.slice(0, i), incoming)) return null
+    const next = mergePairSameChapterUpdates(acc, incoming)
     if (!next) return null
     acc = next
-    if (incoming.evidence.end > maxEnd) maxEnd = incoming.evidence.end
   }
   return acc
 }
@@ -769,6 +855,24 @@ function parseRelationChanges(input: unknown, context: FinalizedCharacterContext
   return [...byPair.values()]
 }
 
+const KNOWN_RAW_STATE_KEYS: ReadonlySet<string> = new Set<string>([...CHARACTER_STATE_TEXT_FIELDS, 'updatedAtChapter'])
+const KNOWN_UPDATE_KEYS: ReadonlySet<string> = new Set<string>([
+  'characterId', 'character_id', 'id',
+  'name', 'characterName', 'character_name',
+  'currentState', 'keyItemsDelta',
+  'evidence', 'quote',
+  'newCharacterProfile', 'updatedAtChapter',
+  ...CHARACTER_STATE_TEXT_FIELDS,
+])
+
+function isPopulatedUnknownValue(value: unknown): boolean {
+  if (value == null) return false
+  if (typeof value === 'string') return value.trim().length > 0
+  if (Array.isArray(value)) return value.length > 0
+  if (record(value)) return Object.values(value).some(isPopulatedUnknownValue)
+  return true
+}
+
 export function parseFinalizedCharacterStateResponseWithDiagnostics(content: string, context: FinalizedCharacterContext): FinalizedCharacterStateParseResult {
   const parsed = extractFinalizedCharacterEnvelope(content)
   if (!record(parsed) || !Array.isArray(parsed.updates) || parsed.updates.length > 1_000) {
@@ -778,12 +882,16 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
   const cache: EvidenceLocatorCache = {}
   const result: FinalizedCharacterStateParseResult = { updates: [], unresolved: [], relations: parseRelationChanges(parsed.relations, context, cache), rejected: [] }
   const updatesByCharacterId = new Map<string, { slot: number; entries: FinalizedCharacterStateUpdate[] }>()
+  const rejectedCharacterIds = new Set<string>()
 
   for (const [index, input] of parsed.updates.entries()) {
     const pushRejected = (
       code: FinalizedCharacterValidationErrorCode, reasonKind: FinalizedCharacterRejectionReasonKind,
       meta: Partial<Pick<FinalizedCharacterRejectedUpdate, 'characterId' | 'characterName' | 'field' | 'detail' | 'itemIndex' | 'separator'>>,
-    ) => { result.rejected.push({ updateIndex: index, code, reasonKind, ...meta, rawSnippet: rejectedSnippetOf(input) }) }
+    ) => {
+      if (meta.characterId) rejectedCharacterIds.add(meta.characterId)
+      result.rejected.push({ updateIndex: index, code, reasonKind, ...meta, rawSnippet: rejectedSnippetOf(input) })
+    }
 
     if (!record(input)) { pushRejected('FINALIZED_CHARACTER_UPDATE_INVALID', 'update-invalid', { detail: 'update entry must be an object' }); continue }
     const characterId = readAliasedString(input, 'characterId', ['character_id', 'id'])
@@ -804,7 +912,6 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
       if (!Object.hasOwn(rawState, field) || rawState[field] == null) continue
       const rawValue = rawState[field]
       if (typeof rawValue === 'string') currentState[field] = rawValue
-      else if (typeof rawValue === 'number' && Number.isFinite(rawValue)) currentState[field] = String(rawValue)
       else if (Array.isArray(rawValue) && rawValue.every(item => typeof item === 'string')) {
         const parts = rawValue.map(item => item.trim()).filter(Boolean)
         if (parts.length) {
@@ -830,7 +937,19 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
       else pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: 'keyItemsDelta', detail: 'invalid keyItemsDelta' })
       continue
     }
-    if (!Object.keys(currentState).length && !keyItemsDelta) continue
+    if (!Object.keys(currentState).length && !keyItemsDelta) {
+      const unknownStateKey = Object.keys(rawState).find(key => !KNOWN_RAW_STATE_KEYS.has(key) && isPopulatedUnknownValue(rawState[key]))
+      if (unknownStateKey) {
+        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${unknownStateKey}`, detail: `unsupported state field "${unknownStateKey}"` })
+        continue
+      }
+      const unknownInputKey = Object.keys(input).find(key => !KNOWN_UPDATE_KEYS.has(key) && isPopulatedUnknownValue(input[key]))
+      if (unknownInputKey) {
+        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: unknownInputKey, detail: `unsupported update field "${unknownInputKey}"` })
+        continue
+      }
+      continue
+    }
 
     const rawEvidence = normalizeEvidenceObject(input)
     if (!rawEvidence) { pushRejected('FINALIZED_CHARACTER_EVIDENCE_MISSING', 'evidence-missing', { ...idMeta, field: 'evidence', detail: 'missing evidence' }); continue }
@@ -865,6 +984,9 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
     }
     updatesByCharacterId.set(characterId, { slot: result.updates.length, entries: [nextUpdate] })
     result.updates.push(nextUpdate)
+  }
+  if (rejectedCharacterIds.size > 0) {
+    result.updates = result.updates.filter(update => !rejectedCharacterIds.has(update.characterId))
   }
   return result
 }

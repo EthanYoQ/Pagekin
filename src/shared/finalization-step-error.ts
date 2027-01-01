@@ -145,10 +145,10 @@ const FINALIZATION_STEP_ERRORS = [
     ja: '定稿は保存済みですが、AI が本文の根拠を示しませんでした。再試行するか、「定稿後処理」のモデルを変えてください。',
     refresh: { zh: '模型未提供正文依据，请重试或换「定稿后处理」模型。', en: 'The AI omitted supporting quotes from the text. Retry, or change the model for After finalizing.', ja: 'AI が本文の根拠を示しませんでした。再試行するか、「定稿後処理」のモデルを変えてください。' } },
   { code: /^FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE$/, retry: 'described',
-    zh: '定稿已保存，依据找不到或多处。请重试或换「定稿后处理」模型。',
+    zh: '定稿已保存，依据找不到或重复。请重试或换「定稿后处理」模型。',
     en: 'The chapter is final, but a quoted passage was missing or appeared multiple times. Retry, or change the model for After finalizing.',
     ja: '定稿は保存済みですが、引用した本文が見つからないか複数箇所に一致しました。再試行するか、「定稿後処理」のモデルを変えてください。',
-    refresh: { zh: '引用的依据找不到或多处，请重试或换「定稿后处理」模型。', en: 'A quoted passage was missing or appeared multiple times. Retry, or change the model for After finalizing.', ja: '引用した本文が見つからないか複数箇所に一致しました。再試行するか、「定稿後処理」のモデルを変えてください。' } },
+    refresh: { zh: '引用的依据找不到或重复，请重试或换「定稿后处理」模型。', en: 'A quoted passage was missing or appeared multiple times. Retry, or change the model for After finalizing.', ja: '引用した本文が見つからないか複数箇所に一致しました。再試行するか、「定稿後処理」のモデルを変えてください。' } },
   { code: /^FINALIZED_CHARACTER_EVIDENCE_INVALID$/, retry: 'described',
     zh: '定稿已保存，正文依据对不上。请重试或换「定稿后处理」模型。',
     en: 'The chapter is final, but a quoted passage did not match the text. Retry, or change the model for After finalizing.',
@@ -352,7 +352,7 @@ export interface FinalizedCharacterRejectionSummary {
 }
 
 const REJECTION_REASON_COPY: Readonly<Record<FinalizedCharacterRejectionReasonKind, readonly [string, string, string]>> = {
-  'updates-invalid': ['返回内容格式不完整，未解析出角色更新', 'The reply format was incomplete and no character updates could be parsed', '応答の形式が不完全で人物更新を読み取れませんでした'],
+  'updates-invalid': ['返回内容格式不完整，未读出角色更新', 'The reply format was incomplete and no character updates could be parsed', '応答の形式が不完全で人物更新を読み取れませんでした'],
   'update-invalid': ['角色更新缺少状态内容', 'The character update lacked state details', '人物更新に状態の内容がありませんでした'],
   'evidence-missing': ['模型未提供对应的正文依据', 'No supporting quote from the chapter text was provided', '本文の根拠が示されていませんでした'],
   'no-exact-match': ['引用的正文依据在原文中找不到', 'The quoted passage was not found in the chapter text', '引用した根拠が本文に見つかりませんでした'],

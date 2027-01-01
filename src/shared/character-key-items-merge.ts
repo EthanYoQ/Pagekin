@@ -300,13 +300,26 @@ function failKeyItemField(updateIndex: number | undefined, itemIndex: number, fi
   throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
 }
 
-function coerceDeltaNumber(raw: unknown): number | undefined | null {
+function parseDeltaScaled(raw: unknown): bigint | undefined | null {
   if (raw === undefined || raw === null) return undefined
-  if (typeof raw === 'number') return raw
+  if (typeof raw === 'number') return toScaledQuantity(raw)
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
   if (!trimmed) return undefined
-  return DECIMAL_NUMBER_PATTERN.test(trimmed) ? Number(trimmed) : null
+  return parseDecimalStringToScaled(trimmed)
+}
+
+function splitAnnotatedUnit(canonical: string): { unit: string; note: string } | null {
+  const split = splitTrailingDetail(canonical)
+  if (!split) return null
+  const mainUnit = canonicalizeUnit(split.item)
+  if (!mainUnit || !isValidUnit(mainUnit)) return null
+  const rawNote = sanitizeDetail(split.detail)
+  if (!rawNote) return null
+  const note = parseQuantityDetailScaled(rawNote) || DECIMAL_NUMBER_PATTERN.test(rawNote)
+    ? (CJK_PATTERN.test(rawNote) ? `（${rawNote}）` : `(${rawNote})`)
+    : rawNote
+  return { unit: mainUnit, note }
 }
 
 function mergeDegradedUnit(detail: string | undefined, unit: string): string {
@@ -335,31 +348,44 @@ export function parseKeyItemsDelta(raw: unknown, updateIndex?: number): Characte
       else failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'detail must be a string or finite number')
     }
     let quantity: number | undefined
-    const rawQty = coerceDeltaNumber(entry.quantity)
-    if (rawQty === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity must be a valid number')
-    if (rawQty !== undefined) {
-      const scaled = toScaledQuantity(rawQty)
-      if (scaled === null || scaled < 0n || (op === 'acquire' && scaled <= 0n)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity is out of valid range')
-      quantity = Number(formatScaledQuantity(scaled))
+    const scaledQty = parseDeltaScaled(entry.quantity)
+    if (scaledQty === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity must be a valid number in range')
+    if (scaledQty !== undefined) {
+      if (scaledQty < 0n || (op === 'acquire' && scaledQty <= 0n)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity is out of valid range')
+      quantity = Number(formatScaledQuantity(scaledQty))
     }
     let delta: number | undefined
-    const rawDelta = coerceDeltaNumber(entry.delta)
-    if (rawDelta === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].delta`, 'delta must be a valid number')
-    if (rawDelta !== undefined) {
-      const scaled = toScaledQuantity(rawDelta)
-      if (scaled === null || (op === 'acquire' && scaled <= 0n)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].delta`, 'delta is out of valid range')
-      delta = Number(formatScaledQuantity(scaled))
+    const scaledDelta = parseDeltaScaled(entry.delta)
+    if (scaledDelta === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].delta`, 'delta must be a valid number in range')
+    if (scaledDelta !== undefined) {
+      if (op === 'acquire' && scaledDelta <= 0n) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].delta`, 'delta is out of valid range')
+      delta = Number(formatScaledQuantity(scaledDelta))
     }
     let unit: string | undefined
+    const hasNumericAmount = quantity !== undefined || delta !== undefined
     if (entry.unit !== undefined && entry.unit !== null) {
       if (typeof entry.unit !== 'string') failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'unit must be a string')
       const canonical = canonicalizeUnit(entry.unit)
       if (canonical) {
-        if (isValidUnit(canonical)) unit = canonical
-        else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
-          const degraded = sanitizeDetail(canonical)
-          if (degraded) detail = mergeDegradedUnit(detail, degraded)
-        } else failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'unit contains forbidden separator or unbalanced delimiters')
+        if (isValidUnit(canonical)) {
+          unit = canonical
+        } else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
+          const annotated = splitAnnotatedUnit(canonical)
+          if (annotated) {
+            unit = annotated.unit
+            detail = mergeDegradedUnit(detail, annotated.note)
+          } else if (!hasNumericAmount) {
+            const degraded = sanitizeDetail(canonical)
+            if (!degraded || parseQuantityDetailScaled(degraded) !== null || DECIMAL_NUMBER_PATTERN.test(degraded)) {
+              failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit cannot be safely downgraded')
+            }
+            detail = mergeDegradedUnit(detail, degraded)
+          } else {
+            failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit for numeric quantity or delta')
+          }
+        } else {
+          failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'unit contains forbidden separator or unbalanced delimiters')
+        }
       }
     }
     deltas.push({ op, item, ...(detail ? { detail } : {}), ...(quantity !== undefined ? { quantity } : {}), ...(delta !== undefined ? { delta } : {}), ...(unit ? { unit } : {}) })
