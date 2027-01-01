@@ -26,11 +26,22 @@ export type JsonFileReadResult<T> =
   | { status: 'ok'; value: T }
   | { status: 'error'; error: unknown }
 
+function isGlobalConfigPath(filePath: string): boolean {
+  return path.relative(path.resolve(GLOBAL_CONFIG_PATH), path.resolve(filePath)) === ''
+}
+
+function sanitizeGlobalConfigData(filePath: string, value: unknown): unknown {
+  return isGlobalConfigPath(filePath) && isGlobalConfigRecord(value)
+    ? withoutLegacyGlobalConfigKeys(value)
+    : value
+}
+
 export function tryReadJsonFile<T>(filePath: string): JsonFileReadResult<T> {
   assertGlobalPathAccess(filePath)
   if (!fs.existsSync(filePath)) return { status: 'missing' }
   try {
-    return { status: 'ok', value: JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T }
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf-8'))
+    return { status: 'ok', value: sanitizeGlobalConfigData(filePath, parsed) as T }
   } catch (error) {
     return { status: 'error', error }
   }
@@ -64,6 +75,7 @@ export function removeInterruptedJsonWrites(filePath: string): void {
 
 export function writeJsonFile(filePath: string, data: unknown) {
   assertGlobalPathAccess(filePath)
+  const payload = sanitizeGlobalConfigData(filePath, data)
   const directory = path.dirname(filePath)
   const temporaryPath = path.join(
     directory,
@@ -75,7 +87,7 @@ export function writeJsonFile(filePath: string, data: unknown) {
 
   try {
     temporaryFile = fs.openSync(temporaryPath, 'wx', 0o600)
-    fs.writeFileSync(temporaryFile, JSON.stringify(data, null, 2), 'utf-8')
+    fs.writeFileSync(temporaryFile, JSON.stringify(payload, null, 2), 'utf-8')
     fs.fsyncSync(temporaryFile)
     fs.closeSync(temporaryFile)
     temporaryFile = undefined
@@ -126,7 +138,7 @@ function withoutLegacyGlobalConfigKeys(config: GlobalConfig): GlobalConfig {
 export function readGlobalConfig(): GlobalConfig {
   const result = tryReadJsonFile<unknown>(GLOBAL_CONFIG_PATH)
   if (result.status === 'ok' && isGlobalConfigRecord(result.value)) {
-    return withoutLegacyGlobalConfigKeys(result.value)
+    return result.value
   }
   if (result.status === 'error' || (result.status === 'ok' && !isGlobalConfigRecord(result.value))) {
     console.warn('[App Data] 配置不可安全读取，已保留原文件。')
@@ -137,13 +149,13 @@ export function readGlobalConfig(): GlobalConfig {
 export function updateGlobalConfig(update: (config: GlobalConfig) => GlobalConfig): boolean {
   const current = tryReadJsonFile<unknown>(GLOBAL_CONFIG_PATH)
   if (current.status === 'missing') {
-    writeJsonFile(GLOBAL_CONFIG_PATH, withoutLegacyGlobalConfigKeys(update({ ...DEFAULT_GLOBAL_CONFIG })))
+    writeJsonFile(GLOBAL_CONFIG_PATH, update({ ...DEFAULT_GLOBAL_CONFIG }))
     return true
   }
   if (current.status === 'error' || !isGlobalConfigRecord(current.value)) {
     console.error('[App Data] 全局配置无法解析，已拒绝覆盖:', current.status === 'error' ? current.error : 'root is not an object')
     return false
   }
-  writeJsonFile(GLOBAL_CONFIG_PATH, withoutLegacyGlobalConfigKeys(update(withoutLegacyGlobalConfigKeys(current.value))))
+  writeJsonFile(GLOBAL_CONFIG_PATH, update(current.value))
   return true
 }

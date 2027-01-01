@@ -548,7 +548,122 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     const invalidMixed = inspectWritingSkillMarkdown('---\nname: mixed\nstage: planning, unknown-stage\n---\nFocus on action.')
     expect(invalidMixed.metadata.stage).toBeUndefined()
     expect('stages' in invalidMixed.metadata).toBe(false)
+
+    const spacedAnd = inspectWritingSkillMarkdown('---\nname: spaced-and\nstage: planning  and  drafting\n---\nTrack continuity.')
+    expect(spacedAnd).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const upperAnd = inspectLocalWritingSkill('---\nname: upper-and\nstages: Drafting\t\tAND\t\tPlanning\n---\nTrack continuity.')
+    expect(upperAnd.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
   })
+
+  it('parses YAML block-style stage lists without swallowing sibling keys', () => {
+    const blockList = inspectLocalWritingSkill([
+      '---',
+      'name: block-stages',
+      'stages:',
+      '  - planning',
+      '  - drafting',
+      'language: en-US',
+      '---',
+      'Keep long-form continuity steady.',
+    ].join('\n'))
+    expect(blockList).toMatchObject({
+      compatible: true,
+      reasons: [],
+      suggestedStage: 'planning',
+      metadata: {
+        name: 'block-stages',
+        language: 'en-US',
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const indentlessWithTools = inspectWritingSkillMarkdown([
+      '---',
+      'name: indentless-stages',
+      'stages:',
+      '- drafting',
+      '- planning',
+      '- drafting',
+      'allowed-tools: Bash',
+      '---',
+      'Track beats.',
+    ].join('\n'))
+    expect(indentlessWithTools.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+    expect(indentlessWithTools.compatible).toBe(false)
+    expect(indentlessWithTools.reasons).toContain('tool-dependency')
+
+    const chineseBlockList = inspectLocalWritingSkill([
+      '---',
+      '名称：跨阶段约束',
+      '适用阶段： # 支持注释',
+      '  # 阶段列表',
+      '  - "章节正文"',
+      "  - '设定与规划' # 首阶段",
+      '语言：中文',
+      '---',
+      '保持连续性。',
+    ].join('\n'))
+    expect(chineseBlockList).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        name: '跨阶段约束',
+        language: 'zh-CN',
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const singleBlockStage = inspectWritingSkillMarkdown('---\nname: single-block\nstages:\n  - review\n---\nCheck prose.')
+    expect(singleBlockStage.metadata.stage).toBe('review')
+    expect('stages' in singleBlockStage.metadata).toBe(false)
+
+    const mixedInvalidBlock = inspectWritingSkillMarkdown('---\nname: mixed-block\nstages:\n  - planning\n  - unknown-stage\n---\nCheck prose.')
+    expect(mixedInvalidBlock.metadata.stage).toBeUndefined()
+    expect('stages' in mixedInvalidBlock.metadata).toBe(false)
+
+    const emptyStages = inspectWritingSkillMarkdown('---\nstages:\nname: empty-stages\n---\nCheck prose.')
+    expect(emptyStages.metadata.name).toBe('empty-stages')
+    expect(emptyStages.metadata.stage).toBeUndefined()
+  })
+
+  it('parses stage lists containing 60,000 consecutive spaces in linear time', () => {
+    const spaces = ' '.repeat(60_000)
+    const folded = inspectLocalWritingSkill(`---\nname: folded-spaces\nstage: >\n  planning${spaces}, drafting\n---\nKeep prose concrete.`)
+    expect(folded).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const inline = inspectWritingSkillMarkdown(`---\nname: inline-spaces\nstage: planning${spaces}, drafting\n---\nKeep prose concrete.`)
+    expect(inline).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+  }, 500)
 
   it('does not misclassify Chinese craft metaphors like 工具人 or 叙事工具 as tool-dependency while still catching real tool instructions', () => {
     const craftProse = inspectInstalledWritingSkill(`---

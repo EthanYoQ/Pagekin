@@ -213,4 +213,73 @@ describe('config-utils', () => {
     expect(fs.readFileSync(configUtils.GLOBAL_CONFIG_PATH, 'utf-8')).toBe('null')
     expect(warn).toHaveBeenCalledOnce()
   })
+
+  it('strips legacy autoSaveInterval on direct GLOBAL_CONFIG_PATH tryReadJsonFile, readJsonFile, and writeJsonFile without altering other JSON files', async () => {
+    const velaHome = createTemporaryDirectory()
+    vi.stubEnv('AI_NOVEL_VELA_HOME', velaHome)
+    const target = createTemporaryDirectory()
+    vi.stubEnv('AI_NOVEL_APP_DATA_HOME', target)
+    const configUtils = await import('../config-utils')
+    const migration = await import('../../services/global-data-migration')
+    const result = migration.runGlobalDataMigration({
+      legacySource: velaHome,
+      canonicalTarget: target,
+      userData: createTemporaryDirectory(),
+      exclusiveAccess: true,
+    })
+    migration.activateGlobalData(result)
+
+    fs.writeFileSync(
+      configUtils.GLOBAL_CONFIG_PATH,
+      JSON.stringify({
+        theme: 'dark',
+        defaultModelId: 'model-1',
+        stageModelIds: { review: 'model-1' },
+        autoSaveInterval: 30,
+        customSetting: 'preserve-me',
+      }),
+      'utf-8',
+    )
+
+    const loaded = configUtils.tryReadJsonFile<Record<string, unknown>>(configUtils.GLOBAL_CONFIG_PATH)
+    expect(loaded).toEqual({
+      status: 'ok',
+      value: {
+        theme: 'dark',
+        defaultModelId: 'model-1',
+        stageModelIds: { review: 'model-1' },
+        customSetting: 'preserve-me',
+      },
+    })
+    expect(loaded.status === 'ok' && Object.hasOwn(loaded.value, 'autoSaveInterval')).toBe(false)
+
+    const fallbackLoaded = configUtils.readJsonFile<Record<string, unknown>>(
+      configUtils.GLOBAL_CONFIG_PATH,
+      {},
+    )
+    expect(Object.hasOwn(fallbackLoaded, 'autoSaveInterval')).toBe(false)
+    expect(fallbackLoaded.defaultModelId).toBe('model-1')
+
+    configUtils.writeJsonFile(configUtils.GLOBAL_CONFIG_PATH, {
+      ...(loaded.status === 'ok' ? loaded.value : {}),
+      defaultModelId: 'model-2',
+      autoSaveInterval: 60,
+    })
+    const diskConfig = JSON.parse(fs.readFileSync(configUtils.GLOBAL_CONFIG_PATH, 'utf-8')) as Record<string, unknown>
+    expect(diskConfig).toEqual({
+      theme: 'dark',
+      defaultModelId: 'model-2',
+      stageModelIds: { review: 'model-1' },
+      customSetting: 'preserve-me',
+    })
+    expect(Object.hasOwn(diskConfig, 'autoSaveInterval')).toBe(false)
+
+    const otherJsonPath = path.join(target, 'other.json')
+    configUtils.writeJsonFile(otherJsonPath, { autoSaveInterval: 45, label: 'keep' })
+    expect(JSON.parse(fs.readFileSync(otherJsonPath, 'utf-8'))).toEqual({ autoSaveInterval: 45, label: 'keep' })
+    expect(configUtils.tryReadJsonFile(otherJsonPath)).toEqual({
+      status: 'ok',
+      value: { autoSaveInterval: 45, label: 'keep' },
+    })
+  })
 })

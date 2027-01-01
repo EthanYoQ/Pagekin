@@ -457,7 +457,7 @@ function parseFrontmatter(raw: string): { fields: Record<string, string>; conten
   const fields: Record<string, string> = {}
   const lines = match[1].split(/\r?\n/)
   for (let index = 0; index < lines.length; index++) {
-    const field = lines[index].match(/^(\s*)([^:#：][^:：]*)([:：])\s*(.*?)\s*$/u)
+    const field = lines[index].match(/^(\s*)([^:#：\s][^:：]*)([:：])\s*(.*)$/u)
     if (!field) continue
     const keyIndent = field[1].length
     const rawKey = field[2].trim().toLowerCase()
@@ -465,9 +465,30 @@ function parseFrontmatter(raw: string): { fields: Record<string, string>; conten
     const aliased = Object.hasOwn(FRONTMATTER_KEY_ALIASES, rawKey) ? FRONTMATTER_KEY_ALIASES[rawKey] : undefined
     if (separator === '：' && !aliased) continue
     const key = aliased ?? rawKey
-    const blockStyle = field[4].match(/^([>|])[+-0-9]*(?:\s+#.*)?$/u)?.[1]
+    const rawValue = field[4].trim()
+    const blockStyle = rawValue.match(/^([>|])[+-0-9]*(?:\s+#.*)?$/u)?.[1]
     if (!blockStyle) {
-      fields[key] = unquote(field[4])
+      if (key === 'stage' && (!rawValue || rawValue.startsWith('#'))) {
+        const items: string[] = []
+        while (index + 1 < lines.length) {
+          const nextLine = lines[index + 1]!
+          const trimmedNext = nextLine.trim()
+          if (!trimmedNext || trimmedNext.startsWith('#')) {
+            index++
+            continue
+          }
+          const nextIndent = nextLine.length - nextLine.trimStart().length
+          if (nextIndent < keyIndent || !/^-\s+/u.test(trimmedNext)) break
+          const rawItem = trimmedNext.slice(1).trim()
+          const commentAt = rawItem.search(/\s#/u)
+          const item = unquote(commentAt >= 0 ? rawItem.slice(0, commentAt).trim() : rawItem)
+          if (item) items.push(item)
+          index++
+        }
+        fields[key] = items.join(', ')
+        continue
+      }
+      fields[key] = unquote(rawValue)
       continue
     }
     const block: string[] = []
@@ -478,7 +499,7 @@ function parseFrontmatter(raw: string): { fields: Record<string, string>; conten
         index++
         continue
       }
-      const nextIndent = nextLine.match(/^(\s*)/u)?.[1].length ?? 0
+      const nextIndent = nextLine.length - nextLine.trimStart().length
       if (nextIndent <= keyIndent) break
       block.push(nextLine.trim())
       index++
@@ -686,7 +707,7 @@ const STAGE_ALIASES: Readonly<Record<string, WritingSkillStage>> = {
 }
 
 const ALL_STAGE_ALIASES = new Set(['all', '全部', '全阶段', '通用'])
-const STAGE_LIST_SEPARATOR = /[,，、;/／|+&]+|\s+and\s+|和/u
+const STAGE_LIST_SEPARATOR = /[,，、;/／|+&]+| and |和/iu
 
 function normalizedLanguage(value: string | undefined): WritingSkillLanguage {
   const normalized = value?.trim().toLowerCase()
@@ -705,7 +726,11 @@ function normalizedStages(value: string | undefined): WritingSkillStage[] {
     : trimmed
   if (!unwrapped) return []
 
-  const parts = unwrapped.split(STAGE_LIST_SEPARATOR).map(part => unquote(part).trim().toLowerCase()).filter(Boolean)
+  const parts = unwrapped
+    .replace(/\s+/gu, ' ')
+    .split(STAGE_LIST_SEPARATOR)
+    .map(part => unquote(part).trim().toLowerCase())
+    .filter(Boolean)
   if (parts.length === 0) return []
 
   const matched = new Set<WritingSkillStage>()
