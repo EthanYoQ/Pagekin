@@ -284,6 +284,25 @@ describe('拆解参考书无损导入书童自身导出 TXT', () => {
       { src: 2, title: '真相', content: '正文二。' },
     ])
   })
+
+  it('标题后留空行、标题前无空行排版正常拆分问号结尾末章，同时继续拦截无空行正文问句', () => {
+    const blankAfterOnlyQuestion = 'Chapter 1 Start\n\nBody one.\nChapter 2 Where?\n\nBody two.'
+    expect(splitReferenceText(blankAfterOnlyQuestion, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Start', content: 'Body one.' },
+      { number: 2, title: 'Where?', content: 'Body two.' },
+    ])
+
+    const inlineDialogueQuestion = '第1章 开头\n\n他低声问了一句。\n第 2 章在哪？\n他问。'
+    expect(splitReferenceText(inlineDialogueQuestion, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '开头', content: '他低声问了一句。\n第 2 章在哪？\n他问。' },
+    ])
+
+    const trailingDialogueInSpacedDoc = '第1章 开头\n\n正文一。\n\n第2章 暗潮\n\n他低声问了一句。\n第 3 章在哪？\n\n无人回应。'
+    expect(splitReferenceText(trailingDialogueInSpacedDoc, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '开头', content: '正文一。' },
+      { number: 2, title: '暗潮', content: '他低声问了一句。\n第 3 章在哪？\n\n无人回应。' },
+    ])
+  })
 })
 
 describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
@@ -929,6 +948,58 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
       },
       { src: 2, title: '黄昏', content: '第二段正文。' },
     ])
+  })
+
+  it('导出大纲含自定义标题与二级章纲时完整往返剥离，同时保护真实序章、分卷二级章与未编号开篇', async () => {
+    const customSynopsisMd = [
+      '# Dark Harbor', '', '> Mystery · General', '', '---', '',
+      '# Synopsis', '', '## Chapter 1 Summary', '', 'Summary one.', '', '---', '',
+      '# Chapter 1 Start', '', 'Body one.', '', '---', '',
+      '# Chapter 2 Next', '', 'Body two.', '', '---', '',
+    ].join('\n')
+    choose('自定义Synopsis大纲.md', customSynopsisMd)
+    expect((await selectReference('md-custom-synopsis'))?.success).toBe(true)
+    expect(persistedReferenceChapters('md-custom-synopsis').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'Start', content: 'Body one.' },
+      { src: 2, title: 'Next', content: 'Body two.' },
+    ])
+
+    const customNonKeywordOutlineMd = [
+      '# 断碑录', '', '> 悬疑 · 全龄', '', '---', '',
+      '# 卷一规划', '', '## 第1章：雨夜线索', '梗概一。', '', '## 第2章：水下暗格', '梗概二。', '', '---', '',
+      '# 第1章 雨夜叩门声', '', '正文一。', '', '---', '',
+      '# 第2章 水下三下板', '', '正文二。', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(customNonKeywordOutlineMd, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '雨夜叩门声', content: '正文一。' },
+      { number: 2, title: '水下三下板', content: '正文二。' },
+    ])
+
+    const volumeH1WithRealH2Ch1 = [
+      '# 断碑录', '', '> 悬疑 · 佚名', '', '---', '',
+      '# 第一卷', '', '## 第1章 序幕', '', '真实第一章正文。', '', '---', '',
+      '# 第2章 归来', '', '真实第二章正文。', '', '---', '',
+    ].join('\n')
+    const volumeChapters = splitReferenceText(volumeH1WithRealH2Ch1, 10, true).chapters
+    expect(volumeChapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 1, title: '序幕' },
+      { number: 2, title: '归来' },
+    ])
+    expect(volumeChapters[0]?.content).toContain('真实第一章正文。')
+
+    const realPrologueWithTrailingRule = [
+      '# Dark Harbor', '', '> Mystery · Anonymous', '', '---', '',
+      '# Prologue', '', 'Ten years ago the lighthouse burned.', '', '---', '',
+      '# Chapter 1 Start', '', 'Body one.', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(realPrologueWithTrailingRule, 10, true).chapters[0]?.content).toContain('Ten years ago the lighthouse burned.')
+
+    const realUnnumberedOpeningH1 = [
+      '# Dark Harbor', '', '> Mystery · Anonymous', '', '---', '',
+      '# The Night Before', '', 'Rain hammered the pier all night.', '', '---', '',
+      '# Chapter 1 Start', '', 'Body one.', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(realUnnumberedOpeningH1, 10, true).chapters[0]?.content).toContain('Rain hammered the pier all night.')
   })
 })
 

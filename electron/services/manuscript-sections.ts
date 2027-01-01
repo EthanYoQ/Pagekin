@@ -47,7 +47,7 @@ const RE_REF_CN_PROSE_BODY_START = /^[\p{L}\p{N}\p{Pe}\p{Pf}]/u
 const RE_REF_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
 const PAGEKIN_TXT_BANNER = /^\ufeff?(?:[ \t]*\r?\n)*([^\r\n]+)\r?\n(={2,})[ \t]*\r?\n(?:[ \t]*\r?\n)+/u
 const PAGEKIN_MD_HEADER = /^\ufeff?(?:[ \t]*\r?\n)*(#[ \t]+\S[^\r\n]*)\r?\n(?:[ \t]*\r?\n)+>[ \t]*[^\r\n]*·[^\r\n]*\r?\n(?:[ \t]*\r?\n)+---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/u
-const OUTLINE_HEADING_PREFIX = /^#[ \t]+(?:情节大纲|故事大纲|剧情大纲|大纲|plot[ \t]+outline|story[ \t]+outline|outline|プロットアウトライン)(?:$|\s|[:：])/iu
+const OUTLINE_HEADING_PREFIX = /^#{1,3}[ \t]+(?:(?:情节大纲|故事大纲|剧情大纲|章节大纲|大纲|故事梗概|剧情梗概|内容梗概|梗概|故事简介|剧情简介|内容简介|plot[ \t]+outline|story[ \t]+outline|chapter[ \t]+outline|outline|story[ \t]+synopsis|synopsis|(?:story|plot)[ \t]+summary|プロットアウトライン|あらすじ)(?:$|\s|[:：])|(?:简介|summary)(?:$|[ \t]*[:：]))/iu
 
 function closedFences(content: string) {
   const tokens = Array.from(content.matchAll(/^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu), match => ({
@@ -544,20 +544,41 @@ function* scanReferenceHeadingMatches(
   }
 }
 
-function segmentHasPrologueOrHeading(segment: string): boolean {
+function isCustomExportOutline(segment: string, firstH1Number: number): boolean {
   const fences = closedFences(segment)
   let consumed = 0
+  let sawNonEmpty = false
+  let firstLineIsH1 = false
+  let hasHeading = false
+  let h1Count = 0
+  let maxSubChapterNum = 0
   for (const match of segment.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     if (!match[0] && match.index === segment.length) break
     consumed = fences.get(match.index) ?? consumed
     if (match.index < consumed) continue
     const trimmed = match[0].trim()
     if (!trimmed) continue
-    if (/^#{1,6}[ \t]+\S/u.test(trimmed)) return true
-    if (isPrologueHeadingLine(trimmed)) return true
-    if (parseReferenceHeadingLine(trimmed)) return true
+    const mdLevel = trimmed.startsWith('#') ? /^(#{1,6})[ \t]+\S/u.exec(trimmed)?.[1].length ?? 0 : 0
+    if (!sawNonEmpty) {
+      sawNonEmpty = true
+      firstLineIsH1 = mdLevel === 1
+    }
+    if (isPrologueHeadingLine(trimmed)) return false
+    const parsed = parseReferenceHeadingLine(trimmed)
+    if (parsed?.isZero) return false
+    if (mdLevel === 0) {
+      if (parsed) return false
+      continue
+    }
+    hasHeading = true
+    if (mdLevel === 1) {
+      h1Count++
+      if (h1Count > 1 || !firstLineIsH1) return false
+    } else if (parsed?.number !== undefined && parsed.number > maxSubChapterNum) {
+      maxSubChapterNum = parsed.number
+    }
   }
-  return false
+  return !hasHeading || (maxSubChapterNum > 0 && firstH1Number <= maxSubChapterNum)
 }
 
 function hasContentBeforeRule(text: string, start: number, end: number): boolean {
@@ -698,11 +719,11 @@ function stripPagekinExportFrontMatter(
       return { content: afterHeader, matchedMergedMdExport: endsWithExportRule }
     }
     if (headerHeading !== undefined) return { content: raw, matchedMergedMdExport: false }
-    const beforeFirst = afterHeader.slice(0, firstH1.offset)
+    const ruleStart = ruleSeparatorStart(afterHeader, 0, firstH1.offset)
     if (
       endsWithExportRule
-      && ruleSeparatorStart(afterHeader, 0, firstH1.offset) !== -1
-      && !segmentHasPrologueOrHeading(beforeFirst)
+      && ruleStart !== -1
+      && isCustomExportOutline(afterHeader.slice(0, ruleStart), firstH1.number)
     ) {
       return { content: afterHeader.slice(firstH1.offset), matchedMergedMdExport: true }
     }
@@ -743,7 +764,8 @@ function splitReferenceStream(
   let autoNumber = 0
   let markdownCount = 0
   let markdownUsesBlankLines = false
-  let plainUsesBlankLines = false
+  let plainUsesBlankBefore = false
+  let plainUsesBlankAfter = false
 
   const finish = (end: number) => {
     if (!current) return
@@ -798,18 +820,22 @@ function splitReferenceStream(
         && nextHeading.number === current.number + 1
         && heading.number !== current.number + 1
       ) continue
+      const blankBefore = hasBlankLineBefore(normalized, heading.offset)
+      const blankAfter = hasBlankLineAfter(normalized, heading.bodyOffset)
+      const chained = current?.number !== undefined && heading.number === current.number + 1 && nextHeading?.number === heading.number + 1
       if (
-        plainUsesBlankLines
-        && !hasBlankLineBefore(normalized, heading.offset)
-        && !(current?.number !== undefined && heading.number === current.number + 1 && nextHeading?.number === heading.number + 1)
+        !chained
+        && ((plainUsesBlankBefore && !blankBefore) || (plainUsesBlankAfter && !blankBefore && !blankAfter))
       ) continue
-      if (hasBlankPadding(heading)) plainUsesBlankLines = true
+      if (hasHeadings && blankBefore) plainUsesBlankBefore = true
+      if (blankAfter) plainUsesBlankAfter = true
     } else if (markdownCount > 0) {
       if (markdownUsesBlankLines && !hasBlankLineBefore(normalized, heading.offset)) continue
       const nextLine = nextNonEmptyLine(normalized, heading.bodyOffset)
       if (!nextLine || parseReferenceHeadingLine(nextLine)) continue
-    } else if (hasBlankPadding(heading)) {
-      plainUsesBlankLines = true
+    } else {
+      if (hasHeadings && hasBlankLineBefore(normalized, heading.offset)) plainUsesBlankBefore = true
+      if (hasBlankLineAfter(normalized, heading.bodyOffset)) plainUsesBlankAfter = true
     }
     if (!hasHeadings) {
       hasHeadings = true

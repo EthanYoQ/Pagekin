@@ -690,9 +690,34 @@ describe('EPUB chapter extraction', () => {
       'ch2.xhtml': '<html><head><title>Chapter 2 Tide</title></head><body><h1>Chapter 2 Tide</h1><p>Second chapter prose.</p></body></html>',
     })
 
+    const zhConsentNarrative = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="cover"/><itemref idref="ch2"/></spine></package>`,
+      'cover.xhtml': '<html><head><title>离城</title></head><body><h1>离城</h1><p>未经他的同意，她独自离开了生活多年的城市。</p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const zhCopyrightNotice = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="cp" href="copyright.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="cp"/><itemref idref="ch1"/></spine></package>`,
+      'copyright.xhtml': '<html><head><title>版权页</title></head><body><p>未经出版社书面许可，不得以任何方式复制或转载本书任何部分。</p></body></html>',
+      'ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><h1>碑裂</h1><p>第一章正文。</p></body></html>',
+    })
+
     expect(await extractEpubChapters(enPrintingNarrative)).toHaveLength(2)
     expect(await extractEpubChapters(zhPublisherNarrative)).toHaveLength(2)
     expect(await extractEpubChapters(zhWordCountNarrative)).toHaveLength(2)
     expect(await extractEpubChapters(enCopyrightNarrative)).toHaveLength(2)
+    const consentResult = await extractEpubChapters(zhConsentNarrative)
+    expect(consentResult).toHaveLength(2)
+    expect(consentResult[0]?.content).toContain('未经他的同意，她独自离开了生活多年的城市。')
+    await expect(extractEpubChapters(zhCopyrightNotice)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第一章正文。' },
+    ])
   })
 })
