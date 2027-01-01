@@ -15,7 +15,7 @@ import {
   sameProjectSessionContext,
 } from '../../shared/project-session-context'
 import { randomUUID } from '../../utils/id'
-import { readContinuationAuthorInputs } from './planning-continuation-inputs'
+import { continuationModelId, readContinuationContext } from './planning-continuation-inputs'
 import { requireWorkflowProjectSession } from './workflow-project-session'
 import type { ArchitectureProjectSnapshot } from './commands/architecture.command'
 import { errorLocaleForRun, localize } from '../../i18n/core'
@@ -45,6 +45,7 @@ export interface PartialArchData {
 export interface ArchitectureWorkflowParams {
   restartFrom?: MainGenerationRunHandle
   targetUnits?: number
+  generationModelId?: string
   projectPath: string
   projectSession: ProjectSessionContext
   selectedSteps?: Array<'premise' | 'characters' | 'worldbuilding' | 'synopsis'>
@@ -108,6 +109,7 @@ export function createArchitectureWorkflow(
     ...(planningIntent ? { planningIntent } : {}),
   })
   const guidance = params.stepGuidance || {}
+  const generationModelId = params.generationModelId?.trim() || undefined
   const expectedRecoveryHandle = params.expectedRecoveryHandle ? Object.freeze({ ...params.expectedRecoveryHandle }) : undefined
   const recoveryHandle = async (context: WorkflowContext, kind: 'worldbuilding' | 'synopsis') => {
     const session = requireWorkflowProjectSession(context)
@@ -157,9 +159,18 @@ export function createArchitectureWorkflow(
       name: { key: 'architecture.synopsis' } as const,
       key: 'synopsis',
       executor: async (step: unknown, context: WorkflowContext, callbacks: StepCallbacks) => {
-        const synopsisGuidance = guidance.synopsis ?? (params.restartFrom
-          ? (await readContinuationAuthorInputs(requireWorkflowProjectSession(context), params.restartFrom))?.find(input => input.id === 'architecture:step-guidance:synopsis')?.text
-          : undefined)
+        const needsContinuation = Boolean(
+          params.restartFrom && (!context.generationModelId?.trim() || guidance.synopsis === undefined),
+        )
+        const continuation = needsContinuation && params.restartFrom
+          ? await readContinuationContext(requireWorkflowProjectSession(context), params.restartFrom)
+          : undefined
+        if (!context.generationModelId?.trim() && continuation) {
+          const inheritedModelId = continuationModelId(continuation)
+          if (inheritedModelId) context.generationModelId = inheritedModelId
+        }
+        const synopsisGuidance = guidance.synopsis
+          ?? continuation?.authorInputs?.find(input => input.id === 'architecture:step-guidance:synopsis')?.text
         context.data.stepGuidance = { ...guidance, synopsis: synopsisGuidance }
         const { GeneratePlotArchitectureCommand } = await import('./commands/architecture.command')
         return new GeneratePlotArchitectureCommand(sel, projectSnapshot, undefined, {
@@ -192,6 +203,7 @@ export function createArchitectureWorkflow(
     projectPath: expectedProjectPath,
     projectSession,
     uiLocale,
+    ...(generationModelId ? { generationModelId } : {}),
     resourceKeys: [
       workflowResourceKey('architecture'),
       ...(sel.includes('characters') ? [workflowResourceKey('character-roster')] : []),

@@ -107,8 +107,14 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         const stored = await transport.read(resumeHandle)
         if (context.mainGenerationRootHandle && context.mainGenerationRootHandle.rootActionId !== resumeHandle.rootActionId)
           throw new Error('GENERATION_WORKFLOW_ROOT_CHANGED')
-        if (!importStage) begunModelId = modelId = context.generationModelId?.trim()
-          || (await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: resumeHandle })).modelId
+        if (!importStage) {
+          const contextModelId = context.generationModelId?.trim() || ''
+          const resumedModelId = intent.operation === 'chapter-draft' && contextModelId
+            ? contextModelId
+            : (await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: resumeHandle }))?.modelId?.trim()
+          begunModelId = modelId = resumedModelId || contextModelId
+          if (resumedModelId) context.generationModelId = resumedModelId
+        }
         view = stored.nonReplayable && !importStage ? await transport.resume(projectSession, resumeHandle).catch((error: unknown) => {
           if (stored.plotOutline?.protocol === PLOT_OUTLINE_PROTOCOL && String((error as Error)?.message ?? error).includes('GENERATION_PLOT_OUTLINE_PREFIX_INVALID'))
             throw authorError(context.interfaceLocale, { note: writtenNote(plotOutlineSourceInvalidText(stored.plotOutline.sourceExpected.synopsis, workflowUiLocale(context))) })

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { translate } from '../../../i18n/core'
 import type { InterfaceLocale } from '../../../i18n/types'
+import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import ArchitectureConfirmDialog from '../ArchitectureConfirmDialog'
@@ -52,9 +53,12 @@ async function renderDialog(props: Partial<Parameters<typeof ArchitectureConfirm
 const submit = () => page.getByRole('button', { name: /确认生成|Generate \(|生成を確定/ })
 const shownGuard = () => document.querySelector('[role="dialog"] .whitespace-pre-line')?.textContent
 
+const originalLLM = useLLMStore.getState()
+
 beforeEach(() => {
   blueprintChapterNumbers = []
   openProject()
+  useLLMStore.setState({ loaded: true, models: [{ id: 'locale-model', name: 'Locale Model', purposes: ['generation'] }] as never, defaultModelId: 'locale-model', stageModelIds: {} })
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -76,6 +80,7 @@ afterEach(async () => {
   container.remove()
   useInterface('zh-CN')
   useProjectStore.setState({ currentProject: null })
+  useLLMStore.setState(originalLLM, true)
   Reflect.deleteProperty(window, 'aiNovelAPI')
 })
 

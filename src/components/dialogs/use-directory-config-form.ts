@@ -19,7 +19,9 @@ import { readWritableChapters } from '../../services/authoritative-chapter-seque
 import { ipc } from '../../services/ipc-client'
 import { assertPlanningActionRange, DEFAULT_PLANNING_ACTION_CHAPTERS, DEFAULT_PLANNING_TARGET_UNITS, parsePlanningTargetUnits, PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../shared/plot-outline-contract'
 import { displayedErrorMessage } from '../../i18n/app-errors'
+import { translate } from '../../i18n/core'
 import { pluralEn } from '../../shared/plural-en'
+import { usePlanningRunModel } from './use-planning-run-model'
 
 export interface DirectoryConfigProps {
   isOpen: boolean
@@ -170,7 +172,12 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
   const overwriteModeRef = useRef<'append' | 'full'>('append')
   const existingCountRef = useRef(existingCount)
   const confirmingLaunchRef = useRef(false)
+  const confirmFlightRef = useRef<symbol | null>(null)
   const activeProjectKey = currentProject ? `${currentProject.id}:${currentProject.sessionLease}` : ''
+  const runModel = usePlanningRunModel(isOpen, activeProjectKey, {
+    shouldResetOnClose: () => !confirmingLaunchRef.current,
+  })
+  const { reset: resetRunModel } = runModel
 
   useEffect(() => {
     overwriteModeRef.current = overwriteMode
@@ -184,9 +191,12 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     if (!activeProjectKey) return
     return () => {
       confirmingLaunchRef.current = false
+      confirmFlightRef.current = null
+      setIsConfirming(false)
       setRangeMode('front')
+      resetRunModel()
     }
-  }, [activeProjectKey])
+  }, [activeProjectKey, resetRunModel])
 
   useEffect(() => {
     if (!isOpen || !activeProjectKey) return
@@ -411,16 +421,33 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     }
   }
 
-  const handleConfirm = async () => {
-    const projectSession = captureProjectSession(currentProject)
-    if (!projectSession) {
-      toast.warning(text(
-        '项目会话已切换，已取消生成蓝图。',
-        'The project session changed, so blueprint generation was cancelled.',
-        'プロジェクトのセッションが切り替わったため、ブループリントの生成をキャンセルしました。',
-      ))
-      return
+  const runConfirmFlight = async (
+    projectSession: NonNullable<ReturnType<typeof captureProjectSession>>,
+    task: (flight: symbol) => Promise<void>,
+  ) => {
+    const flight = Symbol('confirm')
+    confirmFlightRef.current = flight
+    setIsConfirming(true)
+    try {
+      await task(flight)
+    } catch (error) {
+      if (confirmFlightRef.current === flight && isProjectSessionCurrent(projectSession)) {
+        setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error))
+      }
+    } finally {
+      if (confirmFlightRef.current === flight) {
+        confirmingLaunchRef.current = false
+        confirmFlightRef.current = null
+        setIsConfirming(false)
+      }
     }
+  }
+
+  const executeConfirm = async (
+    projectSession: NonNullable<ReturnType<typeof captureProjectSession>>,
+    flight: symbol,
+  ) => {
+    const frozenSelectedModelId = runModel.selectedModelId
     const submitRangeMode = effectiveRangeMode
     if (rangeMode === 'full' && fullOption === null) {
       setRangeMode('front')
@@ -435,7 +462,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       frozenAuthoritativeNext = authority[0]
       frozenHighestBlueprint = authority[1]
     } catch (error) {
-      if (!isProjectSessionCurrent(projectSession)) return
+      if (confirmFlightRef.current !== flight || !isProjectSessionCurrent(projectSession)) return
       setRangeMode(prev => prev === 'full' ? 'front' : prev)
       setAuthorityState({
         sessionKey: activeProjectKey,
@@ -445,7 +472,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       })
       return
     }
-    if (!isProjectSessionCurrent(projectSession)) return
+    if (confirmFlightRef.current !== flight || !isProjectSessionCurrent(projectSession)) return
     setAuthorityState({
       sessionKey: activeProjectKey,
       nextChapter: frozenAuthoritativeNext,
@@ -490,57 +517,84 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       setLaunchError(text(`每章蓝图目标须为 1–${PLANNING_TARGET_UNITS_LIMIT} 的整数。`, `The blueprint target must be an integer from 1 to ${PLANNING_TARGET_UNITS_LIMIT}.`, `1章あたりのブループリントの目標は1–${PLANNING_TARGET_UNITS_LIMIT}の整数にしてください。`))
       return
     }
+    const resolvedModel = runModel.resolveForSubmit(frozenSelectedModelId)
+    if (!resolvedModel.ok) {
+      setLaunchError(translate(currentInterfaceLocale(), resolvedModel.errorKey))
+      return
+    }
     const params: DirectoryWorkflowParams = {
       mode: submitRangeMode === 'range' || frozenAppendByDefault ? 'append' : 'full',
       startChapter: start,
       count: end - start + 1,
       targetUnits: target,
+      generationModelId: resolvedModel.modelId,
     }
 
-    if (!isProjectSessionCurrent(projectSession)) return
-    setIsConfirming(true)
-    try {
-      const saved = await ipc.invoke('config:set', { blueprintTargetUnits: target }).then(result => result.success, () => false)
-      if (!saved) {
-        setLaunchError(text('目标篇幅偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.', '目標の長さの設定を保存できませんでした。入力内容は残っているので、再試行してください。'))
-        return
-      }
-      if (!isProjectSessionCurrent(projectSession)) return
-      confirmingLaunchRef.current = true
-      const started = await onConfirm({ ...params, pacingGuidance: pacingGuidance || undefined })
-      setLaunchError(null)
-      if (!started) return
-      setRangeMode('front')
-      onClose()
-      toast.info(text('已提交：正在生成章节蓝图...', 'Submitted: generating chapter blueprints...', '受け付けました。章のブループリントを生成しています。'))
-    } catch (error) {
-      setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error))
-    } finally {
-      confirmingLaunchRef.current = false
-      setIsConfirming(false)
+    const saved = await ipc.invoke('config:set', { blueprintTargetUnits: target }).then(result => result.success, () => false)
+    if (confirmFlightRef.current !== flight || !isProjectSessionCurrent(projectSession)) return
+    if (!saved) {
+      setLaunchError(text('目标篇幅偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.', '目標の長さの設定を保存できませんでした。入力内容は残っているので、再試行してください。'))
+      return
     }
+    confirmingLaunchRef.current = true
+    const started = await onConfirm({ ...params, pacingGuidance: pacingGuidance || undefined })
+    if (confirmFlightRef.current !== flight) return
+    setLaunchError(null)
+    if (!started) return
+    setRangeMode('front')
+    resetRunModel()
+    onClose()
+    toast.info(text('已提交：正在生成章节蓝图...', 'Submitted: generating chapter blueprints...', '受け付けました。章のブループリントを生成しています。'))
   }
 
-  const continueOperation = async (operationId: string) => {
-    const session = captureProjectSession(currentProject)
-    if (!session || !isProjectSessionCurrent(session)) return
-    setIsConfirming(true)
-    try {
-      confirmingLaunchRef.current = true
-      const started = await onConfirm({ mode: 'append', continueDirectoryOperationId: operationId })
-      setLaunchError(null)
-      if (started) {
-        setRangeMode('front')
-        onClose()
-      }
-    } catch (error) { setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error)) }
-    finally {
-      confirmingLaunchRef.current = false
-      setIsConfirming(false)
+  const handleConfirm = async () => {
+    if (confirmFlightRef.current !== null) return
+    const projectSession = captureProjectSession(currentProject)
+    if (!projectSession) {
+      toast.warning(text(
+        '项目会话已切换，已取消生成蓝图。',
+        'The project session changed, so blueprint generation was cancelled.',
+        'プロジェクトのセッションが切り替わったため、ブループリントの生成をキャンセルしました。',
+      ))
+      return
     }
+    await runConfirmFlight(projectSession, flight => executeConfirm(projectSession, flight))
   }
 
   const progressShown = progressSessionKey === currentProject.id + ':' + currentProject.sessionLease
+  const visibleProgress = progressShown ? directoryCatalog.progress : []
+
+  const continueOperation = async (operationId: string) => {
+    if (confirmFlightRef.current !== null) return
+    const session = captureProjectSession(currentProject)
+    if (!session || !isProjectSessionCurrent(session)) return
+    const targetProgress = visibleProgress.find(item => item.operationId === operationId)
+    const resumesExistingRun = Boolean(targetProgress?.continuationHandle)
+    let generationModelId: string | undefined
+    if (!resumesExistingRun) {
+      const resolvedModel = runModel.resolveForSubmit(runModel.selectedModelId)
+      if (!resolvedModel.ok) {
+        setLaunchError(translate(currentInterfaceLocale(), resolvedModel.errorKey))
+        return
+      }
+      generationModelId = resolvedModel.modelId
+    }
+    await runConfirmFlight(session, async flight => {
+      confirmingLaunchRef.current = true
+      const started = await onConfirm({
+        mode: 'append',
+        continueDirectoryOperationId: operationId,
+        ...(generationModelId ? { generationModelId } : {}),
+      })
+      if (confirmFlightRef.current !== flight) return
+      setLaunchError(null)
+      if (started) {
+        setRangeMode('front')
+        resetRunModel()
+        onClose()
+      }
+    })
+  }
 
   return {
     text, currentProject, total, appendStart, hasPriorAuthority,
@@ -552,7 +606,15 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     pendingCharacterSyncs, isRecoveryLoading, isRecovering, recoveryError,
     progressError: progressShown ? progressError : null,
     diagnostics: progressShown ? directoryCatalog.diagnostics : [],
-    progress: progressShown ? directoryCatalog.progress : [],
+    progress: visibleProgress,
+    generationModels: runModel.generationModels,
+    defaultModelId: runModel.defaultModelId,
+    selectedModelId: runModel.selectedModelId,
+    setModelId: (next: string | null) => {
+      runModel.setModelId(next)
+      setLaunchError(null)
+    },
+    modelSelectionError: runModel.modelSelectionError,
     handleCharacterSyncRecovery, handleConfirm, continueOperation,
   }
 }

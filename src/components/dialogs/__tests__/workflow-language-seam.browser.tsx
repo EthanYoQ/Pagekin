@@ -65,7 +65,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
   useLayoutStore.setState(originalLayoutState)
-  useLLMStore.setState(originalLLMState)
+  useLLMStore.setState(originalLLMState, true)
   useLocaleStore.setState(originalLocaleState)
   useProjectStore.setState(originalProjectState)
   useWorkflowStore.setState(originalWorkflowState)
@@ -220,7 +220,7 @@ describe('workflow launch language seams', () => {
 
       useLocaleStore.setState({ locale: uiLocale, initialized: true })
       useProjectStore.setState({ currentProject })
-      useLLMStore.setState({ models: [{ id: modelId, purposes: ['generation'] }] as never, defaultModelId: modelId })
+      useLLMStore.setState({ loaded: true, models: [{ id: modelId, purposes: ['generation'] }] as never, defaultModelId: modelId, stageModelIds: {} })
       useWorkflowStore.setState({
         activeRuns: [],
         history: [],

@@ -77,10 +77,10 @@ afterEach(async () => {
 
 describe('分工模型设置页', () => {
   it.each([
-    ['zh-CN', '「写作此章」等部分操作', '「分工模型」', '每次运行前'],
-    ['en-US', 'Some actions, such as “Write this chapter”', 'Models by stage', 'before each run'],
-    ['ja-JP', '「この章を執筆」など一部の操作', '「工程別モデル」', '実行前にその回だけ変更'],
-  ] as const)('%s 仅部分操作能临时换模型，AI 模型页指向分工设置', async (interfaceLocale, scope, settings, promise) => {
+    ['zh-CN', '生成架构、生成蓝图、写作此章、批量创作等操作可临时换模型', '「分工模型」', '每次运行前'],
+    ['en-US', 'Actions such as generating architecture or blueprints, writing a chapter, and batch writing let you switch models for one run.', 'Models by stage', 'before each run'],
+    ['ja-JP', '物語の構成やブループリントの生成、「この章を執筆」、一括執筆などの操作では、その回だけモデルを変更できます。', '「工程別モデル」', '実行前にその回だけ変更'],
+  ] as const)('%s 说明列出支持临时换模型的操作，AI 模型页指向分工设置', async (interfaceLocale, scope, settings, promise) => {
     useLocaleStore.setState({ interfaceLocale, locale: interfaceLocale === 'zh-CN' ? 'zh-CN' : 'en-US' })
     useLLMStore.setState({ stageModelIds: { planning: 'glm', review: 'glm' } })
     await mount()
@@ -254,7 +254,7 @@ describe('分工模型设置页', () => {
     useLocaleStore.setState({ interfaceLocale: 'ja-JP', locale: 'en-US' })
     await mount()
     expect(host!.querySelector('h1')?.textContent).toBe('工程別モデル')
-    expect(host!.querySelector('.stage-set-lede')?.textContent).toBe('未指定の工程では「AIモデル」のデフォルトモデルを使います。「この章を執筆」など一部の操作では、その回だけモデルを変更できます。')
+    expect(host!.querySelector('.stage-set-lede')?.textContent).toBe('未指定の工程では「AIモデル」のデフォルトモデルを使います。物語の構成やブループリントの生成、「この章を執筆」、一括執筆などの操作では、その回だけモデルを変更できます。')
     expect([...host!.querySelectorAll('[data-stage] .stage-set-row-title')].map(title => title.textContent)).toEqual(['計画', '執筆', 'レビュー', '改稿', '定稿後処理'])
     expect(host!.textContent).not.toContain('Models by stage')
     expect(host!.textContent).not.toContain('Stages left on Default use the default from AI models.')

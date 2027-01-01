@@ -116,10 +116,15 @@ async function definitionFor(
       resumeSynopsis: intent.resumeSynopsis,
       resumeWorldBuilding: intent.resumeWorldBuilding,
       expectedRecoveryHandle: intent.expectedRecoveryHandle,
+      ...(generationModelId ? { generationModelId } : {}),
     }, uiLocale)
   }
   if (intent.workflow === 'generate_blueprint') {
-    return createDirectoryWorkflow(intent.params ?? { mode: 'full' }, project.path, projectSession, uiLocale)
+    const params = intent.params ?? { mode: 'full' }
+    const directoryParams = generationModelId && !params.generationModelId?.trim()
+      ? { ...params, generationModelId }
+      : params
+    return createDirectoryWorkflow(directoryParams, project.path, projectSession, uiLocale)
   }
   if (intent.workflow === 'generate_draft') {
     if (!Number.isInteger(intent.chapterNumber) || intent.chapterNumber < 1) {
@@ -179,8 +184,9 @@ export async function launchCreativeWorkflow(
 
   const runId = randomUUID()
   options.assertActive?.()
+  const effectiveModelId = definition.generationModelId?.trim() || generationModelId
   const completion = useWorkflowStore.getState().startWorkflow({ ...definition, runId, uiLocale,
-    ...(generationModelId ? { generationModelId } : {}) })
+    ...(effectiveModelId ? { generationModelId: effectiveModelId } : {}) })
   void completion.catch((error) => {
     useWorkflowStore.getState().addLog(
       'error',

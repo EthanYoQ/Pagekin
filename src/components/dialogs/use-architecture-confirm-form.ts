@@ -8,6 +8,8 @@ import { ipc } from '../../services/ipc-client'
 import { pluralEn } from '../../shared/plural-en'
 import { assertPlanningActionRange, DEFAULT_PLANNING_ACTION_CHAPTERS, DEFAULT_PLANNING_TARGET_UNITS, parsePlanningTargetUnits, PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT, plotOutlineLastChapter, plotOutlineNextChapter, plotOutlineRangeEffect, type PlotOutlineRangeEffect, type PlotOutlineRangeSource } from '../../shared/plot-outline-contract'
 import { failureText, displayedErrorMessage } from '../../i18n/app-errors'
+import { translate } from '../../i18n/core'
+import { usePlanningRunModel } from './use-planning-run-model'
 
 export type ArchStepMark = 'overwrite' | 'keep' | 'new' | 'continue' | 'invalid'
 
@@ -34,6 +36,7 @@ export interface ArchitectureConfirmFormOptions {
     stepGuidance: Record<string, string>,
     synopsisRange?: { from: number; to: number },
     targetUnits?: number,
+    generationModelId?: string,
   ) => Promise<void>
 }
 
@@ -43,6 +46,8 @@ export function useArchitectureConfirmForm({
   const currentProject = useProjectStore(s => s.currentProject)
   const text = useLocaleStore(s => s.text)
   const t = useLocaleStore(s => s.t)
+  const activeProjectKey = currentProject ? `${currentProject.id}:${currentProject.sessionLease}` : ''
+  const runModel = usePlanningRunModel(isOpen, activeProjectKey)
 
   const [checked, setChecked] = useState<Record<ArchStepKey, boolean>>(() => {
     return createDefaultArchitectureSelection(confirmed, initialSelectedSteps)
@@ -199,6 +204,7 @@ export function useArchitectureConfirmForm({
 
   const handleConfirm = async () => {
     if (noneSelected) return
+    const frozenSelectedModelId = runModel.selectedModelId
     setIsConfirming(true)
     try {
       const configGuard = guardArchitectureGeneration()
@@ -222,6 +228,12 @@ export function useArchitectureConfirmForm({
         }
       }
 
+      const resolvedModel = runModel.resolveForSubmit(frozenSelectedModelId)
+      if (!resolvedModel.ok) {
+        setGuardError(translate(currentInterfaceLocale(), resolvedModel.errorKey))
+        return
+      }
+
       setGuardError(null)
       let target: number | undefined
       if (checked.synopsis) {
@@ -235,7 +247,7 @@ export function useArchitectureConfirmForm({
           return
         }
       }
-      await onConfirm(selectedSteps, stepGuidance, resolution.range, target)
+      await onConfirm(selectedSteps, stepGuidance, resolution.range, target, resolvedModel.modelId)
       onClose()
       const stepNames = selectedSteps.map(k => text(...ARCH_STEP_NAMES[k])).join(text('、', ', ', '、'))
       toast.info(text(`已提交：正在生成${stepNames}...`, `Submitted: generating ${stepNames}...`, `受け付けました。${stepNames}を生成しています。`))
@@ -280,6 +292,14 @@ export function useArchitectureConfirmForm({
     isConfirming,
     guardError,
     totalChapters,
+    generationModels: runModel.generationModels,
+    defaultModelId: runModel.defaultModelId,
+    selectedModelId: runModel.selectedModelId,
+    setModelId: (next: string | null) => {
+      runModel.setModelId(next)
+      setGuardError(null)
+    },
+    modelSelectionError: runModel.modelSelectionError,
     handleConfirm,
     handleOpenChange,
   }

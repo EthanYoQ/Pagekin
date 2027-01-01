@@ -2,6 +2,8 @@ import { useId } from 'react'
 import { RotateCcw, Sparkles } from 'lucide-react'
 import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { PLANNING_ACTION_CHAPTER_LIMIT, PLANNING_TARGET_UNITS_LIMIT } from '../../../shared/plot-outline-contract'
+import { navigate } from '../../../stores/navigation/navigation-intents'
+import { RunModelField } from '../../dialogs/RunModelField'
 import { useDirectoryConfigForm, type DirectoryConfigProps } from '../../dialogs/use-directory-config-form'
 import { Button } from '../../ui/Button'
 import { Notice } from '../../ui/Notice'
@@ -77,7 +79,7 @@ export default function GenerateBlueprintsDialog(props: DirectoryConfigProps) {
           <Button variant="secondary" disabled={busy} onClick={props.onClose}>{text('取消', 'Cancel', 'キャンセル')}</Button>
           <Button
             variant="primary"
-            disabled={busy || form.preferenceLoading || form.authorityLoading || Boolean(form.authorityError)}
+            disabled={busy || form.preferenceLoading || form.authorityLoading || Boolean(form.authorityError) || Boolean(form.modelSelectionError)}
             aria-busy={form.isConfirming || undefined}
             onClick={() => void form.handleConfirm()}
           >
@@ -101,25 +103,43 @@ export default function GenerateBlueprintsDialog(props: DirectoryConfigProps) {
             <span className="stage-bp-dialog-line">{text('旧恢复稿仍可编辑或复制，也可开始新的蓝图生成。', 'You can still edit or copy old recovery drafts, or start new blueprint generation.', '以前の復元稿を編集・コピーするか、ブループリントを新たに生成できます。')}</span>
           </Notice>
         )}
-        {form.progress.map(progress => (
-          <Notice
-            key={progress.operationId}
-            title={text(`已保存第 ${progress.committedRange.startChapter}～${progress.committedRange.endChapter} 章蓝图`,
-              `Blueprints for chapters ${progress.committedRange.startChapter}–${progress.committedRange.endChapter} are saved`,
-              `第${progress.committedRange.startChapter}–${progress.committedRange.endChapter}章のブループリントを保存済み`)}
-            actions={progress.remainingRange && (
-              <Button variant="secondary" size="sm" disabled={busy} onClick={() => void form.continueOperation(progress.operationId)}>
-                {text(`继续第 ${progress.remainingRange.startChapter}～${progress.remainingRange.endChapter} 章`,
-                  `Continue chapters ${progress.remainingRange.startChapter}–${progress.remainingRange.endChapter}`,
-                  `第${progress.remainingRange.startChapter}–${progress.remainingRange.endChapter}章の生成を再開`)}
-              </Button>
-            )}
-          >
-            {progress.remainingRange
-              ? text('上次生成中断，可以沿用原预算接着生成剩下的章节。', 'The last run stopped partway. You can continue the rest with the same budget.', '前回の生成は中断しました。残りの章は同じ予算で生成を再開できます。')
-              : text('该范围已完成。', 'This range is complete.', 'この範囲は完了しました。')}
-          </Notice>
-        ))}
+        {form.progress.map(progress => {
+          const resumesExistingRun = Boolean(progress.continuationHandle)
+          return (
+            <Notice
+              key={progress.operationId}
+              title={text(`已保存第 ${progress.committedRange.startChapter}～${progress.committedRange.endChapter} 章蓝图`,
+                `Blueprints for chapters ${progress.committedRange.startChapter}–${progress.committedRange.endChapter} are saved`,
+                `第${progress.committedRange.startChapter}–${progress.committedRange.endChapter}章のブループリントを保存済み`)}
+              actions={progress.remainingRange && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy || (!resumesExistingRun && Boolean(form.modelSelectionError))}
+                  onClick={() => void form.continueOperation(progress.operationId)}
+                >
+                  {text(`继续第 ${progress.remainingRange.startChapter}～${progress.remainingRange.endChapter} 章`,
+                    `Continue chapters ${progress.remainingRange.startChapter}–${progress.remainingRange.endChapter}`,
+                    `第${progress.remainingRange.startChapter}–${progress.remainingRange.endChapter}章の生成を再開`)}
+                </Button>
+              )}
+            >
+              {progress.remainingRange
+                ? resumesExistingRun
+                  ? text(
+                      '上次续接中断，将沿用原任务的模型与预算继续恢复，不受下方「本次模型」影响。',
+                      'The resumed run stopped partway. Continuing restores it with its original model and budget, unaffected by “Model for this run” below.',
+                      '再開した生成が中断しました。元のモデルと予算のまま再開するため、下の「今回使うモデル」は適用されません。',
+                    )
+                  : text(
+                      '上次生成中断，可以沿用原预算并按下方「本次模型」接着生成剩下的章节。',
+                      'The last run stopped partway. Continue the rest with the same budget and the “Model for this run” selected below.',
+                      '前回の生成は中断しました。元の予算を引き継ぎ、下の「今回使うモデル」で残りの章を生成できます。',
+                    )
+                : text('该范围已完成。', 'This range is complete.', 'この範囲は完了しました。')}
+            </Notice>
+          )
+        })}
 
         <fieldset className="stage-bp-dialog-field">
           <legend id={ids.range}>{text('生成范围', 'Range', '生成範囲')}</legend>
@@ -188,6 +208,19 @@ export default function GenerateBlueprintsDialog(props: DirectoryConfigProps) {
             </div>
           )}
         </div>
+
+        <RunModelField
+          generationModels={form.generationModels}
+          defaultModelId={form.defaultModelId}
+          selectedModelId={form.selectedModelId}
+          error={form.modelSelectionError}
+          disabled={busy}
+          onSelect={form.setModelId}
+          onOpenSettings={() => {
+            props.onClose()
+            navigate({ kind: 'settings', section: 'llm', addModel: true })
+          }}
+        />
 
         <div className="pi-field">
           <label htmlFor={ids.pacing}>{text('节奏与风格指导', 'Pacing and style guidance', 'テンポと文体の指示')} <em>{text('可选', 'Optional', '任意')}</em></label>

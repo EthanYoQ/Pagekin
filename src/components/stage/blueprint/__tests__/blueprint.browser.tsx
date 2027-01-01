@@ -41,6 +41,7 @@ vi.mock('/src/services/authoritative-chapter-sequence.ts', async importOriginal 
 const PROJECT_PATH = 'C:\\novels\\stage-blueprint'
 const SESSION = { projectId: 'stage-blueprint', leaseId: 'stage-blueprint-lease', projectPath: PROJECT_PATH }
 const originalEditor = useEditorStore.getState()
+const originalLLM = useLLMStore.getState()
 const originalProject = useProjectStore.getState()
 const originalStage = useStageStore.getState()
 
@@ -206,6 +207,7 @@ beforeEach(async () => {
   finalizedWithoutBlueprint = []
   writableOverride.value = null
   useLocaleStore.setState({ locale: 'zh-CN' })
+  useLLMStore.setState({ loaded: true, models: [{ id: 'bp-model', name: 'Blueprint Model', purposes: ['generation'] }] as never, defaultModelId: 'bp-model', stageModelIds: {} })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
   useProjectStore.setState({ currentProject: project() })
   useStageStore.setState({ writeRequest: null, work: null })
@@ -227,6 +229,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
   useEditorStore.setState(originalEditor)
+  useLLMStore.setState(originalLLM, true)
   useProjectStore.setState(originalProject)
   useStageStore.setState(originalStage)
 })
@@ -1380,6 +1383,93 @@ describe('蓝图阶段', () => {
     await expect.element(dialog.getByRole('alert')).toHaveTextContent('请先到「架构」生成故事前提')
     await expect.element(dialog.getByLabelText('蓝图起始章')).toHaveValue(5)
     await expect.element(dialog.getByLabelText('蓝图结束章')).toHaveValue(7)
+  })
+
+  it('取消覆写或架构未完成确认以及启动失败回弹后保留所选临时模型，正常关闭与启动成功后恢复规划模型（#1635）', async () => {
+    const previousLLM = useLLMStore.getState()
+    const previousWorkflow = useWorkflowStore.getState()
+    const launched: Array<{ generationModelId?: string }> = []
+    useLLMStore.setState({
+      loaded: true,
+      models: [
+        { id: 'default-model', name: '默认模型', provider: 'openai', protocol: 'openai', apiKey: 'sk-1', baseUrl: 'https://example.invalid/v1', modelName: 'gpt-default', purposes: ['generation'], temperature: 0.7, maxTokens: 4096 },
+        { id: 'planner-model', name: '规划专用模型', provider: 'openai', protocol: 'openai', apiKey: 'sk-2', baseUrl: 'https://example.invalid/v1', modelName: 'gpt-planner', purposes: ['generation'], temperature: 0.7, maxTokens: 4096 },
+        { id: 'backup-model', name: '备用强模型', provider: 'openai', protocol: 'openai', apiKey: 'sk-3', baseUrl: 'https://example.invalid/v1', modelName: 'gpt-backup', purposes: ['generation'], temperature: 0.7, maxTokens: 4096 },
+      ],
+      defaultModelId: 'default-model',
+      stageModelIds: { planning: 'planner-model' },
+    })
+    useWorkflowStore.setState({
+      activeRuns: [],
+      history: [],
+      globalLogs: [],
+      waitingRuns: {},
+      startWorkflow: vi.fn(async definition => {
+        launched.push({ generationModelId: definition.generationModelId })
+        useWorkflowStore.setState({
+          activeRuns: [{
+            id: definition.runId!,
+            type: definition.type,
+            title: definition.title,
+            projectPath: definition.projectPath,
+            projectSession: definition.projectSession,
+            status: 'running',
+            currentStepIndex: 0,
+            createdAt: new Date().toISOString(),
+            writingLanguage: 'zh-CN',
+            uiLocale: 'zh-CN',
+            generationModelId: definition.generationModelId,
+            steps: [],
+          }],
+        })
+        return definition.runId!
+      }),
+    })
+    try {
+      await renderPage()
+      await act(async () => page.getByRole('button', { name: 'AI 生成蓝图' }).click())
+      const dialog = page.getByRole('dialog', { name: 'AI 生成蓝图' })
+      await expect.element(dialog.getByLabelText(/本次模型/)).toHaveValue('planner-model')
+      await act(async () => dialog.getByLabelText(/本次模型/).selectOptions('backup-model'))
+      await act(async () => dialog.getByRole('button', { name: '覆盖' }).click())
+      await act(async () => dialog.getByRole('button', { name: '开始生成' }).click())
+
+      const overwriteConfirm = page.getByRole('dialog', { name: '覆盖已有蓝图？' })
+      await expect.element(overwriteConfirm).toBeVisible()
+      await act(async () => overwriteConfirm.getByRole('button', { name: '取消' }).click())
+      await expect.element(dialog.getByLabelText(/本次模型/)).toHaveValue('backup-model')
+
+      projectCore = { premise: '灯塔'.repeat(40) }
+      await act(async () => dialog.getByRole('button', { name: '保留，只补空缺' }).click())
+      await act(async () => dialog.getByRole('button', { name: '开始生成' }).click())
+      const incompleteWarning = page.getByRole('dialog', { name: '架构还不完整' })
+      await expect.element(incompleteWarning).toBeVisible()
+      await act(async () => incompleteWarning.getByRole('button', { name: '取消' }).click())
+      await expect.element(dialog.getByLabelText(/本次模型/)).toHaveValue('backup-model')
+
+      projectCore = null
+      await act(async () => dialog.getByRole('button', { name: '开始生成' }).click())
+      await expect.element(dialog.getByRole('alert')).toHaveTextContent('请先到「架构」生成故事前提')
+      await expect.element(dialog.getByLabelText(/本次模型/)).toHaveValue('backup-model')
+
+      await act(async () => dialog.getByRole('button', { name: '取消' }).click())
+      await expect.element(dialog).not.toBeInTheDocument()
+      await act(async () => page.getByRole('button', { name: 'AI 生成蓝图' }).click())
+      await expect.element(dialog.getByLabelText(/本次模型/)).toHaveValue('planner-model')
+
+      projectCore = { premise: '灯塔'.repeat(40) }
+      await act(async () => dialog.getByLabelText(/本次模型/).selectOptions('backup-model'))
+      await act(async () => dialog.getByRole('button', { name: '开始生成' }).click())
+      await expect.element(incompleteWarning).toBeVisible()
+      await act(async () => incompleteWarning.getByRole('button', { name: '继续生成' }).click())
+      await vi.waitFor(() => expect(launched).toEqual([{ generationModelId: 'backup-model' }]))
+
+      await act(async () => page.getByRole('button', { name: 'AI 生成蓝图' }).click())
+      await expect.element(dialog.getByLabelText(/本次模型/)).toHaveValue('planner-model')
+    } finally {
+      useLLMStore.setState(previousLLM, true)
+      useWorkflowStore.setState(previousWorkflow, true)
+    }
   })
 
   it('批量创作对话框从权威下一章开始，按章数显示主按钮', async () => {

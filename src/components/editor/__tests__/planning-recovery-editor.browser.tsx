@@ -175,6 +175,24 @@ describe('planning recovery editors', () => {
     await vi.waitFor(() => expect(restartInputs()).toBeDefined())
     expect((restartInputs() as { id: string }[]).filter(input => input.id.startsWith('architecture:step-guidance:'))).toEqual(continuedInputs)
   })
+  it.each(['outline', 'blueprint'] as const)('从%s恢复稿继续生成：沿用原中断运行的临时模型而非全局 planning 模型', async kind => {
+    useLLMStore.setState({
+      loaded: true,
+      models: [
+        { id: 'planner', name: 'Planner', purposes: ['generation'] },
+        { id: 'backup', name: 'Backup', purposes: ['generation'] },
+      ] as never,
+      defaultModelId: 'planner',
+      stageModelIds: { planning: 'planner' },
+    })
+    context = { ...fixture(kind), modelId: 'backup' }
+    await render(kind)
+    await act(async () => button('继续生成缺少的章节').click())
+    await vi.waitFor(() => {
+      const request = invoke.mock.calls.find(([channel]) => channel === 'generation:restart')?.[2] as { modelId?: string } | undefined
+      expect(request?.modelId).toBe('backup')
+    })
+  })
   it('日文界面保存恢复大纲失败时写明「復元したアウトラインの保存」', async () => {
     const original = useLocaleStore.getState()
     onTestFinished(() => useLocaleStore.setState(original))

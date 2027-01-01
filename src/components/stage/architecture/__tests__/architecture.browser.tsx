@@ -12,6 +12,7 @@ import { renderSynopsisDbText, synopsisFactsFingerprint } from '../../../../shar
 import { PLOT_OUTLINE_PROTOCOL, renderPlotOutlineSynopsis } from '../../../../shared/plot-outline-contract'
 import { EMPTY_CARD, useCharacterStore } from '../../../../stores/character-store'
 import { useEditorStore } from '../../../../stores/editor-store'
+import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
@@ -28,7 +29,7 @@ function snapshot<T>(store: StoreApi<T>): () => void {
   const state = store.getState()
   return () => store.setState(state, true)
 }
-const restores = [useProjectStore, useWorkflowStore, useStageStore, useLocaleStore, useEditorStore, useCharacterStore].map(store => snapshot(store as StoreApi<unknown>))
+const restores = [useProjectStore, useWorkflowStore, useStageStore, useLocaleStore, useEditorStore, useCharacterStore, useLLMStore].map(store => snapshot(store as StoreApi<unknown>))
 
 let root: Root | undefined
 let host: HTMLDivElement | undefined
@@ -114,6 +115,7 @@ beforeEach(() => {
   started = vi.fn(async () => 'r1')
   useWorkflowStore.setState({ activeRuns: [], history: [], waitingRuns: {}, globalLogs: [], startWorkflow: started as never })
   useLocaleStore.setState({ locale: 'zh-CN' })
+  useLLMStore.setState({ loaded: true, models: [{ id: 'arch-model', name: 'Arch Model', purposes: ['generation'] }] as never, defaultModelId: 'arch-model', stageModelIds: {} })
   useCharacterStore.setState({ characters: [{ ...EMPTY_CARD, characterId: 'c1', name: '林舟' }, { ...EMPTY_CARD, characterId: 'c2', name: '沈砚' }],
     dataProjectKey: session.projectPath, loadingProjectKey: null, lastError: null })
   host = document.createElement('div')
