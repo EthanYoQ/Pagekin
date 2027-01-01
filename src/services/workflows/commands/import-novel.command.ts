@@ -872,9 +872,9 @@ function resolveFailedBlueprintChapterRange(
     return { firstChapter: failedNumbers[0]!, lastChapter: failedNumbers.at(-1)! }
   }
   const validatedNumbers = new Set(validatedItems.map(item => item.chapterNumber))
-  const firstRemaining = orderedChapters.find(chapter => !validatedNumbers.has(chapter.number))
-    ?? orderedChapters[0]!
-  return { firstChapter: firstRemaining.number, lastChapter: firstRemaining.number }
+  const remaining = orderedChapters.filter(chapter => !validatedNumbers.has(chapter.number))
+  const fallbackChapters = remaining.length > 0 ? remaining : orderedChapters
+  return { firstChapter: fallbackChapters[0]!.number, lastChapter: fallbackChapters.at(-1)!.number }
 }
 
 function describeBlueprintOutputLimitFailure(

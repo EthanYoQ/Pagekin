@@ -562,7 +562,7 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
   })
 
   it.each([
-    ['zh-CN', 'author-manuscript', '第3章', 'DeepSeek-R1', '输出上限（4096）', '思考占额', '到设置', '原稿已保存，还差蓝图'],
+    ['zh-CN', 'author-manuscript', '第3章', 'DeepSeek-R1', '输出上限（4096）', '含思考', '到设置', '原稿已保存，还差蓝图'],
     ['en-US', 'reference', 'Chapter 3', 'DeepSeek-R1', '4096', 'reasoning', 'Continue import', 'Some blueprints are still missing'],
     ['ja-JP', 'author-manuscript', '第3章', 'DeepSeek-R1', '4096', '思考', '取り込みを再開', 'ブループリントが一部未作成です'],
   ] as const)('单章超限在 %s（%s）返回精准三语报错（含章号、模型名、实际单次输出上限、思考原因与设置入口），不退回泛化文案', async (
@@ -655,6 +655,8 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
     if (locale === 'zh-CN') {
       expect(message).not.toContain('/')
       expect(message).toContain('关思考')
+      expect(message).toContain('换模型')
+      expect(message).not.toContain('思考占额')
     }
     if (locale === 'en-US') {
       expect(message).not.toMatch(HAN)
@@ -726,7 +728,7 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
     expect((caught as Error).message).toContain('到设置')
     expect((caught as Error).message).not.toContain('16384')
     expect((caught as Error).message).not.toContain('关思考')
-    expect((caught as Error).message).not.toContain('思考占额')
+    expect((caught as Error).message).not.toContain('含思考')
   })
 
   it.each([
@@ -806,10 +808,106 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
     expect(message).toContain('输出上限（4096）')
     expect(message).toContain('到设置')
     if (expectReasoning) {
-      expect(message).toContain('思考占额')
+      expect(message).toContain('含思考')
       expect(message).toContain('关思考')
-    } else {
+      expect(message).toContain('换模型')
       expect(message).not.toContain('思考占额')
+    } else {
+      expect(message).not.toContain('含思考')
+      expect(message).not.toContain('关思考')
+    }
+  })
+
+  it.each([
+    ['隐藏思考模型（outcomeOf 无 usage、reasoningEvents=0、budgetDiagnostics.actual.reasoning=3600）回填 usage 并命中思考超限文案', 3600, true],
+    ['非隐藏思考模型（outcomeOf 无 usage、reasoningEvents=0、budgetDiagnostics.actual.reasoning=0）走标准超限文案', 0, false],
+  ] as const)('从 receipt.run.budgetDiagnostics 回填 usage：%s', async (_label, actualReasoning, expectReasoning) => {
+    const model = makeModel({
+      id: 'gemini-2.5-flash',
+      name: 'Gemini 2.5 Flash',
+      provider: 'gemini',
+      protocol: 'gemini',
+      maxTokens: 4096,
+      capabilities: {
+        contextWindowTokens: 128000,
+        maxOutputTokens: 8192,
+        reasoning: true,
+        structuredOutput: true,
+        usage: true,
+      },
+    })
+    useLLMStore.setState({ models: [model], defaultModelId: model.id, stageModelIds: {} })
+    const slot: ImportGenerationSlot = { runId: 'import-run-hidden-reasoning', stage: 'blueprints', batchId: '5-5-55555555' }
+    const frozen = makeFrozenContext(slot, [{ number: 5, title: '暗涌', content: '第五章正文。' }])
+    const attemptReceipt = makeAttemptReceipt(0, '{"blueprints":[{"chapterNumber":5', 'length', {
+      modelId: model.id,
+      maxRequestedOutputTokensPerAttempt: 4096,
+      capabilityMaxOutputTokens: 8192,
+      reasoning: true,
+      reasoningEvents: 0,
+    })
+    const viewWithBudgetDiagnostics = {
+      ...makeView('run-hidden-reasoning', 'root-hidden-reasoning'),
+      budgetDiagnostics: [
+        {
+          attemptId: attemptReceipt.visibleArtifact.attemptId,
+          runId: 'run-hidden-reasoning',
+          requestedOutputTokens: 4096,
+          reservedTokens: 4096,
+          actual: {
+            input: 900,
+            completion: 4096,
+            reasoning: actualReasoning,
+            total: 4996,
+          },
+          actualState: 'settled' as const,
+          finishReason: 'length',
+          failureCode: null,
+          reasons: [],
+        },
+      ],
+    }
+
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        on: () => () => {},
+        invoke: vi.fn(async (channel: string) => {
+          if (channel === 'import-generation:read') {
+            return { view: viewWithBudgetDiagnostics, modelId: model.id, frozenContext: frozen, blueprintRetryMode: 'compact-single' as const }
+          }
+          if (channel === 'generation:read') return viewWithBudgetDiagnostics
+          if (channel === 'import-generation:execute') {
+            return {
+              run: viewWithBudgetDiagnostics,
+              outcome: {
+                status: 'incomplete',
+                content: '{"blueprints":[{"chapterNumber":5',
+                finishReason: 'length',
+                receipt: attemptReceipt,
+              },
+            }
+          }
+          throw new Error(`unexpected channel: ${channel}`)
+        }),
+      },
+    })
+
+    const caught = await new InferBlueprintsPerChapterCommand(undefined, undefined, false, true).execute({
+      step: {},
+      context: makeContext(slot, { locale: 'zh-CN' }),
+      callbacks: { log: vi.fn(), appendText: vi.fn(), setProgress: vi.fn() },
+    }).then(() => null, error => error)
+
+    const message = (caught as Error).message
+    expect(message).toContain('第5章')
+    expect(message).toContain('Gemini 2.5 Flash')
+    expect(message).toContain('输出上限（4096）')
+    if (expectReasoning) {
+      expect(message).toContain('含思考')
+      expect(message).toContain('关思考')
+      expect(message).toContain('换模型')
+    } else {
+      expect(message).not.toContain('含思考')
       expect(message).not.toContain('关思考')
     }
   })
@@ -984,7 +1082,12 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
       expect(zh, key).toContain('输出上限')
       expect(zh, key).toContain('到设置')
       expect(zh, key).not.toContain('/')
-      if (key.endsWith('Reasoning')) expect(zh, key).toContain('思考占额')
+      expect(zh, key).not.toContain('思考占额')
+      if (key.endsWith('Reasoning')) {
+        expect(zh, key).toContain('含思考')
+        expect(zh, key).toContain('关思考')
+        expect(zh, key).toContain('换模型')
+      }
       if (key.slice('error.importBlueprintOutputLimit'.length).includes('Limit')) expect(zh, key).toContain('（{limit}）')
       expect(placeholdersOf(en), key).toEqual(placeholdersOf(zh))
       expect(placeholdersOf(ja), key).toEqual(placeholdersOf(zh))

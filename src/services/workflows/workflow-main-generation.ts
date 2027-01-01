@@ -2,11 +2,12 @@ import { ignoreFailure } from '../../shared/ignore-failure'
 import { useWorkflowStore, type StepCallbacks, type WorkflowContext } from '../../stores/workflow-store'
 import { routeModelId } from '../model-routing'
 import { useLLMStore } from '../../stores/llm-store'
+import type { TokenUsage } from '../../shared/ipc-channels'
 import type { BeginGenerationRequest } from '../../shared/generation-owner-contract'
 import { availableGenerationModelId, type GenerationOperation } from '../../shared/model-stage-routing'
 import { createMainGenerationTransport } from '../generation/main-generation-transport'
-import { createMainOwnedGenerationRuntime, type GenerationRuntime, type MainGenerationRunHandle, type MainGenerationRunView, type MainGenerationSnapshot } from '../generation/generation-runtime'
-import { GenerationAttemptError, TerminalProviderFailureError, throwIfTerminalProviderFailure, type GenerationSession } from '../generation/generation-harness'
+import { createMainOwnedGenerationRuntime, type GenerationRuntime, type MainGenerationExecuteReceipt, type MainGenerationRunHandle, type MainGenerationRunView, type MainGenerationSnapshot } from '../generation/generation-runtime'
+import { GenerationAttemptError, TerminalProviderFailureError, throwIfTerminalProviderFailure, type GenerationOutcome, type GenerationSession } from '../generation/generation-harness'
 import { requireWorkflowProjectSession, workflowUiLocale } from './workflow-project-session'
 import { ipc } from '../ipc-client'
 import { projectSessionContextFromProject, sameProjectSessionContext } from '../../shared/project-session-context'
@@ -39,6 +40,28 @@ export interface WorkflowMainGenerationRuntime extends GenerationRuntime {
 export function pinWorkflowModel(context: WorkflowContext, modelId: string): void {
   context.generationModelId ||= modelId
   useWorkflowStore.getState().recordRunGenerationModel(context.runId, context.generationModelId)
+}
+
+function backfillOutcomeUsage(receipt: MainGenerationExecuteReceipt): GenerationOutcome {
+  const attempt = receipt.outcome.receipt
+  if (attempt.usage) return receipt.outcome
+  const attemptId = attempt.visibleArtifact?.attemptId
+  if (!attemptId) return receipt.outcome
+  const actual = receipt.run.budgetDiagnostics?.find(diagnostic => diagnostic.attemptId === attemptId)?.actual
+  if (!actual) return receipt.outcome
+  const usage: TokenUsage = {
+    promptTokens: actual.input,
+    completionTokens: actual.completion,
+    totalTokens: actual.total,
+    ...(typeof actual.reasoning === 'number' ? { reasoningTokens: actual.reasoning } : {}),
+  }
+  return {
+    ...receipt.outcome,
+    receipt: {
+      ...attempt,
+      usage,
+    },
+  }
 }
 
 export async function createWorkflowMainGenerationRuntime(request: WorkflowMainGenerationRequest,
@@ -93,7 +116,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
     let begunModelId: string | null = null
     try {
       const preferredImportModelId = intent.importSlot
-        ? availableGenerationModelId(useLLMStore.getState().models, modelId) ?? routeModelId(selection.operation)
+        ? routeModelId(selection.operation) ?? availableGenerationModelId(useLLMStore.getState().models, modelId)
         : null
       context.data.importRecoveryModelId = undefined
       const importRecovery = intent.importSlot
@@ -165,6 +188,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
       })
       inner = await createMainOwnedGenerationRuntime({ runHandle: view.handle, onSnapshot }, transport)
       if (begunModelId) pinWorkflowModel(context, begunModelId)
+      else if (importRecovery) useWorkflowStore.getState().recordRunGenerationModel(context.runId, importRecovery.modelId)
     } catch (error) {
       unsubscribeReasoning?.(); unsubscribeReasoning = undefined; clearReasoning()
       if (openedView?.handle.epoch === projectSession.leaseId && openedView.status === 'running') {
@@ -216,11 +240,12 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
           view = receipt.run
           context.mainGenerationRunHandle = Object.freeze({ ...view.handle })
           context.mainGenerationRootHandle = Object.freeze({ ...view.handle })
-          const artifactId = receipt.outcome.receipt.visibleArtifact.artifactId
+          const outcome = backfillOutcomeUsage(receipt)
+          const artifactId = outcome.receipt.visibleArtifact.artifactId
           for (const snapshot of (view.candidates ?? view.artifacts).filter(snapshot => snapshot.artifactId === artifactId)) onSnapshot(snapshot)
-          if (receipt.outcome.receipt.diagnostics) callbacks.setGenerationActivity?.({ operation, diagnostics: receipt.outcome.receipt.diagnostics })
-          throwIfTerminalProviderFailure(receipt.outcome.receipt)
-          return receipt.outcome
+          if (outcome.receipt.diagnostics) callbacks.setGenerationActivity?.({ operation, diagnostics: outcome.receipt.diagnostics })
+          throwIfTerminalProviderFailure(outcome.receipt)
+          return outcome
         }
         const outcome = await inner!.execute(({ session: owned }) => owned.complete(task, { invocationNonce }))
         if (outcome.receipt.diagnostics) callbacks.setGenerationActivity?.({ operation, diagnostics: outcome.receipt.diagnostics })
