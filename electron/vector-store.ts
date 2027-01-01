@@ -1450,13 +1450,26 @@ export async function restoreFinalChapterChunks(
   })
 }
 
-export async function replaceDocumentChunks(projectPath: string, docId: string, chunks: string[], copy: KnowledgeCopy): Promise<{ success: boolean; chunkCount: number; error?: string }> {
+export interface ReplaceDocumentChunksOptions {
+  assertActive?: () => void
+  beforeWriteCopy?: () => void
+  writeCopy?: boolean
+}
+
+export async function replaceDocumentChunks(
+  projectPath: string,
+  docId: string,
+  chunks: string[],
+  copy: KnowledgeCopy,
+  options?: ReplaceDocumentChunksOptions,
+): Promise<{ success: boolean; chunkCount: number; error?: string }> {
   const projectStorageRoot = getProjectDataRoot(projectPath)
   return withKnowledgeSourceGate(projectStorageRoot, async () => {
     let beforeRetiring: EmbeddingSpaceRegistry | undefined
     let db: lancedb.Connection | undefined
     let hasCanonical = true
     try {
+      options?.assertActive?.()
       if (!validateChunks(chunks)) throw new Error('KNOWLEDGE_DOCUMENT_CHUNKS_MISSING')
       db = await getConnection(projectPath)
       const before = await db.tableNames()
@@ -1470,6 +1483,7 @@ export async function replaceDocumentChunks(projectPath: string, docId: string, 
         const vectors = await documentVectors(db, name, filter)
         if (vectors) known.set(name, vectors)
       }
+      options?.assertActive?.()
       const targetNames = hasCanonical
         ? [TABLE_NAME, DOCS_TABLE_NAME, ...known.keys()]
         : [DOCS_TABLE_NAME, ...known.keys()]
@@ -1477,13 +1491,16 @@ export async function replaceDocumentChunks(projectPath: string, docId: string, 
         const canonical = hasCanonical ? tables[0] : undefined
         const documents = hasCanonical ? tables[1] : tables[0]
         const writable = tables.slice(hasCanonical ? 2 : 1)
-        await ensureCorpusKindColumn(documents)
+        await ensureCorpusKindColumn(documents, options?.assertActive)
         const docRows = await documents.query().filter(`id = '${escapedDocId}'`).toArray()
         if (docRows.length !== 1) throw new Error('KNOWLEDGE_DOCUMENT_CHUNKS_MISSING')
         const doc = documentFromRow(docRows[0] as DocumentRow)
         const previous = canonical ? await canonical.query().filter(filter).toArray() : []
+        const previousMeta = previous[0]
+          ? Object.fromEntries(Object.entries(previous[0]).filter(([key]) => key !== 'vector'))
+          : {}
         const base = {
-          ...(previous[0] ?? {}),
+          ...previousMeta,
           docId: doc.id,
           fileName: doc.fileName,
           importedAt: doc.importedAt,
@@ -1496,22 +1513,42 @@ export async function replaceDocumentChunks(projectPath: string, docId: string, 
           chunkIndex,
           totalChunks: chunks.length,
         }))
+        options?.assertActive?.()
+        options?.beforeWriteCopy?.()
         beforeRetiring = retireUnwritableSpace(projectPath, vectorTables.filter(name => !known.has(name)))
         for (const [index, vectors] of [...known.values()].entries()) {
+          options?.assertActive?.()
           await writable[index].delete(filter)
-          await appendCompatibleRecords(writable[index], records.filter(({ text }) => vectors.has(text)).map(record => ({ ...record, vector: vectors.get(record.text) })))
+          await appendCompatibleRecords(
+            writable[index],
+            records.filter(({ text }) => vectors.has(text)).map(record => ({ ...record, vector: vectors.get(record.text) })),
+            options?.assertActive,
+          )
         }
         if (canonical) {
-          await ensureCorpusKindColumn(canonical)
-          await canonical.mergeInsert('id').whenNotMatchedInsertAll()
-            .whenNotMatchedBySourceDelete({ where: filter })
-            .execute(recordsForSchema(records, await canonical.schema()))
+          await ensureCorpusKindColumn(canonical, options?.assertActive)
+          const canonicalSchema = await canonical.schema()
+          options?.assertActive?.()
+          if (canonicalSchema.fields.some(field => field.name === 'vector')) {
+            await canonical.delete(filter)
+            await appendCompatibleRecords(canonical, records, options?.assertActive)
+          } else {
+            await canonical.mergeInsert('id').whenNotMatchedInsertAll()
+              .whenNotMatchedBySourceDelete({ where: filter })
+              .execute(recordsForSchema(records, canonicalSchema))
+          }
         } else {
+          options?.assertActive?.()
           const created = await db!.createTable(TABLE_NAME, recordsForSchema(records, canonicalChunkSchema()), { schema: canonicalChunkSchema() })
           created?.close?.()
         }
+        options?.assertActive?.()
         await documents.update({ where: `id = '${escapedDocId}'`, values: { chunkCount: chunks.length } })
-        writeKnowledgeCopy(projectStorageRoot, docId, { ...copy, indexedHash: contentHash(copy.content), indexDirty: false })
+        options?.assertActive?.()
+        options?.beforeWriteCopy?.()
+        if (options?.writeCopy !== false) {
+          writeKnowledgeCopy(projectStorageRoot, docId, { ...copy, indexedHash: contentHash(copy.content), indexDirty: false })
+        }
       })
       queueKnowledgeTidy(projectPath, projectStorageRoot, () => getConnection(projectPath), writtenTables)
       return { success: true, chunkCount: chunks.length }
@@ -2089,6 +2126,9 @@ async function getDocumentIntegrityInternal(
       rows = await table.query()
         .filter(`\`docId\` = '${escapedId}'`)
         .toArray() as typeof rows
+    }
+    if (tableName === TABLE_NAME) {
+      rows = rows.filter(row => row.vector !== null && row.vector !== undefined)
     }
     const registered = registeredByTable.get(tableName)
     const matchesCanonical = canonicalComplete

@@ -48,6 +48,7 @@ vi.mock('../../repositories/finalization-repository', () => ({
   },
 }))
 
+import { Field, FixedSizeList as ArrowFixedSizeList, Float32, Int32, Schema as ArrowSchema, Utf8 } from 'apache-arrow'
 import { prepareCanonicalStorageFixture } from '../../../test/helpers/canonical-project-fixture'
 import { listTemporaryDirectory } from '../../../test/helpers/temporary-directory'
 import { importText, readDocumentCopy } from '../../knowledge-base'
@@ -55,7 +56,7 @@ import { stopKnowledgeTidy } from '../../services/knowledge-tidy'
 import { leaveCopyUnindexed } from '../../../test/helpers/unindexed-knowledge-copy'
 import { getProjectDataRoot } from '../../services/project-data-locator'
 import { removeDirectoryWithWindowsRetry } from '../../utils/remove-directory'
-import { addChunks, closeConnection, getConnection, getDocumentIntegrity, readKnowledgeCopy, removeDocument, writeKnowledgeCopy, readPortableKnowledgeSnapshot, restorePortableKnowledgeSnapshot } from '../../vector-store'
+import { addChunks, closeConnection, getConnection, getDocumentIntegrity, getEmbeddingSpaces, openEmbeddingRebuild, readKnowledgeCopy, removeDocument, storeRebuiltVectors, writeKnowledgeCopy, readPortableKnowledgeSnapshot, restorePortableKnowledgeSnapshot } from '../../vector-store'
 import { registerKBController } from '../kb-controller'
 
 const roots: string[] = []
@@ -1544,4 +1545,530 @@ it('addChunksInternal 在打开 documents 表并检查列之后的真正写入�
     error: 'PROJECT_SESSION_STALE',
   })
   expect(await getDocumentIntegrity(mocks.projectPath, 'stale-direct')).toBeNull()
+})
+
+async function seedLegacyVectorChunksTable(projectPath: string, withCorpusKind = false): Promise<void> {
+  const db = await getConnection(projectPath)
+  const legacyVector = Array.from({ length: 8 }, (_, index) => (index + 1) / 8)
+  const chunkFields = [
+    new Field('id', new Utf8()),
+    new Field('docId', new Utf8()),
+    new Field('fileName', new Utf8()),
+    new Field('chapterNumber', new Int32(), true),
+    new Field('chapterTitle', new Utf8(), true),
+    new Field('text', new Utf8()),
+    new Field('vector', new ArrowFixedSizeList(8, new Field('item', new Float32())), true),
+    new Field('chunkIndex', new Int32()),
+    new Field('totalChunks', new Int32()),
+    new Field('importedAt', new Utf8()),
+    ...(withCorpusKind ? [new Field('corpusKind', new Utf8())] : []),
+  ]
+  const chunks = await db.createTable('chunks', [{
+    id: 'legacy-seed-chunk',
+    docId: 'legacy-seed',
+    fileName: '旧资料.txt',
+    chapterNumber: null,
+    chapterTitle: null,
+    text: '旧版本向量资料正文',
+    vector: legacyVector,
+    chunkIndex: 0,
+    totalChunks: 1,
+    importedAt: '2026-01-01T00:00:00.000Z',
+    ...(withCorpusKind ? { corpusKind: 'unknown' } : {}),
+  }], {
+    schema: new ArrowSchema(chunkFields),
+  })
+  chunks.close()
+  const docs = await db.createTable('documents', [{
+    id: 'legacy-seed',
+    fileName: '旧资料.txt',
+    importedAt: '2026-01-01T00:00:00.000Z',
+    chunkCount: 1,
+    filePath: '',
+  }], {
+    schema: new ArrowSchema([
+      new Field('id', new Utf8()),
+      new Field('fileName', new Utf8()),
+      new Field('importedAt', new Utf8()),
+      new Field('chunkCount', new Int32()),
+      new Field('filePath', new Utf8()),
+    ]),
+  })
+  docs.close()
+}
+
+it('老版本作品（generation: 0, tableName: chunks, status: active）复用已有纯字词备份重试冲突解决成功', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  await seedLegacyVectorChunksTable(mocks.projectPath)
+  expect(await getEmbeddingSpaces(mocks.projectPath)).toMatchObject({
+    activeGeneration: 0,
+    spaces: [expect.objectContaining({ generation: 0, tableName: 'chunks', status: 'active' })],
+  })
+
+  const oldText = '老版本作品冲突旧副本：石桥老钟。'
+  const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+  const rename = fs.renameSync
+  const failStage2 = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === copyFileOf('conflict-3')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    rename(from, to)
+  })
+  let firstAttempt!: { success: boolean; backupDocId?: string; backupFileName?: string; error?: string }
+  try {
+    firstAttempt = await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  } finally {
+    failStage2.mockRestore()
+  }
+  expect(firstAttempt).toMatchObject({
+    success: false,
+    backupFileName: '第3章旧副本备份.txt',
+    error: 'KNOWLEDGE_BASE_UNWRITABLE',
+  })
+  expect(await getDocumentIntegrity(mocks.projectPath, firstAttempt.backupDocId!)).toMatchObject({
+    docId: firstAttempt.backupDocId,
+    chunkCount: 1,
+    complete: true,
+    embeddingGenerations: [expect.objectContaining({ generation: 0, tableName: 'chunks', status: 'active', chunkCount: 0, complete: true })],
+  })
+
+  const retried = await call<{ success: boolean; backupDocId?: string; backupFileName?: string }>(
+    'kb:resolve-protected-final-copy',
+    mocks.projectPath,
+    3,
+    oldText,
+  )
+  expect(retried).toEqual({
+    success: true,
+    backupDocId: firstAttempt.backupDocId,
+    backupFileName: '第3章旧副本备份.txt',
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+  expect(await getDocumentIntegrity(mocks.projectPath, 'conflict-3')).toMatchObject({
+    docId: 'conflict-3',
+    chunkCount: 1,
+    complete: true,
+  })
+  expect(await call('kb:search', '石桥老钟', 5, mocks.projectPath)).toEqual([
+    expect.objectContaining({ docId: firstAttempt.backupDocId, role: 'author-material' }),
+  ])
+  expect(await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)).toEqual({
+    success: true,
+    alreadyResolved: true,
+  })
+
+  const secondOldText = '老版本作品需重建索引的冲突旧副本：旧灯塔铜铃。'
+  mocks.current.set('conflict-4', 4)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-4', { content: secondOldText, edited: true, indexedHash: '', indexDirty: true })
+  const failStage2Again = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === copyFileOf('conflict-4')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    rename(from, to)
+  })
+  let dirtyFirst!: { success: boolean; backupDocId?: string; backupFileName?: string; error?: string }
+  try {
+    dirtyFirst = await call('kb:resolve-protected-final-copy', mocks.projectPath, 4, secondOldText)
+  } finally {
+    failStage2Again.mockRestore()
+  }
+  expect(dirtyFirst.backupDocId).toBeTruthy()
+  leaveCopyUnindexed(mocks.projectPath, dirtyFirst.backupDocId!, secondOldText)
+  const dirtyRetry = await call<{ success: boolean; backupDocId?: string; backupFileName?: string }>(
+    'kb:resolve-protected-final-copy',
+    mocks.projectPath,
+    4,
+    secondOldText,
+  )
+  expect(dirtyRetry).toEqual({
+    success: true,
+    backupDocId: dirtyFirst.backupDocId,
+    backupFileName: '第4章旧副本备份.txt',
+  })
+  expect(await getDocumentIntegrity(mocks.projectPath, dirtyFirst.backupDocId!)).toMatchObject({
+    docId: dirtyFirst.backupDocId,
+    chunkCount: 1,
+    complete: true,
+  })
+})
+
+it('已升级至 chunks__space_1（generation: 0 inactive、generation: 1 active）的作品复用已有备份重试冲突解决成功', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  await seedLegacyVectorChunksTable(mocks.projectPath, true)
+  const upgradedIdentity = { modelFingerprint: 'test/upgraded-space-1', distanceMetric: 'l2' }
+  const upgradedVector = Array.from({ length: 16 }, (_, index) => (index + 1) / 16)
+  const round = await openEmbeddingRebuild(mocks.projectPath, upgradedIdentity, upgradedVector.length)
+  expect(round?.missing).toHaveLength(1)
+  await storeRebuiltVectors(mocks.projectPath, round!.space, round!.missing.map(id => ({ id, vector: upgradedVector })))
+  await openEmbeddingRebuild(mocks.projectPath, upgradedIdentity, upgradedVector.length)
+  expect(await getEmbeddingSpaces(mocks.projectPath)).toMatchObject({
+    activeGeneration: 1,
+    spaces: expect.arrayContaining([
+      expect.objectContaining({ generation: 0, tableName: 'chunks', status: 'inactive' }),
+      expect.objectContaining({ generation: 1, tableName: 'chunks__space_1', status: 'active' }),
+    ]),
+  })
+
+  const oldText = '已升级作品冲突旧副本：东湾灯塔手记。'
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', { content: oldText, edited: true, indexedHash: '', indexDirty: true })
+
+  const rename = fs.renameSync
+  const failStage2 = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === copyFileOf('conflict-3')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    rename(from, to)
+  })
+  let firstAttempt!: { success: boolean; backupDocId?: string; backupFileName?: string; error?: string }
+  try {
+    firstAttempt = await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  } finally {
+    failStage2.mockRestore()
+  }
+  expect(firstAttempt).toMatchObject({
+    success: false,
+    backupFileName: '第3章旧副本备份.txt',
+    error: 'KNOWLEDGE_BASE_UNWRITABLE',
+  })
+
+  const retried = await call<{ success: boolean; backupDocId?: string; backupFileName?: string }>(
+    'kb:resolve-protected-final-copy',
+    mocks.projectPath,
+    3,
+    oldText,
+  )
+  expect(retried).toEqual({
+    success: true,
+    backupDocId: firstAttempt.backupDocId,
+    backupFileName: '第3章旧副本备份.txt',
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+  expect(await getDocumentIntegrity(mocks.projectPath, firstAttempt.backupDocId!)).toMatchObject({
+    docId: firstAttempt.backupDocId,
+    chunkCount: 1,
+    complete: true,
+  })
+  expect(await getDocumentIntegrity(mocks.projectPath, 'conflict-3')).toMatchObject({
+    docId: 'conflict-3',
+    chunkCount: 1,
+    complete: true,
+  })
+  expect(await call('kb:search', '东湾灯塔手记', 5, mocks.projectPath)).toEqual([
+    expect.objectContaining({ docId: firstAttempt.backupDocId, role: 'author-material' }),
+  ])
+})
+
+it('阶段 2 写回副本失败且 documents 表回滚失败残留行时，不隐藏冲突且重试真正修复而非误报 alreadyResolved', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const oldText = 'documents 回滚失败残留场景的手改旧稿：铁锚巷。'
+  const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+  const db = await getConnection(mocks.projectPath)
+  const openTable = db.openTable
+  const rename = fs.renameSync
+  const failCopyWrite = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === copyFileOf('conflict-3')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    rename(from, to)
+  })
+  const failDocsRollback = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+    const table = await Reflect.apply(openTable, db, args)
+    if (args[0] === 'documents') {
+      vi.spyOn(table, 'restore').mockRejectedValue(new Error('EIO'))
+    }
+    return table
+  })
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  let firstAttempt!: { success: boolean; backupDocId?: string; backupFileName?: string; error?: string }
+  try {
+    firstAttempt = await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  } finally {
+    failCopyWrite.mockRestore()
+    failDocsRollback.mockRestore()
+    errorSpy.mockRestore()
+  }
+
+  expect(firstAttempt).toMatchObject({
+    success: false,
+    backupFileName: '第3章旧副本备份.txt',
+    error: 'KNOWLEDGE_BASE_UNWRITABLE',
+  })
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(await getDocumentIntegrity(mocks.projectPath, 'conflict-3')).toMatchObject({
+    docId: 'conflict-3',
+    chunkCount: 0,
+    complete: false,
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([
+    { chapterNumber: 3, draftId: 3, status: 'conflict' },
+  ])
+  expect(await call('kb:read-protected-final-copy', 3, mocks.projectPath)).toBe(oldText)
+
+  const retried = await call<{ success: boolean; alreadyResolved?: boolean; backupDocId?: string; backupFileName?: string }>(
+    'kb:resolve-protected-final-copy',
+    mocks.projectPath,
+    3,
+    oldText,
+  )
+  expect(retried).toEqual({
+    success: true,
+    backupDocId: firstAttempt.backupDocId,
+    backupFileName: '第3章旧副本备份.txt',
+  })
+  expect(retried.alreadyResolved).toBeUndefined()
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+  expect(readKnowledgeCopy(root, 'conflict-3')).toMatchObject({
+    content: '雾钟坠入海里',
+    edited: false,
+    indexDirty: false,
+  })
+  expect(await getDocumentIntegrity(mocks.projectPath, 'conflict-3')).toMatchObject({
+    docId: 'conflict-3',
+    chunkCount: 1,
+    complete: true,
+  })
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([
+    expect.objectContaining({ docId: 'conflict-3', role: 'finalized-chapter' }),
+  ])
+  const snapshot = await readPortableKnowledgeSnapshot(root)
+  expect(snapshot.documents.find(doc => doc.docId === 'conflict-3')?.chunks).toHaveLength(1)
+  expect(await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)).toEqual({
+    success: true,
+    alreadyResolved: true,
+  })
+})
+
+it('弹窗打开期间原 draftId 被重开或新定稿替代不再位于 currentKnowledgeLinks 时，返回 KNOWLEDGE_BASE_COPY_CHANGED 而非 alreadyResolved', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const oldText = '被重开或替代后不得谎称已同步的旧副本。'
+  const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+  expect(await call('kb:read-protected-final-copy', 3, mocks.projectPath)).toBe(oldText)
+
+  mocks.current.delete('conflict-3')
+  expect(await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)).toEqual({
+    success: false,
+    error: 'KNOWLEDGE_BASE_COPY_CHANGED',
+  })
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(await library()).toEqual([])
+
+  mocks.current.set('replaced-final-3', 4)
+  expect(await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)).toEqual({
+    success: false,
+    error: 'KNOWLEDGE_BASE_COPY_CHANGED',
+  })
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(await library()).toEqual([])
+})
+
+it('复用备份修复分块期间发生同路径会话租约替换时，中止并回滚表改动且不覆写备份与定稿', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const oldText = '修复备份期间租约替换测试旧稿：礁石灯标。'
+  const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+  const backup = await importMaterial(oldText, '第3章旧副本备份.txt')
+  const db = await getConnection(mocks.projectPath)
+  const chunksTable = await db.openTable('chunks')
+  try {
+    await chunksTable.delete(`\`docId\` = '${backup.docId}'`)
+  } finally {
+    chunksTable.close()
+  }
+  expect(await getDocumentIntegrity(mocks.projectPath, backup.docId)).toMatchObject({
+    docId: backup.docId,
+    chunkCount: 0,
+    complete: false,
+  })
+
+  const openTable = db.openTable
+  let pausedAtRepair!: () => void
+  const repairReached = new Promise<void>(resolve => { pausedAtRepair = resolve })
+  let resumeRepair!: () => void
+  const repairGate = new Promise<void>(resolve => { resumeRepair = resolve })
+  let pausedOnce = false
+  const openSpy = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+    const table = await Reflect.apply(openTable, db, args)
+    if (args[0] === 'documents') {
+      const update = table.update
+      vi.spyOn(table, 'update').mockImplementation(async (...values) => {
+        const result = await Reflect.apply(update, table, values)
+        if (!pausedOnce) {
+          pausedOnce = true
+          pausedAtRepair()
+          await repairGate
+        }
+        return result
+      })
+    }
+    return table
+  })
+
+  const pending = call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  await repairReached
+  mocks.activeLeaseId = 'lease-reopened-during-backup-repair'
+  resumeRepair()
+  try {
+    await expect(pending).rejects.toThrow('PROJECT_SESSION_STALE')
+  } finally {
+    openSpy.mockRestore()
+  }
+
+  mocks.activeLeaseId = 'lease'
+  expect(pausedOnce).toBe(true)
+  expect(await getDocumentIntegrity(mocks.projectPath, backup.docId)).toMatchObject({
+    docId: backup.docId,
+    chunkCount: 0,
+    complete: false,
+  })
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([
+    { chapterNumber: 3, draftId: 3, status: 'conflict' },
+  ])
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([])
+})
+
+it.each([false, true])(
+  '复用备份修复分块期间外部改写磁盘备份 JSON（原备份未索引: %s）时，中止并回滚表改动，绝不用旧快照覆盖外部改动',
+  async wasUnindexed => {
+    mocks.projectPath = tempWorkspace()
+    const root = getProjectDataRoot(mocks.projectPath)
+    const oldText = '修复备份期间外部改写测试旧稿：南港船坞。'
+    const externalEdit = { content: '外部进程刚保存的新备份内容', edited: true, indexedHash: '', indexDirty: true }
+    const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+    mocks.current.set('conflict-3', 3)
+    mocks.chapters = new Map(mocks.current)
+    writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+    const backup = await importMaterial(oldText, '第3章旧副本备份.txt')
+    const db = await getConnection(mocks.projectPath)
+    if (wasUnindexed) {
+      leaveCopyUnindexed(mocks.projectPath, backup.docId, oldText)
+    } else {
+      const chunksTable = await db.openTable('chunks')
+      try {
+        await chunksTable.delete(`\`docId\` = '${backup.docId}'`)
+      } finally {
+        chunksTable.close()
+      }
+    }
+
+    const openTable = db.openTable
+    let externallyMutated = false
+    const openSpy = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+      const table = await Reflect.apply(openTable, db, args)
+      if (args[0] === 'documents') {
+        const update = table.update
+        vi.spyOn(table, 'update').mockImplementation(async (...values) => {
+          const result = await Reflect.apply(update, table, values)
+          if (!externallyMutated) {
+            externallyMutated = true
+            writeKnowledgeCopy(root, backup.docId, externalEdit)
+          }
+          return result
+        })
+      }
+      return table
+    })
+
+    let result!: { success: boolean; error?: string }
+    try {
+      result = await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+    } finally {
+      openSpy.mockRestore()
+    }
+
+    expect(externallyMutated).toBe(true)
+    expect(result).toEqual({
+      success: false,
+      error: 'KNOWLEDGE_BASE_OPERATION_FAILED',
+    })
+    expect(readKnowledgeCopy(root, backup.docId)).toEqual(externalEdit)
+    expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+    expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([
+      { chapterNumber: 3, draftId: 3, status: 'conflict' },
+    ])
+    if (!wasUnindexed) {
+      expect(await getDocumentIntegrity(mocks.projectPath, backup.docId)).toMatchObject({
+        docId: backup.docId,
+        chunkCount: 0,
+        complete: false,
+      })
+    }
+    expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([])
+  },
+)
+
+it('复用备份在完整性检查期间被外部改写时，修复入口校验中止且不覆写外部改动、不写入表', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const oldText = '完整性检查期间外部改写测试旧稿：北礁灯塔。'
+  const externalEdit = { content: '完整性检查暂停期间写入的外部修订', edited: true, indexedHash: '', indexDirty: true }
+  const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+  const backup = await importMaterial(oldText, '第3章旧副本备份.txt')
+  const db = await getConnection(mocks.projectPath)
+  const chunksTable = await db.openTable('chunks')
+  try {
+    await chunksTable.delete(`\`docId\` = '${backup.docId}'`)
+  } finally {
+    chunksTable.close()
+  }
+
+  const openTable = db.openTable
+  let mutatedDuringIntegrity = false
+  let mergeInsertCalls = 0
+  const openSpy = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+    const table = await Reflect.apply(openTable, db, args)
+    if (args[0] === 'chunks') {
+      if (!mutatedDuringIntegrity) {
+        mutatedDuringIntegrity = true
+        writeKnowledgeCopy(root, backup.docId, externalEdit)
+      }
+      const mergeInsert = table.mergeInsert
+      vi.spyOn(table, 'mergeInsert').mockImplementation((...mergeArgs) => {
+        mergeInsertCalls += 1
+        return Reflect.apply(mergeInsert, table, mergeArgs)
+      })
+    }
+    return table
+  })
+
+  let result!: { success: boolean; error?: string }
+  try {
+    result = await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldText)
+  } finally {
+    openSpy.mockRestore()
+  }
+
+  expect(mutatedDuringIntegrity).toBe(true)
+  expect(mergeInsertCalls).toBe(0)
+  expect(result).toEqual({
+    success: false,
+    error: 'KNOWLEDGE_BASE_OPERATION_FAILED',
+  })
+  expect(readKnowledgeCopy(root, backup.docId)).toEqual(externalEdit)
+  expect(readKnowledgeCopy(root, 'conflict-3')).toEqual(conflictCopy)
+  expect(await getDocumentIntegrity(mocks.projectPath, backup.docId)).toMatchObject({
+    docId: backup.docId,
+    chunkCount: 0,
+    complete: false,
+  })
 })

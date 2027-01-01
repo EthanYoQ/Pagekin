@@ -996,4 +996,147 @@ describe('知识库向量维度', () => {
     expect(await rebuildWithVector(projectPath, newSpace, newVector)).toEqual({ embedded: 0, missing: 0 })
     expect((await getEmbeddingSpaces(projectPath)).activeGeneration).toBe(2)
   })
+
+  it('旧版 chunks 表（generation: 0）中的纯字词行不误判为损坏，升级后仍成立，非空非法向量仍判不完整', async () => {
+    const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-legacy-null-'))
+    projects.push(projectPath)
+    prepareCanonicalStorageFixture(projectPath)
+    const legacyVector = Array.from({ length: 8 }, (_, index) => (index + 1) / 8)
+    const db = await getConnection(projectPath)
+    const legacySchema = new ArrowSchema([
+      new Field('id', new Utf8()),
+      new Field('docId', new Utf8()),
+      new Field('fileName', new Utf8()),
+      new Field('chapterNumber', new Int32(), true),
+      new Field('chapterTitle', new Utf8(), true),
+      new Field('text', new Utf8()),
+      new Field('vector', new ArrowFixedSizeList(8, new Field('item', new Float32())), true),
+      new Field('chunkIndex', new Int32()),
+      new Field('totalChunks', new Int32()),
+      new Field('importedAt', new Utf8()),
+    ])
+    const chunksTable = await db.createTable('chunks', [{
+      id: 'legacy-chunk',
+      docId: 'legacy-document',
+      fileName: 'legacy.txt',
+      chapterNumber: null,
+      chapterTitle: null,
+      text: '旧版向量正文',
+      vector: legacyVector,
+      chunkIndex: 0,
+      totalChunks: 1,
+      importedAt: '2026-01-01T00:00:00.000Z',
+    }], { schema: legacySchema })
+    chunksTable.close()
+    const docsTable = await db.createTable('documents', [{
+      id: 'legacy-document',
+      fileName: 'legacy.txt',
+      importedAt: '2026-01-01T00:00:00.000Z',
+      chunkCount: 1,
+      filePath: '',
+    }], {
+      schema: new ArrowSchema([
+        new Field('id', new Utf8()),
+        new Field('fileName', new Utf8()),
+        new Field('importedAt', new Utf8()),
+        new Field('chunkCount', new Int32()),
+        new Field('filePath', new Utf8()),
+      ]),
+    })
+    docsTable.close()
+
+    expect(await addChunks(
+      projectPath,
+      'fts-in-legacy',
+      'fts-in-legacy.txt',
+      ['老作品中的纯字词备份'],
+      undefined,
+      undefined,
+      { corpusKind: 'project-knowledge' },
+    )).toEqual({ success: true, chunkCount: 1 })
+    await expect(getDocumentIntegrity(projectPath, 'fts-in-legacy')).resolves.toMatchObject({
+      docId: 'fts-in-legacy',
+      chunkCount: 1,
+      complete: true,
+      embeddingGenerations: [expect.objectContaining({
+        generation: 0,
+        tableName: 'chunks',
+        status: 'active',
+        chunkCount: 0,
+        complete: true,
+      })],
+    })
+
+    const openedChunks = await db.openTable('chunks')
+    const openedDocs = await db.openTable('documents')
+    try {
+      await openedDocs.add([{
+        id: 'corrupt-legacy-vec',
+        fileName: 'corrupt.txt',
+        importedAt: '2026-01-01T00:00:00.000Z',
+        chunkCount: 1,
+        filePath: '',
+        corpusKind: 'project-knowledge',
+      }])
+      await openedChunks.add([{
+        id: 'corrupt-legacy-chunk',
+        docId: 'corrupt-legacy-vec',
+        fileName: 'corrupt.txt',
+        chapterNumber: null,
+        chapterTitle: null,
+        text: '含 NaN 的坏向量',
+        vector: [Number.NaN, 0, 0, 0, 0, 0, 0, 0],
+        chunkIndex: 0,
+        totalChunks: 1,
+        importedAt: '2026-01-01T00:00:00.000Z',
+        corpusKind: 'project-knowledge',
+      }])
+    } finally {
+      openedChunks.close()
+      openedDocs.close()
+    }
+    await expect(getDocumentIntegrity(projectPath, 'corrupt-legacy-vec')).resolves.toMatchObject({
+      docId: 'corrupt-legacy-vec',
+      chunkCount: 1,
+      complete: false,
+      embeddingGenerations: [expect.objectContaining({
+        generation: 0,
+        tableName: 'chunks',
+        chunkCount: 1,
+        complete: false,
+      })],
+    })
+    expect(await removeDocument(projectPath, 'corrupt-legacy-vec')).toBe(true)
+
+    const upgradedSpace = { modelFingerprint: 'test/upgraded-from-legacy', distanceMetric: 'l2' }
+    const upgradedVector = Array.from({ length: 16 }, (_, index) => (index + 1) / 16)
+    expect(await rebuildWithVector(projectPath, upgradedSpace, upgradedVector)).toEqual({ embedded: 2, missing: 0 })
+    expect(await addChunks(
+      projectPath,
+      'fts-after-upgrade',
+      'fts-after-upgrade.txt',
+      ['升级后的纯字词备份'],
+      undefined,
+      undefined,
+      { corpusKind: 'project-knowledge' },
+    )).toEqual({ success: true, chunkCount: 1 })
+    await expect(getDocumentIntegrity(projectPath, 'fts-after-upgrade')).resolves.toMatchObject({
+      docId: 'fts-after-upgrade',
+      chunkCount: 1,
+      complete: true,
+      embeddingGenerations: expect.arrayContaining([
+        expect.objectContaining({ generation: 0, tableName: 'chunks', status: 'inactive', chunkCount: 0, complete: true }),
+        expect.objectContaining({ generation: 1, tableName: 'chunks__space_1', status: 'active', chunkCount: 0, complete: true }),
+      ]),
+    })
+    await expect(getDocumentIntegrity(projectPath, 'fts-in-legacy')).resolves.toMatchObject({
+      docId: 'fts-in-legacy',
+      chunkCount: 1,
+      complete: true,
+      embeddingGenerations: expect.arrayContaining([
+        expect.objectContaining({ generation: 0, tableName: 'chunks', status: 'inactive', chunkCount: 0, complete: true }),
+        expect.objectContaining({ generation: 1, tableName: 'chunks__space_1', status: 'active', chunkCount: 1, complete: true }),
+      ]),
+    })
+  })
 })

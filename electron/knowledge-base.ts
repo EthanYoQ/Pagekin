@@ -55,6 +55,7 @@ import {
   usableVectors,
   writeKnowledgeCopy,
   type KnowledgeCopy,
+  type ReplaceDocumentChunksOptions,
   type DocumentInfo,
   type EmbeddingSpaceIdentity,
   type EmbeddingVectors,
@@ -299,9 +300,15 @@ export async function saveDocumentCopy(docId: string, content: string, expectedC
   })
 }
 
-function indexDocumentCopy(docId: string, copy: KnowledgeCopy, projectPath: string, model: EmbeddingModel): ReturnType<typeof replaceDocumentChunks> {
+function indexDocumentCopy(
+  docId: string,
+  copy: KnowledgeCopy,
+  projectPath: string,
+  model: EmbeddingModel,
+  options?: ReplaceDocumentChunksOptions,
+): ReturnType<typeof replaceDocumentChunks> {
   if (!copy.content.trim()) return Promise.resolve({ success: false, chunkCount: 0, error: 'KNOWLEDGE_BASE_COPY_EMPTY' })
-  return replaceDocumentChunks(projectPath, docId, importedChunks(copy.content, model), copy)
+  return replaceDocumentChunks(projectPath, docId, importedChunks(copy.content, model), copy, options)
 }
 
 export async function fillDocumentVectors(
@@ -457,10 +464,31 @@ async function writeImportedText(
   }
 }
 
+function isFinalCopySynced(state: ReturnType<typeof finalCopyState>): boolean {
+  return state.status === 'recoverable' && state.copy !== null && knowledgeCopyIndexed(state.copy)
+}
+
+async function isFinalLinkIntact(projectPath: string, documentId: string): Promise<boolean> {
+  const integrity = await getDocumentIntegrity(projectPath, documentId)
+  return Boolean(integrity?.complete && integrity.chunkCount > 0)
+}
+
 async function missingFinalLinks(projectPath: string, assertActive: () => void) {
   const present = new Set((await readDocuments(projectPath)).map(doc => doc.id))
   assertActive()
-  return FinalizationRepository.currentKnowledgeLinks().filter(link => !present.has(link.documentId))
+  const links = FinalizationRepository.currentKnowledgeLinks()
+  const missing: typeof links = []
+  for (const link of links) {
+    if (!present.has(link.documentId)) {
+      missing.push(link)
+      continue
+    }
+    if (isFinalCopySynced(finalCopyState(projectPath, link))) continue
+    const intact = await isFinalLinkIntact(projectPath, link.documentId)
+    assertActive()
+    if (!intact) missing.push(link)
+  }
+  return missing
 }
 
 function finalCopyState(projectPath: string, { draftId, documentId }: { draftId: number; documentId: string }) {
@@ -512,8 +540,27 @@ export async function resolveProtectedFinalCopy(
     if (!knowledgeStoreSupportsCommits(projectPath)) {
       return { success: false, error: 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED' }
     }
-    const link = (await missingFinalLinks(projectPath, assertActive)).find(item => item.draftId === draftId)
-    if (!link) return { success: true, alreadyResolved: true }
+    const missing = await missingFinalLinks(projectPath, assertActive)
+    let link = missing.find(item => item.draftId === draftId)
+    if (!link) {
+      const authoritative = FinalizationRepository.currentKnowledgeLinks().find(item => item.draftId === draftId)
+      if (!authoritative) {
+        return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+      }
+      const currentState = finalCopyState(projectPath, authoritative)
+      const intact = await isFinalLinkIntact(projectPath, authoritative.documentId)
+      assertActive()
+      if (isFinalCopySynced(currentState) && intact) {
+        return { success: true, alreadyResolved: true }
+      }
+      if (currentState.status === 'conflict' && !intact) {
+        link = authoritative
+      } else if (currentState.status === 'unverified') {
+        return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+      } else {
+        return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+      }
+    }
 
     const state = finalCopyState(projectPath, link)
     if (state.status === 'unverified') {
@@ -549,8 +596,29 @@ export async function resolveProtectedFinalCopy(
           if (!existing.copy) {
             return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
           }
-          if (!knowledgeCopyIndexed(existing.copy) || !integrity?.complete) {
-            const indexed = await indexDocumentCopy(existing.document.id, existing.copy, projectPath, model)
+          const needsCopyUpdate = !knowledgeCopyIndexed(existing.copy)
+          if (needsCopyUpdate || !integrity?.complete) {
+            const expectedBackupCopy = existing.copy
+            const indexed = await indexDocumentCopy(existing.document.id, expectedBackupCopy, projectPath, model, {
+              assertActive,
+              writeCopy: needsCopyUpdate,
+              beforeWriteCopy: () => {
+                assertActive()
+                let current: KnowledgeCopy | null
+                try {
+                  current = readKnowledgeCopy(getProjectDataRoot(projectPath), existing.document.id)
+                } catch {
+                  throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+                }
+                if (
+                  !current
+                  || current.content !== expectedBackupCopy.content
+                  || (!needsCopyUpdate && !knowledgeCopyIndexed(current))
+                ) {
+                  throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+                }
+              },
+            })
             if (!indexed.success) {
               assertActive()
               return { success: false, error: indexed.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED' }
@@ -816,7 +884,22 @@ export async function importPlanningMaterial(
         const { document: { id, chunkCount }, copy } = same
         let kept = chunkCount
         if (copy && !knowledgeCopyIndexed(copy)) {
-          const indexed = await indexDocumentCopy(id, copy, projectPath, model)
+          const assertStillActive = () => assertStillWanted(guard)
+          const indexed = await indexDocumentCopy(id, copy, projectPath, model, {
+            assertActive: assertStillActive,
+            beforeWriteCopy: () => {
+              assertStillActive()
+              let current: KnowledgeCopy | null
+              try {
+                current = readKnowledgeCopy(getProjectDataRoot(projectPath), id)
+              } catch {
+                throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+              }
+              if (!current || current.content !== copy.content) {
+                throw new Error('KNOWLEDGE_BASE_COPY_CHANGED')
+              }
+            },
+          })
           if (!indexed.success) return { success: false, error: indexed.error }
           kept = indexed.chunkCount
           refreshed = id
