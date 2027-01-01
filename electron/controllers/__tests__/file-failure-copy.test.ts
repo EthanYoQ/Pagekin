@@ -192,6 +192,12 @@ describe('无法在所选目录新建导出文件', () => {
     expect(result).toMatchObject({ success: false, commitState: 'not_committed' })
   })
 
+  it('fs:grant-mkdir 遇 SECURE_FS_CREATE_BLOCKED 同样提示检查权限或改选本地文件夹', async () => {
+    registerExternalFileGrantController(exportGrant(), failing(new Error('SECURE_FS_CREATE_BLOCKED')))
+    const result = await mocks.handlers.get('fs:grant-mkdir')!({ sender: { id: 17, once: () => undefined } }, 'grant', 'split')
+    await expect(shown(Promise.resolve(result))).resolves.toBe('未能安全新建文件。请检查权限或改选本地文件夹。')
+  })
+
   it('SECURE_FS_TARGET_IN_USE：文件没改，关掉占用的程序后重新导出', async () => {
     registerExternalFileGrantController(exportGrant(), failing(new Error('SECURE_FS_TARGET_IN_USE')))
     const result = await mocks.handlers.get('fs:grant-write-file')!({ sender: { id: 17, once: () => undefined } }, 'grant', 'book.md', 'new')

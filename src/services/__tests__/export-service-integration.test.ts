@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -290,6 +291,52 @@ describe('authoritative finalized export integration', () => {
     expect(fs.readFileSync(path.join(exportPath, result.path), 'utf8')).toContain('第一章正文。')
     expect(fs.readdirSync(exportPath).sort()).toEqual(['Held Novel.md', result.path].sort())
   })
+
+  it.runIf(process.platform === 'win32').each(['txt', 'merged-md', 'split-md'] as const)(
+    '只读 ACL 目录执行 %s 导出时提示检查权限或改选本地文件夹',
+    async (format) => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pk-export-ro-'))
+      temporaryRoots.push(directory)
+      execFileSync('icacls', [directory, '/deny', '*S-1-1-0:(WD,AD,WEA,WA)'], { stdio: 'ignore' })
+      try {
+        const grants = new ExternalFileGrantService()
+        const grant = grants.issueDirectory({
+          webContentsId: 17, directoryPath: directory, operations: ['write', 'create'],
+          ttlMs: 60_000, maxUses: 10,
+        })
+        registerExternalFileGrantController(grants, createWindowsSafeFileSystem())
+        const session = { projectId: 'book-ro', leaseId: 'lease-ro', projectPath: directory }
+        setActiveProjectSessionContext(session)
+        const event = { sender: { id: 17, once: vi.fn() } }
+        const content = '只读目录测试正文。'
+        vi.stubGlobal('window', { aiNovelAPI: {
+          invoke: async (channel: string, ...args: unknown[]) => {
+            if (channel === 'db:draft-export-snapshot') return [{
+              finalizationId: 'final-ro', draftId: 1, chapterNumber: 1, version: 1,
+              title: '第一夜', content, contentHash: sha256(content),
+            }]
+            if (channel === 'db:draft-export-authority-current') return true
+            const handler = electronMocks.handlers.get(channel)
+            if (!handler) throw new Error(`Missing IPC handler: ${channel}`)
+            return handler(event, ...args)
+          },
+        } })
+        const result = await exportNovel({ format, grantId: grant.grantId }, {
+          id: session.projectId, sessionLease: session.leaseId, path: directory, name: '只读之书',
+          novelConfig: { genre: 'fantasy', targetAudience: 'general', writingLanguage: 'zh-CN' },
+        }, session)
+        expect(result).toEqual({
+          success: false,
+          error: '未能安全新建文件。请检查权限或改选本地文件夹。',
+        })
+        expect(fs.readdirSync(directory)).toEqual([])
+      } finally {
+        if (fs.existsSync(directory)) {
+          execFileSync('icacls', [directory, '/remove:d', '*S-1-1-0'], { stdio: 'ignore' })
+        }
+      }
+    },
+  )
 })
 
 const globalEnvironmentKeys = ['AI_NOVEL_APP_DATA_HOME', 'AI_NOVEL_LEGACY_SOURCE_HOME', 'AI_NOVEL_VELA_HOME'] as const
