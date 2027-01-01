@@ -75,7 +75,7 @@ function makeOwnerFixture(replies: string[], writingLanguage?: 'en-US') {
     }),
   }
   const byId = (id: string) => (id === model.id ? model : null)
-  const owner = createMainGenerationOwner({
+  const createOwner = () => createMainGenerationOwner({
     database: db,
     projectId: 'proj-1642',
     epoch: 'epoch-1',
@@ -99,9 +99,22 @@ function makeOwnerFixture(replies: string[], writingLanguage?: 'en-US') {
       readMainGenerationPolicy(previous.sourceManifest.policy),
     ).binding,
   })
-  cleanup.push(() => { owner.suspendForProjectClose(); db.close(); fs.rmSync(root, { recursive: true, force: true }) })
+  const owners: ReturnType<typeof createMainGenerationOwner>[] = []
+  const owner = createOwner()
+  owners.push(owner)
+  cleanup.push(() => { for (const item of owners) item.suspendForProjectClose(); db.close(); fs.rmSync(root, { recursive: true, force: true }) })
   const prepared = owner.readFinalizedCharacterContext(1)
-  return { owner, db, dispatch, prepared }
+  return {
+    owner,
+    db,
+    dispatch,
+    prepared,
+    reopen: () => {
+      const next = createOwner()
+      owners.push(next)
+      return next
+    },
+  }
 }
 
 const lastUserPrompt = (request: unknown) => {
@@ -200,5 +213,109 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
     })
     expect(receipt).toMatchObject({ success: true, stepKey: 'character_cards', applied: 2 })
     expect(f.db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get('char-lin')).toBe('银票（50两）')
+  })
+
+  it('历史多轮 attempt 重放优先走完已存储链，不被新宽容解析在第 0 轮截胡覆盖后续修复产物', async () => {
+    const firstLegacyHealable = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '旧草稿地点' }, evidence: { start: 0, end: 5, text: '林岚冷声说：\u3000「快把银票交出来……」' } }],
+    })
+    const invalidPlaceholder = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: { bad: true } }, evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' } }],
+    })
+    const secondRepaired = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔正门' }, evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' } }],
+    })
+    const f = makeOwnerFixture([invalidPlaceholder, secondRepaired])
+    const slot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+    const handle = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic' }).view.handle
+
+    const initial = await f.owner.executeFinalizationGeneration({ handle })
+    expect(f.dispatch).toHaveBeenCalledTimes(2)
+    expect(initial.run.artifacts).toHaveLength(2)
+
+    const attempt0ArtifactId = initial.run.artifacts[0]!.artifactId
+    const attempt1ArtifactId = initial.run.artifacts[1]!.artifactId
+    f.db.prepare("UPDATE generation_artifacts SET artifact_json=json_set(artifact_json,'$.text',?,'$.textHash',?) WHERE artifact_id=?")
+      .run(firstLegacyHealable, textHash(firstLegacyHealable), attempt0ArtifactId)
+
+    const replayed = await f.reopen().executeFinalizationGeneration({ handle })
+    expect(f.dispatch).toHaveBeenCalledTimes(2)
+    expect(replayed.outcome.status).toBe('completed')
+    if (replayed.outcome.status === 'completed') {
+      expect(replayed.outcome.receipt.visibleArtifact.artifactId).toBe(attempt1ArtifactId)
+      expect(replayed.outcome.content).toBe(secondRepaired)
+    }
+  })
+
+  it('超过 10 条拒绝项时完整列出第 11 条以后错误，超出展开上限时不再指示仅修上述条目', () => {
+    const f = makeOwnerFixture([])
+    const initialTask: GenerationTask = {
+      purpose: 'finalized-character-state',
+      output: 'structured-data',
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'user' },
+      ],
+    }
+
+    const twelveInvalid = JSON.stringify({
+      updates: Array.from({ length: 12 }, (_, idx) => ({
+        characterId: idx % 2 === 0 ? 'char-lin' : 'char-zhou',
+        currentState: { location: { bad: idx } },
+        evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+      })),
+    })
+    let err12: Error | undefined
+    try { parseFinalizedCharacterStateResponse(twelveInvalid, f.prepared.context) } catch (e) { err12 = e as Error }
+    const prompt12Zh = buildFinalizationRepairTask(initialTask, 'zh-CN', twelveInvalid, 1, err12).messages.at(-1)!.content
+    expect(prompt12Zh).toContain('updates[10].currentState.location')
+    expect(prompt12Zh).toContain('updates[11].currentState.location')
+
+    const thirtyInvalid = JSON.stringify({
+      updates: Array.from({ length: 30 }, (_, idx) => ({
+        characterId: idx % 2 === 0 ? 'char-lin' : 'char-zhou',
+        currentState: { location: { bad: idx } },
+        evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+      })),
+    })
+    let err30: Error | undefined
+    try { parseFinalizedCharacterStateResponse(thirtyInvalid, f.prepared.context) } catch (e) { err30 = e as Error }
+    const prompt30Zh = buildFinalizationRepairTask(initialTask, 'zh-CN', thirtyInvalid, 1, err30).messages.at(-1)!.content
+    expect(prompt30Zh).not.toContain('仅修正上述问题项')
+    expect(prompt30Zh).toContain('未展开')
+    const prompt30En = buildFinalizationRepairTask(initialTask, 'en-US', thirtyInvalid, 1, err30).messages.at(-1)!.content
+    expect(prompt30En).not.toContain('fix only the listed issues')
+    expect(prompt30En).toContain('remaining invalid')
+  })
+
+  it('空 evidence.text 与带偏移的不匹配引文修复提示不输出自相矛盾的 start/end 纠偏指引', () => {
+    const f = makeOwnerFixture([])
+    const initialTask: GenerationTask = {
+      purpose: 'finalized-character-state',
+      output: 'structured-data',
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'user' },
+      ],
+    }
+
+    const emptyQuoteJson = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '' } }],
+    })
+    let emptyErr: Error | undefined
+    try { parseFinalizedCharacterStateResponse(emptyQuoteJson, f.prepared.context) } catch (e) { emptyErr = e as Error }
+    const emptyPromptZh = buildFinalizationRepairTask(initialTask, 'zh-CN', emptyQuoteJson, 1, emptyErr).messages.at(-1)!.content
+    expect(emptyPromptZh).not.toContain('start/end 与精确原文片段不符')
+    expect(emptyPromptZh).toContain('省略 start/end')
+
+    const badOffsetJson = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { start: 0, end: 5, text: '改写过的假句子' } }],
+    })
+    let offsetErr: Error | undefined
+    try { parseFinalizedCharacterStateResponse(badOffsetJson, f.prepared.context) } catch (e) { offsetErr = e as Error }
+    const offsetPromptZh = buildFinalizationRepairTask(initialTask, 'zh-CN', badOffsetJson, 1, offsetErr).messages.at(-1)!.content
+    expect(offsetPromptZh).not.toContain('start/end 与精确原文片段不符')
+    expect(offsetPromptZh).toContain('原文中找不到逐字匹配')
+    expect(offsetPromptZh).toContain('省略 start/end')
   })
 })
