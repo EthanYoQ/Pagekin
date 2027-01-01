@@ -1018,7 +1018,7 @@ export class GenerationRunRepository {
         const completedSet = new Set(completedBlueprintBatches);
         const preparedSet = new Set(preparedBlueprints);
         const splitBatches: Record<string, number> = {};
-        const downscaledCaps = new Map<string, number>();
+        const splitCapByBatch = new Map<string, { capKey: string; derivedCap: number }>();
         const missingSplitAtBatches = new Set<string>();
         const activeBatches = new Set<string>();
         const rootStatuses = new Map<string, string | null>();
@@ -1051,23 +1051,27 @@ export class GenerationRunRepository {
                     : null;
                 rootStatuses.set(row.rootActionId, rootStatus);
             }
-            if (rootStatus === null || rootStatus === 'sealed') continue;
+            if (rootStatus === null) continue;
             const parsed = parseImportRunChapterBatchCheckpointId(batchId);
             if (!parsed) continue;
+            const isSealedRoot = rootStatus === 'sealed';
             if (retirement === 'blueprint-batch-split') {
-                activeBatches.delete(batchId);
+                if (!isSealedRoot) activeBatches.delete(batchId);
                 if (parsed.contentFingerprintPrefixes.length > 1) {
                     if (splitAtValue === null || splitAtValue === undefined) {
-                        missingSplitAtBatches.add(batchId);
+                        if (!isSealedRoot) missingSplitAtBatches.add(batchId);
+                        splitCapByBatch.delete(batchId);
                     } else if (typeof splitAtValue === 'number'
                         && Number.isSafeInteger(splitAtValue)
                         && splitAtValue > 0
                         && splitAtValue < parsed.contentFingerprintPrefixes.length) {
-                        if (splitBatches[batchId] !== undefined && splitBatches[batchId] !== splitAtValue) {
-                            fail(GENERATION_LEDGER_UNREADABLE);
+                        if (!isSealedRoot) {
+                            if (splitBatches[batchId] !== undefined && splitBatches[batchId] !== splitAtValue) {
+                                fail(GENERATION_LEDGER_UNREADABLE);
+                            }
+                            splitBatches[batchId] = splitAtValue;
+                            missingSplitAtBatches.delete(batchId);
                         }
-                        splitBatches[batchId] = splitAtValue;
-                        missingSplitAtBatches.delete(batchId);
                         const derivedCap = Math.max(1, parsed.contentFingerprintPrefixes.length - 1);
                         if (
                             derivedCap < IMPORT_RUN_BLUEPRINT_BATCH_SIZE
@@ -1076,18 +1080,27 @@ export class GenerationRunRepository {
                             && typeof modelRevision === 'string'
                             && modelRevision.trim().length > 0
                         ) {
-                            const capKey = importBlueprintModelCapKey(modelId, modelRevision);
-                            const existingCap = downscaledCaps.get(capKey);
-                            downscaledCaps.set(capKey, existingCap === undefined ? derivedCap : Math.min(existingCap, derivedCap));
+                            splitCapByBatch.set(batchId, {
+                                capKey: importBlueprintModelCapKey(modelId, modelRevision),
+                                derivedCap,
+                            });
+                        } else {
+                            splitCapByBatch.delete(batchId);
                         }
-                    } else {
+                    } else if (!isSealedRoot) {
                         fail(GENERATION_LEDGER_UNREADABLE);
+                    } else {
+                        splitCapByBatch.delete(batchId);
                     }
                 }
                 continue;
             }
-            delete splitBatches[batchId];
-            missingSplitAtBatches.delete(batchId);
+            if (!isSealedRoot) {
+                delete splitBatches[batchId];
+                missingSplitAtBatches.delete(batchId);
+            }
+            splitCapByBatch.delete(batchId);
+            if (isSealedRoot) continue;
             if (retirement !== null && retirement !== undefined) {
                 activeBatches.delete(batchId);
                 continue;
@@ -1099,6 +1112,11 @@ export class GenerationRunRepository {
             }
         }
         if (missingSplitAtBatches.size > 0) fail(GENERATION_LEDGER_UNREADABLE);
+        const downscaledCaps = new Map<string, number>();
+        for (const { capKey, derivedCap } of splitCapByBatch.values()) {
+            const existingCap = downscaledCaps.get(capKey);
+            downscaledCaps.set(capKey, existingCap === undefined ? derivedCap : Math.min(existingCap, derivedCap));
+        }
         const activeBatch = [...activeBatches].at(-1);
         return {
             splitBatches,
