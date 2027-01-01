@@ -245,7 +245,27 @@ export const I1561_SCENARIOS = {
 
   'i1561-auto-probe-restart-backoff': {
     model: true,
-    setup: context => seedStageSample(context, { landOnChapter3: false, withModel: false, beforeReload: deleteChapter3Drafts }),
+    setup: async context => {
+      const customModel = {
+        ...FAKE_MODEL,
+        id: 'custom-slow-1561',
+        name: '自定义慢响应思考模型',
+        modelName: 'custom-slow-reasoner-1561',
+        reasoningOverride: 'auto',
+      }
+      await seedStageSample(context, {
+        landOnChapter3: false,
+        withModel: false,
+        beforeReload: async seed => {
+          await deleteChapter3Drafts(seed)
+          for (const draft of await seed.invoke(seed.page, 'db:draft-list', 4, seed.path, seed.session)) {
+            assert.equal((await seed.invoke(seed.page, 'db:draft-delete', draft.id, seed.path, seed.session)).success, true)
+          }
+          assert.equal((await seed.invoke(seed.page, 'llm:save-model', customModel, { deferAutoProbe: true })).success, true)
+          assert.equal((await seed.invoke(seed.page, 'llm:set-default-model', customModel.id)).success, true)
+        },
+      })
+    },
     run: async context => {
       const { fake, roots, shoot } = context
       const openSockets = new Set()
@@ -291,9 +311,6 @@ export const I1561_SCENARIOS = {
         })()
         return true
       })
-
-      assert.equal((await context.invoke(context.page, 'llm:save-model', customModel, { deferAutoProbe: true })).success, true)
-      assert.equal((await context.invoke(context.page, 'llm:set-default-model', customModel.id)).success, true)
 
       await startWriteChapter3(context.page)
       await runSheet.waitForRunDone(context.page)
@@ -376,7 +393,7 @@ export const I1561_SCENARIOS = {
       assert.equal(phasesAfterRestart.includes('running'), false, `重启后不应重复同步探测：${JSON.stringify(phasesAfterRestart)}`)
 
       const highModelId = 'realtest-generation-high'
-      await watchProbePhases(context.page, highModelId)
+      const requestsBeforeHigh = (await readChatRequests(context.app)).length
       const highModel = {
         ...storedAfterRestart,
         id: highModelId,
@@ -388,7 +405,9 @@ export const I1561_SCENARIOS = {
       }
       assert.equal((await context.invoke(context.page, 'llm:save-model', highModel)).success, true)
       assert.equal((await context.invoke(context.page, 'llm:set-default-model', highModelId)).success, true)
-      const requestsBeforeHigh = (await readChatRequests(context.app)).length
+      await context.reload()
+      await stage.openFromLibrary(context.page, BOOK)
+      await watchProbePhases(context.page, highModelId)
       const highWrite = await writeChapter(context, 4, confirmations, MODEL_WAIT)
       assert.ok(highWrite.units > 0, '手动高档应写出第 4 章正文')
       const highPhases = await readProbePhases(context.page, highModelId)
