@@ -400,12 +400,21 @@ export const I1561_SCENARIOS = {
       await watchProbePhases(context.page, 'realtest-generation')
       await trackOpenedSession(context.app)
       await stage.openAfterRestart(context.page, BOOK)
+      const sessionDeadline = Date.now() + 30_000
+      while (!await context.app.evaluate(() => Boolean(globalThis.__driveOpened?.leaseId))) {
+        assert.ok(Date.now() < sessionDeadline, '重启后未捕获到作品会话')
+        await context.page.waitForTimeout(200)
+      }
       const storedAfterRestart = (await context.invoke(context.page, 'llm:list-models')).find(item => item.id === 'realtest-generation')
       assert.ok(isDeepStrictEqual(storedAfterRestart?.reasoningAutoProbe ?? null, autoProbe), '重启后自动探测记录应保持一致')
       const phasesAfterRestart = await readProbePhases(context.page, 'realtest-generation')
       assert.equal(phasesAfterRestart.includes('running'), false, `重启后不应重复同步探测：${JSON.stringify(phasesAfterRestart)}`)
 
       const highModelId = 'realtest-generation-high'
+      const session = await uiSession(context.app)
+      for (const draft of await context.invoke(context.page, 'db:draft-list', 3, context.samplePath, session)) {
+        assert.equal((await context.invoke(context.page, 'db:draft-delete', draft.id, context.samplePath, session)).success, true)
+      }
       const requestsBeforeHigh = (await readChatRequests(context.app)).length
       const highModel = {
         ...storedAfterRestart,
@@ -421,8 +430,8 @@ export const I1561_SCENARIOS = {
       await context.reload()
       await stage.openFromLibrary(context.page, BOOK)
       await watchProbePhases(context.page, highModelId)
-      const highWrite = await writeChapter(context, 4, confirmations, MODEL_WAIT)
-      assert.ok(highWrite.units > 0, '手动高档应写出第 4 章正文')
+      const highWrite = await writeChapter(context, 3, confirmations, MODEL_WAIT)
+      assert.ok(highWrite.units > 0, '手动高档应写出第 3 章正文')
       const highPhases = await readProbePhases(context.page, highModelId)
       const highRequests = (await readChatRequests(context.app)).slice(requestsBeforeHigh)
       assert.deepEqual(highPhases, [], `手动高档不应启动自动探测：${JSON.stringify(highPhases)}`)
@@ -431,8 +440,8 @@ export const I1561_SCENARIOS = {
         highRequests.some(req => req.wireDirective.includes('reasoning_effort=high')),
         `手动高档请求应携带高档思考指令：${JSON.stringify(highRequests)}`,
       )
-      await chapterView.open(context.page, 4)
-      await shoot('real-i1561-high-ch4')
+      await chapterView.open(context.page, 3)
+      await shoot('real-i1561-high-ch3')
 
       const sqliteRows = queryLlmCalls(context.samplePath)
       assert.ok(sqliteRows.some(row => row.modelId === 'realtest-generation' && row.success === 1), '数据库应记录自动档成功调用')
