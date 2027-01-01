@@ -20,7 +20,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 function safeParseKeyItemsDelta(raw: unknown): CharacterKeyItemDelta[] | undefined {
   try {
-    return parseKeyItemsDelta(raw)
+    return parseKeyItemsDelta(raw, undefined, { legacySealedReplay: true })
   } catch {
     return undefined
   }

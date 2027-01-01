@@ -506,10 +506,10 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
   })
 
   it.each([
-    ['missing updates', '{}', 'UPDATES'],
+    ['missing updates', '{"characters":[]}', 'UPDATES'],
     ['non-array updates', '{"updates":{}}', 'UPDATES'],
-    ['invalid member state', '{"updates":[{"name":"Lin Lan","currentState":{"location":7}}]}', 'FIELD'],
-    ['duplicate identity', '{"updates":[{"name":"Lin Lan","currentState":{"location":"harbor"}},{"name":" lin lan ","currentState":{"location":"station"}}]}', 'DUPLICATE_ID'],
+    ['invalid member state', '{"updates":[{"name":"Lin Lan","currentState":{"location":{"bad":true}}}]}', 'FIELD'],
+    ['duplicate identity', '{"updates":[{"name":"Lin Lan","currentState":{"keyItems":"sword"}},{"name":" lin lan ","keyItemsDelta":[{"op":"acquire","item":"shield"}]}]}', 'DUPLICATE_ID'],
   ])('records %s as a retryable failed step without changing the real roster', async (_label, response, errorFragment) => {
     cardResponse = response
 
@@ -954,7 +954,7 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
 
   it('retries only the selected failed effect using its original candidate without invoking any model again', async () => {
     insertFinalizedDraft(7, 2)
-    cardResponse = '{}'
+    cardResponse = '{"updates":{}}'
     const initial = await command('The brass key changes hands.').execute({
       step: {}, context: workflowContext, callbacks: callbacks(),
     })
@@ -974,7 +974,7 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
     }).execute({ step: {}, context: workflowContext, callbacks: callbacks() })
 
     expect(generateStream).not.toHaveBeenCalled()
-    expect(commitRequests).toHaveLength(6)
+    expect(commitRequests).toHaveLength(2)
     expect(commitRequests.every(request => JSON.stringify(request) === JSON.stringify(commitRequests[0]))).toBe(true)
     expect(repaired.steps.character_cards.ok).toBe(false)
     expect(CharacterRosterRepository.read().revision).toBe(1)
@@ -983,7 +983,7 @@ describe('RunFinalizePostProcessCommand character-state persistence', () => {
   })
 })
 
-it('#552 作者重试与首跑给同样的修正次数；同一次点击里 withRetry 不多计费，自动重入不发新请求', async () => {
+it('#552 作者重试与首跑给同样的修正次数；同一次点击里 withRetry 不空转重调，自动重入不发新请求', async () => {
  const content = 'Lin Lan says: the inspection is still pending.'
  let calls = 0
  let correct = false
@@ -996,16 +996,16 @@ it('#552 作者重试与首跑给同样的修正次数；同一次点击里 with
  const execute = (retryInvalidResult = false) => command(content, { onlyFailed: true, stepKeys: ['character_cards'], retryInvalidResult })
   .execute({ step: {}, context: workflowContext, callbacks: callbacks() })
  expect((await execute()).steps.character_cards.ok).toBe(false)
- expect(calls).toBe(3)
+ expect(calls).toBe(2)
  expect((await execute()).steps.character_cards.ok).toBe(false)
- expect(calls).toBe(3)
+ expect(calls).toBe(2)
  const failed = await execute(true)
  expect(failed.steps.character_cards).toMatchObject({ ok: false, error: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE' })
- expect(calls).toBe(6)
- expect(commitRequests.slice(-3).every(value => JSON.stringify(value) === JSON.stringify(commitRequests.at(-1)))).toBe(true)
+ expect(calls).toBe(4)
+ expect(commitRequests).toHaveLength(3)
  correct = true
  expect((await execute(true)).steps.character_cards.ok).toBe(true)
- expect(calls).toBe(7)
+ expect(calls).toBe(5)
  const db = getProjectDb()!
  expect(db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(1)
  expect(db.prepare('SELECT COUNT(*) FROM generation_runs').pluck().get()).toBe(3)
@@ -1046,17 +1046,17 @@ describe('#552 换了「定稿后处理」的分工模型后重试角色状态�
   it.each([
     ['单步重试', ['character_cards']],
     ['整卡重试与「修复后处理」', undefined],
-  ] as const)('%s：新请求用新模型、给满三次修正，已成功的步骤不重跑，一条坏 update 不写角色卡', async (_entry, stepKeys) => {
+  ] as const)('%s：新请求用新模型、给满两次请求，已成功的步骤不重跑，一条坏 update 不写角色卡', async (_entry, stepKeys) => {
     const initial = await finalize()
     expect(initial.steps).toMatchObject({ kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: { ok: false, error: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE' } })
-    expect(characterModels).toEqual(['test-model', 'test-model', 'test-model'])
+    expect(characterModels).toEqual(['test-model', 'test-model'])
     const notesBefore = getProjectDb()!.prepare('SELECT notes FROM blueprints WHERE chapter_number=2').pluck().get()
 
     assignFinalization('post-model')
     const recorded = vi.spyOn(useWorkflowStore.getState(), 'recordRunGenerationModel')
     const retried = await retry(stepKeys)
     expect(retried.steps.character_cards).toMatchObject({ ok: false, error: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE' })
-    expect(characterModels.slice(3)).toEqual(['post-model', 'post-model', 'post-model'])
+    expect(characterModels.slice(2)).toEqual(['post-model', 'post-model'])
     expect(recorded).toHaveBeenLastCalledWith(expect.any(String), 'post-model')
     expect(notesCalls).toBe(1)
     expect(kbImports).toBe(1)
@@ -1065,7 +1065,7 @@ describe('#552 换了「定稿后处理」的分工模型后重试角色状态�
 
     correct = true
     expect((await retry(stepKeys)).steps.character_cards.ok).toBe(true)
-    expect(characterModels.slice(6)).toEqual(['post-model'])
+    expect(characterModels.slice(4)).toEqual(['post-model'])
     expect(notesCalls).toBe(1)
   })
 
@@ -1078,9 +1078,9 @@ describe('#552 换了「定稿后处理」的分工模型后重试角色状态�
       return generate(...args)
     }) })
     await retry(['character_cards'])
-    expect(characterModels.slice(3)).toEqual(['post-model', 'post-model', 'post-model'])
+    expect(characterModels.slice(2)).toEqual(['post-model', 'post-model'])
     await retry(['character_cards'])
-    expect(characterModels.slice(6)).toEqual(['test-model', 'test-model', 'test-model'])
+    expect(characterModels.slice(4)).toEqual(['test-model', 'test-model'])
   })
 })
 it('#420 角色状态持续断流耗尽自动重试后，用户重试发新请求，成功后只写一次', async () => {

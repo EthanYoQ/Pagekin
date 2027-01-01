@@ -1,4 +1,8 @@
 import type { StepCopy } from './run-step-names'
+import type {
+  FinalizedCharacterRejectionReasonKind,
+  FinalizedCharacterValidationErrorCode,
+} from './finalized-continuity'
 
 type StepRetry = 'prompt' | 'described' | 'never' | { after: string; rerunIfSucceeded?: true }
 
@@ -129,15 +133,41 @@ const FINALIZATION_STEP_ERRORS = [
       en: 'The AI’s characters don’t match the cast. Retry, or change the model for After finalizing.',
       ja: 'AI の人物が登場人物一覧と一致しません。再試行するか「定稿後処理」のモデルを変えてください。',
     } },
-  { code: /^FINALIZED_CHARACTER_(UPDATES_INVALID|UPDATE_INVALID|EVIDENCE_MISSING|EVIDENCE_NOT_UNIQUE|EVIDENCE_INVALID|FIELD_INVALID|DUPLICATE_ID)$/, retry: 'described',
-    zh: '定稿已保存，角色没更新。请重试，或给「定稿后处理」换模型。',
-    en: 'The chapter is final, but character states were not updated. Retry, or change the model for After finalizing.',
-    ja: '定稿は保存済みですが、人物の状態は未更新です。再試行するか、「定稿後処理」のモデルを変えてください。',
-    refresh: {
-      zh: '角色状态没更新，请重试或给「定稿后处理」换模型。',
-      en: 'Character states were not updated. Retry, or change the model for After finalizing.',
-      ja: '人物の状態は更新されませんでした。再試行するか「定稿後処理」のモデルを変えてください。',
-    } },
+  { code: /^FINALIZED_CHARACTER_UPDATES_INVALID$/, retry: 'described',
+    zh: '定稿已保存，返回格式不完整。请重试或换「定稿后处理」模型。',
+    en: 'The chapter is final, but the AI reply format was incomplete. Retry, or change the model for After finalizing.',
+    ja: '定稿は保存済みですが、応答の形式が不完全でした。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: { zh: '返回内容格式不完整，请重试或换「定稿后处理」模型。', en: 'The AI reply format was incomplete. Retry, or change the model for After finalizing.', ja: '応答の形式が不完全でした。再試行するか、「定稿後処理」のモデルを変えてください。' } },
+  { code: /^FINALIZED_CHARACTER_UPDATE_INVALID$/, retry: 'described',
+    zh: '定稿已保存，部分更新缺状态。请重试或换「定稿后处理」模型。',
+    en: 'The chapter is final, but some character updates lacked state details. Retry, or change the model for After finalizing.',
+    ja: '定稿は保存済みですが、一部の人物更新に状態がありませんでした。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: { zh: '部分角色更新缺少状态，请重试或换「定稿后处理」模型。', en: 'Some character updates lacked state details. Retry, or change the model for After finalizing.', ja: '一部の人物更新に状態がありませんでした。再試行するか、「定稿後処理」のモデルを変えてください。' } },
+  { code: /^FINALIZED_CHARACTER_EVIDENCE_MISSING$/, retry: 'described',
+    zh: '定稿已保存，未提供正文依据。请重试或换「定稿后处理」模型。',
+    en: 'The chapter is final, but the AI omitted supporting quotes from the text. Retry, or change the model for After finalizing.',
+    ja: '定稿は保存済みですが、AI が本文の根拠を示しませんでした。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: { zh: '模型未提供正文依据，请重试或换「定稿后处理」模型。', en: 'The AI omitted supporting quotes from the text. Retry, or change the model for After finalizing.', ja: 'AI が本文の根拠を示しませんでした。再試行するか、「定稿後処理」のモデルを変えてください。' } },
+  { code: /^FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE$/, retry: 'described',
+    zh: '定稿已保存，依据找不到或重复。请重试或换「定稿后处理」模型。',
+    en: 'The chapter is final, but a quoted passage was missing or appeared multiple times. Retry, or change the model for After finalizing.',
+    ja: '定稿は保存済みですが、引用した本文が見つからないか複数箇所に一致しました。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: { zh: '引用的依据找不到或重复，请重试或换「定稿后处理」模型。', en: 'A quoted passage was missing or appeared multiple times. Retry, or change the model for After finalizing.', ja: '引用した本文が見つからないか複数箇所に一致しました。再試行するか、「定稿後処理」のモデルを変えてください。' } },
+  { code: /^FINALIZED_CHARACTER_EVIDENCE_INVALID$/, retry: 'described',
+    zh: '定稿已保存，正文依据对不上。请重试或换「定稿后处理」模型。',
+    en: 'The chapter is final, but a quoted passage did not match the text. Retry, or change the model for After finalizing.',
+    ja: '定稿は保存済みですが、引用した本文が原文と一致しませんでした。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: { zh: '引用的正文依据对不上，请重试或换「定稿后处理」模型。', en: 'A quoted passage did not match the text. Retry, or change the model for After finalizing.', ja: '引用した本文が原文と一致しませんでした。再試行するか、「定稿後処理」のモデルを変えてください。' } },
+  { code: /^FINALIZED_CHARACTER_FIELD_INVALID$/, retry: 'described',
+    zh: '定稿已保存，状态物品格式不符。请重试或换「定稿后处理」模型。',
+    en: 'The chapter is final, but some state or item fields had an invalid format. Retry, or change the model for After finalizing.',
+    ja: '定稿は保存済みですが、一部の状態や持ち物の形式が要件に合いませんでした。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: { zh: '状态栏或物品格式不符，请重试或换「定稿后处理」模型。', en: 'Some state or item fields had an invalid format. Retry, or change the model for After finalizing.', ja: '一部の状態や持ち物の形式が要件に合いませんでした。再試行するか、「定稿後処理」のモデルを変えてください。' } },
+  { code: /^FINALIZED_CHARACTER_DUPLICATE_ID$/, retry: 'described',
+    zh: '定稿已保存，同一角色记录重复。请重试或换「定稿后处理」模型。',
+    en: 'The chapter is final, but the AI returned duplicate updates for a character. Retry, or change the model for After finalizing.',
+    ja: '定稿は保存済みですが、同じ人物の更新が重複していました。再試行するか、「定稿後処理」のモデルを変えてください。',
+    refresh: { zh: '同一角色返回了重复记录，请重试或换「定稿后处理」模型。', en: 'The AI returned duplicate updates for a character. Retry, or change the model for After finalizing.', ja: '同じ人物の更新が重複していました。再試行するか、「定稿後処理」のモデルを変えてください。' } },
   { code: /^FINALIZED_CHARACTER_FIELD_CONFLICT$/, retry: 'never',
     zh: '定稿已保存。角色状态中途变过，没有覆盖，请到角色名单改。',
     en: 'The chapter is final. This character’s state changed in the meantime, so it was kept. Update it on the Cast page.',
@@ -317,6 +347,52 @@ export function planFinalizationRetry(steps: Readonly<Record<string, { ok: boole
   return { rows: new Map(pick(key => succeeded.has(key)).map(key => [key, withSucceededPredecessors([key])])), card: withSucceededPredecessors(pick(key => succeeded.has(key) || direct.has(key))), retired }
 }
 
+export interface FinalizedCharacterRejectionSummary {
+  code: FinalizedCharacterValidationErrorCode
+  reasonKind?: FinalizedCharacterRejectionReasonKind
+  chapterNumber?: number
+  characterName?: string
+  field?: string
+}
+
+const REJECTION_REASON_COPY: Readonly<Record<FinalizedCharacterRejectionReasonKind, readonly [string, string, string]>> = {
+  'updates-invalid': ['返回内容格式不完整，未读出角色更新', 'The reply format was incomplete and no character updates could be parsed', '応答の形式が不完全で人物更新を読み取れませんでした'],
+  'update-invalid': ['角色更新缺少状态内容', 'The character update lacked state details', '人物更新に状態の内容がありませんでした'],
+  'evidence-missing': ['模型未提供对应的正文依据', 'No supporting quote from the chapter text was provided', '本文の根拠が示されていませんでした'],
+  'no-exact-match': ['引用的正文依据在原文中找不到', 'The quoted passage was not found in the chapter text', '引用した根拠が本文に見つかりませんでした'],
+  'multiple-exact-matches': ['引用的正文依据在原文中出现多处', 'The quoted passage appeared multiple times in the chapter text', '引用した根拠が本文の複数箇所に一致しました'],
+  'offset-mismatch': ['引用的正文依据与原文对不上', 'The quoted passage did not match the chapter text', '引用した根拠が原文と一致しませんでした'],
+  'separator-forbidden': ['关键物品名称中混入了多个物品或禁止分隔符', 'A key item name combined multiple items or used a forbidden separator', '持ち物名に複数の項目または使用できない区切り記号が含まれています'],
+  'field-invalid': ['部分角色状态栏或物品格式不合要求', 'Some character state or item fields had an invalid format', '一部の状態または持ち物の形式が要件に合いませんでした'],
+  'identity-required': ['角色名与角色名单对不上', 'The character could not be matched to the cast', '人物が登場人物一覧と一致しませんでした'],
+  'duplicate-id': ['同一角色返回了冲突的重复更新记录', 'Conflicting duplicate updates were returned for the same character', '同じ人物に対して矛盾する重複更新が返されました'],
+}
+
+const DEFAULT_REASON_BY_CODE: Readonly<Record<FinalizedCharacterValidationErrorCode, FinalizedCharacterRejectionReasonKind>> = {
+  FINALIZED_CHARACTER_UPDATES_INVALID: 'updates-invalid', FINALIZED_CHARACTER_UPDATE_INVALID: 'update-invalid',
+  FINALIZED_CHARACTER_EVIDENCE_MISSING: 'evidence-missing', FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE: 'no-exact-match',
+  FINALIZED_CHARACTER_EVIDENCE_INVALID: 'offset-mismatch', FINALIZED_CHARACTER_FIELD_INVALID: 'field-invalid',
+  FINALIZED_CHARACTER_IDENTITY_REQUIRED: 'identity-required', FINALIZED_CHARACTER_DUPLICATE_ID: 'duplicate-id',
+}
+
+export function describeFinalizedCharacterRejectionReason(
+  code: FinalizedCharacterValidationErrorCode, reasonKind: FinalizedCharacterRejectionReasonKind | undefined,
+  text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
+): string {
+  const [zhCopy, enCopy, jaCopy] = REJECTION_REASON_COPY[reasonKind ?? DEFAULT_REASON_BY_CODE[code]]
+  return text(zhCopy, enCopy, jaCopy)
+}
+
+export function describeFinalizedCharacterRejection(
+  summary: FinalizedCharacterRejectionSummary, text: (zhCNText: string, enUSText: string, jaJPText: string) => string,
+): string {
+  const reason = describeFinalizedCharacterRejectionReason(summary.code, summary.reasonKind, text)
+  const chapter = summary.chapterNumber, name = summary.characterName?.trim()
+  if (chapter !== undefined && name) return text(`第 ${chapter} 章 · ${name}：${reason}`, `Chapter ${chapter} · ${name}: ${reason}`, `第 ${chapter} 章・${name}：${reason}`)
+  if (chapter !== undefined) return text(`第 ${chapter} 章：${reason}`, `Chapter ${chapter}: ${reason}`, `第 ${chapter} 章：${reason}`)
+  return name ? text(`${name}：${reason}`, `${name}: ${reason}`, `${name}：${reason}`) : reason
+}
+
 const MANUAL_ONLY_RETRY_CODES: ReadonlySet<string> = new Set([
   'GENERATION_PROVIDER_AUTH_FAILED',
   'GENERATION_PROVIDER_NO_BALANCE',
@@ -326,6 +402,7 @@ const MANUAL_ONLY_RETRY_CODES: ReadonlySet<string> = new Set([
   'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED',
   'FINALIZATION_GENERATION_ARTIFACT_REQUIRED',
   'FINALIZATION_GENERATION_OUTCOME_UNKNOWN',
+  ...Object.keys(DEFAULT_REASON_BY_CODE),
 ])
 
 export function canAutomaticallyRetryFinalizationStep(

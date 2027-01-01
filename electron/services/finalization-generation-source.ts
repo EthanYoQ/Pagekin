@@ -3,7 +3,15 @@ import { isDeepStrictEqual } from 'node:util'
 import { FinalizedKeyItemSeparatorError } from '../../src/shared/character-key-items-merge'
 import { KEY_ITEM_NAME_RULE } from '../../src/shared/key-item-name-rule'
 import type { FinalizationGenerationContext, FinalizationGenerationSlot } from '../../src/shared/finalization-generation'
-import { FinalizedCharacterEvidenceError, finalizedCharacterOutputContract, finalizedCharacterPromptCards, replacedFinalFields, type FinalizedCharacterContext } from '../../src/shared/finalized-continuity'
+import {
+  FinalizedCharacterEvidenceError,
+  finalizedCharacterOutputContract,
+  finalizedCharacterPromptCards,
+  getFinalizedCharacterRejectedUpdates,
+  replacedFinalFields,
+  type FinalizedCharacterContext,
+  type FinalizedCharacterRejectedUpdate,
+} from '../../src/shared/finalized-continuity'
 import { composePromptSystemRole, type PromptTemplate } from '../../src/services/builtin-prompt-templates'
 import { renderPrompt } from '../../src/shared/render-prompt'
 import type { GenerationTask } from '../../src/services/generation/generation-harness'
@@ -93,6 +101,102 @@ function replacedFinalRestatement(context: FinalizationGenerationContext, origin
     ? `- ${character.name} (characterId: ${character.characterId}): ${character.fields.join(', ')}`
     : `- ${character.name}（characterId：${character.characterId}）：${character.fields.join('、')}`)].join('\n')
 }
+function formatRejectedTarget(item: FinalizedCharacterRejectedUpdate, english: boolean): string {
+  const base = item.updateIndex >= 0 ? `updates[${item.updateIndex}]` : 'updates'
+  const safeName = item.characterName && (!english || !/\p{Script=Han}/u.test(item.characterName)) ? item.characterName : undefined
+  const safeId = item.characterId && (!english || !/\p{Script=Han}/u.test(item.characterId)) ? item.characterId : undefined
+  const label = [safeName, safeId].filter(Boolean).join(' / ')
+  return !label ? base : english ? `${base} (${label})` : `${base}（${label}）`
+}
+
+function describeFieldInvalidIssue(fieldPath: string, target: string, item: FinalizedCharacterRejectedUpdate, english: boolean): string {
+  const detail = item.detail ?? '', field = item.field ?? ''
+  const head = fieldPath === target ? target : english ? `${fieldPath} (${target})` : `${fieldPath}（${target}）`
+  const updateRef = item.updateIndex >= 0 ? `updates[${item.updateIndex}]` : 'updates[i]'
+  if (detail.startsWith('unsupported state field')) {
+    return english
+      ? `${head} is not a supported currentState field; currentState only allows location, powerLevel, physicalState, mentalState, keyItems, and recentEvents, and keyItemsDelta must be placed at the top level of ${updateRef}.`
+      : `${head}不是受支持的 currentState 字段；currentState 仅支持 location / powerLevel / physicalState / mentalState / keyItems / recentEvents，且 keyItemsDelta 必须放在 ${updateRef} 顶层。`
+  }
+  if (detail.startsWith('unsupported update field')) {
+    return english
+      ? `${head} is not a supported top-level update field; remove unsupported extra keys or move the value to a supported field such as currentState.* or keyItemsDelta.`
+      : `${head}不是受支持的更新顶层字段，请删除不支持的多余字段或改写至合法键名（如 currentState.* 或 keyItemsDelta）。`
+  }
+  if (detail.startsWith('conflicting nested and flat')) {
+    return english
+      ? `${head} conflicts with the top-level field of the same name; keep only one value inside currentState and remove the duplicate top-level field.`
+      : `${head}与顶层同名字段取值冲突，请只保留 currentState 内的唯一字段值并删去顶层重复字段。`
+  }
+  if (detail.startsWith('conflicting character name aliases')) {
+    return english ? `${head} has conflicting character name aliases; keep only one accurate name field on this update entry.` : `${head}存在冲突的角色姓名别名，同一更新项请只保留一个准确的 name 字段。`
+  }
+  if (detail.startsWith('conflicting character identity aliases')) {
+    return english ? `${head} has conflicting character identity aliases; keep only one exact characterId from the frozen list on this update entry.` : `${head}存在冲突的角色标识别名，同一更新项请只保留一个准确的 characterId。`
+  }
+  if (detail.includes('consume numeric detail')) {
+    return english
+      ? `${head} puts a numeric consumption amount in detail or unit without quantity or delta; move the consumed amount to numeric quantity or delta (with a plain unit if applicable) instead of putting a number in detail or unit.`
+      : `${head}在 consume 上将消耗数量写进了 detail 或 unit；请将消耗数值改写至纯数字 quantity 或 delta（可配纯 unit），不要把消耗数量写进 detail 或 unit。`
+  }
+  if (detail.includes('remove/lose/drop')) {
+    return english ? `${head} uses remove/lose/drop with a quantity, delta, or numeric detail; for partial deduction change op to "consume" with numeric quantity/delta (and plain unit if applicable), or for full item removal omit quantity, delta, and numeric detail.` : `${head}在 remove/lose/drop 上附带了数量或数字描述；部分扣减请将 op 改为 "consume" 并填纯数字 quantity/delta（可配纯 unit），整项移除则不要带 quantity、delta 或数字描述。`
+  }
+  if (detail.includes('unknown field')) {
+    return english ? `${head} is an unsupported key on keyItemsDelta; remove unknown fields and use only op, item, detail, quantity, delta, and unit.` : `${head}不是 keyItemsDelta 支持的键，请移除未知字段，仅使用 op / item / detail / quantity / delta / unit。`
+  }
+  if (field.startsWith('keyItemsDelta') && (field.endsWith('.unit') || detail.includes('unit'))) {
+    return english ? `${head} has an invalid unit; use a plain unit without digits, forbidden separators, or unbalanced delimiters (put extra notes in detail).` : `${head}的 unit 不合法，请填写不含数字、禁止分隔符或未闭合括号的纯单位（补充说明放进 detail）。`
+  }
+  if (field.startsWith('keyItemsDelta') && (field.endsWith('.quantity') || field.endsWith('.delta') || detail.includes('quantity') || detail.includes('delta'))) {
+    return english ? `${head} has an invalid numeric quantity or delta; use a valid finite number in range (at most 6 decimal places, positive for acquire) and never leave a blank numeric string.` : `${head}的数值不合法，请为 quantity 或 delta 填写合法纯数字（至多 6 位小数，acquire 须大于 0），不留空数字串。`
+  }
+  if (field.startsWith('keyItemsDelta')) {
+    return english ? `${head} has an invalid keyItemsDelta entry; use a supported op (acquire/consume/update/remove), a non-empty item name, valid numeric quantity/delta without blank strings, and a plain unit.` : `${head}的 keyItemsDelta 不合法，请使用合法 op（acquire/consume/update/remove）、非空 item、合法纯数字 quantity/delta（不留空数字串）与纯单位。`
+  }
+  if (field === 'updatedAtChapter' || field === 'currentState.updatedAtChapter') {
+    return english ? `${head} has a mismatched updatedAtChapter; omit updatedAtChapter or match the current chapter number.` : `${head}的 updatedAtChapter 与本章章号不匹配，请删除该字段或改为本章章号。`
+  }
+  return english ? `${head} has an invalid format or value; use strings for state fields, valid op/number values for keyItemsDelta, and omit mismatched updatedAtChapter.` : `${head}格式或取值不合法，请将状态栏改为字符串、keyItemsDelta 使用合法 op 与数值，并删除不匹配的 updatedAtChapter。`
+}
+
+function describeRejectedIssue(item: FinalizedCharacterRejectedUpdate, english: boolean): string {
+  const target = formatRejectedTarget(item, english)
+  const safeField = item.field && (!english || !/\p{Script=Han}/u.test(item.field)) ? item.field : undefined
+  const fieldPath = item.updateIndex >= 0 && safeField ? `updates[${item.updateIndex}].${safeField}` : target
+  switch (item.reasonKind) {
+    case 'separator-forbidden': {
+      const path = `updates[${item.updateIndex}].keyItemsDelta[${item.itemIndex ?? 0}].item`
+      const separator = JSON.stringify(item.separator ?? '')
+      return english ? `${path} contains the forbidden separator ${separator}. ${KEY_ITEM_NAME_RULE['en-US']}` : `${path} 含有禁止使用的分隔符 ${separator}。${KEY_ITEM_NAME_RULE['zh-CN']}`
+    }
+    case 'evidence-missing':
+      return english
+        ? `updates[${item.updateIndex}].evidence.text: evidence text is missing; copy one verbatim quote from the frozen chapter and omit start/end.`
+        : `updates[${item.updateIndex}].evidence.text：缺少原文依据，请从冻结正文逐字复制一句原文并省略 start/end。`
+    case 'no-exact-match':
+      return english ? `updates[${item.updateIndex}].evidence.text: 0 exact matches.` : `updates[${item.updateIndex}].evidence.text：精确匹配 0 次。`
+    case 'multiple-exact-matches':
+      return english ? `updates[${item.updateIndex}].evidence.text: at least 2 exact matches.` : `updates[${item.updateIndex}].evidence.text：精确匹配至少 2 次。`
+    case 'offset-mismatch':
+      return english
+        ? `updates[${item.updateIndex}].evidence.text: no verbatim match in the frozen chapter (provided start/end did not match); copy one contiguous verbatim quote from the frozen chapter and omit start/end.`
+        : `updates[${item.updateIndex}].evidence.text：原文中找不到逐字匹配（且提供的 start/end 与原文不符），请从冻结正文逐字复制一句连续原文并省略 start/end。`
+    case 'updates-invalid':
+      return english ? 'The top-level JSON must be an object with an updates array (at most 1000 items).' : '顶层 JSON 必须是包含 updates 数组（不超过 1000 项）的对象。'
+    case 'update-invalid':
+      return english ? `${target} is missing a valid currentState object (or is not an object); provide currentState or keyItemsDelta.` : `${target} 缺少合法的 currentState 对象（或该项不是对象），请补齐 currentState 或 keyItemsDelta。`
+    case 'field-invalid':
+      return describeFieldInvalidIssue(fieldPath, target, item, english)
+    case 'identity-required':
+      return english ? `${target} is missing character identity; provide the exact characterId from the frozen list or name for a new character.` : `${target} 缺少角色标识，现有角色请填冻结名单中的精确 characterId，新人物请填 name。`
+    case 'duplicate-id':
+      return english
+        ? `${target} conflicts with an earlier update for the same characterId; merge all state and key item changes for this character into one consistent update.`
+        : `${target} 与同章前项存在冲突的重复 characterId，请将该角色本章的所有状态与物品变化合并为唯一一条更新。`
+  }
+}
+
 export function buildFinalizationRepairTask(
   initialTask: GenerationTask,
   writingLanguage: WritingLanguage,
@@ -112,33 +216,53 @@ export function buildFinalizationRepairTask(
         index === all.length - 1 ? { ...message, content: `${message.content}\n\n${formatNote}` } : message),
     }
   }
-  const code = error?.message ?? ''
-  const repairKind = code === 'FINALIZED_CHARACTER_EVIDENCE_MISSING' ? 'evidence-missing' : code.startsWith('FINALIZED_CHARACTER_EVIDENCE_') ? 'evidence-span' : 'generic'
-  const detail = error instanceof FinalizedCharacterEvidenceError ? writingLanguage === 'en-US'
-    ? ` updates[${error.updateIndex}].evidence.text: ${error.reason === 'no-exact-match' ? '0 exact matches' : error.reason === 'multiple-exact-matches' ? 'at least 2 exact matches' : error.reason === 'missing' ? 'evidence is missing' : 'start/end do not match the exact source span'}.`
-    : `updates[${error.updateIndex}].evidence.text：${error.reason === 'no-exact-match' ? '精确匹配 0 次' : error.reason === 'multiple-exact-matches' ? '精确匹配至少 2 次' : error.reason === 'missing' ? '缺少 evidence' : 'start/end 与精确原文片段不符'}。` : ''
   const english = writingLanguage === 'en-US'
+  const rejected: readonly FinalizedCharacterRejectedUpdate[] | undefined = getFinalizedCharacterRejectedUpdates(error)
+    ?? (error instanceof FinalizedKeyItemSeparatorError
+      ? [{ updateIndex: error.updateIndex, code: 'FINALIZED_CHARACTER_FIELD_INVALID', reasonKind: 'separator-forbidden', itemIndex: error.itemIndex, separator: error.separator, rawSnippet: '' }]
+      : error instanceof FinalizedCharacterEvidenceError
+        ? [{ updateIndex: error.updateIndex, code: error.code, reasonKind: error.reason === 'missing' ? 'evidence-missing' : error.reason, rawSnippet: '' }]
+        : undefined)
   const fieldRetentionEn = refreshMode
     ? 'Keep recentEvents and all dynamic state fields supported by this chapter\'s prose in every update (even when a value matches the existing character card), and remove newCharacters.'
     : 'Keep recentEvents in every update and only the other fields that actually changed, and remove newCharacters.'
   const fieldRetentionZh = refreshMode
     ? '每项保留 recentEvents 以及本章正文支持的全部动态状态栏（与现有角色卡相同时也要保留）；删除 newCharacters。'
     : '每项保留 recentEvents，其余只保留实际变化的字段；删除 newCharacters。'
-  const guidance = repairKind === 'generic' ? '' : repairKind === 'evidence-missing' ? english
-    ? ` At least one update had no evidence object. Keep the supported updates from the preceding response instead of returning an empty list because evidence was missing. Give every update an evidence.text copied as one contiguous, verbatim span of the frozen chapter, and omit start/end so the program calculates them. For a person who has an existing character card, use that card's characterId rather than a name alone. ${fieldRetentionEn}`
-    : `上一份回答的更新项缺少 evidence。请保留上一份回答中有正文支持的更新，不要因缺少 evidence 而返回空列表：每项都必须填写逐字复制的单一连续原文 evidence.text，省略 start/end，由程序计算；现有角色卡中的人物必须填写其 characterId，不能只写 name；${fieldRetentionZh}`
-    : english
-      ? ' The evidence.text was not one contiguous, verbatim span of the frozen chapter that occurs exactly once, or its start/end did not match. Copy a single contiguous span verbatim; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. Quote only one sentence; do not rewrite recentEvents to fit a quote: it must still state the latest state of this character at the end of the chapter (when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction), and the evidence must be the one sentence that directly supports that latest state; if that sentence appears more than once, extend it with adjacent text into a longer contiguous span that is unique, and omit start/end so the program calculates them.'
-      : '上一份回答的 evidence.text 不是冻结正文中单一连续、只出现一次的逐字片段，或 start/end 与正文不符。只能逐字复制一段连续原文；不得跨段落或空行拼接多句，不得删改标点或空白。请只引用一句；不要为了迁就引用而改写 recentEvents：它仍须写本章结束时该角色的最新状态（正文后文更正、撤回或推迟前文安排时，以最后的更正为准），evidence 选直接支持这一最新状态的那一句；若该句在正文中不唯一，扩展为包含相邻文字的更长连续片段。省略 start/end，由程序计算。'
-  let problem = english
-    ? `The preceding response does not satisfy the required ${repairKind === 'generic' ? 'JSON structure or exact source evidence' : 'exact source evidence'}.${guidance}${detail}`
-    : `${repairKind === 'generic' ? '上一份回答未满足要求的 JSON 结构或原文证据校验。' : guidance}${detail}`
-  if (error instanceof FinalizedKeyItemSeparatorError) {
-    const field = `updates[${error.updateIndex}].keyItemsDelta[${error.itemIndex}].item`
-    const separator = JSON.stringify(error.separator)
+
+  let problem: string
+  if (rejected && rejected.length > 0) {
+    const hasEvidenceMissing = rejected.some(item => item.reasonKind === 'evidence-missing')
+    const hasEvidenceSpan = rejected.some(item =>
+      item.reasonKind === 'no-exact-match' || item.reasonKind === 'multiple-exact-matches' || item.reasonKind === 'offset-mismatch')
+    const parts: string[] = []
+    if (hasEvidenceMissing) {
+      parts.push(english
+        ? `At least one update had no evidence object. Keep the supported updates from the preceding response instead of returning an empty list because evidence was missing. Give every update an evidence.text copied as one contiguous, verbatim span of the frozen chapter, and omit start/end so the program calculates them. For a person who has an existing character card, use that card's characterId rather than a name alone. ${fieldRetentionEn}`
+        : `上一份回答的更新项缺少 evidence。请保留上一份回答中有正文支持的更新，不要因缺少 evidence 而返回空列表：每项都必须填写逐字复制的单一连续原文 evidence.text，省略 start/end，由程序计算；现有角色卡中的人物必须填写其 characterId，不能只写 name；${fieldRetentionZh}`)
+    }
+    if (hasEvidenceSpan) {
+      parts.push(english
+        ? 'The evidence.text was not one contiguous, verbatim span of the frozen chapter that occurs exactly once, or its start/end did not match. Copy a single contiguous span verbatim; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. Quote only one sentence; do not rewrite recentEvents to fit a quote: it must still state the latest state of this character at the end of the chapter (when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction), and the evidence must be the one sentence that directly supports that latest state; if that sentence appears more than once, extend it with adjacent text into a longer contiguous span that is unique, and omit start/end so the program calculates them.'
+        : '上一份回答的 evidence.text 不是冻结正文中单一连续、只出现一次的逐字片段，或 start/end 与正文不符。只能逐字复制一段连续原文；不得跨段落或空行拼接多句，不得删改标点或空白。请只引用一句；不要为了迁就引用而改写 recentEvents：它仍须写本章结束时该角色的最新状态（正文后文更正、撤回或推迟前文安排时，以最后的更正为准），evidence 选直接支持这一最新状态的那一句；若该句在正文中不唯一，扩展为包含相邻文字的更长连续片段。省略 start/end，由程序计算。')
+    }
+    const maxListedRejections = 25
+    for (const item of rejected.slice(0, maxListedRejections)) parts.push(describeRejectedIssue(item, english))
+    const omittedCount = Math.max(0, rejected.length - maxListedRejections)
+    if (omittedCount > 0) {
+      parts.push(english
+        ? `(${omittedCount} additional invalid update entries were omitted; validate and fix every remaining invalid entry in the response as well, while keeping the valid character updates.)`
+        : `（另有 ${omittedCount} 条未展开的问题项，请一并逐条核对并修正其余所有不合规条目，同时保留已通过校验的角色更新。）`)
+    } else if (rejected.some(item => item.updateIndex >= 0)) {
+      parts.push(english
+        ? 'Keep the other valid character updates from the preceding response; for each listed rejected update, recheck and fix all of its fields (not only the first listed error).'
+        : '请保留本轮已通过校验的其余角色更新；对上述每条问题更新，请重新核对并修正该条更新的全部字段（不仅限于列出的首项错误）。')
+    }
+    problem = parts.join(english ? ' ' : '')
+  } else {
     problem = english
-      ? `${field} contains the forbidden separator ${separator}. ${KEY_ITEM_NAME_RULE['en-US']}`
-      : `${field} 含有禁止使用的分隔符 ${separator}。${KEY_ITEM_NAME_RULE['zh-CN']}`
+      ? 'The preceding response does not satisfy the required JSON structure or exact source evidence.'
+      : '上一份回答未满足要求的 JSON 结构或原文证据校验。'
   }
   return invalidText === undefined ? initialTask : {
     ...initialTask,

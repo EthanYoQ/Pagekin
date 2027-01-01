@@ -460,19 +460,19 @@ it('characters坏JSON仅同run修复一次，原坏artifact保留且重开合法
  expect(f.dispatch).toHaveBeenCalledTimes(2)
 })
 
-it('characters连续三次坏JSON封顶，重开保留三候选不再请求',async()=>{
+it('characters连续两次坏JSON封顶，重开保留两候选不再请求',async()=>{
  const f=fixture(async(_request,options)=>{options.onVisible({kind:'delta',text:'坏的角色JSON'});return {finishReason:'stop',usage:null}})
  const slot:FinalizationGenerationSlot={source:f.prepared.context.source,stepKey:'character_cards'}
  const handle=f.owner.beginFinalizationGeneration({slot,modelId:'synthetic'}).view.handle
  const result=await f.owner.executeFinalizationGeneration({handle})
- expect(f.dispatch).toHaveBeenCalledTimes(3)
- expect(result.run.artifacts).toHaveLength(3)
- expect(f.db.prepare('SELECT invocation_nonce FROM generation_attempts ORDER BY rowid').pluck().all()).toEqual(['finalization:0','finalization:1','finalization:2'])
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
+ expect(result.run.artifacts).toHaveLength(2)
+ expect(f.db.prepare('SELECT invocation_nonce FROM generation_attempts ORDER BY rowid').pluck().all()).toEqual(['finalization:0','finalization:1'])
  const next=f.reopen(),cached=await next.executeFinalizationGeneration({handle})
  expect(cached.run.artifacts).toEqual(result.run.artifacts)
  expect(()=>next.commitFinalizationGeneration({handle,artifact:f.artifactOf(cached)})).toThrow(/^FINALIZED_CHARACTER_UPDATES_INVALID$/)
  expect(next.readFinalizationGeneration({slot})?.effect).toBeUndefined()
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
 })
 
 it('characters首请求在途取消后不发JSON修复请求',async()=>{
@@ -578,30 +578,31 @@ async function keyItemRun(replies: string[][], writingLanguage?: 'en-US') {
 }
 
 it.each([
-  [undefined, '、', '；'],
-  ['en-US', ';', '\n'],
-] as const)('道具修补逐轮指出本轮违规位置和分隔符，逐件返回后才写入（%s）', async (language, first, second) => {
-  const f = await keyItemRun([['玉佩', `钥匙${first}地图`], [`玉佩${second}钥匙`, '地图'], ['玉佩', '钥匙', '地图']], language)
-  expect(f.dispatch).toHaveBeenCalledTimes(3)
-  for (const [call, index, separator] of [[1, 1, first], [2, 0, second]] as const) {
-    const repair = lastUserMessage(f.dispatch.mock.calls[call]![0])
-    expect(repair).toContain(`updates[1].keyItemsDelta[${index}].item`)
-    expect(repair).toContain(JSON.stringify(separator))
-    expect(repair).toContain(language ? 'Use separate entries for separate items' : '多件物品分条列出')
-    if (language === 'en-US') expect(repair).not.toMatch(/\p{Script=Han}/u)
-    expect(repair).toContain(language ? 'Do not change or invent evidence' : '不得改写或虚构证据')
-    expect(repair).not.toMatch(/玉佩|钥匙|地图/)
-  }
+  [undefined, '、', 1],
+  [undefined, '；', 0],
+  ['en-US', ';', 1],
+  ['en-US', '\n', 0],
+] as const)('道具修补指出本轮违规位置和分隔符，逐件返回后才写入（%s %s）', async (language, separator, index) => {
+  const badItems = index === 1 ? ['玉佩', `钥匙${separator}地图`] : [`玉佩${separator}钥匙`, '地图']
+  const f = await keyItemRun([badItems, ['玉佩', '钥匙', '地图']], language)
+  expect(f.dispatch).toHaveBeenCalledTimes(2)
+  const repair = lastUserMessage(f.dispatch.mock.calls[1]![0])
+  expect(repair).toContain(`updates[1].keyItemsDelta[${index}].item`)
+  expect(repair).toContain(JSON.stringify(separator))
+  expect(repair).toContain(language ? 'Use separate entries for separate items' : '多件物品分条列出')
+  if (language === 'en-US') expect(repair).not.toMatch(/\p{Script=Han}/u)
+  expect(repair).toContain(language ? 'Do not change or invent evidence' : '不得改写或虚构证据')
+  expect(repair).not.toMatch(/玉佩|钥匙|地图/)
   expect(f.commit()).toMatchObject({ success: true })
   expect(f.db.prepare('SELECT cs_key_items FROM characters WHERE character_id=?').pluck().get(f.characterId)).toBe('玉佩、钥匙、地图')
 })
 
-it('道具修补两轮仍非法时保留错误码，整次拒写', async () => {
+it('道具修补一轮仍非法时封顶保留错误码，整次拒写', async () => {
   const invalid = ['玉佩\r钥匙']
-  const f = await keyItemRun([invalid, invalid, invalid])
-  expect(f.dispatch).toHaveBeenCalledTimes(3)
-  expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('updates[1].keyItemsDelta[0].item')
-  expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('"\\r"')
+  const f = await keyItemRun([invalid, invalid])
+  expect(f.dispatch).toHaveBeenCalledTimes(2)
+  expect(lastUserMessage(f.dispatch.mock.calls[1]![0])).toContain('updates[1].keyItemsDelta[0].item')
+  expect(lastUserMessage(f.dispatch.mock.calls[1]![0])).toContain('"\\r"')
   expect(f.commit).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
   expect(f.owner.readFinalizationGeneration({ slot: f.slot })?.effect).toBeUndefined()
   expect(f.db.prepare("SELECT COUNT(*) FROM characters WHERE COALESCE(cs_key_items, '') <> ''").pluck().get()).toBe(0)
@@ -633,10 +634,10 @@ it('characters英文项目证据修复消息为英文',async()=>{
  expect(repair).not.toMatch(/[一-鿿]/)
 })
 
-it('characters三次跨段拼接证据仍封顶拒写，事实门不放宽',async()=>{
- const f=await splitEvidenceRun(undefined,[joined(true),joined(false),joined(false)])
- expect(f.dispatch).toHaveBeenCalledTimes(3)
- expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('不得跨段落或空行拼接')
+it('characters两次跨段拼接证据仍封顶拒写，事实门不放宽',async()=>{
+ const f=await splitEvidenceRun(undefined,[joined(true),joined(false)])
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
+ expect(lastUserMessage(f.dispatch.mock.calls[1]![0])).toContain('不得跨段落或空行拼接')
  expect(()=>f.owner.commitFinalizationGeneration({handle:f.handle,artifact:f.artifactOf(f.result)})).toThrow(/FINALIZED_CHARACTER_EVIDENCE_/)
  expect(f.owner.readFinalizationGeneration({slot:f.slot})?.effect).toBeUndefined()
  expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get(f.characterId)).not.toBe('记录室')
@@ -662,18 +663,17 @@ it('characters少一个右花括号：重试不带坏回复、按原任务重做
  expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get(f.characterId)).toBe('记录室')
 })
 
-it('characters三次都少右花括号：封顶停下，角色卡不变；作者再试也不带坏回复',async()=>{
- const f=await splitEvidenceRun(undefined,[unclosedState,unclosedState,unclosedState,single])
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+it('characters两次都少右花括号：封顶停下，角色卡不变；作者再试也不带坏回复',async()=>{
+ const f=await splitEvidenceRun(undefined,[unclosedState,unclosedState,single])
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
  expectRegeneration(f,1)
- expectRegeneration(f,2)
  const artifact=f.artifactOf(f.result)
  expect(()=>f.owner.commitFinalizationGeneration({handle:f.handle,artifact})).toThrow(/^FINALIZED_CHARACTER_UPDATES_INVALID$/)
  expect(f.owner.readFinalizationGeneration({slot:f.slot})?.effect).toBeUndefined()
  expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get(f.characterId)).not.toBe('记录室')
  const retried=await f.owner.executeFinalizationGeneration({handle:f.handle,retryOf:artifact})
- expect(f.dispatch).toHaveBeenCalledTimes(4)
- expectRegeneration(f,3)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expectRegeneration(f,2)
  expect(f.owner.commitFinalizationGeneration({handle:f.handle,artifact:f.artifactOf(retried)})).toMatchObject({success:true,applied:1})
 })
 
@@ -683,14 +683,14 @@ it('characters英文项目少右花括号：重试说明为英文',async()=>{
 })
 
 it.each([
- ['缺 updates',()=>({characters:[]})],
- ['字段类型不对',(characterId:string)=>({updates:[{characterId,currentState:{location:1},evidence:{text:'林岚更正记录：核查仍未开始，原定安排等待雨停。'}}]})],
-] as const)('characters能解析但不合规（%s）：仍带上一份回答请求修正',async(_label,reply)=>{
+ ['缺 updates',()=>({characters:[]}),'顶层 JSON 必须是包含 updates 数组'],
+ ['字段类型不对',(characterId:string)=>({updates:[{characterId,currentState:{location:{bad:true}},evidence:{text:'林岚更正记录：核查仍未开始，原定安排等待雨停。'}}]}),'updates[0].currentState.location'],
+] as const)('characters能解析但不合规（%s）：仍带上一份回答请求定向修正',async(_label,reply,expectedFeedback)=>{
  const f=await splitEvidenceRun(undefined,[reply,single])
  const sent=sentMessages(f.dispatch.mock.calls[1]![0])
  expect(sent.map(message=>message.role)).toEqual(['system','user','assistant','user'])
  expect(sent[2]!.content).toBe(JSON.stringify(reply(f.characterId)))
- expect(sent[3]!.content).toContain('上一份回答未满足要求的 JSON 结构或原文证据校验')
+ expect(sent[3]!.content).toContain(expectedFeedback)
 })
 
 it('characters可选状态字段返回 null 时按未提及省略并单次提交成功',async()=>{
@@ -700,32 +700,32 @@ it('characters可选状态字段返回 null 时按未提及省略并单次提交
  expect(f.owner.commitFinalizationGeneration({handle:f.handle,artifact:f.artifactOf(f.result)})).toMatchObject({success:true,applied:1})
 })
 
-it.each([1,2])('characters旧版已存 %i 份坏回复的暂停运行：重开只补余下的请求，指纹不冲突',async stored=>{
+it('characters旧版已存 1 份坏回复的暂停运行：重开只补余下 1 次请求，指纹不冲突',async()=>{
  const f=fixture(undefined,{content:splitProse})
- for(let index=0;index<stored;index++)f.dispatch.mockImplementationOnce(async(_request,options)=>{
-  if(index===stored-1)f.removeModel('synthetic')
+ f.dispatch.mockImplementationOnce(async(_request,options)=>{
+  f.removeModel('synthetic')
   options.onVisible({kind:'delta',text:unclosedState(f.characterId)});return {finishReason:'stop',usage:null}})
  const slot:FinalizationGenerationSlot={source:f.prepared.context.source,stepKey:'character_cards'}
  const handle=f.owner.beginFinalizationGeneration({slot,modelId:'synthetic'}).view.handle
  await expect(f.owner.executeFinalizationGeneration({handle})).rejects.toThrow()
- expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(stored)
- f.db.prepare("UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.requestHash',?) WHERE invocation_nonce='finalization:1'").run(textHash('old repair prompt'))
+ expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(1)
  f.restoreModel('synthetic')
  f.dispatch.mockImplementationOnce(async(_request,options)=>{options.onVisible({kind:'delta',text:JSON.stringify(single(f.characterId))});return {finishReason:'stop',usage:null}})
  const next=f.reopen(),result=await next.executeFinalizationGeneration({handle})
- expect(f.dispatch).toHaveBeenCalledTimes(stored+1)
- expect(f.db.prepare('SELECT invocation_nonce FROM generation_attempts ORDER BY rowid').pluck().all()).toEqual(['finalization:0','finalization:1','finalization:2'].slice(0,stored+1))
- expect(sentMessages(f.dispatch.mock.calls[stored]![0]).map(message=>message.role)).toEqual(['system','user'])
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
+ expect(f.db.prepare('SELECT invocation_nonce FROM generation_attempts ORDER BY rowid').pluck().all()).toEqual(['finalization:0','finalization:1'])
+ expect(sentMessages(f.dispatch.mock.calls[1]![0]).map(message=>message.role)).toEqual(['system','user'])
  expect(next.commitFinalizationGeneration({handle:result.run.handle,artifact:f.artifactOf(result)})).toMatchObject({success:true,applied:1})
 })
 
 const templateShaped=()=>({updates:[{name:'林岚',currentState:{location:'记录室',powerLevel:'未变',physicalState:'疲惫',mentalState:'警觉',keyItems:'记录本',recentEvents:'更正记录',updatedAtChapter:1}}],newCharacters:[{name:'守夜人',role:'minor',currentState:{location:'北塔'}}]})
 
-it('characters缺evidence按独立错误码拒绝，结构错误码不变',async()=>{
+it('characters缺evidence按独立错误码拒绝，字符串证据按原文校验，结构错误码不变',async()=>{
  const f=await splitEvidenceRun(undefined,[single])
  const identity=f.prepared.context
  expect(()=>parseFinalizedCharacterStateResponse(JSON.stringify(templateShaped()),identity)).toThrow('FINALIZED_CHARACTER_EVIDENCE_MISSING')
- expect(()=>parseFinalizedCharacterStateResponse(JSON.stringify({updates:[{characterId:f.characterId,currentState:{location:'记录室'},evidence:'林岚'}]}),identity)).toThrow('FINALIZED_CHARACTER_EVIDENCE_MISSING')
+ expect(()=>parseFinalizedCharacterStateResponse(JSON.stringify({updates:[{characterId:f.characterId,currentState:{location:'记录室'},evidence:123}]}),identity)).toThrow('FINALIZED_CHARACTER_EVIDENCE_MISSING')
+ expect(()=>parseFinalizedCharacterStateResponse(JSON.stringify({updates:[{characterId:f.characterId,currentState:{location:'记录室'},evidence:'林岚'}]}),identity)).toThrow('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE')
  expect(()=>parseFinalizedCharacterStateResponse(JSON.stringify({updates:[{characterId:f.characterId,evidence:{text:'林岚'}}]}),identity)).toThrow('FINALIZED_CHARACTER_UPDATE_INVALID')
  expect(()=>parseFinalizedCharacterStateResponse('{"updates":[null]}',identity)).toThrow('FINALIZED_CHARACTER_UPDATE_INVALID')
 })
@@ -800,10 +800,10 @@ it.each([undefined, 'en-US'] as const)('characters单步刷新模式缺evidence�
  expect(f.owner.commitFinalizationGeneration({ handle: refresh.view.handle, artifact: f.artifactOf(refreshExec) })).toMatchObject({ success: true, applied: 1 })
 })
 
-it('characters缺evidence三次仍封顶拒写',async()=>{
- const f=await splitEvidenceRun(undefined,[templateShaped,templateShaped,templateShaped])
- expect(f.dispatch).toHaveBeenCalledTimes(3)
- expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('上一份回答的更新项缺少 evidence')
+it('characters缺evidence两次仍封顶拒写',async()=>{
+ const f=await splitEvidenceRun(undefined,[templateShaped,templateShaped])
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
+ expect(lastUserMessage(f.dispatch.mock.calls[1]![0])).toContain('上一份回答的更新项缺少 evidence')
  expect(()=>f.owner.commitFinalizationGeneration({handle:f.handle,artifact:f.artifactOf(f.result)})).toThrow('FINALIZED_CHARACTER_EVIDENCE_MISSING')
  expect(f.owner.readFinalizationGeneration({slot:f.slot})?.effect).toBeUndefined()
 })
@@ -911,59 +911,59 @@ it.each(['cancelled', 'notes-changed'] as const)('starts an explicit fresh final
  expect(f.dispatch).toHaveBeenCalledTimes(2)
 })
 
-it('显式重试三份坏引用只追加第四次，同 run/root 保留历史；普通恢复不生成', async () => {
+it('显式重试两份坏引用只追加第三次，同 run/root 保留历史；普通恢复不生成', async () => {
  const wrong = (id: string) => ({ updates: [{ characterId: id, currentState: { location: '记录室' }, evidence: { text: '林岚更正记录，核查仍未开始，原定安排等待雨停。' } }] })
- const f = await splitEvidenceRun(undefined, [wrong, wrong, wrong, single])
+ const f = await splitEvidenceRun(undefined, [wrong, wrong, single])
  const retryOf = f.artifactOf(f.result)
  expect(() => f.owner.commitFinalizationGeneration({ handle: f.handle, artifact: retryOf })).toThrow('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE')
  const recovered = await f.owner.executeFinalizationGeneration({ handle: f.handle })
  expect(recovered.outcome.receipt.visibleArtifact.artifactId).toBe(retryOf.artifactId)
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
  const request = { handle: f.handle, retryOf }
  const fixed = await f.owner.executeFinalizationGeneration(request)
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
  expect(fixed.run.handle).toEqual(f.handle)
- expect(fixed.run.artifacts).toHaveLength(4)
- expect(fixed.run.ledger?.physicalRequests).toBe(4)
- expect(lastUserMessage(f.dispatch.mock.calls[3]![0])).toContain('updates[0].evidence.text')
- expect(lastUserMessage(f.dispatch.mock.calls[3]![0])).toContain('精确匹配 0 次')
+ expect(fixed.run.artifacts).toHaveLength(3)
+ expect(fixed.run.ledger?.physicalRequests).toBe(3)
+ expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('updates[0].evidence.text')
+ expect(lastUserMessage(f.dispatch.mock.calls[2]![0])).toContain('精确匹配 0 次')
  expect(f.owner.commitFinalizationGeneration({ handle: f.handle, artifact: f.artifactOf(fixed) })).toMatchObject({ success: true, applied: 1 })
  expect((await f.owner.executeFinalizationGeneration(request)).outcome.receipt.visibleArtifact).toEqual(fixed.outcome.receipt.visibleArtifact)
  expect((await f.owner.executeFinalizationGeneration({ handle: f.handle })).outcome.receipt.visibleArtifact).toEqual(fixed.outcome.receipt.visibleArtifact)
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
 })
 
 it('同 retryOf 并发与 ACK 丢失重开只追加一次，普通恢复和旧 retryOf 回放各自候选', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false), joined(false), single])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false), single])
  const request = { handle: f.handle, retryOf: f.artifactOf(f.result) }
  const next = f.reopen()
  const [a, b] = await Promise.all([next.executeFinalizationGeneration(request), next.executeFinalizationGeneration(request)])
  expect(a.outcome.receipt.visibleArtifact).toEqual(b.outcome.receipt.visibleArtifact)
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
  expect((await next.executeFinalizationGeneration({ handle: a.run.handle })).outcome.receipt.visibleArtifact).toEqual(a.outcome.receipt.visibleArtifact)
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
  const failed = a.outcome.receipt.visibleArtifact
  const fixed = await next.executeFinalizationGeneration({ handle: a.run.handle, retryOf: { artifactId: failed.artifactId, revision: failed.revision, textHash: failed.textHash } })
- expect(f.dispatch).toHaveBeenCalledTimes(5)
+ expect(f.dispatch).toHaveBeenCalledTimes(4)
  const oldReplay = await next.executeFinalizationGeneration(request)
  expect(oldReplay.outcome.receipt.visibleArtifact).toEqual(a.outcome.receipt.visibleArtifact)
  expect(oldReplay.outcome.receipt.visibleArtifact).not.toEqual(fixed.outcome.receipt.visibleArtifact)
  expect((await next.executeFinalizationGeneration({ handle: a.run.handle })).outcome.receipt.visibleArtifact).toEqual(fixed.outcome.receipt.visibleArtifact)
- expect(f.dispatch).toHaveBeenCalledTimes(5)
+ expect(f.dispatch).toHaveBeenCalledTimes(4)
 })
 
-it('历史 finalization:1/2 的旧提示 hash 只回放原 receipt，不与新反馈冲突', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false), single])
- f.db.prepare("UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.requestHash',?) WHERE invocation_nonce IN ('finalization:1','finalization:2')").run(textHash('old repair prompt'))
+it('历史 finalization:1 的旧提示 hash 只回放原 receipt，不与新反馈冲突', async () => {
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false), single])
+ f.db.prepare("UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.requestHash',?) WHERE invocation_nonce='finalization:1'").run(textHash('old repair prompt'))
  const replay = await f.owner.executeFinalizationGeneration({ handle: f.handle })
  expect(replay.outcome.receipt.visibleArtifact).toEqual(f.result.outcome.receipt.visibleArtifact)
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
  const fixed = await f.owner.executeFinalizationGeneration({ handle: f.handle, retryOf: f.artifactOf(f.result) })
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
  const retry = f.db.prepare("SELECT attempt_id FROM generation_attempts WHERE invocation_nonce LIKE 'finalization:retry:%'").pluck().get()
  f.db.prepare("UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.requestHash',?) WHERE attempt_id=?").run(textHash('prior explicit repair prompt'), retry)
  expect((await f.owner.executeFinalizationGeneration({ handle: f.handle, retryOf: f.artifactOf(f.result) })).outcome.receipt.visibleArtifact).toEqual(fixed.outcome.receipt.visibleArtifact)
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
 })
 
 it('有效角色候选写入失败时显式重试仍只提交同一 artifact', async () => {
@@ -978,32 +978,32 @@ it('有效角色候选写入失败时显式重试仍只提交同一 artifact', a
 })
 
 it('显式重试耗尽原 root 的时间预算后 begin 不得换根绕过', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false)])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false)])
  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(f.result.run.ledger!.policy.maxActiveElapsedMs, f.handle.rootActionId)
  await expect(f.owner.executeFinalizationGeneration({ handle: f.handle, retryOf: f.artifactOf(f.result) })).rejects.toThrow(/BUDGET|ELAPSED/)
  const recovery = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic' })
  expect(recovery.view.handle).toEqual(f.handle)
- expect(recovery.view.ledger?.physicalRequests).toBe(3)
+ expect(recovery.view.ledger?.physicalRequests).toBe(2)
  expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(1)
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
 })
 
-it('#552 作者重试三次坏结果的运行：同 root 另开运行，给与首跑相同的 3 次请求；重复 begin 不再开第三个运行', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false), joined(false), joined(false), single])
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+it('#552 作者重试两次坏结果的运行：同 root 另开运行，给与首跑相同的 2 次请求；重复 begin 不再开第三个运行', async () => {
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false), single])
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
  const retry = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: f.handle.runId })
  expect(retry.view.handle.runId).not.toBe(f.handle.runId)
  expect(retry.view.handle.rootActionId).toBe(f.handle.rootActionId)
  expect(f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: f.handle.runId }).view.handle).toEqual(retry.view.handle)
  const fixed = await f.owner.executeFinalizationGeneration({ handle: retry.view.handle })
- expect(f.dispatch).toHaveBeenCalledTimes(6)
+ expect(f.dispatch).toHaveBeenCalledTimes(4)
  expect(f.owner.commitFinalizationGeneration({ handle: retry.view.handle, artifact: f.artifactOf(fixed) })).toMatchObject({ success: true, applied: 1 })
  expect(f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: retry.view.handle.runId }).effect).toMatchObject({ applied: 1 })
  expect(f.db.prepare('SELECT COUNT(*) FROM generation_roots').pluck().get()).toBe(1)
 })
 
 it('同一根里重试的定稿保存后，被它取代的那次运行不再拦着这棵根收尾', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false), joined(false), joined(false), single])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false), single])
  const retry = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: f.handle.runId })
  const fixed = await f.owner.executeFinalizationGeneration({ handle: retry.view.handle })
  f.owner.commitFinalizationGeneration({ handle: retry.view.handle, artifact: f.artifactOf(fixed) })
@@ -1022,12 +1022,12 @@ it('#552 作者重试有可提交结果的运行：沿用原运行，不另发�
 })
 
 it.each(['elapsed', 'blocked'] as const)('#552 作者重试时原 root 已不能再发请求（%s）：报出原因，不换根也不另开运行', async mode => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false)])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false)])
  if (mode === 'elapsed') f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(f.result.run.ledger!.policy.maxActiveElapsedMs, f.handle.rootActionId)
  else f.db.prepare("UPDATE generation_roots SET blocked_code='ROOT_BUDGET_EXHAUSTED' WHERE root_action_id=?").run(f.handle.rootActionId)
  expect(() => f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: f.handle.runId })).toThrow('ROOT_BUDGET_EXHAUSTED')
  expect(f.db.prepare('SELECT COUNT(*) FROM generation_runs').pluck().get()).toBe(1)
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
 })
 
 it('ADR-0030 已提交角色卡的运行绑定被封存后，同槽位换模型不能另开新根', async () => {
@@ -1088,16 +1088,17 @@ it('#569 请求超时把根阻断后又取消了后处理：作者重试另开�
 })
 
 it('#569 根的请求次数已用完时作者重试：报出 ROOT_BUDGET_EXHAUSTED，不另开运行', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false)])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false)])
  f.dispatch.mockImplementation(async (_request, options) => {
   options.onVisible({ kind: 'delta', text: JSON.stringify(joined(false)(f.characterId)) }); return { finishReason: 'stop', usage: null }
  })
  let handle = f.handle
- for (let retry = 0; retry < 10; retry++) {
+ const limit = f.result.run.ledger!.policy.maxPhysicalRequests
+ for (let retry = 0; retry < limit && f.dispatch.mock.calls.length < limit; retry++) {
   handle = f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: handle.runId }).view.handle
   await f.owner.executeFinalizationGeneration({ handle }).catch(() => undefined)
  }
- expect(f.dispatch).toHaveBeenCalledTimes(f.result.run.ledger!.policy.maxPhysicalRequests)
+ expect(f.dispatch).toHaveBeenCalledTimes(limit)
  const runs = () => f.db.prepare('SELECT COUNT(*) FROM generation_runs').pluck().get()
  const before = runs()
  expect(() => f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: handle.runId })).toThrow('ROOT_BUDGET_EXHAUSTED')
@@ -1175,13 +1176,13 @@ it.each(['模板没变', '只换了模型', '换了写作语言', '定稿角色�
 })
 
 it('#552 retryRunId 不是当前运行时按普通恢复处理，不另开运行', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false)])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false)])
  expect(f.owner.beginFinalizationGeneration({ slot: f.slot, modelId: 'synthetic', retryRunId: 'not-the-current-run' }).view.handle).toEqual(f.handle)
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
 })
 
 it.each(['stale-target', 'forged-hash', 'discarded', 'source-changed', 'root-pending', 'blocked'] as const)('显式修正拒绝 %s 且不发新请求', async mode => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false)])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false)])
  let retryOf = f.artifactOf(f.result)
  if (mode === 'stale-target') { const first = f.result.run.artifacts[0]!; retryOf = { artifactId: first.artifactId, revision: first.revision, textHash: first.textHash } }
  if (mode === 'forged-hash') retryOf = { ...retryOf, textHash: textHash('forged') }
@@ -1190,12 +1191,12 @@ it.each(['stale-target', 'forged-hash', 'discarded', 'source-changed', 'root-pen
  if (mode === 'root-pending') f.db.prepare("UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.status','dispatch-marked') WHERE invocation_nonce='finalization:0'").run()
  if (mode === 'blocked') f.db.prepare("UPDATE generation_roots SET blocked_code='ROOT_BUDGET_EXHAUSTED'").run()
  await expect(f.owner.executeFinalizationGeneration({ handle: f.handle, retryOf })).rejects.toThrow()
- expect(f.dispatch).toHaveBeenCalledTimes(3)
- expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
+ expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts').pluck().get()).toBe(2)
 })
 
 it('显式修正重复调用在请求在途时加入原 promise，不多发请求', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false)])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false)])
  let release!: () => void, entered!: () => void
  const pause = new Promise<void>(resolve => { release = resolve }), started = new Promise<void>(resolve => { entered = resolve })
  f.dispatch.mockImplementationOnce(async (_request, options) => { entered(); await pause; options.onVisible({ kind: 'delta', text: JSON.stringify(single(f.characterId)) }); return { finishReason: 'stop', usage: null } })
@@ -1204,11 +1205,11 @@ it('显式修正重复调用在请求在途时加入原 promise，不多发请�
  await started
  const duplicate = f.owner.executeFinalizationGeneration(request)
  const ordinary = f.owner.executeFinalizationGeneration({ handle: f.handle })
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
  release()
  const receipts = await Promise.all([first, duplicate, ordinary])
  expect(receipts.map(receipt => receipt.outcome.receipt.visibleArtifact)).toEqual(Array(3).fill(receipts[0]!.outcome.receipt.visibleArtifact))
- expect(f.dispatch).toHaveBeenCalledTimes(4)
+ expect(f.dispatch).toHaveBeenCalledTimes(3)
 })
 
 it('角色显式重试保留共享 notes root 的 effect 与累计预算', async () => {
@@ -1216,18 +1217,18 @@ it('角色显式重试保留共享 notes root 的 effect 与累计预算', async
  const notes = f.owner.commitFinalizationGeneration(f.commitRequest)
  const slot: FinalizationGenerationSlot = { source: f.slot.source, stepKey: 'character_cards' }
  const handle = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic' }).view.handle
- for (let i = 0; i < 3; i++) f.dispatch.mockImplementationOnce(async (_request, options) => { options.onVisible({ kind: 'delta', text: '{"updates": [' }); return { finishReason: 'stop', usage: null } })
+ for (let i = 0; i < 2; i++) f.dispatch.mockImplementationOnce(async (_request, options) => { options.onVisible({ kind: 'delta', text: '{"updates": [' }); return { finishReason: 'stop', usage: null } })
  const bad = await f.owner.executeFinalizationGeneration({ handle })
  f.dispatch.mockImplementationOnce(async (_request, options) => { options.onVisible({ kind: 'delta', text: f.response() }); return { finishReason: 'stop', usage: null } })
  const fixed = await f.owner.executeFinalizationGeneration({ handle, retryOf: f.artifactOf(bad) })
  expect(fixed.run.handle.rootActionId).toBe(f.recovery.view.handle.rootActionId)
  expect(fixed.run.ledger?.policy).toEqual(bad.run.ledger?.policy)
- expect(fixed.run.ledger?.physicalRequests).toBe(5)
+ expect(fixed.run.ledger?.physicalRequests).toBe(4)
  expect(fixed.run.ledger!.tokenLiability).toBeGreaterThan(bad.run.ledger!.tokenLiability)
  expect(f.owner.readFinalizationGeneration({ slot: f.slot })?.effect).toEqual(notes)
  expect(f.owner.read(f.recovery.view.handle).status).not.toBe('cancelled')
  expect(f.owner.commitFinalizationGeneration({ handle, artifact: f.artifactOf(fixed) })).toMatchObject({ success: true, applied: 1 })
- expect(f.dispatch).toHaveBeenCalledTimes(5)
+ expect(f.dispatch).toHaveBeenCalledTimes(4)
 })
 
 it('证据反馈区分至少两次精确匹配与偏移错误，仍保留原错误码', async () => {
@@ -1240,16 +1241,17 @@ it('证据反馈区分至少两次精确匹配与偏移错误，仍保留原错�
  await duplicate.owner.executeFinalizationGeneration({ handle })
  expect(lastUserMessage(duplicate.dispatch.mock.calls[1]![0])).toContain('精确匹配至少 2 次')
  const offset = await splitEvidenceRun(undefined, [joined(true), single])
- expect(lastUserMessage(offset.dispatch.mock.calls[1]![0])).toContain('updates[0].evidence.text：start/end 与精确原文片段不符')
+ expect(lastUserMessage(offset.dispatch.mock.calls[1]![0])).toContain('updates[0].evidence.text：原文中找不到逐字匹配')
+ expect(lastUserMessage(offset.dispatch.mock.calls[1]![0])).toContain('省略 start/end')
 })
 
 it('resume 等待期间失败 artifact 被丢弃后，不得按旧快照发修正请求', async () => {
- const f = await splitEvidenceRun(undefined, [joined(false), joined(false), joined(false)])
+ const f = await splitEvidenceRun(undefined, [joined(false), joined(false)])
  const next = f.reopen(), retryOf = f.artifactOf(f.result)
  const executing = next.executeFinalizationGeneration({ handle: f.handle, retryOf })
  f.db.prepare("UPDATE generation_artifacts SET status='discarded' WHERE artifact_id=?").run(retryOf.artifactId)
  await expect(executing).rejects.toThrow('GENERATION_FINALIZATION_ARTIFACT_INVALID')
- expect(f.dispatch).toHaveBeenCalledTimes(3)
+ expect(f.dispatch).toHaveBeenCalledTimes(2)
 })
 
 it.each([['chapter_notes', 'before-visible'], ['chapter_notes', 'partial'], ['character_cards', 'partial']] as const)('#420 %s 传输失败（%s）后显式恢复只重发一次，并发、重开与提交后都收敛', async (stepKey, failure) => {

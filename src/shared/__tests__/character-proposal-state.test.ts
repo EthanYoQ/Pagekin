@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { extractProposalStatePreview } from '../character-proposal-state'
+import { parseKeyItemsDelta } from '../character-key-items-merge'
+import { extractFinalizedProposalStateForApproval, extractProposalStatePreview } from '../character-proposal-state'
 
 describe('character-proposal-state preview', () => {
   it('混合 keyItemsDelta 含 remove 或 consume 时同时展示移除与新增操作，不隐藏破坏性变更', () => {
@@ -56,5 +57,46 @@ describe('character-proposal-state preview', () => {
     })
 
     expect(plainUpdatePreview?.fields.keyItems).toBe('update: 银两 (30两)')
+  })
+
+  it('历史已验证提案审批与预览保留旧版 consume 纯数字串 detail，且新模型直接解析仍严格拒收', () => {
+    const content = '林岚服下丹药后略作调息。'
+    const rawValue = {
+      currentState: {},
+      keyItemsDelta: [{ op: 'consume', item: 'pills', detail: '2' }],
+      evidence: { start: 0, end: content.length, text: content },
+    }
+
+    const approved = extractFinalizedProposalStateForApproval(rawValue, content)
+    expect(approved).toEqual({
+      currentState: {},
+      keyItemsDelta: [{ op: 'consume', item: 'pills', detail: '2' }],
+      evidence: { start: 0, end: content.length, text: content },
+    })
+
+    const preview = extractProposalStatePreview('finalized-generation', rawValue)
+    expect(preview?.fields.keyItems).toBe('consume: pills (2)')
+
+    expect(() => parseKeyItemsDelta([{ op: 'consume', item: 'pills', detail: '2' }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(parseKeyItemsDelta([{ op: 'consume', item: 'pills', detail: 'all' }])).toEqual([
+      { op: 'consume', item: 'pills', detail: 'all' },
+    ])
+
+    const legacyUnitRawValue = {
+      currentState: {},
+      keyItemsDelta: [
+        { op: 'acquire', item: '银票', quantity: 5, unit: '２两' },
+        { op: 'remove', item: '丹药', unit: '２枚' },
+        { op: 'acquire', item: '灵石', unit: '品２' },
+      ],
+      evidence: { start: 0, end: content.length, text: content },
+    }
+    expect(extractFinalizedProposalStateForApproval(legacyUnitRawValue, content)).toEqual({
+      currentState: {},
+      keyItemsDelta: legacyUnitRawValue.keyItemsDelta,
+      evidence: { start: 0, end: content.length, text: content },
+    })
+    expect(extractProposalStatePreview('finalized-generation', legacyUnitRawValue)?.fields.keyItems)
+      .toBe('acquire: 银票, remove: 丹药, acquire: 灵石')
   })
 })

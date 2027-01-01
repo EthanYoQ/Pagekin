@@ -165,12 +165,14 @@ describe('finalized character identities and derived state in the M02 database',
       { displayName: '', originalText: '', rawValue: input.updates[1], reason: 'unknown-id' }])
   })
 
-  it('uses UTF-16 offsets and refuses a normalized or miscounted source quotation', () => {
+  it('uses UTF-16 offsets, auto-relocates wrong offsets by exact text, and refuses variant-character quotations', () => {
     const f = fixture(), context = f.context()
     expect(f.response(context, { location: '  北塔\n' }).updates[0].currentState.location).toBe('  北塔\n')
-    for (const evidence of [{ start: 1, end: 8, text: prose.slice(2, 9) }, { start: 2, end: 9, text: prose.slice(2, 9).replace('林岚', '林嵐') }]) {
-      expect(() => f.response(context, { location: '北塔' }, f.ids[0], { evidence })).toThrow('FINALIZED_CHARACTER_EVIDENCE_INVALID')
-    }
+    const relocated = f.response(context, { location: '北塔' }, f.ids[0], { evidence: { start: 1, end: 8, text: prose.slice(2, 9) } })
+    expect(relocated.updates[0]!.evidence).toEqual({ start: 2, end: 9, text: prose.slice(2, 9) })
+    expect(() => f.response(context, { location: '北塔' }, f.ids[0], {
+      evidence: { start: 2, end: 9, text: prose.slice(2, 9).replace('林岚', '林嵐') },
+    })).toThrow('FINALIZED_CHARACTER_EVIDENCE_INVALID')
   })
 
   it.each(['林岚走进北塔。', '🌙林岚走进北塔。'])('locates one exact source quotation without asking the model to count offsets: %s', quote => {
@@ -180,12 +182,12 @@ describe('finalized character identities and derived state in the M02 database',
     expect(SummaryRepository.commitFinalizedCharacterStates(context, response, f.db)).toMatchObject({ applied: 1 })
   })
 
-  it('never picks the first repeated quotation or repairs an explicit incomplete offset', () => {
+  it('never picks the first repeated quotation, rejects empty text, and auto-relocates an explicit incomplete offset', () => {
     const f = fixture(), context = f.context()
     expect(() => f.response(context, { location: '北塔' }, f.ids[0], { evidence: { text: '。' } })).toThrow('EVIDENCE_NOT_UNIQUE')
-    for (const evidence of [{ text: '' }, { start: 2, text: '林岚走进北塔。' }]) {
-      expect(() => f.response(context, { location: '北塔' }, f.ids[0], { evidence })).toThrow('EVIDENCE_INVALID')
-    }
+    expect(() => f.response(context, { location: '北塔' }, f.ids[0], { evidence: { text: '' } })).toThrow('EVIDENCE_INVALID')
+    const relocated = f.response(context, { location: '北塔' }, f.ids[0], { evidence: { start: 2, text: '林岚走进北塔。' } })
+    expect(relocated.updates[0]!.evidence).toEqual({ start: 2, end: 9, text: '林岚走进北塔。' })
   })
 
   it('protects author and nonempty legacy values, derives only allowed fields, and replays idempotently', () => {
@@ -417,15 +419,18 @@ describe('finalized character identities and derived state in the M02 database',
       }), context)
       expect(parsed.updates[0]!.currentState).toEqual({ [otherField]: '北塔' })
     }
-    for (const invalid of [1, {}, [], false]) {
+    expect(parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: f.ids[0], currentState: { location: [], recentEvents: '进塔' }, evidence }],
+    }), context).updates[0]!.currentState).toEqual({ recentEvents: '进塔' })
+    for (const invalid of [1, {}, [{}], false]) {
       expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
         updates: [{ characterId: f.ids[0], currentState: { location: invalid, recentEvents: '进塔' }, evidence }],
       }), context)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
     }
     for (const delta of [undefined, null, []]) {
-      expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      expect(parseFinalizedCharacterStateResponse(JSON.stringify({
         updates: [{ characterId: f.ids[0], currentState: { location: null }, ...(delta !== undefined ? { keyItemsDelta: delta } : {}), evidence }],
-      }), context)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+      }), context).updates).toEqual([])
     }
     const deltaOnly = parseFinalizedCharacterStateResponse(JSON.stringify({
       updates: [{ characterId: f.ids[0], currentState: { location: null }, keyItemsDelta: [{ op: 'acquire', item: '钥匙' }], evidence }],

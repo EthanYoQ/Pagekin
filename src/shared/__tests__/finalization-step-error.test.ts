@@ -74,17 +74,21 @@ describe('定稿后处理步骤错误', () => {
 
   it('#552 角色状态合同码全集：每个都有说明，告诉作者可以重试或换模型，不露原码', () => {
     expect(contractCodes).toHaveLength(8)
+    const zhCopies = new Set<string>()
     for (const code of contractCodes) {
       const raw = `Error invoking remote method 'finalization-generation:commit': Error: ${code}`
       expect(finalizationStepErrorCode(raw), code).toBe(code)
       const zhText = describeFinalizationStepError(raw, zh), enText = describeFinalizationStepError(raw, en)
       expect(zhText, code).toContain('定稿已保存')
-      expect(zhText, code).toContain('请重试，或给「定稿后处理」换模型')
+      expect(zhText, code).toMatch(/请重试(?:，或给「定稿后处理」换模型|或换「定稿后处理」模型)/u)
       expect(enText, code).toContain('Retry, or change the model for After finalizing')
+      expect(canAutomaticallyRetryFinalizationStep(code, 'character_cards'), code).toBe(false)
+      zhCopies.add(zhText!)
       for (const text of [zhText, enText]) expect(text, code).not.toMatch(/Error invoking|FINALIZED_CHARACTER/u)
       expect(planFinalizationRetry({ kb_import: { ok: true }, chapter_notes: { ok: true }, character_cards: { ok: false, error: code } }))
         .toMatchObject({ rows: new Map([['character_cards', ['character_cards']]]), card: ['character_cards'] })
     }
+    expect(zhCopies.size).toBe(8)
   })
 
   it('旧版本存下的带 IPC 包装的步骤错误也换成可读说明', () => {
