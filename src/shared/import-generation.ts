@@ -7,6 +7,8 @@ import type { ImportRunExecutionAuthority } from './import-run'
 
 export const IMPORT_SLOT_MAX_REQUESTS = 32
 export const IMPORT_PRIOR_BLUEPRINT_WINDOW = 5
+export const MAX_PRIOR_BLUEPRINT_TITLE_CHARS = 120
+export const MAX_PRIOR_BLUEPRINT_FIELD_CHARS = 400
 
 export interface PriorImportBlueprintSummary {
   chapterNumber: number
@@ -14,6 +16,42 @@ export interface PriorImportBlueprintSummary {
   keyEvents: string
   purpose?: string
   endState?: string
+}
+
+function clipPriorBlueprintText(value: unknown, maxChars: number): string {
+  if (typeof value !== 'string') return ''
+  const normalized = value.replace(/\s+/gu, ' ').trim()
+  if (!normalized) return ''
+  const chars = Array.from(normalized)
+  return chars.length <= maxChars ? normalized : `${chars.slice(0, maxChars).join('')}…`
+}
+
+export function toPriorImportBlueprintSummary(candidate: {
+  chapterNumber?: unknown
+  title?: unknown
+  keyEvents?: unknown
+  purpose?: unknown
+  endState?: unknown
+}): PriorImportBlueprintSummary | null {
+  if (
+    typeof candidate.chapterNumber !== 'number'
+    || !Number.isSafeInteger(candidate.chapterNumber)
+    || candidate.chapterNumber < 1
+  ) {
+    return null
+  }
+  const title = clipPriorBlueprintText(candidate.title, MAX_PRIOR_BLUEPRINT_TITLE_CHARS)
+  const keyEvents = clipPriorBlueprintText(candidate.keyEvents, MAX_PRIOR_BLUEPRINT_FIELD_CHARS)
+  const purpose = clipPriorBlueprintText(candidate.purpose, MAX_PRIOR_BLUEPRINT_FIELD_CHARS)
+  const endState = clipPriorBlueprintText(candidate.endState, MAX_PRIOR_BLUEPRINT_FIELD_CHARS)
+  if (!keyEvents && !purpose && !endState) return null
+  return {
+    chapterNumber: candidate.chapterNumber,
+    title,
+    keyEvents,
+    ...(purpose ? { purpose } : {}),
+    ...(endState ? { endState } : {}),
+  }
 }
 
 export interface ImportGenerationSlot {

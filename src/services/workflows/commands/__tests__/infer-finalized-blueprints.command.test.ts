@@ -568,7 +568,7 @@ describe('InferFinalizedBlueprintsCommand', () => {
       description: 'infer',
       writingLanguage: 'zh-CN',
       content: '{{chapter_content}} {{novel_config_summary}}',
-      taskGuidance: '必须逐条核验伏笔与时间线一致性。'.repeat(650),
+      taskGuidance: '必须逐条核验伏笔与时间线一致性。'.repeat(550),
       variables: { chapter_content: 'chapter_content', novel_config_summary: 'novel_config_summary' },
     })
     useFakeModelStream.setState({

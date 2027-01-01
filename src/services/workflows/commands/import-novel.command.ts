@@ -46,6 +46,7 @@ import { authorChapterTitle } from '../../chapter-retitle-rules'
 import type { WritingLanguage } from '../../../shared/writing-language'
 import { withoutBlueprintBridge } from '../../../shared/blueprint-bridge-fields'
 import { GenerationAttemptError, TerminalProviderFailureError, type GenerationAttemptReceipt } from '../../generation/generation-harness'
+import type { MainGenerationRunView } from '../../generation/generation-runtime'
 import { createStructuredBatchExecutor, type StructuredBatchContract, type StructuredItemKey } from '../structured-batch-executor'
 import type { ChapterBlueprint } from '../directory-workflow'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -941,25 +942,88 @@ function describeBlueprintOutputLimitFailure(
   }
 }
 
-function isPriorBlueprintSummary(value: unknown): value is PriorBlueprintSummary {
-  if (!isRecord(value)) return false
-  return typeof value.chapterNumber === 'number'
-    && Number.isSafeInteger(value.chapterNumber)
-    && value.chapterNumber >= 1
-    && typeof value.title === 'string'
-    && typeof value.keyEvents === 'string'
-    && (value.purpose === undefined || typeof value.purpose === 'string')
-    && (value.endState === undefined || typeof value.endState === 'string')
-}
-
 function resolveImportPriorBlueprints(
   frozen: ImportGenerationContext | undefined,
-  context: WorkflowContext,
 ): readonly PriorBlueprintSummary[] {
-  if (frozen) return frozen.priorBlueprints ?? []
-  const fallback = context.data.priorBlueprints
-  if (!Array.isArray(fallback)) return []
-  return fallback.filter(isPriorBlueprintSummary)
+  return frozen?.priorBlueprints ?? []
+}
+
+function extractReplayBatchChapterNumbers(text: string): number[] | null {
+  const recovered = recoverStructuredJsonPunctuation(text).trim()
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(recovered)
+  const candidate = fenced ? fenced[1]!.trim() : recovered
+  if (!candidate || !/^[{[]/u.test(candidate)) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(candidate)
+  } catch {
+    return null
+  }
+  const items = isRecord(parsed) && Array.isArray(parsed.blueprints)
+    ? parsed.blueprints
+    : Array.isArray(parsed)
+      ? parsed
+      : null
+  if (!items || items.length === 0) return null
+  const numbers: number[] = []
+  for (const item of items) {
+    if (!isRecord(item)) return null
+    const value = item.chapterNumber
+    const chapterNumber = typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^[1-9]\d*$/u.test(value.trim())
+        ? Number(value.trim())
+        : Number.NaN
+    if (!Number.isSafeInteger(chapterNumber) || chapterNumber < 1) return null
+    numbers.push(chapterNumber)
+  }
+  return [...new Set(numbers)].sort((left, right) => left - right)
+}
+
+function chunkChaptersByMaxBatchSize(
+  chapters: readonly ImportedChapter[],
+): ImportedChapter[][] {
+  const batches: ImportedChapter[][] = []
+  for (let index = 0; index < chapters.length; index += IMPORT_RUN_BLUEPRINT_BATCH_SIZE) {
+    batches.push(chapters.slice(index, index + IMPORT_RUN_BLUEPRINT_BATCH_SIZE))
+  }
+  return batches
+}
+
+function recoverImportReplayBatches(
+  orderedChapters: readonly ImportedChapter[],
+  context: WorkflowContext,
+): ImportedChapter[][] | null {
+  const recoveryView = context.data.importRecoveryView as MainGenerationRunView | undefined
+  const removedModel = context.data.importRecoveryRemovedModel === true
+  const snapshots = recoveryView ? (recoveryView.candidates ?? recoveryView.artifacts) : []
+  const batches: ImportedChapter[][] = []
+  let offset = 0
+  let skippedCompleted = false
+  for (const snapshot of snapshots) {
+    if (snapshot.status !== 'completed' || !snapshot.text.trim()) continue
+    const numbers = extractReplayBatchChapterNumbers(snapshot.text)
+    if (!numbers || numbers.length === 0 || offset + numbers.length > orderedChapters.length) {
+      skippedCompleted = true
+      continue
+    }
+    if (skippedCompleted && batches.length === 0 && numbers.length < orderedChapters.length) {
+      return chunkChaptersByMaxBatchSize(orderedChapters)
+    }
+    const slice = orderedChapters.slice(offset, offset + numbers.length)
+    if (slice.every((chapter, index) => chapter.number === numbers[index])) {
+      batches.push(slice)
+      offset += slice.length
+      if (offset === orderedChapters.length) return batches
+    } else {
+      skippedCompleted = true
+    }
+  }
+  if (!removedModel) return null
+  if (offset > 0 && !skippedCompleted) {
+    return [...batches, ...chunkChaptersByMaxBatchSize(orderedChapters.slice(offset))]
+  }
+  return chunkChaptersByMaxBatchSize(orderedChapters)
 }
 
 export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> {
@@ -988,7 +1052,6 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         params.context.generationModelId,
         {
           configSummary: fallbackConfigSummary,
-          savedBlueprints: resolveImportPriorBlueprints(undefined, params.context),
           planningSkillContent: params.context.writingSkills?.planning?.content,
           writingLanguage,
         },
@@ -1046,23 +1109,29 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
-    const priorBlueprints = resolveImportPriorBlueprints(frozen, context)
-    const planningModelId = trimmedImportRecoveryModelId(context) ?? context.generationModelId
-    const planned = planImportBlueprintBatches(orderedChapters, planningModelId, {
-      configSummary,
-      savedBlueprints: priorBlueprints,
-      planningSkillContent: context.writingSkills?.planning?.content,
-      templateContent: template.content,
-      taskGuidance: template.taskGuidance,
-      systemRole: template.systemRole,
-      writingLanguage,
-    })
-    if (planned.oversizedChapters.length > 0) {
-      throw authorError(context.interfaceLocale, {
-        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
+    const priorBlueprints = resolveImportPriorBlueprints(frozen)
+    const recoveredBatches = recoverImportReplayBatches(orderedChapters, context)
+    let plannedBatches: ImportedChapter[][]
+    if (recoveredBatches) {
+      plannedBatches = recoveredBatches
+    } else {
+      const planningModelId = trimmedImportRecoveryModelId(context) ?? context.generationModelId
+      const planned = planImportBlueprintBatches(orderedChapters, planningModelId, {
+        configSummary,
+        savedBlueprints: priorBlueprints,
+        planningSkillContent: context.writingSkills?.planning?.content,
+        templateContent: template.content,
+        taskGuidance: template.taskGuidance,
+        systemRole: template.systemRole,
+        writingLanguage,
       })
+      if (planned.oversizedChapters.length > 0) {
+        throw authorError(context.interfaceLocale, {
+          note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
+        })
+      }
+      plannedBatches = planned.batches
     }
-    const plannedBatches = planned.batches
     const estimatedCalls = plannedBatches.length
     callbacks.log(text(
       `开始分批推演蓝图（共 ${chapters.length} 章，预计至多 ${estimatedCalls} 次调用）...`,
@@ -1175,7 +1244,14 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
                 execution: currentImportSelection.importExecution,
               })
               handoffSplitAt = splitResult.splitAt
-              logLengthSplit(recovery.kind === 'split' ? recovery.items : orderedChapters)
+              if (recovery.kind === 'split') {
+                logLengthSplit(recovery.items)
+              } else {
+                callbacks.log(text(
+                  `  第 ${recovery.item.number} 章输出超出单次上限，正在将第 ${orderedChapters[0]!.number}–${orderedChapters.at(-1)!.number} 章拆分为独立小批继续推演...`,
+                  `  Chapter ${recovery.item.number} exceeded the single-response output limit; splitting Chapters ${orderedChapters[0]!.number}–${orderedChapters.at(-1)!.number} into smaller batches to continue...`,
+                ))
+              }
               return 'handoff'
             }
             return 'stop'

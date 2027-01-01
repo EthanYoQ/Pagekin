@@ -16,6 +16,7 @@ import {
 } from '../../src/shared/import-cast-index'
 import {
   IMPORT_PRIOR_BLUEPRINT_WINDOW,
+  toPriorImportBlueprintSummary,
   type ImportGenerationContext,
   type ImportGenerationSlot,
   type PriorImportBlueprintSummary,
@@ -98,57 +99,17 @@ function readStructuredHints(value: unknown): BlueprintRelationshipHint[] {
   return list
 }
 
-const MAX_PRIOR_BLUEPRINT_TITLE_CHARS = 120
-const MAX_PRIOR_BLUEPRINT_FIELD_CHARS = 400
-
-function clipPriorBlueprintText(value: unknown, maxChars: number): string {
-  if (typeof value !== 'string') return ''
-  const normalized = value.replace(/\s+/gu, ' ').trim()
-  if (!normalized) return ''
-  const chars = Array.from(normalized)
-  return chars.length <= maxChars ? normalized : `${chars.slice(0, maxChars).join('')}…`
-}
-
-function toPriorImportBlueprintSummary(candidate: {
-  chapterNumber?: unknown
-  title?: unknown
-  keyEvents?: unknown
-  purpose?: unknown
-  endState?: unknown
-}): PriorImportBlueprintSummary | null {
-  if (
-    typeof candidate.chapterNumber !== 'number'
-    || !Number.isSafeInteger(candidate.chapterNumber)
-    || candidate.chapterNumber < 1
-  ) {
-    return null
-  }
-  const title = clipPriorBlueprintText(candidate.title, MAX_PRIOR_BLUEPRINT_TITLE_CHARS)
-  const keyEvents = clipPriorBlueprintText(candidate.keyEvents, MAX_PRIOR_BLUEPRINT_FIELD_CHARS)
-  const purpose = clipPriorBlueprintText(candidate.purpose, MAX_PRIOR_BLUEPRINT_FIELD_CHARS)
-  const endState = clipPriorBlueprintText(candidate.endState, MAX_PRIOR_BLUEPRINT_FIELD_CHARS)
-  if (!keyEvents && !purpose && !endState) return null
-  return {
-    chapterNumber: candidate.chapterNumber,
-    title,
-    keyEvents,
-    ...(purpose ? { purpose } : {}),
-    ...(endState ? { endState } : {}),
-  }
-}
-
 function forEachCommittedReceiptBlueprint(
   db: Database.Database,
   runChainIds: readonly string[],
-  visitor: (candidate: Partial<BlueprintData>) => void,
+  visitor: (candidate: Partial<BlueprintData>) => boolean | void,
 ): void {
   if (runChainIds.length === 0 || !relationExists(db, 'import_run_receipts')) return
   const readReceipts = db.prepare(
     "SELECT effect_receipt_json FROM import_run_receipts WHERE run_id = ? AND stage='blueprints' AND state='committed' ORDER BY rowid DESC",
   )
   for (const runId of runChainIds) {
-    const receipts = readReceipts.all(runId) as Array<{ effect_receipt_json: string | null }>
-    for (const row of receipts) {
+    for (const row of readReceipts.iterate(runId) as IterableIterator<{ effect_receipt_json: string | null }>) {
       if (!row.effect_receipt_json) continue
       let parsed: { mode?: unknown; characterSyncInput?: unknown; blueprints?: unknown }
       try {
@@ -160,7 +121,7 @@ function forEachCommittedReceiptBlueprint(
       if (!Array.isArray(items)) continue
       for (const item of items) {
         if (!item || typeof item !== 'object') continue
-        visitor(item as Partial<BlueprintData>)
+        if (visitor(item as Partial<BlueprintData>) === false) return
       }
     }
   }
@@ -196,13 +157,27 @@ function committedBlueprintSnapshotsForRunChain(
   return [...byChapter.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
 }
 
-function committedPriorBlueprintSummariesForRunChain(
+interface PriorBlueprintRow {
+  chapter_number: number
+  title: string
+  key_events: string | null
+  purpose: string | null
+  end_state: string | null
+}
+
+function collectReceiptPriorBlueprints(
   db: Database.Database,
   runChainIds: readonly string[],
   startChapter: number,
-): PriorImportBlueprintSummary[] {
-  const byChapter = new Map<number, PriorImportBlueprintSummary>()
-  const seenChapters = new Set<number>()
+  byChapter: Map<number, PriorImportBlueprintSummary>,
+  authoritativeChapters: ReadonlySet<number>,
+  initialTightWindowCount: number,
+): void {
+  const windowStart = Math.max(1, startChapter - IMPORT_PRIOR_BLUEPRINT_WINDOW)
+  const expectedWindowCount = startChapter - windowStart
+  if (initialTightWindowCount >= expectedWindowCount) return
+  let tightWindowCount = initialTightWindowCount
+  const seenChapters = new Set<number>(authoritativeChapters)
   forEachCommittedReceiptBlueprint(db, runChainIds, candidate => {
     const chapterNumber = candidate.chapterNumber
     if (
@@ -215,9 +190,13 @@ function committedPriorBlueprintSummariesForRunChain(
     ) return
     seenChapters.add(chapterNumber)
     const summary = toPriorImportBlueprintSummary(candidate)
-    if (summary) byChapter.set(chapterNumber, summary)
+    if (!summary) return
+    byChapter.set(chapterNumber, summary)
+    if (chapterNumber >= windowStart) {
+      tightWindowCount += 1
+      if (tightWindowCount >= expectedWindowCount) return false
+    }
   })
-  return [...byChapter.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
 }
 
 function capturePriorBlueprints(
@@ -228,28 +207,41 @@ function capturePriorBlueprints(
   startChapter: number,
 ): PriorImportBlueprintSummary[] | undefined {
   if (startChapter <= 1) return undefined
-  let items: PriorImportBlueprintSummary[]
-  if (referenceIsolated || purpose === 'reference') {
-    items = committedPriorBlueprintSummariesForRunChain(db, runChainIds, startChapter)
-  } else {
-    const byChapter = new Map<number, PriorImportBlueprintSummary>()
-    const authoritativeChapters = new Set<number>()
-    if (relationExists(db, 'blueprints')) {
-      for (const blueprint of BlueprintRepository.getAll(db)) {
-        if (blueprint.chapterNumber >= startChapter) continue
-        authoritativeChapters.add(blueprint.chapterNumber)
-        const summary = toPriorImportBlueprintSummary(blueprint)
-        if (summary) byChapter.set(summary.chapterNumber, summary)
+  const windowStart = Math.max(1, startChapter - IMPORT_PRIOR_BLUEPRINT_WINDOW)
+  const byChapter = new Map<number, PriorImportBlueprintSummary>()
+  const authoritativeChapters = new Set<number>()
+  let tightWindowCount = 0
+  if (!referenceIsolated && purpose !== 'reference' && relationExists(db, 'blueprints')) {
+    const rows = db.prepare(
+      'SELECT chapter_number, title, key_events, purpose, end_state FROM blueprints WHERE chapter_number < ? ORDER BY chapter_number DESC LIMIT ?',
+    ).all(startChapter, IMPORT_PRIOR_BLUEPRINT_WINDOW) as PriorBlueprintRow[]
+    for (const row of rows) {
+      authoritativeChapters.add(row.chapter_number)
+      const summary = toPriorImportBlueprintSummary({
+        chapterNumber: row.chapter_number,
+        title: row.title,
+        keyEvents: row.key_events ?? '',
+        purpose: row.purpose ?? '',
+        endState: row.end_state ?? '',
+      })
+      if (!summary) continue
+      byChapter.set(summary.chapterNumber, summary)
+      if (summary.chapterNumber >= windowStart) {
+        tightWindowCount += 1
       }
     }
-    for (const summary of committedPriorBlueprintSummariesForRunChain(db, runChainIds, startChapter)) {
-      if (!authoritativeChapters.has(summary.chapterNumber) && !byChapter.has(summary.chapterNumber)) {
-        byChapter.set(summary.chapterNumber, summary)
-      }
-    }
-    items = [...byChapter.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
   }
-  const windowed = items.slice(-IMPORT_PRIOR_BLUEPRINT_WINDOW)
+  collectReceiptPriorBlueprints(
+    db,
+    runChainIds,
+    startChapter,
+    byChapter,
+    authoritativeChapters,
+    tightWindowCount,
+  )
+  const windowed = [...byChapter.values()]
+    .sort((left, right) => left.chapterNumber - right.chapterNumber)
+    .slice(-IMPORT_PRIOR_BLUEPRINT_WINDOW)
   return windowed.length > 0 ? windowed : undefined
 }
 

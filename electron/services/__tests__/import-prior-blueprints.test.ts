@@ -452,4 +452,99 @@ describe('#1651 PR-2 captureImportGenerationContext priorBlueprints', () => {
     )
     expect(() => captureImportGenerationContext(db, ch2Slot)).toThrow('GENERATION_IMPORT_CONTEXT_LIMIT')
   })
+
+  it('uses bounded SQL and skips import_run_receipts when author blueprints already cover the contiguous 5-chapter window', () => {
+    const db = getProjectDb()!
+    const chapters = Array.from({ length: 10 }, (_, index) => makeChapter(index + 1, `长篇原稿第${index + 1}章正文`))
+    prepareAuthorRun('author-bounded-run', chapters)
+    const execution = ImportRunRepository.startOrResume('author-bounded-run', 'runner-bounded').execution
+    db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run('author-bounded-run')
+
+    commitBlueprintRangeReceipt(
+      'author-bounded-run',
+      chapters.slice(0, 3),
+      [1, 2, 3].map(number => makeBlueprint(number, { keyEvents: `回执第${number}章事件` })),
+      { execution },
+    )
+    commitBlueprintRangeReceipt(
+      'author-bounded-run',
+      chapters.slice(3, 6),
+      [4, 5, 6].map(number => makeBlueprint(number, { keyEvents: `回执第${number}章事件` })),
+      { execution },
+    )
+
+    const getAllSpy = vi.spyOn(BlueprintRepository, 'getAll')
+    const prepareSpy = vi.spyOn(db, 'prepare')
+    const targetBatchId = createImportRunChapterBatchCheckpointId(chapters.slice(6, 9))
+    const context = captureImportGenerationContext(db, {
+      runId: 'author-bounded-run',
+      stage: 'blueprints',
+      batchId: targetBatchId,
+    })
+
+    expect(context.priorBlueprints?.map(item => item.chapterNumber)).toEqual([2, 3, 4, 5, 6])
+    expect(getAllSpy).not.toHaveBeenCalled()
+    const sqlStatements = prepareSpy.mock.calls.map(([sql]) => String(sql))
+    expect(sqlStatements.some(sql => sql.includes('FROM blueprints WHERE chapter_number < ? ORDER BY chapter_number DESC LIMIT ?'))).toBe(true)
+    expect(sqlStatements.some(sql => sql.includes('FROM import_run_receipts'))).toBe(false)
+  })
+
+  it('backfills a missing adjacent chapter from receipts when author blueprints hold chapters 1-5 but miss chapter 6', () => {
+    const db = getProjectDb()!
+    const chapters = Array.from({ length: 9 }, (_, index) => makeChapter(index + 1, `补缺原稿第${index + 1}章正文`))
+    prepareAuthorRun('author-gap-run', chapters)
+    const execution = ImportRunRepository.startOrResume('author-gap-run', 'runner-gap').execution
+    db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run('author-gap-run')
+
+    commitBlueprintRangeReceipt(
+      'author-gap-run',
+      chapters.slice(0, 3),
+      [1, 2, 3].map(number => makeBlueprint(number, { keyEvents: `回执第${number}章事件` })),
+      { execution },
+    )
+    commitBlueprintRangeReceipt(
+      'author-gap-run',
+      chapters.slice(3, 6),
+      [4, 5, 6].map(number => makeBlueprint(number, { keyEvents: `回执第${number}章事件` })),
+      { execution },
+    )
+    db.prepare('DELETE FROM blueprints WHERE chapter_number = 6').run()
+
+    const context = captureImportGenerationContext(db, {
+      runId: 'author-gap-run',
+      stage: 'blueprints',
+      batchId: createImportRunChapterBatchCheckpointId(chapters.slice(6, 9)),
+    })
+
+    expect(context.priorBlueprints?.map(item => item.chapterNumber)).toEqual([2, 3, 4, 5, 6])
+    expect(context.priorBlueprints?.at(-1)?.keyEvents).toBe('回执第6章事件')
+  })
+
+  it('early-stops reference-isolated receipt scanning once the tight 5-chapter window is filled without parsing older receipts', () => {
+    const db = getProjectDb()!
+    const chapters = Array.from({ length: 15 }, (_, index) => makeChapter(index + 1, `参考书第${index + 1}章正文`))
+    prepareReferenceIsolatedRun('ref-early-stop', chapters)
+    const execution = ImportRunRepository.startOrResume('ref-early-stop', 'runner-early').execution
+
+    for (let offset = 0; offset < 12; offset += 3) {
+      const slice = chapters.slice(offset, offset + 3)
+      commitBlueprintRangeReceipt(
+        'ref-early-stop',
+        slice,
+        slice.map(chapter => makeBlueprint(chapter.number, { keyEvents: `参考书第${chapter.number}章事件` })),
+        { referenceIsolated: true, execution },
+      )
+    }
+
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    const context = captureImportGenerationContext(db, {
+      runId: 'ref-early-stop',
+      stage: 'blueprints',
+      batchId: createImportRunChapterBatchCheckpointId(chapters.slice(12, 15)),
+    })
+
+    expect(context.priorBlueprints?.map(item => item.chapterNumber)).toEqual([8, 9, 10, 11, 12])
+    const parsedReceipts = parseSpy.mock.calls.filter(([raw]) => String(raw).includes('reference-isolated'))
+    expect(parsedReceipts).toHaveLength(2)
+  })
 })

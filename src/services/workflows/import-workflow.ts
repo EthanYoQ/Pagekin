@@ -3,7 +3,9 @@ import {
   assertImportRunEffectReceiptMetadata,
   IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
   importStagesFor,
+  isReferenceIsolatedBlueprintReceipt,
   isReferenceIsolatedEffectReceipt,
+  isReferenceIsolatedGlobalFactsReceipt,
   type ImportRunChapterSnapshot,
   type ImportRunModuleOptions,
   type ImportRunSnapshot,
@@ -12,8 +14,14 @@ import {
   type ReferenceIsolatedBlueprintReceipt,
 } from '../../shared/import-run'
 import type { ImportGlobalFactsReceipt, ReferenceIsolatedGlobalFactsReceipt } from '../../shared/import-global-facts'
-import type { BlueprintRangeCommitReceipt } from '../../../electron/repositories/blueprint-repository'
+import type { BlueprintData, BlueprintRangeCommitReceipt } from '../../../electron/repositories/blueprint-repository'
+import type { ProjectCoreData } from '../../../electron/repositories/project-core-repository'
 import type { FinalizedDraftImportReceipt } from '../../shared/finalized-draft-import'
+import {
+  IMPORT_PRIOR_BLUEPRINT_WINDOW,
+  toPriorImportBlueprintSummary,
+  type PriorImportBlueprintSummary,
+} from '../../shared/import-generation'
 import { sameProjectSessionContext, projectSessionContextFromProject } from '../../shared/project-session-context'
 import { ipc } from '../ipc-client'
 import { useProjectStore } from '../../stores/project-store'
@@ -41,6 +49,8 @@ import {
   type StyleSampleSelectionStats,
 } from '../../shared/style-sample-selection'
 import { blueprintChapterOversizedNote } from '../../shared/finalized-blueprint-inference'
+import { routeModelId } from '../model-routing'
+import { getBuiltinPromptTemplate, resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
 import { planImportBlueprintBatches } from './blueprint-inference-task'
 
 export interface ImportWorkflowParams {
@@ -128,21 +138,159 @@ function currentNovelConfigSummary(writingLanguage: WritingLanguage): string {
   )
 }
 
+function buildIsolatedReferenceCore(
+  writingLanguage: WritingLanguage,
+  globalReceipt: unknown,
+): ProjectCoreData {
+  const neutral: ProjectCoreData = {
+    projectName: '',
+    genre: '',
+    subGenre: '',
+    targetAudience: '',
+    totalChapters: 0,
+    wordsPerChapter: 0,
+    writingLanguage,
+    creativeStrategy: 'auto',
+    narrativeThreadDormantChapterThreshold: 5,
+    plotStructure: 'freeform',
+    narrativePov: 'third_limited',
+    writingStyle: '',
+    referenceWorks: '',
+    globalGuidance: '',
+    goldenFinger: '',
+    coreOutline: '',
+    worldSetting: '',
+    protagonistProfile: '',
+    premise: '',
+    worldbuilding: '',
+    charactersArch: '',
+    synopsis: '',
+    characterStates: '',
+  }
+  if (!isReferenceIsolatedGlobalFactsReceipt(globalReceipt)) return neutral
+  return {
+    ...neutral,
+    genre: globalReceipt.core.genre,
+    subGenre: globalReceipt.core.subGenre,
+    targetAudience: globalReceipt.core.targetAudience,
+    totalChapters: globalReceipt.core.totalChapters,
+    wordsPerChapter: globalReceipt.core.wordsPerChapter,
+    plotStructure: globalReceipt.core.plotStructure,
+    narrativePov: globalReceipt.core.narrativePov,
+    goldenFinger: globalReceipt.core.goldenFinger,
+    globalGuidance: globalReceipt.core.globalGuidance,
+    coreOutline: globalReceipt.core.coreOutline,
+    worldSetting: globalReceipt.core.worldSetting,
+    protagonistProfile: globalReceipt.core.protagonistProfile,
+    premise: globalReceipt.core.premise,
+    worldbuilding: globalReceipt.core.worldbuilding,
+    synopsis: globalReceipt.core.synopsis,
+  }
+}
+
+async function resolveImportBlueprintTemplateSafely(
+  projectSession: ProjectSessionContext,
+  writingLanguage: WritingLanguage,
+): Promise<PromptTemplate | undefined> {
+  try {
+    return await resolvePromptTemplate('infer_single_chapter_blueprint', projectSession, writingLanguage)
+  } catch {
+    return getBuiltinPromptTemplate('infer_single_chapter_blueprint', writingLanguage)
+  }
+}
+
+function recordPriorBlueprintItems(
+  target: Map<number, PriorImportBlueprintSummary>,
+  items: readonly Partial<BlueprintData>[],
+  skipRetained = false,
+): void {
+  for (const item of items) {
+    if (skipRetained && item.retainedByFillEmpty !== undefined) continue
+    const summary = toPriorImportBlueprintSummary(item)
+    if (summary) target.set(summary.chapterNumber, summary)
+  }
+}
+
 function productionDependencies(
   context: WorkflowContext,
   callbacks: StepCallbacks,
+  stage?: Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed'>,
 ): ImportRunOrchestratorDependencies {
   const session = context.projectSession
   const projectPath = context.projectPath
+  let planningConfigSummary: string | undefined
+  let planningWritingLanguage: WritingLanguage = context.writingLanguage
+  let planningTemplate: PromptTemplate | undefined
+  let planningRunPurpose: ImportRunSnapshot['purpose'] = 'reference'
+  let planningReferenceIsolated = false
+  const knownChapterNumbers = new Set<number>()
+  const bookChapterNumbers = new Set<number>()
+  const bookPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
+  const receiptPriorBlueprints = new Map<number, PriorImportBlueprintSummary>()
   const required = <T extends { success: boolean; failure?: Failure }>(result: T, fallback: AuthorNote): T => {
     if (!result.success) throw authorError(context.interfaceLocale, titledFallback(fallback, resultFailure(result)))
     return result
   }
-  const listChapters: ImportRunOrchestratorDependencies['listChapters'] = (runId, after, limit) => ipc.invokeWithProjectSession(
-    session, 'db:import-run-list-chapters', runId, after, limit, projectPath,
-  )
+  const listChapters: ImportRunOrchestratorDependencies['listChapters'] = async (runId, after, limit) => {
+    const chapters = await ipc.invokeWithProjectSession(
+      session, 'db:import-run-list-chapters', runId, after, limit, projectPath,
+    )
+    for (const chapter of chapters) knownChapterNumbers.add(chapter.number)
+    return chapters
+  }
   const rememberRepeatedTitles = async (runId: string) => {
     context.data.importTitlesRepeat ??= await importedTitlesRepeat(after => listChapters(runId, after, IMPORT_CHAPTER_PAGE_SIZE))
+  }
+  const loadBlueprintPlanningBudget = async (run: ImportRunSnapshot) => {
+    planningRunPurpose = run.purpose
+    planningReferenceIsolated = run.referenceIsolated === true
+    if (planningReferenceIsolated) {
+      let globalReceiptEffect: unknown
+      const candidateRunIds: string[] = []
+      if (run.completedBatches.global?.includes('done')) {
+        candidateRunIds.push(run.id)
+      } else if (run.baseRunId) {
+        candidateRunIds.push(run.baseRunId)
+        if (run.rootRunId && run.rootRunId !== run.id && run.rootRunId !== run.baseRunId) {
+          candidateRunIds.push(run.rootRunId)
+        }
+      }
+      for (const candidateRunId of candidateRunIds) {
+        const receipt = await ipc.invokeWithProjectSession(
+          session,
+          'db:import-run-effect-receipt-get',
+          candidateRunId,
+          'global',
+          'done',
+          projectPath,
+        )
+        if (receipt?.state === 'committed' && isReferenceIsolatedGlobalFactsReceipt(receipt.effectReceipt)) {
+          globalReceiptEffect = receipt.effectReceipt
+          break
+        }
+      }
+      planningWritingLanguage = context.writingLanguage
+      planningConfigSummary = JSON.stringify(buildIsolatedReferenceCore(planningWritingLanguage, globalReceiptEffect))
+    } else {
+      const core = await ipc.invokeWithProjectSession(session, 'db:project-core-get', projectPath)
+      planningWritingLanguage = core?.writingLanguage ?? context.writingLanguage
+      planningConfigSummary = core
+        ? JSON.stringify(core)
+        : currentNovelConfigSummary(planningWritingLanguage)
+    }
+    planningTemplate = await resolveImportBlueprintTemplateSafely(session, planningWritingLanguage)
+  }
+  const savedPriorBlueprintsForPlanning = (): PriorImportBlueprintSummary[] => {
+    if (planningReferenceIsolated || planningRunPurpose === 'reference') {
+      return [...receiptPriorBlueprints.values()]
+    }
+    const merged = new Map<number, PriorImportBlueprintSummary>(bookPriorBlueprints)
+    for (const [chapterNumber, summary] of receiptPriorBlueprints) {
+      if (!bookChapterNumbers.has(chapterNumber) && !merged.has(chapterNumber)) {
+        merged.set(chapterNumber, summary)
+      }
+    }
+    return [...merged.values()]
   }
   return {
     interfaceLocale: context.interfaceLocale,
@@ -153,6 +301,9 @@ function productionDependencies(
         note('无法开始或继续这次导入。', 'Could not start or resume the import run.', '今回のインポートを開始または再開できませんでした。'),
       ).start!
       context.data.importRunExecution = start.execution
+      if (stage === 'blueprints') {
+        await loadBlueprintPlanningBudget(start.run)
+      }
       return start
     },
     renewExecution: async (runId, execution) => {
@@ -215,12 +366,18 @@ function productionDependencies(
         throw importRecordError(context.interfaceLocale, 'error.importRecordNotCommitted')
       }
       if (isReferenceIsolatedEffectReceipt(durableReceipt.effectReceipt)) {
+        if (isReferenceIsolatedBlueprintReceipt(durableReceipt.effectReceipt)) {
+          recordPriorBlueprintItems(receiptPriorBlueprints, durableReceipt.effectReceipt.blueprints)
+        }
         return
       }
       if (durableReceipt.kind === 'chapter-blueprint-range') {
         const committed = durableReceipt.effectReceipt as BlueprintRangeCommitReceipt | undefined
         if (!committed?.characterSyncOperation?.operationId) {
           throw importRecordError(context.interfaceLocale, 'error.importRecordBlueprintIncomplete')
+        }
+        if (Array.isArray(committed.characterSyncInput)) {
+          recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, true)
         }
         await retryDirectoryCharacterSync(
           committed.characterSyncOperation.operationId,
@@ -316,13 +473,38 @@ function productionDependencies(
       const { InferBlueprintsPerChapterCommand } = await import('./commands/import-novel.command')
       await new InferBlueprintsPerChapterCommand(
         undefined,
-        async request => (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt,
+        async request => {
+          const committed = (await commit(request)) as BlueprintRangeCommitReceipt | ReferenceIsolatedBlueprintReceipt
+          if (isReferenceIsolatedBlueprintReceipt(committed)) {
+            recordPriorBlueprintItems(receiptPriorBlueprints, committed.blueprints)
+          } else if (Array.isArray(committed?.characterSyncInput)) {
+            recordPriorBlueprintItems(receiptPriorBlueprints, committed.characterSyncInput, true)
+            if (run.purpose !== 'reference') {
+              for (const item of committed.characterSyncInput) {
+                if (typeof item.chapterNumber === 'number') bookChapterNumbers.add(item.chapterNumber)
+              }
+              recordPriorBlueprintItems(bookPriorBlueprints, committed.characterSyncInput, true)
+            }
+          }
+          return committed
+        },
         run.referenceIsolated === true,
         true,
       ).execute({ step: {} as never, context, callbacks })
     },
     planBlueprintBatches: chapters => {
-      const planned = planImportBlueprintBatches(chapters, context.generationModelId)
+      const planningModelId = routeModelId('import-blueprints') ?? context.generationModelId
+      const planned = planImportBlueprintBatches(chapters, planningModelId, {
+        configSummary: planningConfigSummary,
+        savedBlueprints: savedPriorBlueprintsForPlanning(),
+        maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+        priorPlannedChapterNumbers: [...knownChapterNumbers],
+        planningSkillContent: context.writingSkills?.planning?.content,
+        templateContent: planningTemplate?.content,
+        taskGuidance: planningTemplate?.taskGuidance,
+        systemRole: planningTemplate?.systemRole,
+        writingLanguage: planningWritingLanguage,
+      })
       if (planned.oversizedChapters.length > 0) {
         throw authorError(context.interfaceLocale, {
           note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
@@ -330,10 +512,16 @@ function productionDependencies(
       }
       return planned.batches
     },
-    listBlueprintChapterNumbers: async () => new Set(
-      (await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath))
-        .map(blueprint => blueprint.chapterNumber),
-    ),
+    listBlueprintChapterNumbers: async () => {
+      const blueprints = await ipc.invokeWithProjectSession(session, 'db:blueprint-get-all', projectPath)
+      bookChapterNumbers.clear()
+      bookPriorBlueprints.clear()
+      for (const blueprint of blueprints) {
+        bookChapterNumbers.add(blueprint.chapterNumber)
+      }
+      recordPriorBlueprintItems(bookPriorBlueprints, blueprints)
+      return new Set(bookChapterNumbers)
+    },
     commitAuthorManuscript: async (run, commit) => {
       if (!run.authorityFingerprint || !run.manifestFingerprint) {
         throw authorError(context.interfaceLocale, { note: catalogNote('error.importAuthorAuthorityMissing') })
@@ -472,7 +660,7 @@ function importStep(
   return {
     name: { key: `import.${stage}` } as const,
     executor: async (_step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
-      await new ImportRunOrchestrator(productionDependencies(context, callbacks))
+      await new ImportRunOrchestrator(productionDependencies(context, callbacks, stage))
         .executeStage(run.id, stage, executionOwner, context, callbacks)
     },
   }
