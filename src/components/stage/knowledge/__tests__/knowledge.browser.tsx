@@ -76,7 +76,7 @@ beforeEach(() => {
       { text: '……最后一次被人看见，是在三号站台的候车长椅上，此后失踪。', score: 0.5, fileName: '失踪者名单.md', role: 'finalized-chapter' },
       { text: '……北郊车站三号站台发生一起列车事故……', score: 0.5, fileName: '车站档案.md', role: 'author-material' },
     ]
-    if (channel === 'kb:clear-all') return { success: true }
+    if (channel === 'kb:clear-all') return { success: true, removedCount: 2, retainedFinalCount: 1 }
     if (channel === 'kb:save-document-copy') return savedCopy(args)
     if (channel === 'kb:fill-document-vectors') return { success: true }
     if (channel === 'kb:list-stale-documents') return []
@@ -108,6 +108,11 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root?.unmount())
+  const toasts = document.querySelectorAll<HTMLButtonElement>(
+    '.pi-toast:not([data-exiting]) button[aria-label="关闭通知"], .pi-toast:not([data-exiting]) button[aria-label="Dismiss notification"], .pi-toast:not([data-exiting]) button[aria-label="通知を閉じる"]',
+  )
+  for (const close of toasts) await act(async () => close.click())
+  if (toasts.length) await vi.waitFor(() => expect(document.querySelector('.pi-toast')).toBeNull())
   host?.remove()
   setActiveProjectSessionContext(null)
   for (const restore of restores) restore()
@@ -1604,17 +1609,538 @@ describe('知识库', () => {
     expect(useLayoutStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'embedding' })
   })
 
-  it('知识库页没有重建索引；它在设置的检索模型页里', async () => {
+  it('知识库右侧检索栏对缺语义索引的资料提供一键补全语义索引与模型设置入口，重建中显示进度与停止', async () => {
     await renderPage()
-    expect(button(/重建/)).toBeUndefined()
     expect(document.body.textContent).toContain('有 4 段资料还不能按意思查找')
-    await click('去设置补全')
+    expect(button('补全语义索引')).toBeTruthy()
+    await click('模型设置')
     expect(useLayoutStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: 'embedding' })
+
+    await click('补全语义索引')
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'kb:backfill-vectors')).toHaveLength(1))
+
+    await act(async () => reportKnowledgeRebuild({ projectPath: session.projectPath, done: 2, total: 4, waiting: false }))
+    expect(document.body.textContent).toContain('正在重建检索，可以照常写')
+    expect(document.body.textContent).toContain('已完成 2 / 4 段')
+    expect(button('补全语义索引')).toBeUndefined()
+    expect(button('停止重建检索')).toBeTruthy()
+    await act(async () => reportKnowledgeRebuild({ projectPath: session.projectPath, ended: true }))
 
     await act(async () => root!.render(<KnowledgeIndexSection />))
     await vi.waitFor(() => expect(button(/检查并重建/)).toBeTruthy())
     await click(/检查并重建/)
-    await vi.waitFor(() => expect(invoke.mock.calls.map(([channel]) => channel)).toContain('kb:backfill-vectors'))
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'kb:backfill-vectors')).toHaveLength(2))
+  })
+
+  it('恢复失败列具体章号和人话原因并支持单章重试；超过 5 章折叠进 details 且切换作品隔离', async () => {
+    const base = invoke.getMockImplementation()!
+    let missing = [1, 2, 3, 4, 5, 6, 7].map(n => ({ chapterNumber: n, draftId: n * 10, status: 'recoverable' as const }))
+    const restoreCalls: number[][] = []
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:restore-final-chapters') {
+        const draftIds = args[1] as number[]
+        restoreCalls.push(draftIds)
+        if (draftIds.length > 1) {
+          missing = missing.filter(item => item.draftId !== 10)
+          return {
+            success: false,
+            restored: 1,
+            restoredDraftIds: [10],
+            failed: [2, 3, 4, 5, 6, 7].map(n => ({
+              draftId: n * 10,
+              chapterNumber: n,
+              error: n === 2 ? 'KNOWLEDGE_BASE_DISK_FULL' : 'KNOWLEDGE_BASE_UNWRITABLE',
+            })),
+            error: 'KNOWLEDGE_BASE_DISK_FULL',
+          }
+        }
+        missing = missing.filter(item => item.draftId !== draftIds[0])
+        return { success: true, restored: 1, restoredDraftIds: draftIds, failed: [] }
+      }
+      if (channel === 'kb:get-vector-rebuild-status') return { embeddingConfigured: false, canRebuild: false, totalChunks: 9, vectorlessCount: 0, activeVectorDimension: 0 }
+      return base(channel, ...args)
+    })
+
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+    await renderPage()
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+
+    await vi.waitFor(() => expect(button('重试第 2 章')).toBeTruthy())
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('第 2、3、4、5、6 等 6 章定稿恢复失败'))
+    expect(document.body.textContent).toContain('第 2 章恢复失败：磁盘空间不足')
+    expect(button('重试第 6 章')).toBeTruthy()
+    const details = host!.querySelector<HTMLDetailsElement>('.pi-notice details')
+    expect(details).toBeTruthy()
+    expect(details!.open).toBe(false)
+    expect(details!.querySelector('summary')?.textContent).toContain('查看其余 1 章失败原因')
+
+    await click('重试第 2 章')
+    await vi.waitFor(() => expect(restoreCalls).toEqual([[10, 20, 30, 40, 50, 60, 70], [20]]))
+    await vi.waitFor(() => expect(button('重试第 2 章')).toBeUndefined())
+    expect(button('重试第 3 章')).toBeTruthy()
+    expect(host!.querySelector('.pi-notice details')).toBeNull()
+
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) }))
+    await vi.waitFor(() => expect(button('重试第 3 章')).toBeUndefined())
+  })
+
+  it('恢复字词后重新读取最新索引状态：已配置检索模型且存在缺语义分片时弹带按钮通知并防重入，未配置时不弹误导入口', async () => {
+    const base = invoke.getMockImplementation()!
+    let missing = [{ chapterNumber: 3, draftId: 30, status: 'recoverable' as const }]
+    let vectorless = 0
+    let embeddingConfigured = true
+    let resolveBackfill!: () => void
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:restore-final-chapters') {
+        missing = []
+        vectorless = 2
+        return { success: true, restored: 1, restoredDraftIds: [30], failed: [] }
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        return { embeddingConfigured, canRebuild: embeddingConfigured, totalChunks: 9, vectorlessCount: vectorless, activeVectorDimension: embeddingConfigured ? 768 : 0 }
+      }
+      if (channel === 'kb:backfill-vectors') {
+        return new Promise(resolve => { resolveBackfill = () => resolve({ success: true, processed: 2, failed: 0 }) })
+      }
+      return base(channel, ...args)
+    })
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    expect(button('补全语义索引')).toBeUndefined()
+
+    await click('恢复定稿检索')
+    const toastAction = await vi.waitFor(() => {
+      const btn = [...document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button')]
+        .find(node => node.textContent?.trim() === '补全语义索引')
+      expect(btn).toBeTruthy()
+      return btn!
+    })
+    expect(document.querySelector('.pi-toast:not([data-exiting])')?.textContent).toContain('已恢复 1 章定稿的字词检索')
+    expect(document.querySelector('.pi-toast:not([data-exiting])')?.textContent).toContain('当前已启用检索模型，可顺手补全语义索引。')
+
+    await act(async () => {
+      toastAction.click()
+      button('补全语义索引')?.click()
+    })
+    await vi.waitFor(() => expect(invoke.mock.calls.filter(([channel]) => channel === 'kb:backfill-vectors')).toHaveLength(1))
+    await act(async () => resolveBackfill())
+
+    embeddingConfigured = false
+    missing = [{ chapterNumber: 4, draftId: 40, status: 'recoverable' as const }]
+    await click('刷新资料')
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect([...document.querySelectorAll('.pi-toast:not([data-exiting])')]
+      .some(node => node.textContent?.includes('已恢复 1 章定稿的字词检索'))).toBe(true))
+    expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false)
+    expect([...host!.querySelectorAll('button')].find(node => node.textContent?.trim() === '补全语义索引')).toBeUndefined()
+    await vi.waitFor(() => expect(button('补全语义索引')).toBeUndefined())
+
+    embeddingConfigured = true
+    vectorless = 0
+    missing = [{ chapterNumber: 5, draftId: 50, status: 'recoverable' as const }]
+    const prevImpl = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:restore-final-chapters') {
+        missing = []
+        vectorless = 0
+        return { success: true, restored: 1, restoredDraftIds: [50], failed: [] }
+      }
+      return prevImpl(channel, ...args)
+    })
+    await click('刷新资料')
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(missing).toEqual([]))
+    expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false)
+  })
+
+  it.each([
+    { locale: 'zh-CN' as const, menu: '更多操作', open: '清空创作资料…', confirmLabel: '清空创作资料', retainedFinalCount: 1, expectedToast: '已清空创作资料，已保留 1 篇定稿章节。' },
+    { locale: 'zh-CN' as const, menu: '更多操作', open: '清空创作资料…', confirmLabel: '清空创作资料', retainedFinalCount: 0, expectedToast: '已清空创作资料，当前无已入库定稿章节，正文不受影响。' },
+    { locale: 'en-US' as const, menu: 'More actions', open: 'Clear planning material…', confirmLabel: 'Clear planning material', retainedFinalCount: 1, expectedToast: 'Planning material cleared. Kept 1 final chapter.' },
+    { locale: 'en-US' as const, menu: 'More actions', open: 'Clear planning material…', confirmLabel: 'Clear planning material', retainedFinalCount: 3, expectedToast: 'Planning material cleared. Kept 3 final chapters.' },
+    { locale: 'en-US' as const, menu: 'More actions', open: 'Clear planning material…', confirmLabel: 'Clear planning material', retainedFinalCount: 0, expectedToast: 'Planning material cleared. No final chapters are stored here yet, and your manuscript is untouched.' },
+    { locale: 'ja-JP' as const, menu: 'その他の操作', open: '創作資料を消去…', confirmLabel: '創作資料を消去', retainedFinalCount: 2, expectedToast: '創作資料を消去しました。定稿済みの章2件を保持しています。' },
+    { locale: 'ja-JP' as const, menu: 'その他の操作', open: '創作資料を消去…', confirmLabel: '創作資料を消去', retainedFinalCount: 0, expectedToast: '創作資料を消去しました。登録済みの定稿の章はなく、本文に影響はありません。' },
+  ])('$locale 清空创作资料正向反馈保留定稿数（retained=$retainedFinalCount）', async ({ locale, menu, open, confirmLabel, retainedFinalCount, expectedToast }) => {
+    useLocaleStore.setState({ locale: copyLocale(locale), interfaceLocale: locale })
+    const success = vi.spyOn(toast, 'success').mockImplementation(() => undefined)
+    const base = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel, ...args) => channel === 'kb:clear-all'
+      ? { success: true, removedCount: 2, retainedFinalCount, retainedProtectedCount: 0 }
+      : base(channel, ...args))
+    await renderPage()
+    await click(menu)
+    await click(open)
+    await click(confirmLabel)
+    await vi.waitFor(() => expect(success).toHaveBeenCalledWith(expectedToast))
+    expect(expectedToast).not.toMatch(IMPLEMENTATION_TERMS)
+  })
+
+  it.each([
+    {
+      locale: 'zh-CN' as const, menu: '更多操作', open: '清空创作资料…', confirmLabel: '清空创作资料',
+      removedCount: 2, retainedProtectedCount: 1, retainedFinalCount: 1, tone: 'success' as const,
+      expectedToast: '已清理 2 份创作资料，保留 1 份受保护资料与 1 篇定稿章节。',
+    },
+    {
+      locale: 'zh-CN' as const, menu: '更多操作', open: '清空创作资料…', confirmLabel: '清空创作资料',
+      removedCount: 2, retainedProtectedCount: 1, retainedFinalCount: 0, tone: 'success' as const,
+      expectedToast: '已清理 2 份创作资料，保留 1 份受保护资料，当前无已入库定稿章节，正文不受影响。',
+    },
+    {
+      locale: 'zh-CN' as const, menu: '更多操作', open: '清空创作资料…', confirmLabel: '清空创作资料',
+      removedCount: 0, retainedProtectedCount: 2, retainedFinalCount: 1, tone: 'info' as const,
+      expectedToast: '无可清理的创作资料，已保留 2 份受保护资料与 1 篇定稿章节。',
+    },
+    {
+      locale: 'zh-CN' as const, menu: '更多操作', open: '清空创作资料…', confirmLabel: '清空创作资料',
+      removedCount: 0, retainedProtectedCount: 1, retainedFinalCount: 0, tone: 'info' as const,
+      expectedToast: '无可清理的创作资料，已保留 1 份受保护资料，当前无已入库定稿章节，正文不受影响。',
+    },
+    {
+      locale: 'en-US' as const, menu: 'More actions', open: 'Clear planning material…', confirmLabel: 'Clear planning material',
+      removedCount: 2, retainedProtectedCount: 1, retainedFinalCount: 3, tone: 'success' as const,
+      expectedToast: 'Removed 2 planning materials. Kept 1 protected item and 3 final chapters.',
+    },
+    {
+      locale: 'en-US' as const, menu: 'More actions', open: 'Clear planning material…', confirmLabel: 'Clear planning material',
+      removedCount: 0, retainedProtectedCount: 2, retainedFinalCount: 0, tone: 'info' as const,
+      expectedToast: 'No planning material was removed. Kept 2 protected items. No final chapters are stored here yet, and your manuscript is untouched.',
+    },
+    {
+      locale: 'ja-JP' as const, menu: 'その他の操作', open: '創作資料を消去…', confirmLabel: '創作資料を消去',
+      removedCount: 2, retainedProtectedCount: 1, retainedFinalCount: 2, tone: 'success' as const,
+      expectedToast: '創作資料を2件削除し、保護された資料1件と定稿済みの章2件を保持しました。',
+    },
+    {
+      locale: 'ja-JP' as const, menu: 'その他の操作', open: '創作資料を消去…', confirmLabel: '創作資料を消去',
+      removedCount: 0, retainedProtectedCount: 1, retainedFinalCount: 1, tone: 'info' as const,
+      expectedToast: '削除対象の創作資料はありませんでした。保護された資料1件と定稿済みの章1件を保持しています。',
+    },
+  ])('$locale 存在受保护旧资料时清空回执如实反馈（removed=$removedCount, protected=$retainedProtectedCount, final=$retainedFinalCount）', async ({
+    locale, menu, open, confirmLabel, removedCount, retainedProtectedCount, retainedFinalCount, tone, expectedToast,
+  }) => {
+    useLocaleStore.setState({ locale: copyLocale(locale), interfaceLocale: locale })
+    const spy = vi.spyOn(toast, tone).mockImplementation(() => undefined)
+    const base = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel, ...args) => channel === 'kb:clear-all'
+      ? { success: true, removedCount, retainedFinalCount, retainedProtectedCount }
+      : base(channel, ...args))
+    await renderPage()
+    await click(menu)
+    await click(open)
+    await click(confirmLabel)
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledWith(expectedToast))
+    expect(expectedToast).not.toMatch(IMPLEMENTATION_TERMS)
+  })
+
+  it.each([
+    {
+      locale: 'en-US' as const,
+      restoreLabel: 'Restore search',
+      retry2: 'Retry chapter 2',
+      summaryPattern: /Show 1 more failed chapter/,
+      failureLinePattern: /Chapter 2 failed:/,
+    },
+    {
+      locale: 'ja-JP' as const,
+      restoreLabel: '検索を復元',
+      retry2: '第2章を再試行',
+      summaryPattern: /ほか1章の失敗理由を表示/,
+      failureLinePattern: /第2章の復元に失敗しました：/,
+    },
+  ])('$locale 下定稿恢复部分失败展示多语言失败章号、折叠与单章重试，且不含实现术语', async ({ locale, restoreLabel, retry2, summaryPattern, failureLinePattern }) => {
+    useLocaleStore.setState({ locale: copyLocale(locale), interfaceLocale: locale })
+    const base = invoke.getMockImplementation()!
+    const missing = [2, 3, 4, 5, 6, 7].map(n => ({ chapterNumber: n, draftId: n * 10, status: 'recoverable' as const }))
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:restore-final-chapters') {
+        return {
+          success: false,
+          restored: 0,
+          restoredDraftIds: [],
+          failed: missing.map(item => ({ draftId: item.draftId, chapterNumber: item.chapterNumber, error: 'KNOWLEDGE_BASE_UNWRITABLE' })),
+          error: 'KNOWLEDGE_BASE_UNWRITABLE',
+        }
+      }
+      return base(channel, ...args)
+    })
+    const words = wordCollector()
+    await renderPage()
+    await vi.waitFor(() => expect(button(restoreLabel)).toBeTruthy())
+    await click(restoreLabel)
+    await vi.waitFor(() => expect(button(retry2)).toBeTruthy())
+    words.snap()
+    expect(document.body.textContent).toMatch(failureLinePattern)
+    expect(host!.querySelector('.pi-notice details summary')?.textContent).toMatch(summaryPattern)
+    expect(words.all()).not.toMatch(IMPLEMENTATION_TERMS)
+    expect(words.all()).not.toMatch(/KNOWLEDGE_BASE_UNWRITABLE/)
+  })
+
+  it('单章重试进行中禁用批量与其余重试按钮；切换作品后旧的补全语义索引通知自动收起', async () => {
+    const base = invoke.getMockImplementation()!
+    let missing = [
+      { chapterNumber: 2, draftId: 20, status: 'recoverable' as const },
+      { chapterNumber: 3, draftId: 30, status: 'recoverable' as const },
+    ]
+    let finishRetry!: () => void
+    let callCount = 0
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:restore-final-chapters') {
+        callCount += 1
+        if (callCount === 1) {
+          return {
+            success: false,
+            restored: 0,
+            restoredDraftIds: [],
+            failed: [
+              { draftId: 20, chapterNumber: 2, error: 'KNOWLEDGE_BASE_UNWRITABLE' },
+              { draftId: 30, chapterNumber: 3, error: 'KNOWLEDGE_BASE_DISK_FULL' },
+            ],
+            error: 'KNOWLEDGE_BASE_UNWRITABLE',
+          }
+        }
+        return new Promise(resolve => {
+          finishRetry = () => {
+            missing = [{ chapterNumber: 3, draftId: 30, status: 'recoverable' }]
+            resolve({ success: true, restored: 1, restoredDraftIds: [20], failed: [] })
+          }
+        })
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        return { embeddingConfigured: true, canRebuild: true, totalChunks: 9, vectorlessCount: 3, activeVectorDimension: 768 }
+      }
+      return base(channel, ...args)
+    })
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(button('重试第 2 章')).toBeTruthy())
+
+    await click('重试第 2 章')
+    expect(button('重试中…')?.disabled).toBe(true)
+    expect(button('重试第 3 章')?.disabled).toBe(true)
+    expect(button('恢复定稿检索')?.disabled).toBe(true)
+
+    await act(async () => finishRetry())
+    await vi.waitFor(() => expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(true))
+
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) }))
+    await vi.waitFor(() => expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false))
+  })
+
+  it('离开知识库页签卸载、模拟 openProject 先卸载再换书、切回书房置空作品与卸载后状态回包均不残留或补弹引导通知', async () => {
+    const base = invoke.getMockImplementation()!
+    let missing = [{ chapterNumber: 2, draftId: 20, status: 'recoverable' as const }]
+    let holdNextStatus = false
+    let releaseStatus!: () => void
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:restore-final-chapters') {
+        missing = []
+        return { success: true, restored: 1, restoredDraftIds: [20], failed: [] }
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        const status = { embeddingConfigured: true, canRebuild: true, totalChunks: 9, vectorlessCount: 3, activeVectorDimension: 768 }
+        if (holdNextStatus) {
+          holdNextStatus = false
+          return new Promise(resolve => { releaseStatus = () => resolve(status) })
+        }
+        return status
+      }
+      return base(channel, ...args)
+    })
+    const liveActionButtons = () => [...document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button')]
+      .filter(node => node.textContent?.trim() === '补全语义索引')
+
+    await act(async () => root!.render(<StageWorkspace library={false} focus={false} />))
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(1))
+
+    await act(async () => useEditorStore.getState().setActiveTab(`version-history:${encodeURIComponent(session.projectPath)}`))
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(0))
+
+    missing = [{ chapterNumber: 3, draftId: 30, status: 'recoverable' }]
+    await act(async () => useEditorStore.getState().setActiveTab(KB_TAB))
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(1))
+
+    await act(async () => useEditorStore.getState().clearProjectTabs(session.projectPath))
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(0))
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) }))
+    expect(liveActionButtons()).toHaveLength(0)
+
+    setActiveProjectSessionContext(session)
+    await act(async () => {
+      useProjectStore.setState({ currentProject: project() })
+      useEditorStore.setState({
+        tabs: [{ id: KB_TAB, name: '知识库', type: 'knowledge', projectKey: session.projectPath }],
+        activeTabId: KB_TAB,
+      })
+    })
+    missing = [{ chapterNumber: 4, draftId: 40, status: 'recoverable' }]
+    await renderPage()
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(1))
+
+    setActiveProjectSessionContext(null)
+    await act(async () => useProjectStore.setState({ currentProject: null }))
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(0))
+
+    await act(async () => root!.render(null))
+    setActiveProjectSessionContext(session)
+    missing = [{ chapterNumber: 5, draftId: 50, status: 'recoverable' }]
+    await act(async () => useProjectStore.setState({ currentProject: project() }))
+    await renderPage()
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    holdNextStatus = true
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(releaseStatus).toBeTypeOf('function'))
+    await act(async () => root!.render(null))
+    await act(async () => releaseStatus())
+    await Promise.resolve()
+    expect(liveActionButtons()).toHaveLength(0)
+  })
+
+  it('恢复后点击右侧栏补全语义索引立即收起旧引导通知且不重复触发；执行清空资料同样同步收起旧引导通知', async () => {
+    const base = invoke.getMockImplementation()!
+    let missing = [{ chapterNumber: 3, draftId: 30, status: 'recoverable' as const }]
+    let vectorless = 0
+    let resolveBackfill!: () => void
+    let resolveClear!: () => void
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:restore-final-chapters') {
+        missing = []
+        vectorless = 2
+        return { success: true, restored: 1, restoredDraftIds: [30], failed: [] }
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        return { embeddingConfigured: true, canRebuild: true, totalChunks: 9, vectorlessCount: vectorless, activeVectorDimension: 768 }
+      }
+      if (channel === 'kb:backfill-vectors') {
+        return new Promise(resolve => {
+          resolveBackfill = () => {
+            vectorless = 0
+            resolve({ success: true, processed: 2, failed: 0 })
+          }
+        })
+      }
+      if (channel === 'kb:clear-all') {
+        return new Promise(resolve => {
+          resolveClear = () => resolve({ success: true, removedCount: 2, retainedFinalCount: 1, retainedProtectedCount: 0 })
+        })
+      }
+      return base(channel, ...args)
+    })
+    const liveActionButtons = () => [...document.querySelectorAll<HTMLButtonElement>('.pi-toast:not([data-exiting]) button')]
+      .filter(node => node.textContent?.trim() === '补全语义索引')
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(1))
+    const staleToastButton = liveActionButtons()[0]!
+    const sidebarButton = await vi.waitFor(() => {
+      const btn = [...document.querySelectorAll<HTMLButtonElement>('.stage-kb-search button')]
+        .find(node => node.textContent?.trim() === '补全语义索引')
+      expect(btn).toBeTruthy()
+      return btn!
+    })
+
+    await act(async () => sidebarButton.click())
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(0))
+    await vi.waitFor(() => expect(resolveBackfill).toBeTypeOf('function'))
+    await act(async () => resolveBackfill())
+    await vi.waitFor(() => expect([...document.querySelectorAll('.pi-toast:not([data-exiting])')]
+      .some(node => node.textContent?.includes('检索已重建：处理了 2 段资料'))).toBe(true))
+    expect(liveActionButtons()).toHaveLength(0)
+
+    await act(async () => staleToastButton.click())
+    expect(invoke.mock.calls.filter(([channel]) => channel === 'kb:backfill-vectors')).toHaveLength(1)
+
+    missing = [{ chapterNumber: 4, draftId: 40, status: 'recoverable' }]
+    await click('刷新资料')
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(1))
+
+    await click('更多操作')
+    await click('清空创作资料…')
+    await click('清空创作资料')
+    await vi.waitFor(() => expect(liveActionButtons()).toHaveLength(0))
+    await vi.waitFor(() => expect(resolveClear).toBeTypeOf('function'))
+    await act(async () => resolveClear())
+    await vi.waitFor(() => expect([...document.querySelectorAll('.pi-toast:not([data-exiting])')]
+      .some(node => node.textContent?.includes('已清空创作资料，已保留 1 篇定稿章节。'))).toBe(true))
+    expect(liveActionButtons()).toHaveLength(0)
+  })
+
+  it('部分恢复失败在等待索引状态期间切换作品，不会把旧作品的失败错误通知弹到新作品', async () => {
+    const base = invoke.getMockImplementation()!
+    const missing = [
+      { chapterNumber: 1, draftId: 10, status: 'recoverable' as const },
+      { chapterNumber: 2, draftId: 20, status: 'recoverable' as const },
+    ]
+    let statusCalls = 0
+    let releaseAfterRestoreStatus!: () => void
+    invoke.mockImplementation(async (channel, ...args) => {
+      if (channel === 'kb:missing-final-chapters') return missing
+      if (channel === 'kb:restore-final-chapters') {
+        return {
+          success: false,
+          restored: 1,
+          restoredDraftIds: [10],
+          failed: [{ draftId: 20, chapterNumber: 2, error: 'KNOWLEDGE_BASE_UNWRITABLE' }],
+          error: 'KNOWLEDGE_BASE_UNWRITABLE',
+        }
+      }
+      if (channel === 'kb:get-vector-rebuild-status') {
+        statusCalls += 1
+        const status = { embeddingConfigured: true, canRebuild: true, totalChunks: 9, vectorlessCount: 2, activeVectorDimension: 768 }
+        if (statusCalls === 2) {
+          return new Promise(resolve => { releaseAfterRestoreStatus = () => resolve(status) })
+        }
+        return status
+      }
+      return base(channel, ...args)
+    })
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => undefined)
+    const successSpy = vi.spyOn(toast, 'success').mockImplementation(() => undefined)
+
+    await renderPage()
+    await vi.waitFor(() => expect(button('恢复定稿检索')).toBeTruthy())
+    await click('恢复定稿检索')
+    await vi.waitFor(() => expect(releaseAfterRestoreStatus).toBeTypeOf('function'))
+
+    const next = { projectId: '灯塔', projectPath: 'C:/novels/lighthouse', leaseId: '另一次打开' }
+    setActiveProjectSessionContext(next)
+    await act(async () => useProjectStore.setState({ currentProject: project({ id: next.projectId, path: next.projectPath, sessionLease: next.leaseId }) }))
+
+    await act(async () => releaseAfterRestoreStatus())
+    await Promise.resolve()
+    expect(errorSpy).not.toHaveBeenCalled()
+    expect(successSpy).not.toHaveBeenCalled()
+    expect([...document.querySelectorAll('.pi-toast:not([data-exiting]) button')].some(node => node.textContent?.trim() === '补全语义索引')).toBe(false)
+    expect(button('重试第 2 章')).toBeUndefined()
   })
 })
 

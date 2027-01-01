@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 type IpcHandler = (...args: unknown[]) => Promise<unknown>
-interface ListedDocument { id: string; fileName: string; role: string }
+interface ListedDocument { id: string; fileName: string; role: string; protectedMaterial?: boolean }
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, IpcHandler>(),
@@ -418,7 +418,9 @@ it('清空创作资料只删除已确认的资料，保留拆书、定稿和旧�
   await addChunks(mocks.projectPath, 'legacy', '原文.txt', ['旧版的灯塔'])
   mocks.chapters.set('legacy', 1)
 
-  expect(await call('kb:clear-all', mocks.projectPath, [material.docId, second.docId, 'novel', 'legacy', 'unknown', chapter.docId])).toEqual({ success: true })
+  expect(await call('kb:clear-all', mocks.projectPath, [material.docId, second.docId, 'novel', 'legacy', 'unknown', chapter.docId])).toEqual({
+    success: true, removedCount: 2, retainedFinalCount: 2, retainedProtectedCount: 1,
+  })
   expect((await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)).map(item => item.id).sort())
     .toEqual(['legacy', 'novel', 'unknown', chapter.docId, newMaterial.docId].sort())
   expect(fs.existsSync(copyFileOf(material.docId))).toBe(false)
@@ -533,13 +535,19 @@ it('首章检索写入失败仍补回后两章，重试只补首章', async () =
   const db = await getConnection(mocks.projectPath)
   vi.spyOn(db, 'createTable').mockRejectedValueOnce(new Error('KNOWLEDGE_BASE_UNWRITABLE'))
   expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toMatchObject({
-    success: false, restored: 2, error: 'KNOWLEDGE_BASE_UNWRITABLE',
+    success: false,
+    restored: 2,
+    restoredDraftIds: [2, 3],
+    failed: [{ draftId: 1, chapterNumber: 1, error: 'KNOWLEDGE_BASE_UNWRITABLE' }],
+    error: 'KNOWLEDGE_BASE_UNWRITABLE',
   })
   expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([{ chapterNumber: 1, draftId: 1, status: 'recoverable' }])
   expect(readKnowledgeCopy(getProjectDataRoot(mocks.projectPath), 'id1')).toBeNull()
   const hits = await call<{ docId: string; text: string }[]>('kb:search', '雾钟', 5, mocks.projectPath)
   expect(hits.map(({ docId, text }) => [docId, text]).sort()).toEqual([['id2', '雾钟坠入海里'], ['id3', '雾钟深埋海底']])
-  expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toMatchObject({ success: true, restored: 1 })
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [1])).toEqual({
+    success: true, restored: 1, restoredDraftIds: [1], failed: [],
+  })
   expect(await library()).toHaveLength(3)
 })
 
@@ -597,8 +605,12 @@ it('第二章副本落盘失败，保留第一章和旧副本并继续第三章'
     rename(from, to)
   })
   try {
-    expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toMatchObject({
-      success: false, restored: 2, error: 'KNOWLEDGE_BASE_UNWRITABLE',
+    expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toEqual({
+      success: false,
+      restored: 2,
+      restoredDraftIds: [1, 3],
+      failed: [{ draftId: 2, chapterNumber: 2, error: 'KNOWLEDGE_BASE_UNWRITABLE' }],
+      error: 'KNOWLEDGE_BASE_UNWRITABLE',
     })
   } finally { fail.mockRestore() }
   expect(readKnowledgeCopy(root, 'id2')).toEqual(copy)
@@ -623,4 +635,119 @@ it('检索写入期间旧副本被手改，原样保留手改且不把旧稿放�
   expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([])
   expect(await call('kb:read-protected-final-copy', 3, mocks.projectPath)).toBe(edited.content)
   expect(readKnowledgeCopy(root, 'old')).toEqual(edited)
+})
+
+it('多章恢复各章失败原因分别回报，单章按 draftId 重试只补该章', async () => {
+  const root = getProjectDataRoot(mocks.projectPath)
+  threeFinalChapters()
+  const rename = fs.renameSync
+  const fail = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+    if (to === copyFileOf('id1')) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+    if (to === copyFileOf('id3')) throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+    rename(from, to)
+  })
+  try {
+    expect(await call('kb:restore-final-chapters', mocks.projectPath, [1, 2, 3])).toEqual({
+      success: false,
+      restored: 1,
+      restoredDraftIds: [2],
+      failed: [
+        { draftId: 1, chapterNumber: 1, error: 'KNOWLEDGE_BASE_DISK_FULL' },
+        { draftId: 3, chapterNumber: 3, error: 'KNOWLEDGE_BASE_UNWRITABLE' },
+      ],
+      error: 'KNOWLEDGE_BASE_DISK_FULL',
+    })
+  } finally { fail.mockRestore() }
+
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [3])).toEqual({
+    success: true,
+    restored: 1,
+    restoredDraftIds: [3],
+    failed: [],
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([{ chapterNumber: 1, draftId: 1, status: 'recoverable' }])
+  expect(readKnowledgeCopy(root, 'id3')?.content).toBe('雾钟深埋海底')
+})
+
+it('清空创作资料返回准确保留定稿数，无定稿时返回 0 且与定稿书架一致', async () => {
+  const onlyMaterial = await importMaterial('纯创作资料', '设定.txt')
+  expect(await call('kb:clear-all', mocks.projectPath, [onlyMaterial.docId])).toEqual({
+    success: true, removedCount: 1, retainedFinalCount: 0, retainedProtectedCount: 0,
+  })
+
+  const planning = await importMaterial('新的提纲', '提纲.txt')
+  const chapter1 = await importChapter('第一章正文', '第1章 启程.txt')
+  const chapter2 = await importChapter('第二章正文', '第2章 夜航.txt')
+  mocks.chapters.set(chapter1.docId, 1)
+  mocks.chapters.set(chapter2.docId, 2)
+  await addChunks(mocks.projectPath, 'ref-book', '拆书.txt', ['参考片段'], undefined, undefined, { corpusKind: 'reference' })
+
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>('kb:clear-all', mocks.projectPath, [planning.docId])
+  const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
+  const finalShelfCount = listed.filter(doc => doc.role === 'finalized-chapter').length
+  expect(cleared).toEqual({ success: true, removedCount: 1, retainedFinalCount: finalShelfCount, retainedProtectedCount: 0 })
+  expect(finalShelfCount).toBe(2)
+})
+
+it('普通资料与受保护旧资料并存时，清空回执如实返回删除数与保留受保护资料数且与创作资料书架一致', async () => {
+  const first = await importMaterial('普通资料一', '设定一.txt')
+  const second = await importMaterial('普通资料二', '设定二.txt')
+  await addChunks(mocks.projectPath, 'legacy-protected', '旧版地名.txt', ['旧版地名表内容'])
+  const chapter = await importChapter('第一章正文', '第1章 雾钟.txt')
+  mocks.chapters.set(chapter.docId, 1)
+
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>(
+    'kb:clear-all', mocks.projectPath, [first.docId, second.docId],
+  )
+  const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
+  const planningShelfCount = listed.filter(doc => doc.role === 'author-material').length
+  const finalShelfCount = listed.filter(doc => doc.role === 'finalized-chapter').length
+  expect(cleared).toEqual({
+    success: true,
+    removedCount: 2,
+    retainedFinalCount: finalShelfCount,
+    retainedProtectedCount: planningShelfCount,
+  })
+  expect(planningShelfCount).toBe(1)
+  expect(finalShelfCount).toBe(1)
+})
+
+it('仅有受保护旧资料时，清空回执返回 removedCount 为 0 并如实上报保留受保护资料数', async () => {
+  await addChunks(mocks.projectPath, 'legacy-only', '旧版设定.txt', ['仅受保护的旧版灯塔资料'])
+  const chapter = await importChapter('第一章正文', '第1章 雾钟.txt')
+  mocks.chapters.set(chapter.docId, 1)
+
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>(
+    'kb:clear-all', mocks.projectPath, ['legacy-only'],
+  )
+  const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
+  expect(cleared).toEqual({
+    success: true,
+    removedCount: 0,
+    retainedFinalCount: 1,
+    retainedProtectedCount: 1,
+  })
+  expect(listed.map(doc => doc.id).sort()).toEqual(['legacy-only', chapter.docId].sort())
+  expect(await call('kb:search', '灯塔', 5, mocks.projectPath)).toHaveLength(1)
+})
+
+it('存在未确认的可清理创作资料时，不删除该资料且不计入受保护资料保留数', async () => {
+  const confirmed = await importMaterial('已确认清空的资料', '设定一.txt')
+  const unconfirmed = await importMaterial('确认后新导入的潮汐资料', '设定二.txt')
+  const chapter = await importChapter('第一章正文', '第1章 雾钟.txt')
+  mocks.chapters.set(chapter.docId, 1)
+
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>(
+    'kb:clear-all', mocks.projectPath, [confirmed.docId],
+  )
+  const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
+  expect(cleared).toEqual({
+    success: true,
+    removedCount: 1,
+    retainedFinalCount: 1,
+    retainedProtectedCount: 0,
+  })
+  expect(listed.map(doc => doc.id).sort()).toEqual([unconfirmed.docId, chapter.docId].sort())
+  expect(listed.find(doc => doc.id === unconfirmed.docId)?.protectedMaterial).toBeUndefined()
+  expect(await call('kb:search', '潮汐资料', 5, mocks.projectPath)).toHaveLength(1)
 })

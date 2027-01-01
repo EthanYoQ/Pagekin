@@ -217,6 +217,28 @@ export interface MissingFinalChapter {
   status: 'recoverable' | 'conflict' | 'unverified' | 'unreadable'
 }
 
+export interface FinalChapterRestoreFailure {
+  draftId: number
+  chapterNumber: number
+  error: string
+}
+
+export interface RestoreFinalChaptersResult {
+  success: boolean
+  restored: number
+  restoredDraftIds?: number[]
+  failed?: FinalChapterRestoreFailure[]
+  error?: string
+}
+
+export interface ClearPlanningMaterialsResult {
+  success: boolean
+  removedCount?: number
+  retainedFinalCount?: number
+  retainedProtectedCount?: number
+  error?: string
+}
+
 export interface KnowledgeCopyView {
   available: boolean
   content?: string
@@ -1445,8 +1467,8 @@ export interface KnowledgeBaseChannels {
   'kb:fill-document-vectors': { args: [docId: string, expectedProjectPath: string]; return: AppResult<{ success: boolean }> }
   'kb:missing-final-chapters': { args: [expectedProjectPath: string, draftId?: number]; return: AppResult<MissingFinalChapter[]> }
   'kb:read-protected-final-copy': { args: [draftId: number, expectedProjectPath: string]; return: AppResult<string | null> }
-  'kb:restore-final-chapters': { args: [expectedProjectPath: string, draftIds: number[]]; return: { success: boolean; restored: number; error?: string } }
-  'kb:clear-all': { args: [expectedProjectPath: string, confirmedIds: string[]]; return: { success: boolean; error?: string } }
+  'kb:restore-final-chapters': { args: [expectedProjectPath: string, draftIds: number[]]; return: RestoreFinalChaptersResult }
+  'kb:clear-all': { args: [expectedProjectPath: string, confirmedIds: string[]]; return: ClearPlanningMaterialsResult }
   'kb:stats': { args: [expectedProjectPath: string]; return: AppResult<{ documentCount: number; totalChunks: number; vectorDimension: number }> }
   'dialog:select-knowledge-files': { args: []; return: ExternalFileGrant[] | null }
   'kb:get-vectorless-count': { args: [expectedProjectPath: string]; return: AppResult<{ count: number }> }

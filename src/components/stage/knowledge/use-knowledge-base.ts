@@ -12,12 +12,19 @@ import {
   createPlanningMaterialWorkflow,
 } from '../../../services/workflows/planning-material-workflow'
 import { globalEventBus } from '../../../shared/event-bus'
-import type { MissingFinalChapter, ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
+import type {
+  ClearPlanningMaterialsResult,
+  FinalChapterRestoreFailure,
+  MissingFinalChapter,
+  ModelProfile,
+  ProjectSessionContext,
+} from '../../../shared/ipc-channels'
+import type { InterfaceLocale } from '../../../i18n/types'
 import type { ReferenceArchiveSummary } from '../../../shared/import-run'
 import { ignoreFailure } from '../../../shared/ignore-failure'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
 import type { PlanningImportConflict, PlanningImportOutcome, PlanningReplacement, SameNameChoice } from '../../../shared/planning-import'
-import { projectPathKey, sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
+import { projectPathKey, projectSessionContextFromProject, sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { knowledgeDraftDirty, type KnowledgeDraft } from '../../../stores/editor-store'
 import { useLLMStore } from '../../../stores/llm-store'
 import { routeModelId } from '../../../services/model-routing'
@@ -36,15 +43,194 @@ import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore, workflowResourceConflictMessage, workflowResourceKey } from '../../../stores/workflow-store'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { toast } from '../../ui/Toast'
+import { pushToast } from '../../ui/ToastStack'
 import { markUsed } from '../../usage-stats/usage-stats-store'
 import { pluralEn } from '../../../shared/plural-en'
-import { note, type AuthorNote, type Failure } from '../../../shared/failure'
+import { authorOwned, note, type AuthorNote, type Failure } from '../../../shared/failure'
 
 const EMPTY_STATS: KBStatsData = { documentCount: 0, totalChunks: 0, vectorDimension: 0 }
 export const EMPTY_DRAFT: KnowledgeDraft = { docId: null, copy: null, content: '' }
+export const VISIBLE_RESTORE_FAILURE_LIMIT = 5
+
+const CHAPTER_LIST_SEPARATOR: Record<InterfaceLocale, string> = {
+  'zh-CN': '、',
+  'en-US': ', ',
+  'ja-JP': '・',
+}
+
+interface RestoreActionToastHandle {
+  session: ProjectSessionContext
+  dismiss: () => void
+  cleanup: () => void
+}
+
+let activeRestoreActionToast: RestoreActionToastHandle | null = null
+
+function matchesProjectSession(
+  project: ReturnType<typeof useProjectStore.getState>['currentProject'],
+  session: ProjectSessionContext,
+): boolean {
+  const current = projectSessionContextFromProject(project)
+  return current !== null && sameProjectSessionContext(current, session) && isProjectSessionCurrent(session)
+}
+
+function dismissRestoreActionToast(session?: ProjectSessionContext): void {
+  const current = activeRestoreActionToast
+  if (!current) return
+  if (session && !sameProjectSessionContext(current.session, session)) return
+  activeRestoreActionToast = null
+  current.cleanup()
+  current.dismiss()
+}
+
+function showRestoreActionToast(
+  session: ProjectSessionContext,
+  input: { message: string; actionLabel: string; onAction: () => void },
+): void {
+  dismissRestoreActionToast()
+  let active = true
+  let unsubscribeProject = () => {}
+  let unsubscribeRebuild = () => {}
+  const cleanup = () => {
+    if (!active) return
+    active = false
+    unsubscribeProject()
+    unsubscribeRebuild()
+    if (activeRestoreActionToast?.cleanup === cleanup) activeRestoreActionToast = null
+  }
+  const rebuildKey = projectPathKey(session.projectPath)
+  unsubscribeProject = useProjectStore.subscribe(state => {
+    if (!matchesProjectSession(state.currentProject, session)) {
+      dismissRestoreActionToast(session)
+    }
+  })
+  unsubscribeRebuild = useKnowledgeRebuildStore.subscribe(state => {
+    if ((rebuildKey && state.byProject.has(rebuildKey)) || isKnowledgeBackfillRunning(session)) {
+      dismissRestoreActionToast(session)
+    }
+  })
+  const dismiss = pushToast({
+    tone: 'ok',
+    message: input.message,
+    duration: 8000,
+    onDismiss: cleanup,
+    actions: [{
+      label: input.actionLabel,
+      emphasis: 'secondary',
+      onClick: () => {
+        if (!active) return
+        if (isProjectSessionCurrent(session)) input.onAction()
+      },
+    }],
+  })
+  activeRestoreActionToast = { session, dismiss, cleanup }
+  if (!matchesProjectSession(useProjectStore.getState().currentProject, session)) {
+    dismissRestoreActionToast(session)
+  }
+}
+
+function notifyClearedPlanningMaterials(
+  result: ClearPlanningMaterialsResult,
+  text: (zh: string, en: string, ja: string) => string,
+): void {
+  const retainedFinal = result.retainedFinalCount
+  const retainedProtected = result.retainedProtectedCount ?? 0
+  if (retainedProtected > 0) {
+    const removed = result.removedCount ?? 0
+    if (removed === 0) {
+      if (typeof retainedFinal === 'number') {
+        toast.info(retainedFinal > 0
+          ? text(
+              `无可清理的创作资料，已保留 ${retainedProtected} 份受保护资料与 ${retainedFinal} 篇定稿章节。`,
+              `No planning material was removed. Kept ${retainedProtected} protected ${pluralEn(retainedProtected, 'item')} and ${retainedFinal} final ${pluralEn(retainedFinal, 'chapter')}.`,
+              `削除対象の創作資料はありませんでした。保護された資料${retainedProtected}件と定稿済みの章${retainedFinal}件を保持しています。`,
+            )
+          : text(
+              `无可清理的创作资料，已保留 ${retainedProtected} 份受保护资料，当前无已入库定稿章节，正文不受影响。`,
+              `No planning material was removed. Kept ${retainedProtected} protected ${pluralEn(retainedProtected, 'item')}. No final chapters are stored here yet, and your manuscript is untouched.`,
+              `削除対象の創作資料はありませんでした。保護された資料${retainedProtected}件を保持しています。登録済みの定稿の章はなく、本文に影響はありません。`,
+            ))
+        return
+      }
+      toast.info(text(
+        `无可清理的创作资料，已保留 ${retainedProtected} 份受保护资料，正文和定稿章节不受影响。`,
+        `No planning material was removed. Kept ${retainedProtected} protected ${pluralEn(retainedProtected, 'item')}. Your manuscript and final chapters are untouched.`,
+        `削除対象の創作資料はありませんでした。保護された資料${retainedProtected}件を保持しています。本文と定稿済みの章に影響はありません。`,
+      ))
+      return
+    }
+    if (typeof retainedFinal === 'number') {
+      toast.success(retainedFinal > 0
+        ? text(
+            `已清理 ${removed} 份创作资料，保留 ${retainedProtected} 份受保护资料与 ${retainedFinal} 篇定稿章节。`,
+            `Removed ${removed} planning ${pluralEn(removed, 'material')}. Kept ${retainedProtected} protected ${pluralEn(retainedProtected, 'item')} and ${retainedFinal} final ${pluralEn(retainedFinal, 'chapter')}.`,
+            `創作資料を${removed}件削除し、保護された資料${retainedProtected}件と定稿済みの章${retainedFinal}件を保持しました。`,
+          )
+        : text(
+            `已清理 ${removed} 份创作资料，保留 ${retainedProtected} 份受保护资料，当前无已入库定稿章节，正文不受影响。`,
+            `Removed ${removed} planning ${pluralEn(removed, 'material')}. Kept ${retainedProtected} protected ${pluralEn(retainedProtected, 'item')}. No final chapters are stored here yet, and your manuscript is untouched.`,
+            `創作資料を${removed}件削除し、保護された資料${retainedProtected}件を保持しました。登録済みの定稿の章はなく、本文に影響はありません。`,
+          ))
+      return
+    }
+    toast.success(text(
+      `已清理 ${removed} 份创作资料，保留 ${retainedProtected} 份受保护资料，正文和定稿章节不受影响。`,
+      `Removed ${removed} planning ${pluralEn(removed, 'material')}. Kept ${retainedProtected} protected ${pluralEn(retainedProtected, 'item')}. Your manuscript and final chapters are untouched.`,
+      `創作資料を${removed}件削除し、保護された資料${retainedProtected}件を保持しました。本文と定稿済みの章に影響はありません。`,
+    ))
+    return
+  }
+  if (typeof retainedFinal === 'number') {
+    toast.success(retainedFinal > 0
+      ? text(
+          `已清空创作资料，已保留 ${retainedFinal} 篇定稿章节。`,
+          `Planning material cleared. Kept ${retainedFinal} final ${pluralEn(retainedFinal, 'chapter')}.`,
+          `創作資料を消去しました。定稿済みの章${retainedFinal}件を保持しています。`,
+        )
+      : text(
+          '已清空创作资料，当前无已入库定稿章节，正文不受影响。',
+          'Planning material cleared. No final chapters are stored here yet, and your manuscript is untouched.',
+          '創作資料を消去しました。登録済みの定稿の章はなく、本文に影響はありません。',
+        ))
+    return
+  }
+  toast.success(text(
+    '已清空创作资料，正文和定稿章节不受影响。',
+    'Planning material cleared. Your manuscript and final chapters are untouched.',
+    '創作資料を消去しました。本文と定稿済みの章に影響はありません。',
+  ))
+}
 
 function knowledgeFailureMessage(result: { error?: string; errorCode?: string; failure?: Failure }, summary: AuthorNote): string {
   return failureText(currentInterfaceLocale(), titledFailure(summary, resultFailure(result)))
+}
+
+function restoreFailureSummary(failed: readonly FinalChapterRestoreFailure[], locale: InterfaceLocale): AuthorNote {
+  const [first] = failed
+  if (failed.length === 1 && first) {
+    return note(
+      '第 {chapter} 章定稿恢复失败',
+      'Could not restore final chapter {chapter}.',
+      '第{chapter}章の定稿検索を復元できませんでした。',
+      { chapter: first.chapterNumber },
+    )
+  }
+  const separator = CHAPTER_LIST_SEPARATOR[locale]
+  const shown = failed.slice(0, VISIBLE_RESTORE_FAILURE_LIMIT).map(item => item.chapterNumber).join(separator)
+  if (failed.length <= VISIBLE_RESTORE_FAILURE_LIMIT) {
+    return note(
+      '第 {chapters} 章定稿恢复失败',
+      'Could not restore final chapters {chapters}.',
+      '第{chapters}章の定稿検索を復元できませんでした。',
+      { chapters: authorOwned(shown) },
+    )
+  }
+  return note(
+    '第 {chapters} 等 {count} 章定稿恢复失败',
+    'Could not restore final chapters {chapters} ({count} total).',
+    '第{chapters}章など{count}章の定稿検索を復元できませんでした。',
+    { chapters: authorOwned(shown), count: failed.length },
+  )
 }
 
 function isUnconfiguredArchiveChannelError(error: unknown): boolean {
@@ -72,7 +258,7 @@ export function useKnowledgeIndex() {
   const text = useLocaleStore(s => s.text)
   const [status, setStatus] = useState<VectorRebuildStatus | null>(null)
   const [statusError, setStatusError] = useState('')
-  const [backfilling, setBackfilling] = useState(false)
+  const [backfillingLocal, setBackfillingLocal] = useState(false)
   const statusReads = useRef(new LatestRequestGate())
   const refreshStatus = useRef<() => void>(() => {})
 
@@ -102,8 +288,12 @@ export function useKnowledgeIndex() {
     }
   }, [])
 
-  const projectPath = useProjectStore(s => s.currentProject?.path)
-  const sessionLease = useProjectStore(s => s.currentProject?.sessionLease)
+  const currentProject = useProjectStore(s => s.currentProject)
+  const projectPath = currentProject?.path
+  const sessionLease = currentProject?.sessionLease
+  const currentSession = projectSessionContextFromProject(currentProject)
+  const backfillActive = useKnowledgeRebuildStore(() => isKnowledgeBackfillRunning(currentSession))
+  const backfilling = backfillingLocal || backfillActive
   const models = useLLMStore(s => s.models)
   const embeddingModelId = useLLMStore(s => s.defaultEmbeddingModelId)
   const rebuilding = useKnowledgeRebuild()
@@ -151,9 +341,11 @@ export function useKnowledgeIndex() {
   const backfill = useCallback(async () => {
     const projectSession = captureProjectSession(useProjectStore.getState().currentProject)
     if (!projectSession) return
+    dismissRestoreActionToast(projectSession)
+    if (isKnowledgeBackfillRunning(projectSession) || getKnowledgeRebuild(projectSession.projectPath)) return
     const expectedProjectPath = projectSession.projectPath
     setKnowledgeBackfillRunning(projectSession, true)
-    setBackfilling(true)
+    setBackfillingLocal(true)
     try {
       const result = await ipc.invokeWithProjectSession(projectSession, 'kb:backfill-vectors', expectedProjectPath)
       if (!isProjectSessionCurrent(projectSession)) return
@@ -172,7 +364,7 @@ export function useKnowledgeIndex() {
     } finally {
       setKnowledgeBackfillRunning(projectSession, false)
       if (isProjectSessionCurrent(projectSession)) {
-        setBackfilling(false)
+        setBackfillingLocal(false)
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath: expectedProjectPath, projectSession })
       }
     }
@@ -181,7 +373,7 @@ export function useKnowledgeIndex() {
   const reset = useCallback(() => {
     setStatus(null)
     setStatusError('')
-    setBackfilling(false)
+    setBackfillingLocal(false)
   }, [])
 
   return { status, statusError, backfilling, rebuilding, loadStatus, refreshIndexStatus, backfill, reset }
@@ -192,7 +384,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   const sessionLease = useProjectStore(s => s.currentProject?.sessionLease)
   const text = useLocaleStore(s => s.text)
   const index = useKnowledgeIndex()
-  const { loadStatus, refreshIndexStatus, reset: resetIndex } = index
+  const { loadStatus, refreshIndexStatus, reset: resetIndex, backfill } = index
   const [documents, setDocuments] = useState<KBDocument[]>([])
   const [referenceArchives, setReferenceArchives] = useState<ReferenceArchiveSummary[]>([])
   const [archiveError, setArchiveError] = useState('')
@@ -218,11 +410,27 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   }, [resetResults])
   const [topK, setTopK] = useState(10)
   const [clearing, setClearing] = useState(false)
-  const [restoring, setRestoring] = useState(false)
+  const [restoringAll, setRestoringAll] = useState(false)
+  const [restoringDraftIds, setRestoringDraftIds] = useState<ReadonlySet<number>>(() => new Set())
+  const restoring = restoringAll || restoringDraftIds.size > 0
+  const restoreTokenRef = useRef<symbol | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      dismissRestoreActionToast()
+    }
+  }, [])
+  const [restoreFailuresState, setRestoreFailuresState] = useState<{ session: ProjectSessionContext; items: FinalChapterRestoreFailure[] } | null>(null)
   const [finalCheck, setFinalCheck] = useState<{ session: ProjectSessionContext; items: MissingFinalChapter[]; failed: boolean }>()
   const currentCheck = finalCheck?.session.leaseId === sessionLease ? finalCheck : undefined
   const missingFinals = currentCheck?.items ?? []
   const recoverable = missingFinals.filter(item => item.status === 'recoverable')
+  const recoverableIds = new Set(recoverable.map(item => item.draftId))
+  const restoreFailures = restoreFailuresState !== null && restoreFailuresState.session.leaseId === sessionLease
+    ? restoreFailuresState.items.filter(item => recoverableIds.has(item.draftId))
+    : []
   const blocked = missingFinals.filter(item => item.status !== 'recoverable')
   const [protectedCopy, setProtectedCopy] = useState<{ chapterNumber: number; content: string; leaseId: string } | null>(null)
   const [importing, setImporting] = useState(false)
@@ -291,6 +499,14 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
           items: value ?? (previous && sameProjectSessionContext(previous.session, projectSession) ? previous.items : []),
           failed: value === undefined,
         }))
+        if (value !== undefined) {
+          const validRecoverableIds = new Set(value.filter(item => item.status === 'recoverable').map(item => item.draftId))
+          setRestoreFailuresState(previous => {
+            if (!previous || !sameProjectSessionContext(previous.session, projectSession)) return null
+            const kept = previous.items.filter(item => validRecoverableIds.has(item.draftId))
+            return kept.length > 0 ? { session: projectSession, items: kept } : null
+          })
+        }
       })
       void ignoreFailure('Could not read which materials search has not caught up with; the list shows no marks', async () => {
         const stale = unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:list-stale-documents', expectedProjectPath))
@@ -324,7 +540,10 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
   useEffect(() => { openDocumentRef.current = openDocument })
 
   useEffect(() => {
-    if (!projectPath || !sessionLease) return
+    if (!projectPath || !sessionLease) {
+      dismissRestoreActionToast()
+      return
+    }
     const sessionKey = JSON.stringify([projectPath, sessionLease])
     const switched = openedSession.current !== null && openedSession.current !== sessionKey
     openedSession.current = sessionKey
@@ -343,7 +562,11 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         resetIndex()
         setLoadError('')
         setClearing(false)
-        setRestoring(false)
+        restoreTokenRef.current = null
+        dismissRestoreActionToast()
+        setRestoringAll(false)
+        setRestoringDraftIds(new Set())
+        setRestoreFailuresState(null)
         setFinalCheck(undefined)
         setProtectedCopy(null)
       } else if (restoredDraft.current) {
@@ -451,26 +674,89 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     }
   }
 
-  const restoreFinalChapters = async () => {
+  const notifyRestoredFinalChapters = async (projectSession: ProjectSessionContext, restored: number) => {
+    const summary = text(
+      `已恢复 ${restored} 章定稿的字词检索`,
+      `Restored keyword search for ${restored} final ${pluralEn(restored, 'chapter')}.`,
+      `定稿済みの${restored}章のキーワード検索を復元しました。`,
+    )
+    const freshStatus = await ignoreFailure('未读到恢复后的检索索引状态', async () =>
+      unwrapKnowledgeValue(await ipc.invokeWithProjectSession(projectSession, 'kb:get-vector-rebuild-status', projectSession.projectPath)),
+    )
+    if (!mountedRef.current || !isProjectSessionCurrent(projectSession)) return
+    const canBackfill = freshStatus?.embeddingConfigured === true
+      && freshStatus.vectorlessCount > 0
+      && !freshStatus.rebuilding
+      && !getKnowledgeRebuild(projectSession.projectPath)
+      && !isKnowledgeBackfillRunning(projectSession)
+    if (!canBackfill) {
+      toast.success(summary)
+      return
+    }
+    const detail = text(
+      '当前已启用检索模型，可顺手补全语义索引。',
+      'A retrieval model is enabled. Complete semantic search now if needed.',
+      '検索モデルが有効です。このまま意味検索のインデックスも補完できます。',
+    )
+    showRestoreActionToast(projectSession, {
+      message: `${summary}\n\n${detail}`,
+      actionLabel: text('补全语义索引', 'Complete semantic index', '意味索引を補完'),
+      onAction: () => {
+        void backfill()
+      },
+    })
+  }
+
+  const restoreFinalChapters = async (draftIds?: readonly number[]) => {
     const projectSession = currentCheck?.session
-    if (!isProjectSessionCurrent(projectSession) || restoring || !recoverable.length) return
+    if (!isProjectSessionCurrent(projectSession) || restoreTokenRef.current !== null) return
+    const targets = draftIds === undefined
+      ? recoverable.map(item => item.draftId)
+      : [...new Set(draftIds)].filter(id => recoverableIds.has(id))
+    if (targets.length === 0) return
     const projectPath = projectSession.projectPath
-    setRestoring(true)
+    const isBatch = draftIds === undefined
+    const token = Symbol()
+    restoreTokenRef.current = token
+    dismissRestoreActionToast(projectSession)
+    if (isBatch) setRestoringAll(true)
+    else setRestoringDraftIds(new Set(targets))
     try {
-      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:restore-final-chapters', projectPath, recoverable.map(item => item.draftId))
+      const result = await ipc.invokeWithProjectSession(projectSession, 'kb:restore-final-chapters', projectPath, targets)
       if (!isProjectSessionCurrent(projectSession)) return
+      const failedItems = Array.isArray(result.failed) ? result.failed : []
+      const attemptedSet = new Set(targets)
+      const restoredSet = new Set(result.restoredDraftIds ?? [])
+      if (mountedRef.current) {
+        setRestoreFailuresState(previous => {
+          const kept = previous && sameProjectSessionContext(previous.session, projectSession)
+            ? previous.items.filter(item => !attemptedSet.has(item.draftId) && !restoredSet.has(item.draftId))
+            : []
+          const merged = [...kept, ...failedItems].sort((left, right) => left.chapterNumber - right.chapterNumber)
+          return merged.length > 0 ? { session: projectSession, items: merged } : null
+        })
+      }
       if (result.restored > 0) {
-        toast.success(text(`已恢复 ${result.restored} 章定稿的字词检索`, `Restored keyword search for ${result.restored} final ${pluralEn(result.restored, 'chapter')}.`, `定稿済みの${result.restored}章のキーワード検索を復元しました。`))
+        await notifyRestoredFinalChapters(projectSession, result.restored)
+        if (!isProjectSessionCurrent(projectSession)) return
       }
       if (!result.success) {
-        toast.error(knowledgeFailureMessage(result, note('恢复定稿检索失败', 'Could not restore final chapter search.', '定稿の検索を復元できませんでした。')))
+        const summary = failedItems.length > 0
+          ? restoreFailureSummary(failedItems, currentInterfaceLocale())
+          : note('恢复定稿检索失败', 'Could not restore final chapter search.', '定稿の検索を復元できませんでした。')
+        const firstFailure = failedItems[0] ? { error: failedItems[0].error } : result
+        toast.error(knowledgeFailureMessage(firstFailure, summary))
       }
     } catch (error) {
       if (isProjectSessionCurrent(projectSession)) toast.error(failureText(currentInterfaceLocale(), reasonOf(error)))
     } finally {
+      if (restoreTokenRef.current === token) restoreTokenRef.current = null
       if (isProjectSessionCurrent(projectSession)) {
-        setRestoring(false)
-        clearResults()
+        if (mountedRef.current) {
+          setRestoringAll(false)
+          setRestoringDraftIds(new Set())
+          clearResults()
+        }
         globalEventBus.emit('REFRESH_RESOURCE', { resources: ['all'], projectPath, projectSession })
       }
     }
@@ -481,6 +767,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
       toast.error(text('项目已切换，本次清空操作已取消', 'The project changed, so the clear operation was cancelled', 'プロジェクトが切り替わったため、今回の消去をキャンセルしました。'))
       return
     }
+    dismissRestoreActionToast(projectSession)
     const expectedProjectPath = projectSession.projectPath
     setClearing(true)
     try {
@@ -490,7 +777,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
         const open = readDraft()
         if (open.docId && confirmedIds.includes(open.docId) && !knowledgeDraftDirty(open)) setDraft(EMPTY_DRAFT)
         clearResults()
-        toast.success(text('已删除所选创作资料', 'Selected planning material removed.', '対象の創作資料を削除しました。'))
+        notifyClearedPlanningMaterials(result, text)
       } else {
         toast.error(knowledgeFailureMessage(result, note('清空创作资料失败', 'Could not clear planning material.', '創作資料を消去できませんでした。')))
       }
@@ -611,7 +898,7 @@ export function useKnowledgeBase(draftSlot?: KnowledgeDraftSlot) {
     selectedDocId, documentCopy, draftContent, setDraftContent, discardDraft, documentBusy, dirty,
     openDocument, saveDocument,
     searchQuery, setSearchQuery, topK, setTopK, changeLimit, searchResults, setSearchResults, searchedQuery, clearResults, searching, search,
-    clearing, clearAll, restoring, restoreFinalChapters, missingCount: recoverable.length, blocked, finalCheckFailed: currentCheck?.failed,
+    clearing, clearAll, restoring, restoringAll, restoringDraftIds, restoreFailures, restoreFinalChapters, missingCount: recoverable.length, blocked, finalCheckFailed: currentCheck?.failed,
     viewProtectedCopy, protectedCopy: protectedCopy?.leaseId === sessionLease ? protectedCopy : null, closeProtectedCopy: () => setProtectedCopy(null),
     importing, importPlanningMaterials,
   }
