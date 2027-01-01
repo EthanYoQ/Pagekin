@@ -293,7 +293,9 @@ export async function openFromLibraryAt(page, name, index) {
 
 export async function openChapter(page, number) {
   if (!await chapterList(page).isVisible()) await stageButton(page, '正文').click()
-  await chapterButton(page, number).click()
+  const button = chapterButton(page, number)
+  await button.click()
+  await button.and(page.locator('[aria-current="page"]')).waitFor({ state: 'visible' })
   await prose(page).waitFor({ state: 'visible' })
   return prose(page)
 }

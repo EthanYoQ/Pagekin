@@ -119,7 +119,7 @@ export default function PostProcessSteps({
     locked,
     postProcessStatus === undefined,
   )
-  const { status, loading, steps } = postProcessStatus ?? fallbackPostStatus
+  const { status, loading, refreshing, steps } = postProcessStatus ?? fallbackPostStatus
   const missingCopy = useMissingFinalCopy(chapterNumber, draftId, !finalizing && Boolean(status?.steps.kb_import?.ok))
   const fallbackRegen = usePostProcessRegenerationState({
     chapterNumber,
@@ -184,15 +184,24 @@ export default function PostProcessSteps({
   const done = rows.filter(row => row.presentation === 'success').length
   const total = rows.filter(row => row.presentation !== 'retired').length
   const cardRetry = steps.some(row => row.presentation === 'failed' && plan.card.includes(row.key))
+  const checkingStatus = loading || refreshing || missingCopy === 'checking'
+  const summary = finalizing && steps.length === 0
+    ? text('处理中', 'In progress', '処理中')
+    : loading && !finalizing
+      ? text('正在读取…', 'Loading…', '読み込み中…')
+      : text(`${done} / ${total} 完成`, `${done} / ${total} done`, `${done} / ${total} 完了`)
 
   return (
-    <section ref={section} className="stage-ch-post" aria-label={text('定稿后处理', 'Post-finalization steps', '定稿後処理')}>
+    <section
+      ref={section}
+      className="stage-ch-post"
+      aria-label={text('定稿后处理', 'Post-finalization steps', '定稿後処理')}
+      aria-busy={checkingStatus || undefined}
+    >
       <div className="stage-ch-post-head">
         <h2 className="stage-ch-post-title">
           {text('定稿后处理', 'After finalization', '定稿後処理')}
-          <small>{finalizing && steps.length === 0
-            ? text('处理中', 'In progress', '処理中')
-            : text(`${done} / ${total} 完成`, `${done} / ${total} done`, `${done} / ${total} 完了`)}</small>
+          <small>{summary}</small>
         </h2>
         {cardRetry && (
           <Button variant="secondary" size="sm" disabled={locked} onClick={onRetryFailed}>
