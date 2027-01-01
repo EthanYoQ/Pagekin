@@ -68,7 +68,7 @@ async function clearAllBlueprintsThenContinue(context) {
   const blueprintFailed = await untilRunStatus(roots, ['failed'], styleFailed)
   assert.equal(blueprintFailed.stage, 'blueprints', `第二次停在蓝图反推：${JSON.stringify(blueprintFailed)}`)
   assert.deepEqual(blueprintRows(roots).map(row => [row.chapter_number, row.title]),
-    [[1, '作者自拟第1章'], ...[2, 3, 4].map(number => [number, `反推第${number}章`])], '第 2 到 4 章第一批已提交，第 1 章是作者的，第 5 到 7 章未提交')
+    [[1, '作者自拟第1章'], ...[2, 3, 4, 5, 6].map(number => [number, `反推第${number}章`])], '第 2 到 6 章已提交，第 1 章是作者的，第 7 章未提交')
 
   await blueprint.open(page)
   await blueprint.pageMenu(page, '清空全部蓝图…')

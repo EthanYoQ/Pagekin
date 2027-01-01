@@ -5,7 +5,20 @@ import path from 'node:path'
 
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
+import { FAKE_MODEL } from './fake-model.mjs'
 import { EMPTY_BOOK, enableLegacyNonIsolatedReference, inferenceReply, seedEmptyBook, stripLegacyReferenceIsolation } from './import-infer-scenarios.mjs'
+
+const MULTI_CHAPTER_MODEL = Object.freeze({
+  ...FAKE_MODEL,
+  maxTokens: 16_384,
+  capabilities: {
+    contextWindowTokens: 128_000,
+    maxOutputTokens: 16_384,
+    reasoning: false,
+    structuredOutput: true,
+    usage: true,
+  },
+})
 
 const Database = createRequire(import.meta.url)('better-sqlite3')
 const settle = page => page.waitForTimeout(400)
@@ -108,5 +121,9 @@ async function rewriteBlueprintBeforeSyncThenContinue(context) {
 }
 
 export const I975_SCENARIOS = {
-  'i975-rewrite-before-sync-continue': { model: true, setup: seedEmptyBook, run: rewriteBlueprintBeforeSyncThenContinue },
+  'i975-rewrite-before-sync-continue': {
+    model: true,
+    setup: context => seedEmptyBook(context, { model: MULTI_CHAPTER_MODEL }),
+    run: rewriteBlueprintBeforeSyncThenContinue,
+  },
 }

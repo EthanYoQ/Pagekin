@@ -426,7 +426,7 @@ export const BLUEPRINT_SCENARIOS = {
     await blueprint.planItem(page, 6).getByText('第二盏灯亮起').waitFor({ state: 'visible' })
   } },
 
-  'blueprint-overwrite': { model: false, setup: seedStageSample, run: async ({ page }) => {
+  'blueprint-overwrite': { model: true, setup: seedStageSample, run: async ({ page }) => {
     await blueprint.open(page)
     await blueprint.openGenerate(page)
     const dialog = blueprint.generateDialog(page)

@@ -26,7 +26,7 @@ export const TITLE_1159_SCENARIOS = {
     return { badge: await arch.badge(page, 'synopsis').innerText(), head: second.split('\n')[0] }
   } },
 
-  'outline-1159-bare-hint': { model: false, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: BARE_LAST } }), run: async ({ page }) => {
+  'outline-1159-bare-hint': { model: true, setup: seedArch({ clear: ['synopsis'], totalChapters: 24, core: { synopsis: BARE_LAST } }), run: async ({ page }) => {
     await arch.waitReady(page)
     await arch.section(page, 'synopsis').getByRole('button', { name: '选章节范围生成…' }).click()
     await arch.dialog(page).waitFor({ state: 'visible' })
