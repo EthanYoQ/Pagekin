@@ -502,6 +502,54 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     })
   })
 
+  it('parses multi-stage frontmatter values into canonical stage lists while preserving single-stage shape', () => {
+    const commaSeparated = inspectWritingSkillMarkdown('---\nname: multi-stage\nstage: "planning, drafting"\n---\n守住因果与场景。')
+    expect(commaSeparated).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const chineseList = inspectLocalWritingSkill('---\n名称：跨阶段约束\n适用阶段：设定与规划、章节正文\n---\n保持连续性。')
+    expect(chineseList).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const flowSequence = inspectWritingSkillMarkdown('---\nname: reordered\nstage: [drafting, planning, drafting]\n---\nTrack beats.')
+    expect(flowSequence.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+
+    const allStages = inspectWritingSkillMarkdown('---\nname: universal\nstage: all\n---\nKeep voice steady.')
+    expect(allStages.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting', 'review', 'refinement'],
+    })
+
+    const chineseAllStages = inspectLocalWritingSkill('---\n名称：全流程\n阶段：全阶段\n---\n保持风格统一。')
+    expect(chineseAllStages.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting', 'review', 'refinement'],
+    })
+
+    const singleStage = inspectWritingSkillMarkdown('---\nname: single\nstage: drafting\n---\nFocus on action.')
+    expect(singleStage.metadata.stage).toBe('drafting')
+    expect('stages' in singleStage.metadata).toBe(false)
+
+    const invalidMixed = inspectWritingSkillMarkdown('---\nname: mixed\nstage: planning, unknown-stage\n---\nFocus on action.')
+    expect(invalidMixed.metadata.stage).toBeUndefined()
+    expect('stages' in invalidMixed.metadata).toBe(false)
+  })
+
   it('does not misclassify Chinese craft metaphors like 工具人 or 叙事工具 as tool-dependency while still catching real tool instructions', () => {
     const craftProse = inspectInstalledWritingSkill(`---
 名称：去AI味叙事打磨

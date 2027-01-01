@@ -85,4 +85,49 @@ describe('global configuration corruption boundary', () => {
 
     expect(JSON.parse(fs.readFileSync(configPath, 'utf8'))).toEqual({ defaultModelId: null, theme: 'light', stageModelIds: { review: 'reviewer' } })
   })
+
+  it('omits dead autoSaveInterval on fresh config and silently ignores legacy autoSaveInterval on read and write', async () => {
+    const fresh = await handler('config:get')({}) as Record<string, unknown>
+    expect(Object.hasOwn(fresh, 'autoSaveInterval')).toBe(false)
+
+    await expect(handler('config:set')({}, { theme: 'light' })).resolves.toEqual({ success: true })
+    const configPath = path.join(velaHome, 'config.json')
+    const created = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>
+    expect(created.theme).toBe('light')
+    expect(Object.hasOwn(created, 'autoSaveInterval')).toBe(false)
+
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        theme: 'dark',
+        defaultModelId: 'model-1',
+        editorFontSize: 18,
+        editorFontFamily: 'Noto Serif SC',
+        locale: 'en-US',
+        autoSaveInterval: 30,
+      }),
+      'utf8',
+    )
+
+    const loaded = await handler('config:get')({}) as Record<string, unknown>
+    expect(loaded).toEqual({
+      theme: 'dark',
+      defaultModelId: 'model-1',
+      editorFontSize: 18,
+      editorFontFamily: 'Noto Serif SC',
+      locale: 'en-US',
+    })
+    expect(Object.hasOwn(loaded, 'autoSaveInterval')).toBe(false)
+
+    await expect(handler('config:set')({}, { theme: 'light', autoSaveInterval: 60 })).resolves.toEqual({ success: true })
+    const saved = JSON.parse(fs.readFileSync(configPath, 'utf8')) as Record<string, unknown>
+    expect(saved).toEqual({
+      theme: 'light',
+      defaultModelId: 'model-1',
+      editorFontSize: 18,
+      editorFontFamily: 'Noto Serif SC',
+      locale: 'en-US',
+    })
+    expect(Object.hasOwn(saved, 'autoSaveInterval')).toBe(false)
+  })
 })

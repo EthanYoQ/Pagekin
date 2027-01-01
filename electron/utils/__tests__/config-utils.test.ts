@@ -147,4 +147,53 @@ describe('config-utils', () => {
     })
     expect(fs.readdirSync(velaHome)).toEqual(['config.json'])
   })
+
+  it('omits dead autoSaveInterval from defaults and strips legacy autoSaveInterval while preserving other settings', async () => {
+    const velaHome = createTemporaryDirectory()
+    vi.stubEnv('AI_NOVEL_VELA_HOME', velaHome)
+    const target = createTemporaryDirectory()
+    vi.stubEnv('AI_NOVEL_APP_DATA_HOME', target)
+    const configUtils = await import('../config-utils')
+    expect(Object.hasOwn(configUtils.DEFAULT_GLOBAL_CONFIG, 'autoSaveInterval')).toBe(false)
+
+    const migration = await import('../../services/global-data-migration')
+    const result = migration.runGlobalDataMigration({
+      legacySource: velaHome,
+      canonicalTarget: target,
+      userData: createTemporaryDirectory(),
+      exclusiveAccess: true,
+    })
+    migration.activateGlobalData(result)
+
+    expect(configUtils.updateGlobalConfig(config => ({ ...config, theme: 'light' }))).toBe(true)
+    const freshWritten = JSON.parse(fs.readFileSync(configUtils.GLOBAL_CONFIG_PATH, 'utf-8')) as Record<string, unknown>
+    expect(freshWritten.theme).toBe('light')
+    expect(Object.hasOwn(freshWritten, 'autoSaveInterval')).toBe(false)
+
+    fs.writeFileSync(
+      configUtils.GLOBAL_CONFIG_PATH,
+      JSON.stringify({
+        theme: 'dark',
+        defaultModelId: null,
+        editorFontSize: 18,
+        editorFontFamily: 'Noto Serif SC',
+        autoSaveInterval: 30,
+        locale: 'en-US',
+        customSetting: 'preserve-me',
+      }),
+      'utf-8',
+    )
+
+    expect(configUtils.updateGlobalConfig(config => ({ ...config, theme: 'light' }))).toBe(true)
+    const migratedWritten = JSON.parse(fs.readFileSync(configUtils.GLOBAL_CONFIG_PATH, 'utf-8')) as Record<string, unknown>
+    expect(migratedWritten).toEqual({
+      theme: 'light',
+      defaultModelId: null,
+      editorFontSize: 18,
+      editorFontFamily: 'Noto Serif SC',
+      locale: 'en-US',
+      customSetting: 'preserve-me',
+    })
+    expect(Object.hasOwn(migratedWritten, 'autoSaveInterval')).toBe(false)
+  })
 })

@@ -308,6 +308,62 @@ describe('writing skill settings', () => {
     expect(library?.querySelector('button[aria-label="「自然语言润色」更多操作"]')).not.toBeNull()
   })
 
+  it('displays both planning and drafting stages for builtin:long-form-continuity across trilingual library, viewer, forked editor, and import preview', async () => {
+    const continuityCard = () => container?.querySelector('li[data-skill-card="builtin:long-form-continuity"]')
+    expect(continuityCard()?.textContent).toContain('Best for Planning, Chapter drafting')
+
+    await act(async () => useLocaleStore.getState().setLocale('ja-JP'))
+    expect(continuityCard()?.textContent).toContain('設定と計画・章の本文向け')
+
+    await act(async () => useLocaleStore.getState().setLocale('zh-CN'))
+    expect(continuityCard()?.textContent).toContain('适合 设定与规划、章节正文')
+
+    await act(async () => {
+      await page.getByRole('button', { name: '查看 长篇连续性与场景推进', exact: true }).click()
+    })
+    const viewer = page.getByRole('dialog')
+    await expect.element(viewer).toBeVisible()
+    await expect.element(viewer).toHaveTextContent('适合 设定与规划、章节正文')
+
+    await act(async () => {
+      await viewer.getByRole('button', { name: '复制并编辑…', exact: true }).click()
+    })
+    const editor = page.getByRole('dialog')
+    await expect.element(editor).toBeVisible()
+    const editorTextarea = editor.getByLabelText('SKILL.md 内容').element() as HTMLTextAreaElement
+    expect(editorTextarea.value).toContain('stage: "planning, drafting"')
+    await expect.element(editor).toHaveTextContent('设定与规划、章节正文')
+
+    await act(async () => {
+      await editor.getByRole('button', { name: '取消', exact: true }).click()
+    })
+
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'skills:pick-local') {
+        return {
+          success: true,
+          cancelled: false,
+          inspection: {
+            ...localInspection,
+            metadata: {
+              ...localInspection.metadata,
+              name: 'dual-stage-skill',
+              stage: 'planning',
+              stages: ['planning', 'drafting'],
+            },
+            suggestedStage: 'planning',
+          },
+        }
+      }
+      return ipcResult(channel)
+    })
+
+    const importDialog = await openImportDialog('zh-CN')
+    await act(async () => importDialog.getByRole('button', { name: '选择文件夹' }).click())
+    const candidateCard = importDialog.getByRole('group', { name: '待安装的 Skill' })
+    await expect.element(candidateCard).toHaveTextContent('适合 设定与规划、章节正文')
+  })
+
   it('keeps builtin skills listed and shows the error when the project skill folder cannot be checked (#964)', async () => {
     await act(async () => root?.unmount())
     invoke.mockImplementation(async (channel: string) => {
