@@ -256,7 +256,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
     return (
       <p key={item.draftId} className="stage-kb-restore-failure">
         <span>{text(`第 ${n} 章恢复失败：${reason}`, `Chapter ${n} failed: ${reason}`, `第${n}章の復元に失敗しました：${reason}`)}</span>
-        <Button variant="text" size="sm" disabled={kb.restoring || kb.clearing} onClick={() => void kb.restoreFinalChapters([item.draftId])}>
+        <Button variant="text" size="sm" disabled={kb.restoring || kb.clearing || kb.resolvingProtectedCopy} onClick={() => void kb.restoreFinalChapters([item.draftId])}>
           {retrying ? text('重试中…', 'Retrying…', '再試行中…') : text(`重试第 ${n} 章`, `Retry chapter ${n}`, `第${n}章を再試行`)}
         </Button>
       </p>
@@ -293,7 +293,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                     items: [{
                       id: 'clear-kb',
                       label: text('清空创作资料…', 'Clear planning material…', '創作資料を消去…'),
-                      disabled: !documentsKnown || kb.clearing || kb.restoring || kb.importing || dirty || documentBusy || clearable.length === 0,
+                      disabled: !documentsKnown || kb.clearing || kb.restoring || kb.resolvingProtectedCopy || kb.importing || dirty || documentBusy || clearable.length === 0,
                       onSelect: () => {
                         const session = captureProjectSession(project)
                         if (session) setClearRequest({ session, ids: clearable.map(doc => doc.id) })
@@ -426,7 +426,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
             <Notice
               tone="warn"
               title={text(`有 ${kb.missingCount} 章定稿还查不到`, `${kb.missingCount} final ${pluralEn(kb.missingCount, 'chapter')} missing from search`, `定稿済みの${kb.missingCount}章が検索できません`)}
-              actions={<Button variant="secondary" size="sm" disabled={kb.restoring || kb.clearing} onClick={() => void kb.restoreFinalChapters()}>
+              actions={<Button variant="secondary" size="sm" disabled={kb.restoring || kb.clearing || kb.resolvingProtectedCopy} onClick={() => void kb.restoreFinalChapters()}>
                 {kb.restoringAll ? text('恢复中…', 'Restoring…', '復元中…') : text('恢复定稿检索', 'Restore search', '検索を復元')}
               </Button>}
             >
@@ -454,7 +454,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                 if (item.status === 'conflict') return (
                   <p key={item.draftId}>
                     {text('旧副本有改动，已保留。', 'The edited copy was kept.', '変更のある旧コピーを残しました。')}
-                    <Button variant="text" size="sm" onClick={() => void kb.viewProtectedCopy(item)}>
+                    <Button variant="text" size="sm" disabled={kb.restoring || kb.clearing || kb.resolvingProtectedCopy} onClick={() => void kb.viewProtectedCopy(item)}>
                       {text(`查看第 ${n} 章旧副本`, `View old copy of chapter ${n}`, `第${n}章の旧コピーを表示`)}
                     </Button>
                   </p>
@@ -600,7 +600,7 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
                   <Button
                     variant="secondary"
                     size="sm"
-                    disabled={index.backfilling || kb.restoring || kb.clearing}
+                    disabled={index.backfilling || kb.restoring || kb.clearing || kb.resolvingProtectedCopy}
                     aria-busy={index.backfilling || undefined}
                     onClick={() => void index.backfill()}
                   >
@@ -714,15 +714,50 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
           }}
         />
         <SameNameDialog conflicts={sameName.subject} onChoose={sameName.answer} />
-        {kb.protectedCopy && <InkDialog
-          open
-          onOpenChange={open => { if (!open) kb.closeProtectedCopy() }}
-          title={text(`第 ${kb.protectedCopy.chapterNumber} 章旧副本`, `Chapter ${kb.protectedCopy.chapterNumber} · Old copy`, `第${kb.protectedCopy.chapterNumber}章の旧コピー`)}
-          description={text('可以复制全文另存为创作资料。原定稿不变。', 'Copy the text to save it as planning material. The final chapter stays unchanged.', '全文をコピーして創作資料として保存できます。定稿は変わりません。')}
-          footer={<Button variant="secondary" onClick={kb.closeProtectedCopy}>{text('关闭', 'Close', '閉じる')}</Button>}
-        >
-          <textarea className="stage-kb-editor" readOnly rows={10} aria-label={text('旧副本全文', 'Old copy text', '旧コピーの全文')} value={kb.protectedCopy.content} />
-        </InkDialog>}
+        {kb.protectedCopy && (() => {
+          const protectedCopyEmpty = !kb.protectedCopy.content.trim()
+          const chapterNumber = kb.protectedCopy.chapterNumber
+          return (
+            <InkDialog
+              open
+              keepOnOutsideClick={kb.resolvingProtectedCopy}
+              onOpenChange={open => { if (!open && !kb.resolvingProtectedCopy) kb.closeProtectedCopy() }}
+              title={text(`第 ${chapterNumber} 章旧副本`, `Chapter ${chapterNumber} · Old copy`, `第${chapterNumber}章の旧コピー`)}
+              description={protectedCopyEmpty
+                ? text(
+                    `这份旧副本内容为空，可直接用当前定稿重新同步第 ${chapterNumber} 章检索并消除告警。原定稿正文不变。`,
+                    `This old copy is empty. You can resync search for chapter ${chapterNumber} directly from the current final text and clear this warning. Your manuscript stays unchanged.`,
+                    `この旧コピーは空のため、そのまま現在の定稿で第${chapterNumber}章の検索を再同期して警告を解消できます。元の定稿本文は変わりません。`,
+                  )
+                : text(
+                    `可将这份旧副本另存到「创作资料」书架（写作、审稿时会参考，不需要时可随时编辑或清空），再用当前定稿重新同步第 ${chapterNumber} 章检索并消除告警。原定稿正文不变。`,
+                    `Save this old copy to Planning material (used during drafting and review; you can edit or clear it anytime), then resync search for chapter ${chapterNumber} from the current final text and clear this warning. Your manuscript stays unchanged.`,
+                    `この旧コピーを「創作資料」の本棚に保存し（執筆・レビューで参照され、不要なときはいつでも編集・消去できます）、現在の定稿で第${chapterNumber}章の検索を再同期して警告を解消します。元の定稿本文は変わりません。`,
+                  )}
+              footer={(
+                <>
+                  <Button variant="secondary" disabled={kb.resolvingProtectedCopy} onClick={kb.closeProtectedCopy}>
+                    {text('关闭', 'Close', '閉じる')}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={kb.resolvingProtectedCopy || kb.restoring || kb.clearing}
+                    aria-busy={kb.resolvingProtectedCopy || undefined}
+                    onClick={() => void kb.resolveProtectedCopy()}
+                  >
+                    {kb.resolvingProtectedCopy
+                      ? text('同步中…', 'Syncing…', '同期中…')
+                      : protectedCopyEmpty
+                        ? text('覆盖同步定稿', 'Overwrite and sync', '定稿で上書き同期')
+                        : text('另存为创作资料并覆盖同步', 'Save to planning material and sync', '創作資料に保存して上書き同期')}
+                  </Button>
+                </>
+              )}
+            >
+              <textarea className="stage-kb-editor" readOnly rows={10} aria-label={text('旧副本全文', 'Old copy text', '旧コピーの全文')} value={kb.protectedCopy.content} />
+            </InkDialog>
+          )
+        })()}
         <InkDialog
           open={extraction.subject !== null}
           onOpenChange={open => { if (!open) extraction.answer(false) }}

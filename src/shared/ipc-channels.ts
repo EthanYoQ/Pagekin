@@ -239,6 +239,17 @@ export interface ClearPlanningMaterialsResult {
   error?: string
 }
 
+export interface ResolveProtectedFinalCopyResult {
+  success: boolean
+  alreadyResolved?: boolean
+  backupDocId?: string
+  backupFileName?: string
+  backupSkippedEmpty?: boolean
+  error?: string
+  errorCode?: AppErrorCode
+  failure?: Failure
+}
+
 export interface KnowledgeCopyView {
   available: boolean
   content?: string
@@ -1467,6 +1478,7 @@ export interface KnowledgeBaseChannels {
   'kb:fill-document-vectors': { args: [docId: string, expectedProjectPath: string]; return: AppResult<{ success: boolean }> }
   'kb:missing-final-chapters': { args: [expectedProjectPath: string, draftId?: number]; return: AppResult<MissingFinalChapter[]> }
   'kb:read-protected-final-copy': { args: [draftId: number, expectedProjectPath: string]; return: AppResult<string | null> }
+  'kb:resolve-protected-final-copy': { args: [expectedProjectPath: string, draftId: number, expectedOldContent: string]; return: ResolveProtectedFinalCopyResult }
   'kb:restore-final-chapters': { args: [expectedProjectPath: string, draftIds: number[]]; return: RestoreFinalChaptersResult }
   'kb:clear-all': { args: [expectedProjectPath: string, confirmedIds: string[]]; return: ClearPlanningMaterialsResult }
   'kb:stats': { args: [expectedProjectPath: string]; return: AppResult<{ documentCount: number; totalChunks: number; vectorDimension: number }> }

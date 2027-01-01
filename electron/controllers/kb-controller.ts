@@ -43,6 +43,14 @@ function text(zhCNText: string, enUSText: string, jaJPText: string): string {
   return mainText(app.getLocale(), zhCNText, enUSText, jaJPText)
 }
 
+function protectedFinalCopyBackupName(chapterNumber: number): string {
+  return text(
+    `第${chapterNumber}章旧副本备份.txt`,
+    `Chapter ${chapterNumber} old copy backup.txt`,
+    `第${chapterNumber}章旧コピーバックアップ.txt`,
+  )
+}
+
 const MAX_REFERENCE_IMPORT_DISPLAY_CHARACTERS = 160
 
 function isControlCharacter(character: string): boolean {
@@ -374,6 +382,24 @@ export function registerKBController() {
   registerKnowledgeBaseHandler('kb:read-protected-final-copy', async (_event, draftId: number, expectedProjectPath: string) => {
     const projectPath = requireProjectPath(expectedProjectPath)
     return knowledgeBaseLoader.run(kb => kb.readProtectedFinalCopy(projectPath, draftId, () => requireProjectPath(projectPath)))
+  })
+
+  registerKnowledgeBaseHandler('kb:resolve-protected-final-copy', async (
+    _event,
+    expectedProjectPath: string,
+    draftId: number,
+    expectedOldContent: string,
+  ) => {
+    const projectPath = requireProjectPath(expectedProjectPath)
+    const model = getEmbeddingConfig()?.model ?? UNCONFIGURED_EMBEDDING_MODEL
+    return knowledgeBaseLoader.run(kb => kb.resolveProtectedFinalCopy(
+      projectPath,
+      draftId,
+      expectedOldContent,
+      model,
+      () => requireProjectPath(projectPath),
+      protectedFinalCopyBackupName,
+    ))
   })
 
   registerKnowledgeBaseHandler('kb:restore-final-chapters', async (_event, expectedProjectPath: string, draftIds: number[]) => {

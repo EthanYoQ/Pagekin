@@ -16,6 +16,7 @@ import type {
   FinalChapterRestoreFailure,
   KnowledgeCopyView,
   MissingFinalChapter,
+  ResolveProtectedFinalCopyResult,
   RestoreFinalChaptersResult,
 } from '../src/shared/ipc-channels'
 import { hasRequiredApiKey } from '../src/shared/provider-presets'
@@ -451,7 +452,7 @@ function finalCopyState(projectPath: string, { draftId, documentId }: { draftId:
   } catch {
     return { status: 'unreadable' } as const
   }
-  if (copy && (copy.edited || copy.content !== source.contentSnapshot)) return { status: 'conflict', copy } as const
+  if (copy && (copy.edited || copy.content !== source.contentSnapshot)) return { status: 'conflict', copy, source } as const
   return { status: 'recoverable', source, copy } as const
 }
 
@@ -471,6 +472,135 @@ export async function readProtectedFinalCopy(projectPath: string, draftId: numbe
     const link = (await missingFinalLinks(projectPath, assertActive)).find(item => item.draftId === draftId)
     const state = link && finalCopyState(projectPath, link)
     return state?.status === 'conflict' ? state.copy.content : null
+  })
+}
+
+export async function resolveProtectedFinalCopy(
+  projectPath: string,
+  draftId: number,
+  expectedOldContent: string,
+  model: EmbeddingModel,
+  assertActive: () => void,
+  backupFileNameForChapter: (chapterNumber: number) => string = chapterNumber => `第${chapterNumber}章旧副本备份.txt`,
+): Promise<ResolveProtectedFinalCopyResult> {
+  if (typeof draftId !== 'number' || !Number.isSafeInteger(draftId) || typeof expectedOldContent !== 'string') {
+    return { success: false, error: 'KNOWLEDGE_BASE_COPY_REQUEST_INVALID' }
+  }
+  await ensureMigration(projectPath)
+  return withImportGate(projectPath, { assertActive }, async () => {
+    assertActive()
+    if (!knowledgeStoreSupportsCommits(projectPath)) {
+      return { success: false, error: 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED' }
+    }
+    const link = (await missingFinalLinks(projectPath, assertActive)).find(item => item.draftId === draftId)
+    if (!link) return { success: true, alreadyResolved: true }
+
+    const state = finalCopyState(projectPath, link)
+    if (state.status === 'unverified') {
+      return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+    }
+    if (state.status !== 'conflict' || state.copy.content !== expectedOldContent) {
+      return { success: false, error: 'KNOWLEDGE_BASE_COPY_CHANGED' }
+    }
+    const { source } = state
+    if (!source.contentSnapshot.trim()) {
+      return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+    }
+
+    const oldContent = state.copy.content
+    let backupDocId: string | undefined
+    let backupFileName: string | undefined
+    let backupSkippedEmpty = false
+
+    if (!oldContent.trim()) {
+      backupSkippedEmpty = true
+    } else {
+      try {
+        const baseName = backupFileNameForChapter(link.chapterNumber)
+        const linked = FinalizationRepository.knowledgeDocumentChapters()
+        const shelf = await planningMaterialShelf(projectPath, linked)
+        assertActive()
+        const existing = shelf.stored(baseName, oldContent)
+        if (existing) {
+          backupDocId = existing.document.id
+          backupFileName = existing.document.fileName
+          if (existing.copy && !knowledgeCopyIndexed(existing.copy)) {
+            const indexed = await indexDocumentCopy(existing.document.id, existing.copy, projectPath, model)
+            if (!indexed.success) {
+              return { success: false, error: indexed.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+            }
+          }
+        } else {
+          const taken = new Set(shelf.documents.map(document => document.fileName))
+          let freeName = baseName
+          for (let number = 2; taken.has(freeName); number += 1) {
+            freeName = numberedFileName(baseName, number)
+          }
+          const written = await writeImportedText(
+            oldContent,
+            freeName,
+            projectPath,
+            importedChunks(oldContent, model),
+            undefined,
+            'author-material',
+          )
+          if (!written.success || !written.docId) {
+            return { success: false, error: written.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+          }
+          backupDocId = written.docId
+          backupFileName = freeName
+        }
+      } catch (error) {
+        assertActive()
+        return { success: false, error: knowledgeFailureCode(error) }
+      }
+    }
+
+    const { contentSnapshot, targetFileName, chapterTitle } = source
+    try {
+      await restoreFinalChapterChunks(
+        projectPath,
+        link.documentId,
+        targetFileName,
+        importedChunks(contentSnapshot, model),
+        { chapterNumber: link.chapterNumber, chapterTitle },
+        () => {
+          assertActive()
+          const current = finalCopyState(projectPath, link)
+          if (current.status === 'unverified') {
+            throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+          }
+          if (current.status !== 'conflict' || current.copy.content !== expectedOldContent) {
+            throw new Error('KNOWLEDGE_BASE_COPY_CHANGED')
+          }
+          if (current.source.contentSnapshot !== contentSnapshot) {
+            throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+          }
+          writeKnowledgeCopy(getProjectDataRoot(projectPath), link.documentId, {
+            content: contentSnapshot,
+            indexedHash: copyHash(contentSnapshot),
+            edited: false,
+            indexDirty: false,
+          })
+        },
+      )
+    } catch (error) {
+      assertActive()
+      return {
+        success: false,
+        ...(backupDocId ? { backupDocId } : {}),
+        ...(backupFileName ? { backupFileName } : {}),
+        ...(backupSkippedEmpty ? { backupSkippedEmpty: true } : {}),
+        error: knowledgeFailureCode(error),
+      }
+    }
+
+    return {
+      success: true,
+      ...(backupDocId ? { backupDocId } : {}),
+      ...(backupFileName ? { backupFileName } : {}),
+      ...(backupSkippedEmpty ? { backupSkippedEmpty: true } : {}),
+    }
   })
 }
 
