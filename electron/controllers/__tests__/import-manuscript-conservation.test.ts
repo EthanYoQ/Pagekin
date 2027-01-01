@@ -1208,24 +1208,47 @@ describe('导出原稿导回当前作品判重与末章尾换行边界（#1673�
     })
   })
 
-  it('无书童书头的普通多章 TXT 带尾部换行首次导入后追加新章续导对称判重', async () => {
-    const initialFile = '第1章 初见\r\n\r\n原文1。\r\n\r\n第2章 别离\r\n\r\n原文2。\r\n\r\n'
-    choose('母稿-两章.txt', initialFile)
+  it('非书童导出的普通多章 TXT 保持历史末章尾换行守恒，按 v1.6.1 存库后原样重导零冲突', async () => {
+    const legacyMultiChapter = '第1章 初见\r\n\r\n原文1。\r\n\r\n第2章 别离\r\n\r\n原文2。\r\n\r\n'
+    choose('历史母稿-两章.txt', legacyMultiChapter)
     await commitAuthor()
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('原文1。') },
+      { n: 2, status: 'finalized', body: Buffer.from('原文2。\r\n\r\n') },
+    ])
+
+    choose('历史母稿-重导.txt', legacyMultiChapter)
+    const reimported = await inspectAuthor('legacy-reimport-dup')
+    expect(reimported.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+      newChapterNumbers: [],
+    })
+  })
+
+  it('书童导出 TXT 首次导入两章后在同份导出文件末尾追加第三章可直接续导', async () => {
+    const exportedTwo = '断碑录\n======\n\n第1章 初见\n\n原文1。\n\n第2章 别离\n\n原文2。\n\n'
+    choose('断碑录-两章.txt', exportedTwo)
+    const first = await inspectAuthor('export-two-first')
+    const firstFront = first.preview.choices!.find(choice => choice.kind === 'front')!
+    await commitAuthor(await revise(first.inspectionId, [{ id: firstFront.id, action: 'skip' }], 'export-two-first'), 'export-two-first')
     expect(drafts()).toEqual([
       { n: 1, status: 'finalized', body: Buffer.from('原文1。') },
       { n: 2, status: 'finalized', body: Buffer.from('原文2。') },
     ])
 
-    choose('母稿-三章.txt', `${initialFile}第3章 归来\r\n\r\n原文3。\r\n\r\n`)
-    const next = await inspectAuthor('continue-third')
-    expect(next.preview).toMatchObject({
+    choose('断碑录-三章.txt', `${exportedTwo}第3章 归来\n\n原文3。\n\n`)
+    const next = await inspectAuthor('export-three-next')
+    const nextFront = next.preview.choices!.find(choice => choice.kind === 'front')!
+    const ready = await revise(next.inspectionId, [{ id: nextFront.id, action: 'skip' }], 'export-three-next')
+    expect(ready.preview).toMatchObject({
       classification: 'ready',
       duplicateChapterNumbers: [1, 2],
       newChapterNumbers: [3],
       conflictChapterNumbers: [],
     })
-    await commitAuthor(next, 'continue-third')
+    await commitAuthor(ready, 'export-three-next')
     expect(drafts()).toEqual([
       { n: 1, status: 'finalized', body: Buffer.from('原文1。') },
       { n: 2, status: 'finalized', body: Buffer.from('原文2。') },
@@ -1280,7 +1303,7 @@ describe('导出原稿导回当前作品判重与末章尾换行边界（#1673�
     ])
   })
 
-  it('末章含弱标题的书童导出 TXT 与多卷多章跨文件 TXT 均对称裁剪尾换行并无损判重', async () => {
+  it('书童导出 TXT 末章弱标题自动保留与手动往返切回字节一致，多卷书童导出跨文件同样无损判重', async () => {
     const ch2WithWeak = '她低声问了一句。\n第3章 真的在这里吗？\n水底浑浊不堪。'
     choose('两卷首导.txt', `第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n${ch2WithWeak}\n\n第3章 归来\n\n原文3。\n\n第4章 黎明\n\n原文4。`)
     await commitAuthor()
@@ -1302,25 +1325,96 @@ describe('导出原稿导回当前作品判重与末章尾换行边界（#1673�
     choose('弱标题末章.txt', exportedWithWeakLast)
     const weakInitial = await inspectAuthor('weak-last-dup')
     const weakFront = weakInitial.preview.choices!.find(choice => choice.kind === 'front')!
-    const weakChecked = await revise(weakInitial.inspectionId, [{ id: weakFront.id, action: 'skip' }], 'weak-last-dup')
-    expect(weakChecked.preview).toMatchObject({
+    const weakHeading = weakInitial.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === 3)!
+    const autoKeep = await revise(weakInitial.inspectionId, [{ id: weakFront.id, action: 'skip' }], 'weak-last-dup')
+    const autoContents = importInspectionStore.peek(weakInitial.inspectionId, sender.id).chapters.map(ch => ch.content)
+    expect(autoKeep.preview).toMatchObject({
       classification: 'exact-duplicate',
       duplicateChapterNumbers: [1, 2],
       conflictChapterNumbers: [],
     })
 
-    choose('01-上卷.txt', `第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n${ch2WithWeak}\n\n`)
-    choose('02-下卷.txt', '第3章 归来\n\n原文3。\n\n第4章 黎明\n\n原文4。\n\n')
+    await revise(weakInitial.inspectionId, [{ id: weakFront.id, action: 'skip' }, { id: weakHeading.id, action: 'split' }], 'weak-last-dup')
+    const toggledBackKeep = await revise(
+      weakInitial.inspectionId,
+      [{ id: weakFront.id, action: 'skip' }, { id: weakHeading.id, action: 'keep' }],
+      'weak-last-dup',
+    )
+    expect(importInspectionStore.peek(weakInitial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual(autoContents)
+    expect(toggledBackKeep.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+    })
+
+    choose('01-上卷.txt', `断碑录\n======\n\n第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n${ch2WithWeak}\n\n`)
+    choose('02-下卷.txt', '断碑录\n======\n\n第3章 归来\n\n原文3。\n\n第4章 黎明\n\n原文4。\n\n')
     mocks.showOpenDialog.mockResolvedValue({
       canceled: false,
       filePaths: [path.join(parent, '01-上卷.txt'), path.join(parent, '02-下卷.txt')],
     })
     const multiVolume = await inspectAuthor('multi-volume-dup')
-    expect(multiVolume.preview).toMatchObject({
+    const multiFronts = multiVolume.preview.choices!.filter(choice => choice.kind === 'front')
+    const multiChecked = await revise(
+      multiVolume.inspectionId,
+      multiFronts.map(choice => ({ id: choice.id, action: 'skip' as const })),
+      'multi-volume-dup',
+    )
+    expect(multiChecked.preview).toMatchObject({
       classification: 'exact-duplicate',
       duplicateChapterNumbers: [1, 2, 3, 4],
       conflictChapterNumbers: [],
     })
+  })
+
+  it.each([
+    [
+      '多章末章',
+      '第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n正文二。\n\n第3章 戏中戏\n\n戏中正文。',
+      '断碑录\n======\n\n第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n正文二。\n\n第3章 戏中戏\n\n戏中正文。\n\n',
+      [1, 2],
+      3,
+    ],
+    [
+      '单章',
+      '第1章 暗潮\n\n正文一。\n\n第2章 戏中戏\n\n戏中正文。',
+      '断碑录\n======\n\n第1章 暗潮\n\n正文一。\n\n第2章 戏中戏\n\n戏中正文。\n\n',
+      [1],
+      2,
+    ],
+  ] as const)('书童导出 TXT %s含强疑似标题手动改回正文后仍裁去导出尾换行并判重', async (label, initialSource, exportedSource, expectedNumbers, keptNumber) => {
+    choose(`原稿-${label}.txt`, initialSource)
+    const seed = await inspectAuthor(`seed-strong-${label}`)
+    const seedKeep = seed.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === keptNumber)!
+    await commitAuthor(await revise(seed.inspectionId, [{ id: seedKeep.id, action: 'keep' }], `seed-strong-${label}`), `seed-strong-${label}`)
+
+    choose(`导出-${label}.txt`, exportedSource)
+    const reimport = await inspectAuthor(`reimport-strong-${label}`)
+    const front = reimport.preview.choices!.find(choice => choice.kind === 'front')!
+    const strongHeading = reimport.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === keptNumber)!
+    const checked = await revise(
+      reimport.inspectionId,
+      [{ id: front.id, action: 'skip' }, { id: strongHeading.id, action: 'keep' }],
+      `reimport-strong-${label}`,
+    )
+    expect(checked.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [...expectedNumbers],
+      conflictChapterNumbers: [],
+    })
+  })
+
+  it('书童导出 TXT 末章中间段跳过分隔线后接无分隔线并入段时仍正常裁去导出尾换行', () => {
+    const source = '断碑录\n======\n\n第1章 初见\n\n正文一。\n\n---\n\n第2章 真的？\n尾段。\n\n'
+    const sections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: source }])
+    const front = sections.find(section => section.choice.kind === 'front')!
+    const separator = sections.find(section => section.separator)?.separator
+    expect(separator).toBeDefined()
+    const composed = composeManuscript(sections, [
+      { id: front.choice.id, action: 'skip' },
+      { id: separator!.id, action: 'skip' },
+    ])
+    expect(composed.chapters.map(ch => ch.content)).toEqual(['正文一。\n\n第2章 真的？\n尾段。'])
   })
 
   it('无大纲书童横幅仅在章标题后紧跟空行时生效，普通等号下划线草稿不误拆前文且保留原末尾空白', async () => {
@@ -1359,13 +1453,13 @@ describe('导出原稿导回当前作品判重与末章尾换行边界（#1673�
     expect(composed.chapters[0]?.content.endsWith('\n\n')).toBe(true)
   })
 
-  it('多章稿显式手动将末尾疑似标题改回正文时保留尾部换行，而系统自动保留弱标题继续对称裁剪', async () => {
+  it('非书童导出的普通多章稿无论自动保留或手动将末尾疑似标题改回正文均守恒保留尾部换行', async () => {
     const source = '第1章 初见\n\n正文一。\n\n第2章 别离\n\n正文二。\n\n第3章 真的？\n尾段。\n'
     choose('多章疑句.txt', source)
     const initial = await inspectAuthor('explicit-vs-auto-keep')
     expect(importInspectionStore.peek(initial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([
       '正文一。',
-      '正文二。\n\n第3章 真的？\n尾段。',
+      '正文二。\n\n第3章 真的？\n尾段。\n',
     ])
 
     const weakHeading = initial.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === 3)!

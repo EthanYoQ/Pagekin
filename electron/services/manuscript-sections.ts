@@ -364,11 +364,6 @@ export function composeManuscript(
     restored?: boolean
     shouldTrimExportTail?: boolean
   } | undefined
-  const pagesWithChapter = new Set<string>()
-  const pageTag = (choice: Pick<AuthorImportChoice, 'sourceIndex' | 'page'>) => `${choice.sourceIndex}:${choice.page ?? ''}`
-  const trackPageChapterSplit = (choice: Pick<AuthorImportChoice, 'sourceIndex' | 'page'>) => {
-    pagesWithChapter.add(pageTag(choice))
-  }
   const finish = (beforeHeading: boolean) => {
     if (!current) return
     const { choice, parts, title, preserveSeparatorEnd, shouldTrimExportTail } = current
@@ -382,7 +377,6 @@ export function composeManuscript(
     else if (chapters.length >= maxChapters) choice.problem = 'limit'
     else {
       seen.add(number)
-      trackPageChapterSplit(choice)
       chapters.push({
         sourceIndex, sourceChapterNumber: number, number, title, content,
         contentFingerprint: '', contentSize: 0, wordCount: 0,
@@ -393,11 +387,15 @@ export function composeManuscript(
     const start = starts.get(choice.sourceIndex)
     const same = current && current.choice.sourceIndex === choice.sourceIndex && current.choice.page === choice.page
     const appendPrevious = Boolean(current && choice.attachTo === 'previous' && current.choice.sourceIndex === choice.sourceIndex)
+    let joinedAcrossBoundary = false
     if (!same && current && !appendPrevious) {
       const joined = current.choice.kind === 'heading' && choice.kind === 'heading'
         && (restored.has(choice.id) || (current.restored && restored.has(current.choice.id)))
       if (!joined) finish(false)
-      else if (current.parts.some(Boolean) && !/[\r\n]$/u.test(current.parts.at(-1) ?? '')) current.parts.push('\n')
+      else {
+        joinedAcrossBoundary = true
+        if (current.parts.some(Boolean) && !/[\r\n]$/u.test(current.parts.at(-1) ?? '')) current.parts.push('\n')
+      }
     }
     if (choice.kind !== 'heading' && !(choice.number && choice.selected === 'keep')) {
       if (start && choice.id < start && choice.attachTo === 'previous') {
@@ -437,14 +435,14 @@ export function composeManuscript(
         current = {
           choice, title: fallback.title,
           parts: [...nextPrefixes.splice(0), prefix ?? ''],
-          preserveSeparatorEnd, restored: true, shouldTrimExportTail: false,
+          preserveSeparatorEnd, restored: true, shouldTrimExportTail: Boolean(pagekinTxtExport),
         }
       }
       if (current) {
         current.parts.push(current.gap ?? '', raw)
         current.preserveSeparatorEnd = preserveSeparatorEnd
         current.gap = gap
-        if (restored.has(choice.id) || preserveSeparatorEnd) current.shouldTrimExportTail = false
+        if (joinedAcrossBoundary) current.shouldTrimExportTail = Boolean(pagekinTxtExport)
       }
     } else {
       const parts = current?.restored ? [...current.parts, current.gap ?? ''] : []
@@ -452,7 +450,7 @@ export function composeManuscript(
       parts.push(...nextPrefixes.splice(0), prefix ?? '', raw.slice(body))
       current = {
         choice, title, parts, preserveSeparatorEnd, gap,
-        shouldTrimExportTail: !preserveSeparatorEnd && Boolean(pagekinTxtExport || pagesWithChapter.has(pageTag(choice))),
+        shouldTrimExportTail: Boolean(pagekinTxtExport),
       }
     }
   }
