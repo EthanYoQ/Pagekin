@@ -47,12 +47,9 @@ export interface LostKeyItemRecord {
 }
 
 const KEY_ITEM_OP_ALIASES: ReadonlyMap<string, KeyItemDeltaOp> = new Map<string, KeyItemDeltaOp>([
-  ['acquire', 'acquire'],
+  ...KEY_ITEM_DELTA_OPS.map(op => [op, op] as const),
   ['add', 'acquire'],
   ['gain', 'acquire'],
-  ['consume', 'consume'],
-  ['update', 'update'],
-  ['remove', 'remove'],
   ['lose', 'remove'],
   ['drop', 'remove'],
 ])
@@ -64,6 +61,7 @@ const MAX_SAFE_QUANTITY = 1_000_000_000
 const QUANTITY_SCALE = 1_000_000n
 const MAX_SCALED_QUANTITY = BigInt(MAX_SAFE_QUANTITY) * QUANTITY_SCALE
 const DECIMAL_NUMBER_PATTERN = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/u
+const GROUPED_DECIMAL_PATTERN = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u
 const MAX_UNIT_LENGTH = 48
 const UNIT_START_SOURCE = '[^\\d\\s.,+、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]'
 const UNIT_REST_SOURCE = '[^\\d\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]*'
@@ -304,7 +302,16 @@ function parseDeltaScaled(raw: unknown): bigint | undefined | null {
   if (raw === undefined || raw === null) return undefined
   if (typeof raw === 'number') return toScaledQuantity(raw)
   if (typeof raw !== 'string') return null
-  return parseDecimalStringToScaled(raw)
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  return parseDecimalStringToScaled(GROUPED_DECIMAL_PATTERN.test(trimmed) ? trimmed.replace(/,/gu, '') : trimmed)
+}
+
+function isNumericDetail(value: string): boolean {
+  return DECIMAL_NUMBER_PATTERN.test(value)
+    || GROUPED_DECIMAL_PATTERN.test(value)
+    || parseQuantityDetailScaled(value) !== null
+    || (/^[+-]\d/u.test(value) && parseQuantityDetailScaled(value.slice(1)) !== null)
 }
 
 function splitAnnotatedUnit(canonical: string): { unit: string; note: string } | null {
@@ -314,7 +321,7 @@ function splitAnnotatedUnit(canonical: string): { unit: string; note: string } |
   if (!mainUnit || !isValidUnit(mainUnit)) return null
   const rawNote = sanitizeDetail(split.detail)
   if (!rawNote) return null
-  const note = parseQuantityDetailScaled(rawNote) || DECIMAL_NUMBER_PATTERN.test(rawNote)
+  const note = isNumericDetail(rawNote)
     ? (CJK_PATTERN.test(rawNote) ? `（${rawNote}）` : `(${rawNote})`)
     : rawNote
   return { unit: mainUnit, note }
@@ -368,7 +375,7 @@ export function parseKeyItemsDelta(
       } else if (typeof entry.detail === 'string') {
         const trimmed = entry.detail.trim()
         if (trimmed) {
-          if (op === 'consume' && !hasNumericAmount && !options?.legacySealedReplay && DECIMAL_NUMBER_PATTERN.test(trimmed)) {
+          if (op === 'consume' && !hasNumericAmount && !options?.legacySealedReplay && isNumericDetail(trimmed)) {
             failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'consume numeric detail requires explicit quantity or delta')
           }
           detail = trimmed
@@ -391,7 +398,7 @@ export function parseKeyItemsDelta(
             detail = mergeDegradedUnit(detail, annotated.note)
           } else if (!hasNumericAmount) {
             const degraded = sanitizeDetail(canonical)
-            if (!degraded || parseQuantityDetailScaled(degraded) !== null || DECIMAL_NUMBER_PATTERN.test(degraded)) {
+            if (!degraded || isNumericDetail(degraded)) {
               failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit cannot be safely downgraded')
             }
             detail = mergeDegradedUnit(detail, degraded)

@@ -75,6 +75,8 @@ import { finalizedChapters, graphGenerationOperations, validateGraphGenerationIn
 import { plotOutlineFailureDetails, planningTargetInstruction, parsePlanningTargetUnits, parsePlotOutlinePurpose, renderPlotOutlineRange, plotOutlineRecoveryDraft, plotOutlineSourceInvalid, validPlotOutlineAuthorPrefix, type PlotOutlineSource, type PlotOutlineProgress, type PlotOutlineRecovery, type PlotOutlineFailure, type PlotOutlineAuthorEditReceipt } from '../../src/shared/plot-outline-contract'
 import { ProjectCoreRepository, type ProjectCoreSynopsisExpected, type ProjectCoreSynopsisCommitRequest } from '../repositories/project-core-repository'
 const ATTEMPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+const FINALIZATION_CHARACTER_MAX_REPAIR_ROUNDS = 1
+const FINALIZATION_CHARACTER_MAX_REPLAY_ORDINAL = 2
 const graphOperations = graphGenerationOperations
 const RECOVERY_KIND: ReadonlyMap<string, 'planning' | 'review' | 'editor' | 'draft'> = new Map([
   ['generate-plot-outline', 'planning'], ['chapter-blueprint-directory', 'planning'],
@@ -1821,13 +1823,18 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         assertAvailable()
         return execute({ handle: handleOf(run), invocationNonce, task: task() }, false, false, true)
       }
+      const isReplayableAttempt = (attempt: ReturnType<typeof runAttempts>[number]) =>
+        !['reserved', 'dispatch-marked'].includes(attempt.status) || pending.has(JSON.stringify([run.runId, attempt.invocationNonce]))
       const generateWithRepairs = async (nonceOf: (ordinal: number) => string, first: () => Promise<MainGenerationExecuteReceipt>) => {
         let invalidText: string | undefined, failure: Error | undefined
-        for (let ordinal = 0; ordinal < 3; ordinal++) {
+        for (let ordinal = 0; ordinal <= FINALIZATION_CHARACTER_MAX_REPLAY_ORDINAL; ordinal++) {
           const invocationNonce = nonceOf(ordinal)
           const prior = runAttempts(run.runId).find(attempt => attempt.invocationNonce === invocationNonce)
           let result: MainGenerationExecuteReceipt
-          if (prior) result = await replay(prior)
+          if (prior) {
+            if (!isReplayableAttempt(prior)) throw new Error('GENERATION_DISPATCH_BLOCKED')
+            result = await replay(prior)
+          }
           else if (ordinal === 0) result = await first()
           else {
             if (runAttempts(run.runId).at(-1)?.invocationNonce !== nonceOf(ordinal - 1)) throw new Error('GENERATION_FINALIZATION_ATTEMPT_CONFLICT')
@@ -1835,9 +1842,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
             result = await execute({ handle: current.handle, invocationNonce, task: repairTask(invalidText, invocationNonce.slice('finalization:'.length), failure) }, false, false, true)
           }
           run = repository.get(run.runId)
-          if (context.slot.stepKey === 'character_cards' && ordinal < 2
-            && runAttempts(run.runId).some(attempt => attempt.invocationNonce === nonceOf(ordinal + 1))) continue
-          if (context.slot.stepKey !== 'character_cards' || result.outcome.status !== 'completed' || ordinal >= 1
+          if (context.slot.stepKey === 'character_cards' && ordinal < FINALIZATION_CHARACTER_MAX_REPLAY_ORDINAL
+            && runAttempts(run.runId).some(attempt => attempt.invocationNonce === nonceOf(ordinal + 1) && isReplayableAttempt(attempt))) continue
+          if (context.slot.stepKey !== 'character_cards' || result.outcome.status !== 'completed' || ordinal >= FINALIZATION_CHARACTER_MAX_REPAIR_ROUNDS
             || repository.budget(run.rootActionId).root.status === 'cancelled') return result
           const reference = result.outcome.receipt.visibleArtifact
           const candidate = (result.run.candidates ?? result.run.artifacts).find(item => item.artifactId === reference.artifactId)

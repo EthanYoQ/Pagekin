@@ -78,7 +78,7 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch']) {
 }
 
 import { GenerationRunRepository } from '../../repositories/generation-run-repository'
-import { proveFinalizedCharacterGeneration } from '../finalized-character-generation-proof'
+import { buildFinalizedProposalItems, proveFinalizedCharacterGeneration } from '../finalized-character-generation-proof'
 import { proveCharacterProposal } from '../generation-character-proposal-proof'
 import { CharacterProposalService, findCharacterProposalEvidence } from '../character-proposal-service'
 import { commitCharacterIdentities, refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
@@ -335,5 +335,23 @@ describe('finalized proposal immutable evidence and live write authority', () =>
   it('keeps the existing stage write gate for an old finalized-generation source', async () => {
     const f = await occurrence(false); f.characters.stage(f.source()); f.blockWrites()
     expect(() => f.characters.stage(f.source())).toThrow('CURRENT_WRITE_AUTHORITY_REQUIRED')
+  })
+
+  it('buildFinalizedProposalItems 与 proveCharacterProposal 生成完全一致的 items 与 sourceHash 且隔离 rawValue 克隆', async () => {
+    const f = await occurrence()
+    const proof = f.prove(f.source(), false)
+    const finalizedProof = f.proof()
+    const items = buildFinalizedProposalItems(finalizedProof.context.source.finalizationId, f.request.artifact.artifactId, finalizedProof.response.unresolved)
+    expect(items).toEqual(proof.items)
+    const canonicalSource = {
+      kind: 'finalized-generation' as const,
+      handle: finalizedProof.sourceHandle,
+      artifact: { artifactId: f.request.artifact.artifactId, revision: f.request.artifact.revision, textHash: f.request.artifact.textHash },
+    }
+    expect(textHash(JSON.stringify([canonicalSource, items]))).toBe(proof.sourceHash)
+    const clonedInput = structuredClone(finalizedProof.response.unresolved)
+    const clonedItems = buildFinalizedProposalItems(finalizedProof.context.source.finalizationId, f.request.artifact.artifactId, clonedInput)
+    ;(clonedItems[0]!.rawValue as { displayName: string }).displayName = '已改写'
+    expect(clonedInput[0]!.displayName).toBe('林岚')
   })
 })

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { MainGenerationRunHandle } from '../../src/services/generation/generation-runtime'
 import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-character-generation'
 import type { FinalizationGenerationContext } from '../../src/shared/finalization-generation'
-import type { CharacterProposalSource } from '../../src/shared/character-proposal'
+import type { CharacterProposalItem, CharacterProposalSource } from '../../src/shared/character-proposal'
 import {
   FinalizedCharacterValidationError,
   parseFinalizedCharacterStateResponse,
@@ -17,20 +17,27 @@ import { GenerationRunRepository, textHash } from '../repositories/generation-ru
 type FinalizedProposalSource = Extract<CharacterProposalSource, { kind: 'finalized-generation' }>
 interface PersistedFinalizedProposalProof { canonicalSource: FinalizedProposalSource; sourceHash: string }
 
+export function buildFinalizedProposalItems(
+  finalizationId: string,
+  artifactId: string,
+  unresolved: FinalizedCharacterStateResponse['unresolved'],
+): Omit<CharacterProposalItem, 'resolution'>[] {
+  return unresolved.filter(item => item.displayName.trim()).map(item => ({
+    selectionKey: item.selectionKey,
+    sourceId: `${finalizationId}:${artifactId}:${item.selectionKey}`,
+    fields: item.reason !== 'ambiguous' && item.newCharacterProfile ? { name: item.displayName, ...item.newCharacterProfile } : { name: item.displayName },
+    relationships: [],
+    rawValue: structuredClone(item),
+  }))
+}
+
 function computeFinalizedProposalSourceHash(
   canonicalSource: FinalizedProposalSource,
   finalizationId: string,
   artifactId: string,
   unresolved: FinalizedCharacterStateResponse['unresolved'],
 ): string {
-  const items = unresolved.filter(item => item.displayName.trim()).map(item => ({
-    selectionKey: item.selectionKey,
-    sourceId: `${finalizationId}:${artifactId}:${item.selectionKey}`,
-    fields: item.reason !== 'ambiguous' && item.newCharacterProfile ? { name: item.displayName, ...item.newCharacterProfile } : { name: item.displayName },
-    relationships: [],
-    rawValue: item,
-  }))
-  return textHash(JSON.stringify([canonicalSource, items]))
+  return textHash(JSON.stringify([canonicalSource, buildFinalizedProposalItems(finalizationId, artifactId, unresolved)]))
 }
 
 function parseCharacterArtifact(

@@ -4,7 +4,9 @@ import {
   applyKeyItemsDeltaDetailed,
   CHARACTER_KEY_ITEMS_MAX_CHARS,
   extractRecentlyChangedItemNames,
+  FinalizedKeyItemFieldError,
   FinalizedKeyItemSeparatorError,
+  KEY_ITEM_DELTA_OPS,
   parseKeyItemsDelta,
   parseQuantityDetail,
   selectKeyItemsForPrompt,
@@ -627,5 +629,45 @@ describe('character-key-items-merge', () => {
       language: 'zh-CN',
       maxChars: 120,
     })).toBe('青铜钥匙、银票（10两）')
+  })
+
+  it('consume 无显式数量时拒收带单位数字 detail 并保留 legacySealedReplay 兼容，同时覆盖 op 派生与千分位数值解析', () => {
+    for (const detail of ['2颗', '-2颗', '1,000两', '2 pills', '-1,000']) {
+      let caught: unknown
+      try {
+        parseKeyItemsDelta([{ op: 'consume', item: '回春丹', detail }], 0)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, detail).toBeInstanceOf(FinalizedKeyItemFieldError)
+      expect(caught, detail).toMatchObject({
+        updateIndex: 0,
+        itemIndex: 0,
+        field: 'keyItemsDelta[0].detail',
+        detail: 'consume numeric detail requires explicit quantity or delta',
+      })
+    }
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', detail: '2颗' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'consume', item: '回春丹', detail: '2颗' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', delta: -2, detail: '2颗' }], 0))
+      .toEqual([{ op: 'consume', item: '回春丹', delta: -2, detail: '2颗' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', detail: '全部耗尽' }], 0))
+      .toEqual([{ op: 'consume', item: '回春丹', detail: '全部耗尽' }])
+
+    for (const op of KEY_ITEM_DELTA_OPS) {
+      expect(parseKeyItemsDelta([{ op, item: '铜钥匙' }])).toEqual([{ op, item: '铜钥匙' }])
+    }
+    for (const [alias, expected] of [['add', 'acquire'], ['gain', 'acquire'], ['lose', 'remove'], ['drop', 'remove']] as const) {
+      expect(parseKeyItemsDelta([{ op: alias, item: '铜钥匙' }])).toEqual([{ op: expected, item: '铜钥匙' }])
+    }
+
+    for (const [raw, expected] of [['1,000', 1000], ['  -1,250.5  ', -1250.5], ['+1,000,000', 1_000_000], ['1,000,000,000', 1_000_000_000]] as const) {
+      expect(parseKeyItemsDelta([{ op: 'update', item: '银票', delta: raw }], 0), raw)
+        .toEqual([{ op: 'update', item: '银票', delta: expected }])
+    }
+    for (const raw of ['1,2,3', '10,00', ',100', '1,000,', '1,000,000,001', '1,000.0000006', '   ']) {
+      expect(() => parseKeyItemsDelta([{ op: 'update', item: '银票', delta: raw }], 0), raw)
+        .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    }
   })
 })

@@ -252,6 +252,68 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
     }
   })
 
+  it.each(['reserved', 'dispatch-marked'] as const)('崩溃残留的未落定下一轮 attempt (%s) 不触发空产物崩溃，且返回已落定上一轮结果', async residualStatus => {
+    const settledValid = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔正门' }, evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' } }],
+    })
+    const f = makeOwnerFixture([settledValid])
+    const slot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
+    const handle = f.owner.beginFinalizationGeneration({ slot, modelId: 'synthetic' }).view.handle
+
+    const initial = await f.owner.executeFinalizationGeneration({ handle })
+    expect(f.dispatch).toHaveBeenCalledTimes(1)
+    const settledArtifactId = initial.run.artifacts[0]!.artifactId
+
+    const residualAttemptId = `residual-${residualStatus}-1`
+    f.db.prepare('INSERT INTO generation_attempts VALUES(?,?,?,?,?,?,?)').run(
+      residualAttemptId,
+      `res-${residualStatus}-1`,
+      handle.runId,
+      handle.rootActionId,
+      JSON.stringify({ attemptId: residualAttemptId, reservationId: `res-${residualStatus}-1`, rootActionId: handle.rootActionId, status: residualStatus, reservedTokens: 1, requestedOutputTokens: 1 }),
+      JSON.stringify({ requestHash: textHash(residualAttemptId), usagePolicy: null, purpose: 'finalized-character-state:repair:1' }),
+      'finalization:1',
+    )
+
+    const replayed = await f.owner.executeFinalizationGeneration({ handle })
+    expect(f.dispatch).toHaveBeenCalledTimes(1)
+    expect(replayed.outcome.status).toBe('completed')
+    if (replayed.outcome.status === 'completed') {
+      expect(replayed.outcome.receipt.visibleArtifact.artifactId).toBe(settledArtifactId)
+      expect(replayed.outcome.content).toBe(settledValid)
+    }
+
+    const badFirst = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: { bad: true } }, evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' } }],
+    })
+    const f2 = makeOwnerFixture([badFirst, settledValid])
+    const handle2 = f2.owner.beginFinalizationGeneration({ slot: { source: f2.prepared.context.source, stepKey: 'character_cards' }, modelId: 'synthetic' }).view.handle
+    const twoRound = await f2.owner.executeFinalizationGeneration({ handle: handle2 })
+    expect(f2.dispatch).toHaveBeenCalledTimes(2)
+    const round1ArtifactId = twoRound.run.artifacts[1]!.artifactId
+    const residualAttempt2 = `residual-${residualStatus}-2`
+    f2.db.prepare('INSERT INTO generation_attempts VALUES(?,?,?,?,?,?,?)').run(
+      residualAttempt2,
+      `res-${residualStatus}-2`,
+      handle2.runId,
+      handle2.rootActionId,
+      JSON.stringify({ attemptId: residualAttempt2, reservationId: `res-${residualStatus}-2`, rootActionId: handle2.rootActionId, status: residualStatus, reservedTokens: 1, requestedOutputTokens: 1 }),
+      JSON.stringify({ requestHash: textHash(residualAttempt2), usagePolicy: null, purpose: 'finalized-character-state:repair:2' }),
+      'finalization:2',
+    )
+    const replayed2 = await f2.owner.executeFinalizationGeneration({ handle: handle2 })
+    expect(f2.dispatch).toHaveBeenCalledTimes(2)
+    expect(replayed2.outcome.status).toBe('completed')
+    if (replayed2.outcome.status === 'completed') {
+      expect(replayed2.outcome.receipt.visibleArtifact.artifactId).toBe(round1ArtifactId)
+      expect(replayed2.outcome.content).toBe(settledValid)
+    }
+
+    f2.db.prepare("DELETE FROM generation_artifacts WHERE attempt_id IN (SELECT attempt_id FROM generation_attempts WHERE run_id=? AND invocation_nonce='finalization:1')").run(handle2.runId)
+    f2.db.prepare("UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.status',?) WHERE run_id=? AND invocation_nonce='finalization:1'").run(residualStatus, handle2.runId)
+    await expect(f2.owner.executeFinalizationGeneration({ handle: handle2 })).rejects.toThrow('GENERATION_DISPATCH_BLOCKED')
+  })
+
   it('超过 10 条拒绝项时完整列出第 11 条以后错误，超出展开上限时不再指示仅修上述条目', () => {
     const f = makeOwnerFixture([])
     const initialTask: GenerationTask = {
