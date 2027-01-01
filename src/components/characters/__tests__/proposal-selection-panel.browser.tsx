@@ -880,3 +880,214 @@ it('导入角色提议在三种界面语言下同时展示别名与当前状态�
   expect(jaCards[1]!.textContent).not.toContain('別名：')
   expect(jaCards[1]!.textContent).toContain('既存の候補：林岚')
 })
+
+function multiMixedMaterialBatch(): CharacterProposalBatch {
+  return {
+    ...architectureBatch,
+    proposalBatchId: 'cpb:multi-mixed-1637',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run' },
+      artifacts: [],
+    },
+    items: [
+      {
+        selectionKey: '1:1:character:1',
+        sourceId: '1:1',
+        fields: { name: '林岚', role: 'protagonist', background: '旧港调查员' },
+        relationships: [{ targetName: '周岚', relation: '搭档' }],
+        resolution: { status: 'resolved', characterId: 'heroine' },
+      },
+      {
+        selectionKey: '1:2:character:1',
+        sourceId: '1:2',
+        fields: { name: '林岚', role: 'protagonist', background: '灯塔夜访者', notes: '随身怀表' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: ['heroine'] },
+      },
+      {
+        selectionKey: '1:1:character:2',
+        sourceId: '1:1',
+        fields: { name: '陈九', role: 'supporting', background: '当铺掌柜' },
+        relationships: [{ targetName: '林岚', relation: '线人' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:3',
+        sourceId: '1:1',
+        fields: { name: '陈九', role: 'antagonist', background: '码头暗桩' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:4',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'supporting', background: '旧港测绘师' },
+        relationships: [{ targetName: '林岚', relation: '旧识' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:5',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'supporting', background: '北堤守夜人', notes: '握有钥匙' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:6',
+        sourceId: '1:1',
+        fields: { name: '许青', role: 'supporting', background: '档案管理员' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:2:character:2',
+        sourceId: '1:2',
+        fields: { name: '许青', role: 'supporting', background: '档案管理员', notes: '熟记潮汐表' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:7',
+        sourceId: '1:1',
+        fields: { name: '陆远', role: 'supporting', background: '船坞学徒' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:2:character:3',
+        sourceId: '1:2',
+        fields: { name: '陆远', role: 'supporting', background: '船坞学徒', appearance: '灰布工装' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:8',
+        sourceId: '1:1',
+        fields: { name: '顾安', role: 'minor', background: '邮局书记员' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:2:character:4',
+        sourceId: '1:2',
+        fields: { name: '顾安', role: 'minor', background: '邮局书记员' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+    ],
+  }
+}
+
+it('多组跨分片与同分片同名角色提供快捷批量处理，展示已有匹配与字段差异线索，且不覆盖已手工调整与取消的关系', async () => {
+  const batch = multiMixedMaterialBatch()
+  await renderMaterial(batch)
+
+  const toolbar = host.querySelector('[role="region"][aria-label="同名角色批量处理"]')
+  expect(toolbar).not.toBeNull()
+  expect(toolbar!.textContent).toContain('同名角色共 6 组')
+  expect(toolbar!.textContent).toContain('待决定 5 组')
+  expect(toolbar!.textContent).toContain('1 组匹配已有角色')
+  expect(toolbar!.textContent).toContain('5 组有内容差异')
+  expect(toolbar!.querySelectorAll('.pi-btn--primary')).toHaveLength(0)
+
+  expect(host.textContent).toContain('匹配已有角色：林岚')
+  expect(host.textContent).toContain('存在字段差异：角色定位、背景')
+  expect(host.textContent).toContain('内容一致，已建议合并')
+
+  const chenSelect = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陈九"]')!
+  await act(async () => {
+    chenSelect.value = 'separate'
+    chenSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const chenEditInput = host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：1:1:character:2"]')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(chenEditInput, '精修当铺掌柜')
+    chenEditInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const chenRelationBox = [...host.querySelectorAll('label')]
+    .find(label => label.textContent?.includes('陈九 → 林岚：线人'))!
+    .querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  expect(chenRelationBox.checked).toBe(true)
+  await act(async () => {
+    chenRelationBox.click()
+  })
+  expect(chenRelationBox.checked).toBe(false)
+
+  const mergeRemainingBtn = [...toolbar!.querySelectorAll('button')].find(btn => btn.textContent === '其余全部合并')!
+  expect(mergeRemainingBtn).toBeTruthy()
+  await act(async () => {
+    mergeRemainingBtn.click()
+  })
+
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陈九"]')?.value).toBe('separate')
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：林岚"]')?.value).toBe('merge')
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')?.value).toBe('merge')
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：许青"]')?.value).toBe('merge')
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陆远"]')?.value).toBe('merge')
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：1:1:character:2"]')?.value).toBe('精修当铺掌柜')
+  const afterChenBox = [...host.querySelectorAll('label')]
+    .find(label => label.textContent?.includes('陈九 → 林岚：线人'))!
+    .querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  expect(afterChenBox.checked).toBe(false)
+  expect(latest.edits).toEqual([{ selectionKey: '1:1:character:2', fields: { background: '精修当铺掌柜' } }])
+  expect(latest.materialGroups).toHaveLength(6)
+  expect(toolbar!.textContent).toContain('已全部选择')
+})
+
+it('其余全部保留同样保护已手选合并的分组草稿与关系，并在英日界面展示完整文案', async () => {
+  const batch = multiMixedMaterialBatch()
+  await renderMaterial(batch)
+
+  const zhouSelect = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')!
+  await act(async () => {
+    zhouSelect.value = 'merge'
+    zhouSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const zhouInput = host.querySelector<HTMLInputElement>('input[aria-label="编辑候选备注：1:1:character:4"]')!
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(zhouInput, '手工补充备注')
+    zhouInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={batch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  const enToolbar = host.querySelector('[role="region"][aria-label="Batch actions for same-name groups"]')
+  expect(enToolbar).not.toBeNull()
+  expect(enToolbar!.textContent).toContain('6 same-name groups')
+  expect(enToolbar!.textContent).toContain('4 pending')
+  expect(enToolbar!.textContent).toContain('Merge remaining')
+  expect(enToolbar!.textContent).toContain('Keep remaining separate')
+  expect(host.textContent).toContain('Matches existing: 林岚')
+  expect(host.textContent).toContain('Differing fields:')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={batch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  const jaToolbar = host.querySelector('[role="region"][aria-label="同名候補の一括処理"]')
+  expect(jaToolbar).not.toBeNull()
+  expect(jaToolbar!.textContent).toContain('同名の人物 6組')
+  expect(jaToolbar!.textContent).toContain('残りをすべて統合')
+  expect(jaToolbar!.textContent).toContain('残りをすべて別々に残す')
+  expect(host.textContent).toContain('既存の人物に一致：林岚')
+  expect(host.textContent).toContain('差分項目：')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+    root.render(<MaterialHost batch={batch} />)
+  })
+  const separateRemainingBtn = [...host.querySelectorAll('button')].find(btn => btn.textContent === '其余全部保留')!
+  await act(async () => {
+    separateRemainingBtn.click()
+  })
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')?.value).toBe('merge')
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：许青"]')?.value).toBe('separate')
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陆远"]')?.value).toBe('separate')
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选备注：1:1:character:4"]')?.value).toBe('手工补充备注')
+})

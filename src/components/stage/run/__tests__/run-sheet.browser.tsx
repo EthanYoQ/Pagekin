@@ -19,6 +19,8 @@ import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore, type StageSheet } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore, type WorkflowRun } from '../../../../stores/workflow-store'
+import type { CharacterProposalBatch } from '../../../../shared/character-proposal'
+import { createCharacterProposalChoices } from '../../../../services/character-proposal-choices'
 import RunSheet from '../RunSheet'
 import { toast } from '../../../ui/Toast'
 import { createProjectArchTabId } from '../../../editor/arch-file-refresh-policy'
@@ -1775,5 +1777,83 @@ describe('按审稿意见修稿实时视图不展示原始 JSON 补丁（#1351�
     await render({ kind: 'run', tab: 'active' })
     await act(async () => host!.querySelector<HTMLButtonElement>('.run-step-row')?.click())
     expect(host!.querySelector('.run-output')?.textContent).toContain('未改动正文（审稿意见均已跳过）')
+  })
+})
+
+describe('创作资料多组同名角色批量确认（#1637）', () => {
+  it('顶部次按钮一键处理未决同名分组后解锁底部唯一主按钮，且不覆盖手工调整与横向溢出', async () => {
+    const batch: CharacterProposalBatch = {
+      proposalBatchId: 'cpb:run-1637',
+      revision: 1,
+      status: 'pending-approval',
+      source: {
+        kind: 'generation',
+        inputKind: 'planning-material',
+        handle: { projectId: session.projectId, epoch: session.leaseId, rootActionId: 'r', runId: 'run-1637' },
+        artifacts: [{ artifactId: 'a', revision: 1, textHash: 'h' }],
+      },
+      items: [
+        { selectionKey: '1:1:c1', sourceId: '1:1', fields: { name: '林岚', role: 'protagonist', background: '旧港调查员' }, relationships: [], resolution: { status: 'resolved', characterId: 'heroine' } },
+        { selectionKey: '1:2:c1', sourceId: '1:2', fields: { name: '林岚', role: 'protagonist', background: '灯塔夜访者' }, relationships: [], resolution: { status: 'unresolved', candidateIds: ['heroine'] } },
+        { selectionKey: '1:1:c2', sourceId: '1:1', fields: { name: '陈九', role: 'supporting', background: '当铺掌柜' }, relationships: [{ targetName: '林岚', relation: '线人' }], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c3', sourceId: '1:1', fields: { name: '陈九', role: 'antagonist', background: '码头暗桩' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c4', sourceId: '1:1', fields: { name: '周岚', role: 'supporting', background: '测绘师' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:2:c2', sourceId: '1:2', fields: { name: '周岚', role: 'supporting', background: '守夜人' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c5', sourceId: '1:1', fields: { name: '许青', role: 'supporting', background: '档案员' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:2:c3', sourceId: '1:2', fields: { name: '许青', role: 'supporting', background: '档案员', notes: '熟记潮汐表' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:1:c6', sourceId: '1:1', fields: { name: '陆远', role: 'minor', background: '船坞学徒' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+        { selectionKey: '1:2:c4', sourceId: '1:2', fields: { name: '陆远', role: 'minor', background: '船坞学徒', notes: '熟悉旧帆' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+      ],
+    }
+    const choices = createCharacterProposalChoices(batch, [{ characterId: 'heroine', name: '林岚', role: 'protagonist' }])
+    const waitingRun = run('1637', 'waiting', {
+      title: '从创作资料提取角色',
+      type: 'planning_material_import',
+      characterProposalBatch: batch,
+      characterProposalChoices: choices,
+      steps: [
+        { id: 's1', name: { key: 'planning.generate-character-candidates' }, description: '', status: 'completed', progress: 100, logs: [] },
+        { id: 's2', name: { key: 'planning.confirm-character-cards' }, description: '', status: 'pending', progress: 0, logs: [] },
+      ],
+    })
+    const confirmContinue = vi.fn()
+    useWorkflowStore.setState({
+      activeRuns: [waitingRun],
+      waitingRuns: { [waitingRun.id]: { waitingForConfirm: true, waitingAfterStepIndex: 0 } },
+      confirmContinue,
+    })
+    await render({ kind: 'run', tab: 'active' })
+
+    const card = host!.querySelector<HTMLElement>('.run-card[data-state="waiting"]')!
+    expect(card.querySelectorAll('.pi-btn--primary')).toHaveLength(1)
+    const confirmBtn = card.querySelector<HTMLButtonElement>('.run-confirm-button')!
+    expect(confirmBtn.disabled).toBe(true)
+    expect(card.querySelector('.run-note')?.textContent).toContain('还有 5 组同名角色待决定')
+
+    const proposalsBox = card.querySelector<HTMLElement>('.run-proposals')!
+    expect(proposalsBox.scrollWidth).toBeLessThanOrEqual(proposalsBox.clientWidth)
+
+    const chenSelect = card.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陈九"]')!
+    await act(async () => {
+      chenSelect.value = 'separate'
+      chenSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    const mergeRemainingBtn = [...card.querySelectorAll<HTMLButtonElement>('.proposal-group-toolbar button')]
+      .find(btn => btn.textContent === '其余全部合并')!
+    expect(mergeRemainingBtn).toBeTruthy()
+    await act(async () => {
+      mergeRemainingBtn.click()
+    })
+
+    expect(confirmBtn.disabled).toBe(false)
+    expect(proposalsBox.scrollWidth).toBeLessThanOrEqual(proposalsBox.clientWidth)
+    await act(async () => {
+      confirmBtn.click()
+    })
+    expect(confirmContinue).toHaveBeenCalledWith(waitingRun.id)
+    const finalChoices = useWorkflowStore.getState().activeRuns[0]!.characterProposalChoices!
+    expect(finalChoices.materialGroups).toHaveLength(5)
+    expect(finalChoices.materialGroups?.find(item => item.selectionKey === '1:1:c2')?.mode).toBe('separate')
+    expect(finalChoices.materialGroups?.find(item => item.selectionKey === '1:1:c1')?.mode).toBe('merge')
   })
 })
