@@ -8,6 +8,7 @@ import { globalEventBus } from '../../../../shared/event-bus'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import type { ChapterBlueprint } from '../../../../services/workflows/directory-workflow'
 import { useEditorStore } from '../../../../stores/editor-store'
+import { useLLMStore } from '../../../../stores/llm-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useProjectStore } from '../../../../stores/project-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
@@ -30,6 +31,7 @@ vi.mock('../../../../services/workflows/creative-workflow-launcher', () => ({
 const PROJECT_PATH = 'C:\\novels\\blueprint-mount-decoupling'
 const SESSION = { projectId: 'blueprint-mount-decoupling', leaseId: 'bp-decouple-lease', projectPath: PROJECT_PATH }
 const originalEditor = useEditorStore.getState()
+const originalLLM = useLLMStore.getState()
 const originalProject = useProjectStore.getState()
 const originalStage = useStageStore.getState()
 
@@ -101,6 +103,7 @@ beforeEach(async () => {
   stateFindingsGate = deferred<unknown[]>()
   latestContinuityGate = deferred<unknown>()
   useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+  useLLMStore.setState({ loaded: true, models: [{ id: 'decouple-model', name: 'Decouple Model', purposes: ['generation'] }] as never, defaultModelId: 'decouple-model', stageModelIds: {} })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
   useProjectStore.setState({ currentProject: makeProject() })
   useStageStore.setState({ writeRequest: null, work: null })
@@ -161,6 +164,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
   useEditorStore.setState(originalEditor)
+  useLLMStore.setState(originalLLM, true)
   useProjectStore.setState(originalProject)
   useStageStore.setState(originalStage)
 })

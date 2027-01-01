@@ -41,6 +41,7 @@ vi.mock('/src/services/authoritative-chapter-sequence.ts', async importOriginal 
 const PROJECT_PATH = 'C:\\novels\\stage-blueprint'
 const SESSION = { projectId: 'stage-blueprint', leaseId: 'stage-blueprint-lease', projectPath: PROJECT_PATH }
 const originalEditor = useEditorStore.getState()
+const originalLLM = useLLMStore.getState()
 const originalProject = useProjectStore.getState()
 const originalStage = useStageStore.getState()
 
@@ -206,6 +207,7 @@ beforeEach(async () => {
   finalizedWithoutBlueprint = []
   writableOverride.value = null
   useLocaleStore.setState({ locale: 'zh-CN' })
+  useLLMStore.setState({ loaded: true, models: [{ id: 'bp-model', name: 'Blueprint Model', purposes: ['generation'] }] as never, defaultModelId: 'bp-model', stageModelIds: {} })
   useEditorStore.setState({ tabs: [], activeTabId: null, draftLedgers: {} })
   useProjectStore.setState({ currentProject: project() })
   useStageStore.setState({ writeRequest: null, work: null })
@@ -227,6 +229,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
   useEditorStore.setState(originalEditor)
+  useLLMStore.setState(originalLLM, true)
   useProjectStore.setState(originalProject)
   useStageStore.setState(originalStage)
 })

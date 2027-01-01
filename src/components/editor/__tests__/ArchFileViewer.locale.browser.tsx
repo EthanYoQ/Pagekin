@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setActiveProjectSessionContext } from '../../../shared/project-session-context'
 import type { ProjectData } from '../../../shared/ipc-channels'
+import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { saveDirtyEditorChangesForExit, useEditorStore } from '../../../stores/editor-store'
@@ -32,6 +33,7 @@ let container: HTMLDivElement
 let root: Root
 let invoke: ReturnType<typeof vi.fn>
 const originalLocaleState = useLocaleStore.getState()
+const originalLLMState = useLLMStore.getState()
 const originalProjectState = useProjectStore.getState()
 const originalEditorState = useEditorStore.getState()
 
@@ -39,6 +41,7 @@ const originalEditorState = useEditorStore.getState()
 
 beforeEach(() => {
   useLocaleStore.setState({ locale: 'en-US', initialized: true })
+  useLLMStore.setState({ loaded: true, models: [{ id: 'arch-locale-model', name: 'Arch Model', purposes: ['generation'] }] as never, defaultModelId: 'arch-locale-model', stageModelIds: {} })
   useProjectStore.setState({ currentProject: project, loading: false })
   setActiveProjectSessionContext({
     projectId: project.id,
@@ -66,6 +69,7 @@ afterEach(async () => {
   Reflect.deleteProperty(window, 'aiNovelAPI')
   setActiveProjectSessionContext(null)
   useLocaleStore.setState(originalLocaleState)
+  useLLMStore.setState(originalLLMState, true)
   useProjectStore.setState(originalProjectState)
   useEditorStore.setState(originalEditorState)
   vi.restoreAllMocks()

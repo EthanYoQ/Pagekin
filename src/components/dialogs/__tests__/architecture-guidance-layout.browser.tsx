@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import ArchitectureConfirmDialog from '../ArchitectureConfirmDialog'
@@ -12,8 +13,11 @@ Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 let root: Root
 let container: HTMLDivElement
 
+const originalLLM = useLLMStore.getState()
+
 beforeEach(() => {
   useLocaleStore.setState({ locale: 'zh-CN' })
+  useLLMStore.setState({ loaded: true, models: [{ id: 'layout-model', name: 'Layout Model', purposes: ['generation'] }] as never, defaultModelId: 'layout-model', stageModelIds: {} })
   useProjectStore.setState({
     currentProject: {
       id: 'guidance-layout', name: 'Guidance layout', path: 'C:\\novels\\guidance-layout',
@@ -38,6 +42,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   useProjectStore.setState({ currentProject: null })
+  useLLMStore.setState(originalLLM, true)
   Reflect.deleteProperty(window, 'aiNovelAPI')
 })
 

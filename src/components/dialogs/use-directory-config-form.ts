@@ -172,6 +172,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
   const overwriteModeRef = useRef<'append' | 'full'>('append')
   const existingCountRef = useRef(existingCount)
   const confirmingLaunchRef = useRef(false)
+  const confirmFlightRef = useRef<symbol | null>(null)
   const activeProjectKey = currentProject ? `${currentProject.id}:${currentProject.sessionLease}` : ''
   const runModel = usePlanningRunModel(isOpen, activeProjectKey, {
     shouldResetOnClose: () => !confirmingLaunchRef.current,
@@ -190,6 +191,8 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     if (!activeProjectKey) return
     return () => {
       confirmingLaunchRef.current = false
+      confirmFlightRef.current = null
+      setIsConfirming(false)
       setRangeMode('front')
       resetRunModel()
     }
@@ -418,16 +421,32 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     }
   }
 
-  const handleConfirm = async () => {
-    const projectSession = captureProjectSession(currentProject)
-    if (!projectSession) {
-      toast.warning(text(
-        '项目会话已切换，已取消生成蓝图。',
-        'The project session changed, so blueprint generation was cancelled.',
-        'プロジェクトのセッションが切り替わったため、ブループリントの生成をキャンセルしました。',
-      ))
-      return
+  const runConfirmFlight = async (
+    projectSession: NonNullable<ReturnType<typeof captureProjectSession>>,
+    task: (flight: symbol) => Promise<void>,
+  ) => {
+    const flight = Symbol('confirm')
+    confirmFlightRef.current = flight
+    setIsConfirming(true)
+    try {
+      await task(flight)
+    } catch (error) {
+      if (confirmFlightRef.current === flight && isProjectSessionCurrent(projectSession)) {
+        setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error))
+      }
+    } finally {
+      if (confirmFlightRef.current === flight) {
+        confirmingLaunchRef.current = false
+        confirmFlightRef.current = null
+        setIsConfirming(false)
+      }
     }
+  }
+
+  const executeConfirm = async (
+    projectSession: NonNullable<ReturnType<typeof captureProjectSession>>,
+    flight: symbol,
+  ) => {
     const frozenSelectedModelId = runModel.selectedModelId
     const submitRangeMode = effectiveRangeMode
     if (rangeMode === 'full' && fullOption === null) {
@@ -443,7 +462,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       frozenAuthoritativeNext = authority[0]
       frozenHighestBlueprint = authority[1]
     } catch (error) {
-      if (!isProjectSessionCurrent(projectSession)) return
+      if (confirmFlightRef.current !== flight || !isProjectSessionCurrent(projectSession)) return
       setRangeMode(prev => prev === 'full' ? 'front' : prev)
       setAuthorityState({
         sessionKey: activeProjectKey,
@@ -453,7 +472,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       })
       return
     }
-    if (!isProjectSessionCurrent(projectSession)) return
+    if (confirmFlightRef.current !== flight || !isProjectSessionCurrent(projectSession)) return
     setAuthorityState({
       sessionKey: activeProjectKey,
       nextChapter: frozenAuthoritativeNext,
@@ -508,38 +527,45 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       startChapter: start,
       count: end - start + 1,
       targetUnits: target,
-      ...(resolvedModel.modelId ? { generationModelId: resolvedModel.modelId } : {}),
+      generationModelId: resolvedModel.modelId,
     }
 
-    if (!isProjectSessionCurrent(projectSession)) return
-    setIsConfirming(true)
-    try {
-      const saved = await ipc.invoke('config:set', { blueprintTargetUnits: target }).then(result => result.success, () => false)
-      if (!saved) {
-        setLaunchError(text('目标篇幅偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.', '目標の長さの設定を保存できませんでした。入力内容は残っているので、再試行してください。'))
-        return
-      }
-      if (!isProjectSessionCurrent(projectSession)) return
-      confirmingLaunchRef.current = true
-      const started = await onConfirm({ ...params, pacingGuidance: pacingGuidance || undefined })
-      setLaunchError(null)
-      if (!started) return
-      setRangeMode('front')
-      resetRunModel()
-      onClose()
-      toast.info(text('已提交：正在生成章节蓝图...', 'Submitted: generating chapter blueprints...', '受け付けました。章のブループリントを生成しています。'))
-    } catch (error) {
-      setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error))
-    } finally {
-      confirmingLaunchRef.current = false
-      setIsConfirming(false)
+    const saved = await ipc.invoke('config:set', { blueprintTargetUnits: target }).then(result => result.success, () => false)
+    if (confirmFlightRef.current !== flight || !isProjectSessionCurrent(projectSession)) return
+    if (!saved) {
+      setLaunchError(text('目标篇幅偏好保存失败。请重试，输入已保留。', 'Could not save the target preference. Your input is retained. Please retry.', '目標の長さの設定を保存できませんでした。入力内容は残っているので、再試行してください。'))
+      return
     }
+    confirmingLaunchRef.current = true
+    const started = await onConfirm({ ...params, pacingGuidance: pacingGuidance || undefined })
+    if (confirmFlightRef.current !== flight) return
+    setLaunchError(null)
+    if (!started) return
+    setRangeMode('front')
+    resetRunModel()
+    onClose()
+    toast.info(text('已提交：正在生成章节蓝图...', 'Submitted: generating chapter blueprints...', '受け付けました。章のブループリントを生成しています。'))
+  }
+
+  const handleConfirm = async () => {
+    if (confirmFlightRef.current !== null) return
+    const projectSession = captureProjectSession(currentProject)
+    if (!projectSession) {
+      toast.warning(text(
+        '项目会话已切换，已取消生成蓝图。',
+        'The project session changed, so blueprint generation was cancelled.',
+        'プロジェクトのセッションが切り替わったため、ブループリントの生成をキャンセルしました。',
+      ))
+      return
+    }
+    await runConfirmFlight(projectSession, flight => executeConfirm(projectSession, flight))
   }
 
   const progressShown = progressSessionKey === currentProject.id + ':' + currentProject.sessionLease
   const visibleProgress = progressShown ? directoryCatalog.progress : []
 
   const continueOperation = async (operationId: string) => {
+    if (confirmFlightRef.current !== null) return
     const session = captureProjectSession(currentProject)
     if (!session || !isProjectSessionCurrent(session)) return
     const targetProgress = visibleProgress.find(item => item.operationId === operationId)
@@ -553,25 +579,21 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       }
       generationModelId = resolvedModel.modelId
     }
-    setIsConfirming(true)
-    try {
+    await runConfirmFlight(session, async flight => {
       confirmingLaunchRef.current = true
       const started = await onConfirm({
         mode: 'append',
         continueDirectoryOperationId: operationId,
         ...(generationModelId ? { generationModelId } : {}),
       })
+      if (confirmFlightRef.current !== flight) return
       setLaunchError(null)
       if (started) {
         setRangeMode('front')
         resetRunModel()
         onClose()
       }
-    } catch (error) { setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error)) }
-    finally {
-      confirmingLaunchRef.current = false
-      setIsConfirming(false)
-    }
+    })
   }
 
   return {

@@ -12,7 +12,7 @@ import { activeInterfaceLocale, useLocaleStore } from '../../stores/locale-store
 export type PlanningRunModelErrorKey = 'error.generationModelMissing' | 'error.generationModelUnavailable'
 
 export type PlanningRunModelSubmission =
-  | { readonly ok: true; readonly modelId?: string }
+  | { readonly ok: true; readonly modelId: string }
   | { readonly ok: false; readonly errorKey: PlanningRunModelErrorKey }
 
 export interface UsePlanningRunModelOptions {
@@ -21,11 +21,8 @@ export interface UsePlanningRunModelOptions {
 
 function evaluatePlanningRunModel(
   models: readonly ModelProfile[],
-  loaded: boolean,
   candidateModelId: string | null,
 ): PlanningRunModelSubmission {
-  const evaluated = loaded || models.length > 0 || candidateModelId !== null
-  if (!evaluated) return { ok: true }
   if (!models.some(isGenerationModel)) {
     return { ok: false, errorKey: 'error.generationModelMissing' }
   }
@@ -41,7 +38,6 @@ export function usePlanningRunModel(
   sessionKey: string,
   options?: UsePlanningRunModelOptions,
 ) {
-  const loaded = useLLMStore(s => s.loaded)
   const models = useLLMStore(s => s.models)
   const defaultModelId = useLLMStore(s => s.defaultModelId)
   const planningModelId = useLLMStore(s => routeStageModel('planning', s).modelId)
@@ -84,12 +80,12 @@ export function usePlanningRunModel(
     ?? generationModels[0]?.id
     ?? null
   const selectedModelId = modelId ?? preferredModelId
-  const evaluation = evaluatePlanningRunModel(models, loaded, selectedModelId)
+  const evaluation = evaluatePlanningRunModel(models, selectedModelId)
   const modelSelectionError = evaluation.ok ? null : translate(interfaceLocale, evaluation.errorKey)
 
   const resolveForSubmit = useCallback((candidateModelId: string | null): PlanningRunModelSubmission => {
     const latest = useLLMStore.getState()
-    return evaluatePlanningRunModel(latest.models, latest.loaded, candidateModelId)
+    return evaluatePlanningRunModel(latest.models, candidateModelId)
   }, [])
 
   return {

@@ -3,6 +3,7 @@ import { page } from 'vitest/browser'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
+import { useLLMStore } from '../../../stores/llm-store'
 import { useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
@@ -31,12 +32,27 @@ const project = {
   },
 }
 
+const originalLLM = useLLMStore.getState()
+const TEST_MODEL = {
+  id: 'dialog-test-model',
+  name: '测试模型',
+  provider: 'openai' as const,
+  protocol: 'openai' as const,
+  apiKey: 'sk-test',
+  baseUrl: 'https://example.invalid/v1',
+  modelName: 'gpt-test',
+  purposes: ['generation' as const],
+  temperature: 0.7,
+  maxTokens: 4096,
+}
+
 beforeEach(() => {
   authoritativeNextChapter = 1
   authorityGap = null
   blueprintChapterNumbers = []
   planningPreferences = {}
   useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+  useLLMStore.setState({ loaded: true, models: [TEST_MODEL], defaultModelId: TEST_MODEL.id, stageModelIds: {} })
   useProjectStore.setState({ currentProject: project as never })
   useWorkflowStore.setState({
     activeRuns: [], history: [], globalLogs: [], waitingRuns: {},
@@ -87,6 +103,7 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   useProjectStore.setState({ currentProject: null })
+  useLLMStore.setState(originalLLM, true)
   Reflect.deleteProperty(window, 'aiNovelAPI')
 })
 
@@ -264,6 +281,7 @@ describe('workflow launch dialogs', () => {
       {},
       { from: 1, to: 5 },
       600,
+      TEST_MODEL.id,
     ))
   })
 
@@ -296,6 +314,7 @@ describe('workflow launch dialogs', () => {
       {},
       { from: 21, to: 30 },
       600,
+      TEST_MODEL.id,
     ))
   })
 
@@ -330,7 +349,7 @@ describe('workflow launch dialogs', () => {
     await expect.element(page.getByText('将覆盖第 1–5 章')).toBeVisible()
     await expect.element(page.getByText('第 1–5 章按本次结果替换，第 6–16 章原样保留。')).toBeVisible()
     await act(async () => submit.click())
-    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledWith(['synopsis'], {}, { from: 1, to: 5 }, 600))
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledWith(['synopsis'], {}, { from: 1, to: 5 }, 600, TEST_MODEL.id))
   })
 
   it('#1140：AI 写完第 1–16 章后作者在说明后手写第 17–18 章，默认从第 19 章续写且可提交', async () => {
@@ -355,7 +374,7 @@ describe('workflow launch dialogs', () => {
     await expect.element(page.getByText('接在第 18 章之后写第 19–23 章，已有章节不动。')).toBeVisible()
     expect(document.querySelector('[role="alert"]')).toBeNull()
     await act(async () => page.getByRole('button', { name: /确认生成/ }).click())
-    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledWith(['synopsis'], {}, { from: 19, to: 23 }, 600))
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledWith(['synopsis'], {}, { from: 19, to: 23 }, 600, TEST_MODEL.id))
   })
 
   it.each(['', '0', '-1', '1.5'])('rejects invalid synopsis range value %s without falling back to the whole book', async invalidFrom => {
@@ -509,7 +528,7 @@ it('shows the committed directory chain endpoint and resumes only its explicit r
   await expect.element(page.getByText('已保存第 161～180 章蓝图')).toBeVisible()
   await expect.element(page.getByRole('button', { name: '继续第 161～200 章' })).not.toBeInTheDocument()
   await act(async () => page.getByRole('button', { name: '继续第 181～200 章' }).click())
-  expect(onConfirm).toHaveBeenCalledWith({ mode: 'append', continueDirectoryOperationId: '末端提交' })
+  expect(onConfirm).toHaveBeenCalledWith({ mode: 'append', continueDirectoryOperationId: '末端提交', generationModelId: TEST_MODEL.id })
 })
 
 
@@ -531,7 +550,7 @@ it('shows blueprint recovery diagnostics without blocking independent generation
   await expect.element(page.getByRole('button', { name: '开始生成' })).toBeEnabled()
   await act(async () => page.getByRole('button', { name: '开始生成' }).click())
   expect(onConfirm).toHaveBeenCalledOnce()
-  expect(onConfirm).toHaveBeenCalledWith({ mode: 'full', startChapter: 1, count: 5, targetUnits: 600, pacingGuidance: undefined })
+  expect(onConfirm).toHaveBeenCalledWith({ mode: 'full', startChapter: 1, count: 5, targetUnits: 600, pacingGuidance: undefined, generationModelId: TEST_MODEL.id })
 })
 
 
@@ -630,7 +649,7 @@ it.each(['outline', 'blueprint'] as const)('persists the %s target independently
     await page.getByRole('button', { name: kind === 'outline' ? /确认生成/ : '开始生成' }).click()
   })
   await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
-  if (kind === 'outline') expect(onConfirm).toHaveBeenCalledWith(['synopsis'], {}, { from: 1, to: 10 }, 1000)
+  if (kind === 'outline') expect(onConfirm).toHaveBeenCalledWith(['synopsis'], {}, { from: 1, to: 10 }, 1000, TEST_MODEL.id)
   else expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ count: 10, targetUnits: 1000 }))
   expect(planningPreferences).toEqual(kind === 'outline'
     ? { outlineTargetUnits: 1000, blueprintTargetUnits: 800 }

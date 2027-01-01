@@ -475,6 +475,202 @@ describe('生成故事架构与 AI 生成蓝图弹窗的单次临时换模型（
     expect('generationModelId' in onConfirm.mock.calls[2][0]).toBe(false)
   })
 
+  it('GenerateBlueprintsDialog 提交流程等待慢权威 IPC 期间立即禁用模型下拉与主按钮，异常与校验早退均恢复可操作', async () => {
+    let pendingAuthority: {
+      resolve: (value: unknown) => void
+      reject: (error: Error) => void
+    } | null = null
+    let holdNextAuthority = false
+    let authorityReads = 0
+    const baseInvoke = invoke.getMockImplementation()!
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-authority-sequence') {
+        authorityReads += 1
+        if (holdNextAuthority) {
+          holdNextAuthority = false
+          return new Promise((resolve, reject) => {
+            pendingAuthority = { resolve, reject }
+          })
+        }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    const onConfirm = vi.fn().mockResolvedValue(true)
+    const onClose = vi.fn()
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={onClose} existingCount={0} onConfirm={onConfirm} />,
+    ))
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeEnabled()
+    await act(async () => page.getByLabelText(/本次模型/).selectOptions(BACKUP_MODEL.id))
+
+    holdNextAuthority = true
+    const readsBeforeClick = authorityReads
+    const confirmClick = act(async () => {
+      await page.getByRole('button', { name: '开始生成' }).click()
+    })
+    await vi.waitFor(() => expect(authorityReads).toBe(readsBeforeClick + 1))
+
+    await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    const startingButton = page.getByRole('button', { name: '启动中…' })
+    await expect.element(startingButton).toBeDisabled()
+    await expect.element(startingButton).toHaveAttribute('aria-busy', 'true')
+    await expect.element(page.getByRole('button', { name: '取消' })).toBeDisabled()
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    await act(async () => {
+      pendingAuthority!.resolve({
+        status: 'empty',
+        lastChapterNumber: 0,
+        nextChapterNumber: 1,
+        gaps: [],
+        duplicateChapterNumbers: [],
+        authorityFingerprint: 'a'.repeat(64),
+      })
+    })
+    await confirmClick
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
+    expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({
+      generationModelId: BACKUP_MODEL.id,
+    }))
+    expect(onClose).toHaveBeenCalledOnce()
+
+    onConfirm.mockClear()
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen={false} onClose={onClose} existingCount={0} onConfirm={onConfirm} />,
+    ))
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={onClose} existingCount={0} onConfirm={onConfirm} />,
+    ))
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeEnabled()
+    await act(async () => page.getByRole('spinbutton', { name: '本次蓝图章数' }).fill('200'))
+
+    holdNextAuthority = true
+    const readsBeforeInvalidClick = authorityReads
+    const invalidClick = act(async () => {
+      await page.getByRole('button', { name: '开始生成' }).click()
+    })
+    await vi.waitFor(() => expect(authorityReads).toBe(readsBeforeInvalidClick + 1))
+    await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '启动中…' })).toBeDisabled()
+
+    await act(async () => {
+      pendingAuthority!.resolve({
+        status: 'empty',
+        lastChapterNumber: 0,
+        nextChapterNumber: 1,
+        gaps: [],
+        duplicateChapterNumbers: [],
+        authorityFingerprint: 'a'.repeat(64),
+      })
+    })
+    await invalidClick
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeEnabled()
+    await expect.element(page.getByLabelText(/本次模型/)).toBeEnabled()
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    holdNextAuthority = true
+    const readsBeforeFailClick = authorityReads
+    const failClick = act(async () => {
+      await page.getByRole('button', { name: '开始生成' }).click()
+    })
+    await vi.waitFor(() => expect(authorityReads).toBe(readsBeforeFailClick + 1))
+    await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    await act(async () => {
+      pendingAuthority!.reject(new Error('authority read failed'))
+    })
+    await failClick
+    await expect.element(page.getByLabelText(/本次模型/)).toBeEnabled()
+    await expect.element(page.getByRole('button', { name: '取消' })).toBeEnabled()
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '开始生成' })).not.toHaveAttribute('aria-busy')
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('useLLMStore 未初始化完成时禁用两个弹窗的空白新提交，保留 continuationHandle 续接，并在加载完成后自动恢复', async () => {
+    useLLMStore.setState({ loaded: false, models: [], defaultModelId: null, stageModelIds: {} })
+    const onArchConfirm = vi.fn().mockResolvedValue(undefined)
+    await act(async () => root.render(
+      <ArchitectureGenerateDialog
+        isOpen
+        onClose={vi.fn()}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={onArchConfirm}
+      />,
+    ))
+    await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    await expect.element(page.getByLabelText(/本次模型/)).toHaveValue('')
+    await expect.element(page.getByRole('button', { name: '开始生成 1 项' })).toBeDisabled()
+    await expect.element(page.getByRole('alert')).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '去设置' })).toBeVisible()
+    expect(onArchConfirm).not.toHaveBeenCalled()
+
+    await act(async () => root.render(
+      <ArchitectureConfirmDialog
+        isOpen
+        onClose={vi.fn()}
+        archStatus={ONLY_PREMISE_PENDING}
+        synopsisSource={NO_OUTLINE}
+        initialSelectedSteps={['premise']}
+        onConfirm={onArchConfirm}
+      />,
+    ))
+    await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: /确认生成/ })).toBeDisabled()
+    await expect.element(page.getByRole('alert')).toBeVisible()
+
+    const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-uninit', runId: 'run-uninit' }
+    const continuationHandle = { ...handle, runId: 'run-uninit-child' }
+    directoryProgress = [
+      {
+        operationId: 'terminal-uninit',
+        payloadHash: 'a'.repeat(64),
+        sourceHandle: handle,
+        requestedRange: { startChapter: 1, endChapter: 10 },
+        committedRange: { startChapter: 1, endChapter: 6 },
+        remainingRange: { startChapter: 7, endChapter: 10 },
+      },
+      {
+        operationId: 'resumed-uninit',
+        payloadHash: 'b'.repeat(64),
+        sourceHandle: { ...handle, rootActionId: 'root-uninit-2', runId: 'run-uninit-2' },
+        continuationHandle,
+        requestedRange: { startChapter: 11, endChapter: 16 },
+        committedRange: { startChapter: 11, endChapter: 12 },
+        remainingRange: { startChapter: 13, endChapter: 16 },
+      },
+    ]
+    const onBlueprintConfirm = vi.fn().mockResolvedValue(true)
+    await act(async () => root.render(
+      <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={6} onConfirm={onBlueprintConfirm} />,
+    ))
+    await expect.element(page.getByLabelText(/本次模型/)).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '继续第 7～10 章' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '继续第 13～16 章' })).toBeEnabled()
+    await expect.element(page.getByRole('alert')).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '继续第 13～16 章' }).click())
+    await vi.waitFor(() => expect(onBlueprintConfirm).toHaveBeenCalledOnce())
+    expect(onBlueprintConfirm).toHaveBeenCalledWith({
+      mode: 'append',
+      continueDirectoryOperationId: 'resumed-uninit',
+    })
+    expect('generationModelId' in onBlueprintConfirm.mock.calls[0][0]).toBe(false)
+
+    await act(async () => {
+      seedModels()
+    })
+    await expect.element(page.getByLabelText(/本次模型/)).toBeEnabled()
+    await expect.element(page.getByLabelText(/本次模型/)).toHaveValue(PLANNER_MODEL.id)
+    await expect.element(page.getByRole('button', { name: '开始生成' })).toBeEnabled()
+    await expect.element(page.getByRole('button', { name: '继续第 7～10 章' })).toBeEnabled()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
   it('RunModelField 在禁用态下同时禁用无模型时的去设置按钮', async () => {
     const onOpenSettings = vi.fn()
     await act(async () => root.render(

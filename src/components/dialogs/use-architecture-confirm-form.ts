@@ -247,11 +247,7 @@ export function useArchitectureConfirmForm({
           return
         }
       }
-      if (resolvedModel.modelId) {
-        await onConfirm(selectedSteps, stepGuidance, resolution.range, target, resolvedModel.modelId)
-      } else {
-        await onConfirm(selectedSteps, stepGuidance, resolution.range, target)
-      }
+      await onConfirm(selectedSteps, stepGuidance, resolution.range, target, resolvedModel.modelId)
       onClose()
       const stepNames = selectedSteps.map(k => text(...ARCH_STEP_NAMES[k])).join(text('、', ', ', '、'))
       toast.info(text(`已提交：正在生成${stepNames}...`, `Submitted: generating ${stepNames}...`, `受け付けました。${stepNames}を生成しています。`))
