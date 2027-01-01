@@ -2,6 +2,7 @@ import type { ChapterGap } from './chapter-sequence'
 import { note, type AuthorNote } from './failure'
 import { DEFAULT_CONTEXT_WINDOW_TOKENS } from './generation-owner-contract'
 import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from './import-run'
+import { resolveWritingLanguage, type WritingLanguage } from './writing-language'
 
 export interface FinalizedChapterWithoutBlueprint {
   draftId: number
@@ -33,7 +34,55 @@ export interface BlueprintInferenceBatchPlan<T extends BlueprintInferenceBatchIt
 export const FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
 export const BLUEPRINT_INFERENCE_PROMPT_OVERHEAD_TOKENS = 2_048
 export const BLUEPRINT_INFERENCE_OUTPUT_TOKENS_PER_CHAPTER = 1_024
+export const BLUEPRINT_OUTPUT_LIMIT_OVERHEAD_TOKENS = 1_024
+export const BLUEPRINT_OUTPUT_LIMIT_TOKENS_PER_CHAPTER: Readonly<Record<WritingLanguage, number>> = Object.freeze({
+  'zh-CN': 3_072,
+  'en-US': 2_560,
+})
+export const BLUEPRINT_REASONING_VISIBLE_OUTPUT_SHARE = Object.freeze({
+  numerator: 1,
+  denominator: 2,
+})
 const ESTIMATED_UTF8_BYTES_PER_10_TOKENS = 27
+
+export interface ResolveInitialBlueprintBatchSizeOptions {
+  readonly maxOutputTokens?: number | null
+  readonly reasoningActive?: boolean
+  readonly writingLanguage?: WritingLanguage
+  readonly maxBatchSize?: number
+}
+
+function normalizeMaxBatchSize(maxBatchSize: number | undefined): number {
+  return typeof maxBatchSize === 'number'
+    && Number.isSafeInteger(maxBatchSize)
+    && maxBatchSize >= 1
+    ? maxBatchSize
+    : FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE
+}
+
+export function resolveInitialBlueprintBatchSize(
+  options?: ResolveInitialBlueprintBatchSizeOptions,
+): number {
+  const upperBound = normalizeMaxBatchSize(options?.maxBatchSize)
+  const maxOutputTokens = options?.maxOutputTokens
+  if (
+    typeof maxOutputTokens !== 'number'
+    || !Number.isFinite(maxOutputTokens)
+    || maxOutputTokens <= 0
+  ) {
+    return upperBound
+  }
+  const writingLanguage = resolveWritingLanguage(options?.writingLanguage)
+  const visibleOutputTokens = options?.reasoningActive === true
+    ? Math.floor(
+      (maxOutputTokens * BLUEPRINT_REASONING_VISIBLE_OUTPUT_SHARE.numerator)
+        / BLUEPRINT_REASONING_VISIBLE_OUTPUT_SHARE.denominator,
+    )
+    : Math.floor(maxOutputTokens)
+  const usableTokens = visibleOutputTokens - BLUEPRINT_OUTPUT_LIMIT_OVERHEAD_TOKENS
+  const fittedChapters = Math.floor(usableTokens / BLUEPRINT_OUTPUT_LIMIT_TOKENS_PER_CHAPTER[writingLanguage])
+  return Math.max(1, Math.min(upperBound, fittedChapters))
+}
 
 const utf8Encoder = new TextEncoder()
 
@@ -66,17 +115,21 @@ export function planBlueprintInferenceBatches<T extends BlueprintInferenceBatchI
   options?: {
     contextWindowTokens?: number | null
     maxBatchSize?: number
+    maxOutputTokens?: number | null
+    reasoningActive?: boolean
+    writingLanguage?: WritingLanguage
     extraPromptBytes?: number
     extraPromptBytesForBatch?: (firstChapterNumber: number) => number
     chapterByteMultiplier?: number
   },
 ): BlueprintInferenceBatchPlan<T> {
   const contextWindowTokens = normalizeContextWindowTokens(options?.contextWindowTokens)
-  const maxBatchSize = typeof options?.maxBatchSize === 'number'
-    && Number.isSafeInteger(options.maxBatchSize)
-    && options.maxBatchSize >= 1
-    ? options.maxBatchSize
-    : FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE
+  const maxBatchSize = resolveInitialBlueprintBatchSize({
+    maxOutputTokens: options?.maxOutputTokens,
+    reasoningActive: options?.reasoningActive,
+    writingLanguage: options?.writingLanguage,
+    maxBatchSize: options?.maxBatchSize,
+  })
   const chapterByteMultiplier = typeof options?.chapterByteMultiplier === 'number'
     && Number.isFinite(options.chapterByteMultiplier)
     && options.chapterByteMultiplier > 1
