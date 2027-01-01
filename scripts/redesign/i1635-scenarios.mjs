@@ -56,8 +56,11 @@ async function measureDialogBox(page) {
 
 async function dismissAllToasts(page) {
   await dismissCompletionToasts(page)
-  const closeToast = page.locator('.pi-toast button[aria-label="关闭通知"]')
-  while (await closeToast.count() > 0) await closeToast.first().click()
+  await page.waitForFunction(() => {
+    const closeButtons = [...document.querySelectorAll('.pi-toast:not([data-exiting]) button[aria-label="关闭通知"]')]
+    for (const button of closeButtons) button.click()
+    return document.querySelectorAll('.pi-toast').length === 0
+  })
 }
 
 export const I1635_SCENARIOS = {
