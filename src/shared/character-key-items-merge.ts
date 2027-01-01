@@ -46,7 +46,12 @@ export interface LostKeyItemRecord {
   quote?: string
 }
 
-const VALID_OPS = new Set<string>(KEY_ITEM_DELTA_OPS)
+const KEY_ITEM_OP_ALIASES: Readonly<Record<string, KeyItemDeltaOp>> = {
+  acquire: 'acquire', add: 'acquire', gain: 'acquire',
+  consume: 'consume', use: 'consume',
+  update: 'update',
+  remove: 'remove', lose: 'remove', drop: 'remove',
+}
 const EMPTY_PLACEHOLDERS = new Set(['无', '暂无', '空', 'none', 'n/a', 'null', '-', '—', '无。', '暂无。'])
 const CJK_PATTERN = /[\u3400-\u9fff]/u
 const ASCII_TERM_PATTERN = /^[A-Za-z0-9 _'-]+$/u
@@ -280,69 +285,80 @@ export class FinalizedKeyItemSeparatorError extends Error {
   }
 }
 
+export class FinalizedKeyItemFieldError extends Error {
+  constructor(readonly updateIndex: number, readonly itemIndex: number, readonly field: string, readonly detail: string) {
+    super('FINALIZED_CHARACTER_FIELD_INVALID')
+  }
+}
+
+function failKeyItemField(updateIndex: number | undefined, itemIndex: number, field: string, detail: string): never {
+  if (updateIndex !== undefined) throw new FinalizedKeyItemFieldError(updateIndex, itemIndex, field, detail)
+  throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
+}
+
+function coerceDeltaNumber(raw: unknown): number | undefined | null {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === 'number') return raw
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  return DECIMAL_NUMBER_PATTERN.test(trimmed) ? Number(trimmed) : null
+}
+
+function mergeDegradedUnit(detail: string | undefined, unit: string): string {
+  if (!detail) return unit
+  if (detail.includes(unit)) return detail
+  return `${detail}${CJK_PATTERN.test(detail) || CJK_PATTERN.test(unit) ? '；' : '; '}${unit}`
+}
+
 export function parseKeyItemsDelta(raw: unknown, updateIndex?: number): CharacterKeyItemDelta[] | undefined {
   if (raw === undefined || raw === null) return undefined
-  if (!Array.isArray(raw) || raw.length > 200) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
+  if (!Array.isArray(raw) || raw.length > 200) failKeyItemField(updateIndex, -1, 'keyItemsDelta', 'must be an array of at most 200 entries')
   const deltas: CharacterKeyItemDelta[] = []
   for (const [itemIndex, entry] of raw.entries()) {
-    if (!isRecord(entry) || typeof entry.op !== 'string' || !VALID_OPS.has(entry.op) || typeof entry.item !== 'string') {
-      throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-    }
+    if (!isRecord(entry)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}]`, 'entry must be an object')
+    const op = typeof entry.op === 'string' ? KEY_ITEM_OP_ALIASES[entry.op.trim().toLowerCase()] : undefined
+    if (!op) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'unsupported op')
+    if (typeof entry.item !== 'string') failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].item`, 'item must be a string')
     const item = entry.item.trim()
     const separator = item.match(FORBIDDEN_ITEM_CHARS)?.[0]
     if (separator && updateIndex !== undefined) throw new FinalizedKeyItemSeparatorError(updateIndex, itemIndex, separator)
-    if (!item || separator) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
+    if (!item || separator) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].item`, 'item name is empty or contains a forbidden separator')
     let detail: string | undefined
     if (entry.detail !== undefined && entry.detail !== null) {
-      if (typeof entry.detail !== 'string') throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      const trimmed = entry.detail.trim()
-      if (trimmed) detail = trimmed
+      if (typeof entry.detail === 'number' && Number.isFinite(entry.detail)) detail = String(entry.detail)
+      else if (typeof entry.detail === 'string') { const trimmed = entry.detail.trim(); if (trimmed) detail = trimmed }
+      else failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'detail must be a string or finite number')
     }
     let quantity: number | undefined
-    if (entry.quantity !== undefined && entry.quantity !== null) {
-      if (typeof entry.quantity !== 'number') {
-        throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      }
-      const scaled = toScaledQuantity(entry.quantity)
-      if (scaled === null || scaled < 0n) {
-        throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      }
-      if (entry.op === 'acquire' && scaled <= 0n) {
-        throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      }
+    const rawQty = coerceDeltaNumber(entry.quantity)
+    if (rawQty === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity must be a valid number')
+    if (rawQty !== undefined) {
+      const scaled = toScaledQuantity(rawQty)
+      if (scaled === null || scaled < 0n || (op === 'acquire' && scaled <= 0n)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity is out of valid range')
       quantity = Number(formatScaledQuantity(scaled))
     }
     let delta: number | undefined
-    if (entry.delta !== undefined && entry.delta !== null) {
-      if (typeof entry.delta !== 'number') {
-        throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      }
-      const scaled = toScaledQuantity(entry.delta)
-      if (scaled === null) {
-        throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      }
-      if (entry.op === 'acquire' && scaled <= 0n) {
-        throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-      }
+    const rawDelta = coerceDeltaNumber(entry.delta)
+    if (rawDelta === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].delta`, 'delta must be a valid number')
+    if (rawDelta !== undefined) {
+      const scaled = toScaledQuantity(rawDelta)
+      if (scaled === null || (op === 'acquire' && scaled <= 0n)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].delta`, 'delta is out of valid range')
       delta = Number(formatScaledQuantity(scaled))
     }
     let unit: string | undefined
     if (entry.unit !== undefined && entry.unit !== null) {
-      if (typeof entry.unit !== 'string') throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
+      if (typeof entry.unit !== 'string') failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'unit must be a string')
       const canonical = canonicalizeUnit(entry.unit)
       if (canonical) {
-        if (!isValidUnit(canonical)) throw new Error('FINALIZED_CHARACTER_FIELD_INVALID')
-        unit = canonical
+        if (isValidUnit(canonical)) unit = canonical
+        else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
+          const degraded = sanitizeDetail(canonical)
+          if (degraded) detail = mergeDegradedUnit(detail, degraded)
+        } else failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'unit contains forbidden separator or unbalanced delimiters')
       }
     }
-    deltas.push({
-      op: entry.op as KeyItemDeltaOp,
-      item,
-      ...(detail ? { detail } : {}),
-      ...(quantity !== undefined ? { quantity } : {}),
-      ...(delta !== undefined ? { delta } : {}),
-      ...(unit ? { unit } : {}),
-    })
+    deltas.push({ op, item, ...(detail ? { detail } : {}), ...(quantity !== undefined ? { quantity } : {}), ...(delta !== undefined ? { delta } : {}), ...(unit ? { unit } : {}) })
   }
   return deltas.length > 0 ? deltas : undefined
 }

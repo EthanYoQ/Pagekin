@@ -32,7 +32,8 @@ describe('character-key-items-merge', () => {
     expect(parseKeyItemsDelta([])).toBeUndefined()
     expect(parseKeyItemsDelta([{ op: 'acquire', item: ' 铜钥匙 ', detail: ' 刻字 ' }]))
       .toEqual([{ op: 'acquire', item: '铜钥匙', detail: '刻字' }])
-    expect(() => parseKeyItemsDelta([{ op: 'drop', item: '铜钥匙' }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(parseKeyItemsDelta([{ op: 'drop', item: '铜钥匙' }])).toEqual([{ op: 'remove', item: '铜钥匙' }])
+    expect(() => parseKeyItemsDelta([{ op: 'steal', item: '铜钥匙' }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
     expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '   ' }])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
   })
 
@@ -336,14 +337,17 @@ describe('character-key-items-merge', () => {
       { op: 'update', item: '银票', delta: 0.000001 },
     ])).toBe('银票（1000000000两）')
 
-    expect(() => parseKeyItemsDelta([
+    expect(parseKeyItemsDelta([
       { op: 'acquire', item: '银票', quantity: 1, unit: '0两' },
-    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
-    expect(() => parseKeyItemsDelta([
+    ])).toEqual([{ op: 'acquire', item: '银票', quantity: 1, detail: '0两' }])
+    expect(parseKeyItemsDelta([
       { op: 'acquire', item: '银票', quantity: 1, unit: '.两' },
-    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
-    expect(() => parseKeyItemsDelta([
+    ])).toEqual([{ op: 'acquire', item: '银票', quantity: 1, detail: '.两' }])
+    expect(parseKeyItemsDelta([
       { op: 'acquire', item: '银票', quantity: 1, unit: '+两' },
+    ])).toEqual([{ op: 'acquire', item: '银票', quantity: 1, detail: '+两' }])
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: '银票', quantity: 1, unit: '两、克' },
     ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
     expect(applyKeyItemsDelta('', [
       { op: 'acquire', item: '银票', quantity: 1, unit: '0两' },
@@ -462,11 +466,14 @@ describe('character-key-items-merge', () => {
       unit: 'spirit energy points',
       note: 'steady',
     })
-    expect(() => parseKeyItemsDelta([
+    expect(parseKeyItemsDelta([
       { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts:bad' },
-    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
-    expect(() => parseKeyItemsDelta([
+    ])).toEqual([{ op: 'acquire', item: 'Mana', quantity: 10, detail: 'pts:bad' }])
+    expect(parseKeyItemsDelta([
       { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts-bad' },
+    ])).toEqual([{ op: 'acquire', item: 'Mana', quantity: 10, detail: 'pts-bad' }])
+    expect(() => parseKeyItemsDelta([
+      { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts(bad' },
     ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
   })
 
