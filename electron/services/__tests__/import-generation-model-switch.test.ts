@@ -10,6 +10,8 @@ import type { GenerationRunServiceDependencies } from '../generation-run-service
 import type { MainGenerationPlan } from '../main-generation-plan'
 import { evaluateImportModelTransition, isReasoningBudgetReduced } from '../import-generation-model'
 import { resolveReasoningRequestFingerprint } from '../../../src/shared/openai-compatible-endpoint'
+import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
+import { createAutoReasoningProbeCoordinator } from '../../llm/auto-reasoning-probe'
 import { GenerationRunRepository } from '../../repositories/generation-run-repository'
 import {
   blueprintEffect,
@@ -1269,4 +1271,520 @@ it('#1651 Codex P2 + P2-1 换模型或能力升级时连同显式 compact-single
     return only(model, modelB)(id)
   })
   expect(() => beginImport(racingOwner, raceSlot, raceExec, modelB.id)).toThrow('GENERATION_IMPORT_MODEL_CHANGED')
+}, 60_000)
+
+it('#1651 R2 P1-1 splitLineage 预算耗尽后删除旧模型并切换不同/更强新模型解锁，删旧重加同模型仍拒，previous-model-removed 拒绝非生成模型', async () => {
+  const f = importGenerationFixture(cleanup, 3)
+  const smallOld: ModelProfile = structuredClone(model)
+  const strongerDifferent: ModelProfile = {
+    ...model,
+    id: 'ds-v4-replacement',
+    name: 'DeepSeek V4',
+    provider: 'deepseek',
+    protocol: 'openai',
+    modelName: 'deepseek-v4-flash',
+    baseUrl: 'https://api.deepseek.com',
+    maxTokens: 16_384,
+    capabilities: {
+      contextWindowTokens: 131_072,
+      maxOutputTokens: 16_384,
+      reasoning: true,
+      structuredOutput: true,
+      usage: true,
+    },
+  }
+  const readdedSame: ModelProfile = { ...smallOld, id: 'readded-same-id' }
+  const readdedUpgraded: ModelProfile = {
+    ...smallOld,
+    id: 'readded-upgraded-id',
+    maxTokens: 8192,
+    capabilities: { ...smallOld.capabilities!, maxOutputTokens: 8192 },
+  }
+  const embeddingOnly: ModelProfile = {
+    ...strongerDifferent,
+    id: 'embed-only-replacement',
+    purposes: ['embedding'],
+  }
+
+  let available = only(smallOld)
+  const owner = f.openOwner('epoch-r2-p1-1', id => available(id))
+  await runGlobal(f)
+  await runStyle(f)
+  const exec1 = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f.chapters)
+
+  f.current.dispatch = lengthTruncated
+  const handle123 = openSlot(f, slot123, exec1, owner)
+  await owner.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(owner.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhaustedElapsed = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhaustedElapsed, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  available = only(readdedSame, readdedUpgraded, strongerDifferent, embeddingOnly)
+  const exec2 = ImportRunRepository.startOrResume(RUN, '删旧换新续跑').execution
+  const child1Slot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+
+  expect(() => beginImport(owner, child1Slot, exec2, readdedSame.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+  expect(() => beginImport(owner, child1Slot, exec2, embeddingOnly.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  const run123 = new GenerationRunRepository(() => f.db).get(handle123.runId)
+  expect(evaluateImportModelTransition({
+    previousRun: run123,
+    candidateModelId: readdedUpgraded.id,
+    allowModelSwitch: true,
+    loadModel: available,
+    previousReasoning: null,
+    reasoningStage: 'extraction',
+  })).toEqual({ kind: 'switched-model', previousModelId: smallOld.id, nextModelId: readdedUpgraded.id })
+
+  f.spy.mockClear()
+  f.current.dispatch = stop
+  const switched = beginImport(owner, child1Slot, exec2, strongerDifferent.id)
+  expect(switched.handle.rootActionId).not.toBe(handle123.rootActionId)
+  expect(rootBudget(f, switched.handle.rootActionId).maxOutputPerRequest).toBe(16_384)
+  await owner.executeImportGeneration({ execution: exec2, handle: switched.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f)[0]!.model.id).toBe(strongerDifferent.id)
+  commitSlot(f, child1Slot, exec2, blueprintEffect(RUN, f.chapters.slice(0, 1))(switched.handle), owner)
+
+  const f2 = importGenerationFixture(cleanup, 3)
+  await runGlobal(f2)
+  await runStyle(f2)
+  const exec2Prev = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'IMPORT_RUN_FAILED' }, exec2Prev)
+  const ownerNonGen = f2.openOwner('epoch-r2-non-gen', only(embeddingOnly))
+  const execNonGen = ImportRunRepository.startOrResume(RUN, '删旧传非生成模型').execution
+  const bpSlot = blueprintSlot(RUN, f2.chapters)
+  expect(() => beginImport(ownerNonGen, bpSlot, execNonGen, embeddingOnly.id)).toThrow('GENERATION_MODEL_MISSING')
+}, 60_000)
+
+it('#1651 R2 Codex P1 同次执行禁止切换时原地修改底层模型身份直接拒绝 GENERATION_IMPORT_MODEL_CHANGED', async () => {
+  const f = importGenerationFixture(cleanup, 3)
+  const relayEntry: ModelProfile = {
+    ...model,
+    id: 'pinned-relay',
+    name: '同执行中转',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'deepseek-r1',
+    baseUrl: 'https://relay-a.invalid/v1',
+    maxTokens: 4096,
+    capabilities: undefined,
+  }
+  const owner = f.openOwner('epoch-r2-codex-p1', only(relayEntry))
+  const exec1 = ImportRunRepository.startOrResume(RUN, '同执行代际').execution
+  const globalSlot: ImportGenerationSlot = { runId: RUN, stage: 'global', batchId: 'done' }
+  const globalRun = beginImport(owner, globalSlot, exec1, relayEntry.id)
+  await owner.executeImportGeneration({
+    execution: exec1,
+    handle: globalRun.handle,
+    ordinal: 0,
+    task: { purpose: 'import-global', output: 'structured-data', messages: [{ role: 'user', content: '全局' }] },
+  })
+  ImportRunRepository.prepareEffectReceipt({
+    runId: RUN,
+    stage: 'global',
+    batchId: 'done',
+    effectKey: 'global-facts',
+    kind: 'project-global-facts',
+    payload: {
+      operationId: `novel-import-global-${RUN}`,
+      expectedRosterRevision: 0,
+      core: { genre: '现实', subGenre: '冒险', targetAudience: '通用', totalChapters: 3, wordsPerChapter: 900, plotStructure: 'three_act', narrativePov: 'third_limited', goldenFinger: '无', globalGuidance: '克制', premise: '海港', coreOutline: '寻信', worldSetting: '海港', protagonistProfile: '林岚', worldbuilding: '海港', synopsis: '寻信' },
+      characterEntries: [{ name: '林岚', role: 'protagonist', gender: '未知', age: '18', appearance: '朴素', personality: '谨慎', background: '港口', abilities: '观察', motivation: '寻信', relationships: [], arc: '成长', notes: '待确认' }],
+      generationRunHandle: globalRun.handle,
+    },
+  }, exec1)
+  ImportRunRepository.commitEffectReceipt(RUN, 'global', 'done', exec1, Date.now(), owner.assertImportGenerationSources)
+  ImportRunRepository.advanceStage(RUN, 'global', 'style', exec1)
+
+  relayEntry.modelName = 'deepseek-chat'
+  const globalStoredRun = new GenerationRunRepository(() => f.db).get(globalRun.handle.runId)
+  expect(evaluateImportModelTransition({
+    previousRun: globalStoredRun,
+    candidateModelId: relayEntry.id,
+    allowModelSwitch: false,
+    loadModel: only(relayEntry),
+    previousReasoning: null,
+    reasoningStage: 'planning',
+  })).toEqual({ kind: 'identity-changed-disallowed', modelId: relayEntry.id })
+
+  const styleSlot: ImportGenerationSlot = { runId: RUN, stage: 'style', batchId: 'done' }
+  expect(() => beginImport(owner, styleSlot, exec1, relayEntry.id)).toThrow('GENERATION_IMPORT_MODEL_CHANGED')
+
+  relayEntry.modelName = 'deepseek-r1'
+  relayEntry.baseUrl = 'https://relay-b.invalid/v1'
+  expect(() => beginImport(owner, styleSlot, exec1, relayEntry.id)).toThrow('GENERATION_IMPORT_MODEL_CHANGED')
+}, 60_000)
+
+it('#1651 R2 P1-2 + CodeRabbit modelRevision 未变时仍判定思考降档：自动思考探测落盘与项目策略切换均解锁', async () => {
+  const f1 = importGenerationFixture(cleanup, 1)
+  const relayAuto: ModelProfile = {
+    ...model,
+    id: 'relay-qwen3-auto',
+    name: '中转 Qwen3',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'qwen3-32b',
+    baseUrl: 'https://relay.invalid/v1',
+    maxTokens: 8192,
+    reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const owner1 = f1.openOwner('epoch-r2-p1-2-probe', only(relayAuto))
+  const exec1 = ImportRunRepository.startOrResume(RUN, '首次未控').execution
+  f1.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot1 = blueprintSlot(RUN, f1.chapters)
+
+  f1.current.dispatch = lengthTruncated
+  const first1 = beginImport(owner1, slot1, exec1, relayAuto.id)
+  await owner1.executeImportGeneration({ execution: exec1, handle: first1.handle, ordinal: 0, task: blueprintTask })
+  const compact1 = beginImport(owner1, slot1, exec1, relayAuto.id, {
+    parentRootActionId: first1.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner1.executeImportGeneration({ execution: exec1, handle: compact1.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  const probedFor = resolveAutoProbeFingerprint(relayAuto)!
+  relayAuto.reasoningAutoProbe = {
+    version: 2,
+    status: 'probed',
+    mapping: {
+      adapter: 'openai-thinking-budget',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 0, low: 1024 },
+    },
+    probedFor,
+    probedAt: new Date().toISOString(),
+  }
+  f1.spy.mockClear()
+  f1.current.dispatch = stop
+  expect(readWithPreferred(owner1, slot1, { recoverPendingBlueprintSplit: true, preferredModelId: relayAuto.id })).toBeNull()
+  const exec2 = ImportRunRepository.startOrResume(RUN, '探测落盘续跑').execution
+  const unlocked1 = beginImport(owner1, slot1, exec2, relayAuto.id)
+  expect(unlocked1.handle.rootActionId).not.toBe(first1.handle.rootActionId)
+  expect(owner1.readImportGeneration(slot1, unlocked1.handle.runId)?.blueprintRetryMode).toBeUndefined()
+  await owner1.executeImportGeneration({ execution: exec2, handle: unlocked1.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f1)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
+
+  const f2 = importGenerationFixture(cleanup, 1)
+  const strategyModel: ModelProfile = {
+    ...model,
+    id: 'strategy-auto-model',
+    name: '策略切换思考模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'deepseek-r1',
+    baseUrl: 'https://relay.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'auto',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'medium', 'high'],
+      providerValues: { off: 'off', low: 'low', medium: 'medium', high: 'high' },
+    },
+    capabilities: undefined,
+  }
+  const owner2 = f2.openOwner('epoch-r2-strategy', only(strategyModel))
+  const sExec1 = ImportRunRepository.startOrResume(RUN, '策略默认高思考').execution
+  f2.db.prepare("UPDATE import_runs SET stage='style' WHERE id=?").run(RUN)
+  const styleSlot: ImportGenerationSlot = { runId: RUN, stage: 'style', batchId: 'done' }
+  f2.current.dispatch = lengthTruncated
+  const sFirst = beginImport(owner2, styleSlot, sExec1, strategyModel.id)
+  await owner2.executeImportGeneration({
+    execution: sExec1,
+    handle: sFirst.handle,
+    ordinal: 0,
+    task: { purpose: 'import-style', output: 'visible-text', reasoningStage: 'review', messages: [{ role: 'user', content: '文风' }] },
+  })
+  ImportRunRepository.fail(RUN, 'style', { code: 'OUTPUT_TOO_LONG' }, sExec1)
+
+  f2.db.prepare("UPDATE project_core SET creative_strategy='fluent-drafting' WHERE id='main'").run()
+  f2.spy.mockClear()
+  f2.current.dispatch = stop
+  const sExec2 = ImportRunRepository.startOrResume(RUN, '切换流畅策略降思考').execution
+  const sUnlocked = beginImport(owner2, styleSlot, sExec2, strategyModel.id)
+  expect(sUnlocked.handle.rootActionId).not.toBe(sFirst.handle.rootActionId)
+  await owner2.executeImportGeneration({
+    execution: sExec2,
+    handle: sUnlocked.handle,
+    ordinal: 0,
+    task: { purpose: 'import-style', output: 'visible-text', reasoningStage: 'review', messages: [{ role: 'user', content: '文风' }] },
+  })
+  expect(providerCalls(f2)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+
+  const f3 = importGenerationFixture(cleanup, 1)
+  f3.db.prepare("UPDATE project_core SET creative_strategy='fluent-drafting' WHERE id='main'").run()
+  const owner3 = f3.openOwner('epoch-r2-strategy-up', only(strategyModel))
+  const uExec1 = ImportRunRepository.startOrResume(RUN, '流畅低思考').execution
+  f3.db.prepare("UPDATE import_runs SET stage='style' WHERE id=?").run(RUN)
+  f3.current.dispatch = lengthTruncated
+  const uFirst = beginImport(owner3, styleSlot, uExec1, strategyModel.id)
+  await owner3.executeImportGeneration({
+    execution: uExec1,
+    handle: uFirst.handle,
+    ordinal: 0,
+    task: { purpose: 'import-style', output: 'visible-text', reasoningStage: 'review', messages: [{ role: 'user', content: '文风' }] },
+  })
+  ImportRunRepository.fail(RUN, 'style', { code: 'OUTPUT_TOO_LONG' }, uExec1)
+  f3.db.prepare("UPDATE project_core SET creative_strategy='auto' WHERE id='main'").run()
+  const uExec2 = ImportRunRepository.startOrResume(RUN, '升档回默认不解锁').execution
+  const uRetried = beginImport(owner3, styleSlot, uExec2, strategyModel.id)
+  expect(uRetried.handle.rootActionId).toBe(uFirst.handle.rootActionId)
+}, 60_000)
+
+it('#1651 R2 P1-3 REASONING_REJECTED 兼容性重试与 ensureReady 临时未控派发后，不改思考或仅改温度严禁绕过 ROOT_BUDGET_EXHAUSTED', async () => {
+  const rejectedDirective = { adapter: 'openai-reasoning-effort' as const, reasoningEffort: 'off' }
+  const f1 = importGenerationFixture(cleanup, 3, stop, {
+    ensureReady: vi.fn(async () => ({
+      kind: 'verified' as const,
+      mapping: {
+        adapter: 'openai-reasoning-effort' as const,
+        supportedEfforts: ['off', 'low'] as const,
+        providerValues: { off: 'off', low: 'low' },
+      },
+    })),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const relayReject: ModelProfile = {
+    ...model,
+    id: 'relay-reject-reasoning',
+    name: '拒收思考中转',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'custom-reject-thinker',
+    baseUrl: 'https://relay.invalid/v1',
+    maxTokens: 4096,
+    temperature: 0.7,
+    reasoningOverride: 'auto',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'off', low: 'low' },
+    },
+    capabilities: undefined,
+  }
+  const owner1 = f1.openOwner('epoch-r2-p1-3-reject', only(relayReject))
+  const exec1 = ImportRunRepository.startOrResume(RUN, '兼容性重试执行器').execution
+  f1.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot123 = blueprintSlot(RUN, f1.chapters)
+
+  let callCount = 0
+  f1.current.dispatch = async (request, options) => {
+    callCount += 1
+    if (callCount === 1) throw new Error('GENERATION_REASONING_REJECTED')
+    return lengthTruncated(request, options)
+  }
+  const handle123 = beginImport(owner1, slot123, exec1, relayReject.id).handle
+  await owner1.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(callCount).toBe(2)
+  expect(owner1.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhausted1 = rootBudget(f1, handle123.rootActionId).maxActiveElapsedMs
+  f1.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted1, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  const exec2 = ImportRunRepository.startOrResume(RUN, '改温度尝试绕过').execution
+  const child1Slot = blueprintSlot(RUN, f1.chapters.slice(0, 1))
+  expect(() => beginImport(owner1, child1Slot, exec2, relayReject.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  relayReject.temperature = 0.6
+  expect(() => beginImport(owner1, child1Slot, exec2, relayReject.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  const reopened1 = f1.openOwner('epoch-r2-p1-3-reopened', only(relayReject))
+  expect(() => beginImport(reopened1, child1Slot, exec2, relayReject.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  relayReject.reasoningMapping = {
+    adapter: 'openai-thinking-budget',
+    supportedEfforts: ['off', 'low'],
+    providerValues: { off: 0, low: 1024 },
+  }
+  const fixedRun = beginImport(reopened1, child1Slot, exec2, relayReject.id)
+  expect(fixedRun.handle.rootActionId).not.toBe(handle123.rootActionId)
+
+  const models2: ModelProfile[] = [{
+    ...relayReject,
+    id: 'relay-uncontrolled-temp',
+    temperature: 0.7,
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'off', low: 'low' },
+    },
+  }]
+  const gate2 = createAutoReasoningProbeCoordinator({
+    loadModelsForUpdate: () => models2,
+    saveModels: next => { models2.splice(0, models2.length, ...next) },
+    probe: async () => ({ status: 'uncontrollable', attempts: [] }),
+    emit: () => {},
+  })
+  gate2.quarantineDirective(models2[0]!.id, resolveAutoProbeFingerprint(models2[0]!)!, rejectedDirective, models2[0]!.apiKey)
+  const f2 = importGenerationFixture(cleanup, 3, lengthTruncated, gate2)
+  const owner2 = f2.openOwner('epoch-r2-p1-3-gate', id => models2.find(item => item.id === id) ?? null)
+  const gExec1 = ImportRunRepository.startOrResume(RUN, '预隔离执行器').execution
+  f2.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot2 = blueprintSlot(RUN, f2.chapters)
+  const gHandle = beginImport(owner2, slot2, gExec1, models2[0]!.id).handle
+  await owner2.executeImportGeneration({ execution: gExec1, handle: gHandle, ordinal: 0, task: blueprintTask })
+  expect(owner2.splitImportBlueprintSlot({ handle: gHandle, execution: gExec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhausted2 = rootBudget(f2, gHandle.rootActionId).maxActiveElapsedMs
+  f2.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted2, gHandle.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, gExec1)
+
+  models2[0]!.temperature = 0.5
+  const gExec2 = ImportRunRepository.startOrResume(RUN, '预隔离后改温度').execution
+  expect(() => beginImport(owner2, blueprintSlot(RUN, f2.chapters.slice(0, 1)), gExec2, models2[0]!.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  const f3 = importGenerationFixture(cleanup, 1)
+  const staleModel: ModelProfile = {
+    ...model,
+    id: 'relay-stale-probe',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'qwen3-stale',
+    baseUrl: 'https://relay.invalid/v1',
+    maxTokens: 4096,
+    temperature: 0.7,
+    reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const owner3 = f3.openOwner('epoch-r2-p1-3-stale', only(staleModel))
+  const stExec1 = ImportRunRepository.startOrResume(RUN, '陈旧探测').execution
+  f3.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const stSlot = blueprintSlot(RUN, f3.chapters)
+  f3.current.dispatch = lengthTruncated
+  const stFirst = beginImport(owner3, stSlot, stExec1, staleModel.id)
+  await owner3.executeImportGeneration({ execution: stExec1, handle: stFirst.handle, ordinal: 0, task: blueprintTask })
+  const stRun = new GenerationRunRepository(() => f3.db).get(stFirst.handle.runId)
+  staleModel.temperature = 0.6
+  staleModel.reasoningAutoProbe = {
+    version: 2,
+    status: 'probed',
+    mapping: {
+      adapter: 'openai-thinking-budget',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 0, low: 1024 },
+    },
+    probedFor: resolveAutoProbeFingerprint(staleModel)!,
+    probedAt: '2020-01-01T00:00:00.000Z',
+  }
+  expect(evaluateImportModelTransition({
+    previousRun: stRun,
+    candidateModelId: staleModel.id,
+    allowModelSwitch: true,
+    loadModel: only(staleModel),
+    previousReasoning: null,
+    reasoningStage: 'extraction',
+  })).toEqual({ kind: 'unchanged' })
+
+  expect(isReasoningBudgetReduced(null, true, rejectedDirective, {
+    hasReasoningControl: true,
+    previousReasoningObserved: true,
+    rejectedDirectives: [rejectedDirective],
+  })).toBe(false)
+}, 60_000)
+
+it('#1651 R2 Codex P2 reasoningEvidenceFor 严格限同 rootActionId，不跨根复用 A->B->A 陈旧证据', async () => {
+  const f1 = importGenerationFixture(cleanup, 1)
+  const modelA: ModelProfile = {
+    ...model,
+    id: 'model-a-cross-root',
+    name: '模型 A',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-a',
+    baseUrl: 'https://relay-a.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'high',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'high'],
+      providerValues: { off: 'off', low: 'low', high: 'high' },
+    },
+    capabilities: undefined,
+  }
+  const modelB: ModelProfile = {
+    ...model,
+    id: 'model-b-cross-root',
+    name: '模型 B',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-b',
+    baseUrl: 'https://relay-b.invalid/v1',
+    maxTokens: 4096,
+    capabilities: undefined,
+  }
+  const owner1 = f1.openOwner('epoch-r2-codex-p2', only(modelA, modelB))
+  f1.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot1 = blueprintSlot(RUN, f1.chapters)
+  f1.current.dispatch = lengthTruncated
+
+  const execA1 = ImportRunRepository.startOrResume(RUN, '根A首次').execution
+  const runA1 = beginImport(owner1, slot1, execA1, modelA.id)
+  await owner1.executeImportGeneration({ execution: execA1, handle: runA1.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, execA1)
+
+  const execB = ImportRunRepository.startOrResume(RUN, '切模型B').execution
+  const runB = beginImport(owner1, slot1, execB, modelB.id)
+  await owner1.executeImportGeneration({ execution: execB, handle: runB.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, execB)
+
+  const execA2 = ImportRunRepository.startOrResume(RUN, '切回模型A开空运行').execution
+  const runA2Empty = beginImport(owner1, slot1, execA2, modelA.id)
+  expect(runA2Empty.handle.rootActionId).not.toBe(runA1.handle.rootActionId)
+  expect(runA2Empty.handle.rootActionId).not.toBe(runB.handle.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'IMPORT_RUN_FAILED' }, execA2)
+
+  modelA.reasoningOverride = 'low'
+  expect(readWithPreferred(owner1, slot1, { preferredModelId: modelA.id })?.view.handle.runId)
+    .toBe(runA2Empty.handle.runId)
+}, 60_000)
+
+it('#1651 R2 产品 P2-4 同根按底层模型身份回溯尝试证据，支持先虚调 maxTokens 再关思考的两步排障', async () => {
+  const f2 = importGenerationFixture(cleanup, 1)
+  const qwen: ModelProfile = {
+    ...model,
+    id: 'sf-qwen38-two-step',
+    name: '硅基 Qwen3.8',
+    provider: 'siliconflow',
+    protocol: 'openai',
+    modelName: 'Qwen/Qwen3.8-27B',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    maxTokens: 16_384,
+    reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const owner2 = f2.openOwner('epoch-r2-p2-4', only(qwen))
+  f2.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot2 = blueprintSlot(RUN, f2.chapters)
+  f2.current.dispatch = lengthTruncated
+
+  const qExec1 = ImportRunRepository.startOrResume(RUN, 'qwen首轮').execution
+  const qRun1 = beginImport(owner2, slot2, qExec1, qwen.id)
+  await owner2.executeImportGeneration({ execution: qExec1, handle: qRun1.handle, ordinal: 0, task: blueprintTask })
+  const qRun2 = beginImport(owner2, slot2, qExec1, qwen.id, {
+    parentRootActionId: qRun1.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner2.executeImportGeneration({ execution: qExec1, handle: qRun2.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, qExec1)
+
+  qwen.maxTokens = 32_768
+  const qExec2 = ImportRunRepository.startOrResume(RUN, '先虚调maxTokens开0-attempt').execution
+  const qRun3Empty = beginImport(owner2, slot2, qExec2, qwen.id)
+  expect(qRun3Empty.handle.rootActionId).toBe(qRun1.handle.rootActionId)
+  expect(owner2.readImportGeneration(slot2, qRun3Empty.handle.runId)?.blueprintRetryMode).toBe('compact-single')
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'IMPORT_RUN_FAILED' }, qExec2)
+
+  qwen.reasoningOverride = 'off'
+  f2.spy.mockClear()
+  f2.current.dispatch = stop
+  expect(readWithPreferred(owner2, slot2, { recoverPendingBlueprintSplit: true, preferredModelId: qwen.id })).toBeNull()
+  const qExec3 = ImportRunRepository.startOrResume(RUN, '再关思考解锁').execution
+  const qRun4 = beginImport(owner2, slot2, qExec3, qwen.id)
+  expect(qRun4.handle.rootActionId).not.toBe(qRun1.handle.rootActionId)
+  expect(owner2.readImportGeneration(slot2, qRun4.handle.runId)?.blueprintRetryMode).toBeUndefined()
+  await owner2.executeImportGeneration({ execution: qExec3, handle: qRun4.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f2)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
 }, 60_000)
