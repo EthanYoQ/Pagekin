@@ -493,14 +493,14 @@ function disambiguateSpans(
 type EvidenceFailure = 'missing' | 'no-exact-match' | 'multiple-exact-matches' | 'offset-mismatch'
 function locateEvidence(
   evidence: Record<string, unknown>, content: string,
-  options: { cache?: EvidenceLocatorCache; characterNames?: readonly string[] } = {},
+  options: { cache?: EvidenceLocatorCache; characterNames?: readonly string[]; legacySealedReplay?: boolean } = {},
 ): FinalizedCharacterEvidence | EvidenceFailure {
   const { start, end, text } = evidence
-  if (typeof text !== 'string' || !text.trim()) return 'missing'
+  if (typeof text !== 'string' || !text.length) return 'missing'
   if (typeof start === 'number' && typeof end === 'number' && Number.isSafeInteger(start) && Number.isSafeInteger(end)
-    && start >= 0 && end > start && end <= content.length && content.slice(start, end) === text) {
-    return { start, end, text }
-  }
+    && start >= 0 && end > start && end <= content.length && content.slice(start, end) === text
+    && (options.legacySealedReplay || text.trim().length > 0)) return { start, end, text }
+  if (!text.trim()) return 'missing'
   const hasOffsets = (Object.hasOwn(evidence, 'start') && start != null) || (Object.hasOwn(evidence, 'end') && end != null)
   const names = (options.characterNames ?? []).map(n => n.trim()).filter(Boolean)
   const paragraphs = () => options.cache ? (options.cache.paragraphs ??= splitContentParagraphs(content)) : splitContentParagraphs(content)
@@ -606,7 +606,8 @@ const STRUCTURAL_GLOBAL = /```|[{[]/gu
 
 function stripOuterThinking(text: string, budget: ScanWorkBudget): string | undefined {
   const trimmed = text.trim()
-  let offset = 0
+  const lastContainerIndex = Math.max(trimmed.lastIndexOf('{'), trimmed.lastIndexOf('['))
+  let offset = 0, openIndex = -1, structuralIndex = -1
   for (;;) {
     THINK_LEADING_STICKY.lastIndex = offset
     const leading = THINK_LEADING_STICKY.exec(trimmed)
@@ -616,13 +617,11 @@ function stripOuterThinking(text: string, budget: ScanWorkBudget): string | unde
     THINK_CLOSE_GLOBAL.lastIndex = offset
     const closeMatch = THINK_CLOSE_GLOBAL.exec(trimmed)
     if (!closeMatch) break
-    THINK_OPEN_GLOBAL.lastIndex = offset
-    const openMatch = THINK_OPEN_GLOBAL.exec(trimmed)
-    STRUCTURAL_GLOBAL.lastIndex = offset
-    const structuralMatch = STRUCTURAL_GLOBAL.exec(trimmed)
-    if ((!openMatch || closeMatch.index < openMatch.index) && (!structuralMatch || closeMatch.index < structuralMatch.index)) {
+    if (openIndex < offset) { THINK_OPEN_GLOBAL.lastIndex = offset; openIndex = THINK_OPEN_GLOBAL.exec(trimmed)?.index ?? Infinity }
+    if (structuralIndex < offset) { STRUCTURAL_GLOBAL.lastIndex = offset; structuralIndex = STRUCTURAL_GLOBAL.exec(trimmed)?.index ?? Infinity }
+    if (closeMatch.index < openIndex && closeMatch.index < structuralIndex) {
       const nextOffset = closeMatch.index + closeMatch[0].length
-      if (/[{[]/u.test(trimmed.slice(nextOffset))) { offset = nextOffset; continue }
+      if (nextOffset <= lastContainerIndex) { offset = nextOffset; continue }
     }
     break
   }
@@ -952,7 +951,7 @@ function mergeSameChapterGroup(entries: readonly CollectedCharacterUpdate[]): Sa
   }
 }
 
-function parseRelationChanges(input: unknown, context: FinalizedCharacterContext, cache: EvidenceLocatorCache): FinalizedRelationChange[] {
+function parseRelationChanges(input: unknown, context: FinalizedCharacterContext, cache: EvidenceLocatorCache, legacySealedReplay: boolean): FinalizedRelationChange[] {
   if (!Array.isArray(input) || context.identityStatus !== 'bound') return []
   const resolve = (ref: unknown) => {
     if (typeof ref !== 'string' || !ref) return undefined
@@ -971,7 +970,7 @@ function parseRelationChanges(input: unknown, context: FinalizedCharacterContext
     const relation = typeof item.relation === 'string' ? item.relation.trim() : ''
     if (!source || !target || source === target || !relation
       || relation.length > 80 && !authorWording(source.characterId, target.characterId, relation)) continue
-    const evidence = locateEvidence(rawEvidence, context.content, { cache, characterNames: [source.displayNameSnapshot, ...source.aliases, target.displayNameSnapshot, ...target.aliases] })
+    const evidence = locateEvidence(rawEvidence, context.content, { cache, characterNames: [source.displayNameSnapshot, ...source.aliases, target.displayNameSnapshot, ...target.aliases], legacySealedReplay })
     if (typeof evidence === 'string') continue
     byPair.set(JSON.stringify([source.characterId, target.characterId]), { sourceId: source.characterId, targetId: target.characterId, relation, evidence })
   }
@@ -1026,7 +1025,7 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(
     return { updates: [], unresolved: [], relations: [], rejected: [{ updateIndex: -1, code: 'FINALIZED_CHARACTER_UPDATES_INVALID', reasonKind: 'updates-invalid', field: 'updates', detail, rawSnippet: rejectedSnippetOf(parsed) }] }
   }
   const cache: EvidenceLocatorCache = {}
-  const result: FinalizedCharacterStateParseResult = { updates: [], unresolved: [], relations: parseRelationChanges(parsed.relations, context, cache), rejected: [] }
+  const result: FinalizedCharacterStateParseResult = { updates: [], unresolved: [], relations: parseRelationChanges(parsed.relations, context, cache, legacySealedReplay), rejected: [] }
   const groupedByCharacterId = new Map<string, CollectedCharacterUpdate[]>()
   const rejectedCharacterIds = new Set<string>()
 
@@ -1113,7 +1112,7 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(
     const characterNames = character && !sharedLabel
       ? [character.displayNameSnapshot, ...character.aliases]
       : originalText.trim() ? [originalText.trim()] : []
-    const exactEvidence = locateEvidence(rawEvidence, context.content, { cache, characterNames })
+    const exactEvidence = locateEvidence(rawEvidence, context.content, { cache, characterNames, legacySealedReplay })
     if (typeof exactEvidence === 'string') {
       const reasonKind: FinalizedCharacterRejectionReasonKind = exactEvidence === 'missing' ? 'evidence-missing' : exactEvidence
       pushRejected(EVIDENCE_FAILURE_CODE[exactEvidence], reasonKind, { ...idMeta, field: 'evidence.text', detail: exactEvidence })

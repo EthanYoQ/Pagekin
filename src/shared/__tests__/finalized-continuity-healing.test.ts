@@ -1473,6 +1473,92 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     })
     expect(parseFinalizedCharacterStateResponse(emptyUnknownPayload, ctx).updates).toHaveLength(1)
   })
+
+  it('legacySealedReplay 放行历史精确偏移纯空白证据切片，严格路径与无效偏移继续拒收', () => {
+    const content = '林岚  站在北塔。周研点头。'
+    const ctx = makeContext(content)
+    const wsStart = content.indexOf('  ')
+    const wsEnd = wsStart + 2
+    const payload = JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: '北塔' },
+        evidence: { start: wsStart, end: wsEnd, text: '  ' },
+      }],
+      relations: [{
+        source: 'char-lin',
+        target: 'char-zhou',
+        relation: '同行',
+        evidence: { start: wsStart, end: wsEnd, text: '  ' },
+      }],
+    })
+
+    expect(() => parseFinalizedCharacterStateResponse(payload, ctx)).toThrow(expect.objectContaining({
+      name: 'Error',
+      code: 'FINALIZED_CHARACTER_EVIDENCE_INVALID',
+      reason: 'missing',
+    }))
+    const strictDiag = parseFinalizedCharacterStateResponseWithDiagnostics(payload, ctx)
+    expect(strictDiag.updates).toEqual([])
+    expect(strictDiag.relations).toEqual([])
+    expect(strictDiag.rejected[0]).toMatchObject({
+      code: 'FINALIZED_CHARACTER_EVIDENCE_INVALID',
+      reasonKind: 'evidence-missing',
+    })
+
+    const legacy = parseFinalizedCharacterStateResponse(payload, ctx, { legacySealedReplay: true })
+    expect(legacy.updates).toHaveLength(1)
+    expect(legacy.updates[0]!.evidence).toEqual({ start: wsStart, end: wsEnd, text: '  ' })
+    expect(legacy.relations).toHaveLength(1)
+    expect(legacy.relations[0]!.evidence).toEqual({ start: wsStart, end: wsEnd, text: '  ' })
+
+    for (const badEvidence of [
+      { start: 0, end: 0, text: '' },
+      { start: 0, end: 2, text: '  ' },
+      { text: '  ' },
+    ]) {
+      const badPayload = JSON.stringify({
+        updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: badEvidence }],
+      })
+      expect(() => parseFinalizedCharacterStateResponse(badPayload, ctx, { legacySealedReplay: true }))
+        .toThrow('FINALIZED_CHARACTER_EVIDENCE_INVALID')
+    }
+  })
+
+  it('stripOuterThinking 对 8,000 个孤立 </think> 标签保持线性单趟扫描而非 O(n²) 反复切片与重扫', () => {
+    const content = '林岚站在北塔门前。'
+    const ctx = makeContext(content)
+    const envelope = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: content } }],
+    })
+    const payload = `${'</think>'.repeat(8_000)}${envelope}`
+
+    let openGlobalCalls = 0
+    let structuralGlobalCalls = 0
+    const origExec = RegExp.prototype.exec
+    const execSpy = vi.spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, str: string) {
+      if (this.source === '<think>' && this.global) openGlobalCalls += 1
+      if (this.source.includes('```') && this.global) structuralGlobalCalls += 1
+      return origExec.call(this, str)
+    })
+    const sliceSpy = vi.spyOn(String.prototype, 'slice')
+    let parsed: ReturnType<typeof parseFinalizedCharacterStateResponse>
+    try {
+      parsed = parseFinalizedCharacterStateResponse(payload, ctx)
+    } finally {
+      const sliceCalls = sliceSpy.mock.calls.length
+      execSpy.mockRestore()
+      sliceSpy.mockRestore()
+      expect(openGlobalCalls).toBe(1)
+      expect(structuralGlobalCalls).toBe(1)
+      expect(sliceCalls).toBeLessThan(20)
+    }
+    expect(parsed.updates).toHaveLength(1)
+    expect(parsed.updates[0]!.currentState).toEqual({ location: '北塔' })
+
+    const interleaved = `${'</think><think>note</think>'.repeat(200)}${envelope}`
+    expect(parseFinalizedCharacterStateResponse(interleaved, ctx).updates).toHaveLength(1)
+  })
 })
 
 describe('#1642 目标 3：7 类校验错误人话拆分、细分诊断与 MANUAL_ONLY_RETRY_CODES', () => {

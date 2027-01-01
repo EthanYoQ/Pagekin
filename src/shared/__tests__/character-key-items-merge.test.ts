@@ -696,4 +696,68 @@ describe('character-key-items-merge', () => {
     expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit: '颗（上品）' }], 0))
       .toEqual([{ op: 'consume', item: '回春丹', unit: '颗', detail: '上品' }])
   })
+
+  it('lose/drop 携带 quantity 或 delta、未知非空数量键及纯括号数字 detail/unit 一律拒收并保留 legacySealedReplay 兼容', () => {
+    for (const entry of [
+      { op: 'lose', item: 'coins', quantity: 2 },
+      { op: 'drop', item: 'coins', delta: -2 },
+      { op: 'LOSE', item: 'coins', quantity: '2' },
+    ]) {
+      let caught: unknown
+      try {
+        parseKeyItemsDelta([entry], 0)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(FinalizedKeyItemFieldError)
+      expect(caught).toMatchObject({
+        updateIndex: 0,
+        itemIndex: 0,
+        field: 'keyItemsDelta[0].op',
+        detail: 'lose/drop alias cannot carry quantity or delta; use consume instead',
+      })
+    }
+    expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins' }], 0)).toEqual([{ op: 'remove', item: 'coins' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', quantity: 2 }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', quantity: 2 }])
+
+    for (const detail of ['(2)', '（2颗）', '(-2颗)']) {
+      expect(() => parseKeyItemsDelta([{ op: 'consume', item: '回春丹', detail }], 0))
+        .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].detail', detail: 'consume numeric detail requires explicit quantity or delta' }))
+      expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', detail }], 0, { legacySealedReplay: true }))
+        .toEqual([{ op: 'consume', item: '回春丹', detail }])
+    }
+    for (const unit of ['(2)', '（2颗）']) {
+      expect(() => parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit }], 0))
+        .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].unit', detail: 'invalid unit cannot be safely downgraded' }))
+    }
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit: '（上品）' }], 0))
+      .toEqual([{ op: 'consume', item: '回春丹', detail: '（上品）' }])
+
+    for (const entry of [
+      { op: 'Consume', item: 'coins', count: 2 },
+      { op: 'Consume', item: 'coins', count: 0 },
+      { op: 'Consume', item: 'coins', amount: '2' },
+    ]) {
+      const unknownKey = 'count' in entry ? 'count' : 'amount'
+      let caught: unknown
+      try {
+        parseKeyItemsDelta([entry], 0)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught).toBeInstanceOf(FinalizedKeyItemFieldError)
+      expect(caught).toMatchObject({
+        updateIndex: 0,
+        itemIndex: 0,
+        field: `keyItemsDelta[0].${unknownKey}`,
+        detail: 'unknown field on keyItemsDelta entry',
+      })
+    }
+    expect(applyKeyItemsDelta('coins (10)', [])).toBe('coins (10)')
+    expect(parseKeyItemsDelta([{ op: 'Consume', item: 'coins', count: null, amount: '   ', extra: undefined }], 0))
+      .toEqual([{ op: 'consume', item: 'coins' }])
+    expect(parseKeyItemsDelta([{ op: 'Consume', item: 'coins', count: 2 }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'consume', item: 'coins' }])
+  })
 })

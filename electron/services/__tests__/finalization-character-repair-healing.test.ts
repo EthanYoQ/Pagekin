@@ -773,10 +773,31 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
         expectedUnresolvedReason: 'name-only',
         expectedCurrentState: { location: '北塔' },
       },
+      {
+        name: 'legacy-whitespace-exact-offset-evidence',
+        legacyReply: JSON.stringify({
+          updates: [
+            {
+              characterId: 'char-lin',
+              currentState: { recentEvents: '逼问银票' },
+              evidence: { start: PROSE.indexOf('\u3000'), end: PROSE.indexOf('\u3000') + 1, text: '\u3000' },
+            },
+            {
+              name: '黑衣人',
+              currentState: { location: '北塔' },
+              evidence: { start: PROSE.indexOf('\n'), end: PROSE.indexOf('\n') + 1, text: '\n' },
+            },
+          ],
+        }),
+        approveBeforeUpgrade: false,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { location: '北塔' },
+      },
     ]
 
     for (const scenario of scenarioCases) {
-      const f = makeOwnerFixture(['第一章要点：北塔对峙。', cleanReply, duplicateStrictReply, duplicateStrictReply])
+      const strictReplyForRefresh = scenario.name === 'legacy-whitespace-exact-offset-evidence' ? scenario.legacyReply : duplicateStrictReply
+      const f = makeOwnerFixture(['第一章要点：北塔对峙。', cleanReply, strictReplyForRefresh, strictReplyForRefresh])
       const notesSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
       const cardsSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
 
@@ -889,18 +910,21 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       const cardsRefresh = reopened.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic', refreshMode: true })
       expect(cardsRefresh.view.handle.runId, scenario.name).toBeTruthy()
 
-      if (scenario.name === 'conflicting-bound-id-duplicate-id') {
+      if (scenario.name === 'conflicting-bound-id-duplicate-id' || scenario.name === 'legacy-whitespace-exact-offset-evidence') {
+        const expectedCode = scenario.name === 'legacy-whitespace-exact-offset-evidence'
+          ? 'FINALIZED_CHARACTER_EVIDENCE_INVALID'
+          : 'FINALIZED_CHARACTER_DUPLICATE_ID'
         const strictRefreshExec = await reopened.executeFinalizationGeneration({ handle: cardsRefresh.view.handle })
         const strictArtifact = strictRefreshExec.run.artifacts.at(-1)!
         expect(() => reopened.commitFinalizationGeneration({
           handle: cardsRefresh.view.handle,
           artifact: { artifactId: strictArtifact.artifactId, revision: strictArtifact.revision, textHash: strictArtifact.textHash },
-        })).toThrow('FINALIZED_CHARACTER_DUPLICATE_ID')
+        })).toThrow(expectedCode)
         expect(() => reopened.characterProposals.stage({
           kind: 'finalized-generation',
           handle: cardsRefresh.view.handle,
           artifact: { artifactId: strictArtifact.artifactId, revision: strictArtifact.revision, textHash: strictArtifact.textHash },
-        })).toThrow('FINALIZED_CHARACTER_DUPLICATE_ID')
+        })).toThrow(expectedCode)
       }
 
       if (scenario.name === 'top-level-location-pending') {

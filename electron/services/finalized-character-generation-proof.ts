@@ -5,6 +5,7 @@ import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-char
 import type { FinalizationGenerationContext } from '../../src/shared/finalization-generation'
 import type { CharacterProposalItem, CharacterProposalSource } from '../../src/shared/character-proposal'
 import {
+  FinalizedCharacterEvidenceError,
   FinalizedCharacterValidationError,
   parseFinalizedCharacterStateResponse,
   type FinalizedCharacterContext,
@@ -66,8 +67,10 @@ function parseCharacterArtifact(
     }
     return strict
   } catch (error) {
-    if (allowLegacySealedReplay && error instanceof FinalizedCharacterValidationError
-      && (error.code === 'FINALIZED_CHARACTER_FIELD_INVALID' || error.code === 'FINALIZED_CHARACTER_DUPLICATE_ID')) {
+    if (allowLegacySealedReplay && (
+      (error instanceof FinalizedCharacterValidationError && (error.code === 'FINALIZED_CHARACTER_FIELD_INVALID' || error.code === 'FINALIZED_CHARACTER_DUPLICATE_ID'))
+      || (error instanceof FinalizedCharacterEvidenceError && error.code === 'FINALIZED_CHARACTER_EVIDENCE_INVALID')
+    )) {
       return parseFinalizedCharacterStateResponse(text, context, { legacySealedReplay: true })
     }
     if (error instanceof SyntaxError) throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')

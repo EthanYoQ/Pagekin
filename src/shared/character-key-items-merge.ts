@@ -307,11 +307,15 @@ function parseDeltaScaled(raw: unknown): bigint | undefined | null {
   return parseDecimalStringToScaled(GROUPED_DECIMAL_PATTERN.test(trimmed) ? trimmed.replace(/,/gu, '') : trimmed)
 }
 
+const ALLOWED_KEY_ITEM_DELTA_KEYS = new Set(['op', 'item', 'detail', 'quantity', 'delta', 'unit'])
+const isPopulatedUnknown = (value: unknown): boolean => value != null && (typeof value !== 'string' || value.trim() !== '')
+
 function isNumericDetail(value: string): boolean {
-  return DECIMAL_NUMBER_PATTERN.test(value)
-    || GROUPED_DECIMAL_PATTERN.test(value)
-    || parseQuantityDetailScaled(value) !== null
-    || (/^[+-]\d/u.test(value) && parseQuantityDetailScaled(value.slice(1)) !== null)
+  const target = extractSingleBalancedParenGroup(value) || value
+  return DECIMAL_NUMBER_PATTERN.test(target)
+    || GROUPED_DECIMAL_PATTERN.test(target)
+    || parseQuantityDetailScaled(target) !== null
+    || (/^[+-]\d/u.test(target) && parseQuantityDetailScaled(target.slice(1)) !== null)
 }
 
 function splitAnnotatedUnit(canonical: string): { unit: string; note: string; numericNote: boolean } | null {
@@ -344,13 +348,16 @@ export function parseKeyItemsDelta(
   const deltas: CharacterKeyItemDelta[] = []
   for (const [itemIndex, entry] of raw.entries()) {
     if (!isRecord(entry)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}]`, 'entry must be an object')
-    const op = typeof entry.op === 'string' ? KEY_ITEM_OP_ALIASES.get(entry.op.trim().toLowerCase()) : undefined
+    const rawOp = typeof entry.op === 'string' ? entry.op.trim().toLowerCase() : undefined
+    const op = rawOp ? KEY_ITEM_OP_ALIASES.get(rawOp) : undefined
     if (!op) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'unsupported op')
     if (typeof entry.item !== 'string') failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].item`, 'item must be a string')
     const item = entry.item.trim()
     const separator = item.match(FORBIDDEN_ITEM_CHARS)?.[0]
     if (separator && updateIndex !== undefined) throw new FinalizedKeyItemSeparatorError(updateIndex, itemIndex, separator)
     if (!item || separator) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].item`, 'item name is empty or contains a forbidden separator')
+    const unknownKey = !options?.legacySealedReplay ? Object.keys(entry).find(key => !ALLOWED_KEY_ITEM_DELTA_KEYS.has(key) && isPopulatedUnknown(entry[key])) : undefined
+    if (unknownKey) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].${unknownKey}`, 'unknown field on keyItemsDelta entry')
     let quantity: number | undefined
     const scaledQty = parseDeltaScaled(entry.quantity)
     if (scaledQty === null) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].quantity`, 'quantity must be a valid number in range')
@@ -366,6 +373,7 @@ export function parseKeyItemsDelta(
       delta = Number(formatScaledQuantity(scaledDelta))
     }
     const hasNumericAmount = quantity !== undefined || delta !== undefined
+    if ((rawOp === 'lose' || rawOp === 'drop') && hasNumericAmount && !options?.legacySealedReplay) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'lose/drop alias cannot carry quantity or delta; use consume instead')
     let detail: string | undefined
     if (entry.detail !== undefined && entry.detail !== null) {
       if (typeof entry.detail === 'number' && Number.isFinite(entry.detail)) {
