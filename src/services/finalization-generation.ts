@@ -7,10 +7,40 @@ import {
   type FinalizationGenerationRecovery,
 } from '../shared/finalization-generation'
 import { FINALIZATION_CONTENT_FILTERED, FINALIZATION_REQUEST_REJECTED } from '../shared/finalization-step-error'
+import { parseFinalizedCharacterStateResponse } from '../shared/finalized-continuity'
 import type { FinalizedCharacterArtifact } from '../shared/finalized-character-generation'
 import type { MainGenerationRunHandle } from './generation/generation-runtime'
 import { isNonRetryableGenerationFailure, isNonTransientProviderHttpStatus, isRootBudgetExhaustedFailure } from '../shared/generation-contract'
 import { throwIfTerminalProviderFailure } from './generation/generation-harness'
+
+function canReuseExistingModel(existing: FinalizationGenerationRecovery | null): boolean {
+  if (!existing || existing.attemptCount <= 0) return false
+  if (existing.latestAttempt?.inFlight) return true
+  if (existing.view.status === 'cancelled' || existing.sourceStatus !== 'current') return false
+  if (
+    existing.latestAttempt
+    && (existing.latestAttempt.failureCode !== null
+      || (existing.latestAttempt.finishReason !== null && existing.latestAttempt.finishReason !== 'stop'))
+  ) {
+    return false
+  }
+  const latestCandidate = (existing.view.candidates ?? existing.view.artifacts).at(-1)
+  if (latestCandidate?.status !== 'completed' || latestCandidate.compositionEligible !== true) {
+    return false
+  }
+  if (
+    existing.context.slot.stepKey === 'character_cards'
+    && existing.attemptCount >= 2
+    && existing.context.identity
+  ) {
+    try {
+      parseFinalizedCharacterStateResponse(latestCandidate.text, existing.context.identity)
+    } catch {
+      return false
+    }
+  }
+  return true
+}
 
 export async function runFinalizationGeneration(options: {
   session: ProjectSessionContext
@@ -60,7 +90,7 @@ export async function runFinalizationGeneration(options: {
       slot: options.slot,
       modelId: options.refreshMode
         ? options.modelId()
-        : existing && existing.attemptCount > 0 && !retryRunId ? existing.modelId : options.modelId(),
+        : !retryRunId && canReuseExistingModel(existing) ? existing!.modelId : options.modelId(),
       ...(options.parentRootActionId ? { parentRootActionId: options.parentRootActionId } : {}),
       ...(retryRunId ? { retryRunId } : {}),
       ...(options.refreshMode ? { refreshMode: true } : {}),

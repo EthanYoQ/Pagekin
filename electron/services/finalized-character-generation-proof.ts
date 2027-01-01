@@ -8,7 +8,9 @@ import {
   FinalizedCharacterEvidenceError,
   FinalizedCharacterValidationError,
   parseFinalizedCharacterStateResponse,
+  parseFinalizedCharacterStateResponsePartial,
   type FinalizedCharacterContext,
+  type FinalizedCharacterRejectedItem,
   type FinalizedCharacterStateResponse,
 } from '../../src/shared/finalized-continuity'
 import type { GenerationAuthorInput } from '../../src/shared/generation-owner-contract'
@@ -78,21 +80,76 @@ function parseCharacterArtifact(
   }
 }
 
-function hasSealedFinalizationEffect(
-  db: Database.Database, attemptId: string, reference: FinalizedCharacterArtifact, manifest: Record<string, unknown>, dedicated: boolean,
+interface ActivePartialCommitScope {
+  db: Database.Database
+  runId: string
+  reference: FinalizedCharacterArtifact
+}
+
+const activePartialCommitScopes: ActivePartialCommitScope[] = []
+
+export function withPartialFinalizedCharacterCommitScope<T>(
+  db: Database.Database,
+  runId: string,
+  reference: FinalizedCharacterArtifact,
+  fn: () => T,
+): T {
+  activePartialCommitScopes.push({ db, runId, reference: structuredClone(reference) })
+  try {
+    return fn()
+  } finally {
+    activePartialCommitScopes.pop()
+  }
+}
+
+function isInActivePartialCommitScope(
+  db: Database.Database,
+  runId: string,
+  reference: FinalizedCharacterArtifact,
 ): boolean {
+  return activePartialCommitScopes.some(scope =>
+    scope.db === db
+    && scope.runId === runId
+    && scope.reference.artifactId === reference.artifactId
+    && scope.reference.revision === reference.revision
+    && scope.reference.textHash === reference.textHash,
+  )
+}
+
+function readVerifiedSealedFinalizationEffect(
+  db: Database.Database, attemptId: string, reference: FinalizedCharacterArtifact, manifest: Record<string, unknown>, dedicated: boolean,
+): Record<string, unknown> | null {
   const usageJson = db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(attemptId) as string | undefined
-  if (!usageJson) return false
+  if (!usageJson) return null
   let effect: Record<string, unknown> | undefined
   try {
     const raw = (JSON.parse(usageJson) as { finalizationEffect?: unknown }).finalizationEffect
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) effect = raw as Record<string, unknown>
-  } catch { return false }
+  } catch { return null }
   const receipt = effect?.receipt as { stepKey?: unknown; success?: unknown } | undefined
-  return Boolean(effect && effect.version === 1 && isDeepStrictEqual(effect.artifact, reference)
+  const valid = Boolean(effect && effect.version === 1 && isDeepStrictEqual(effect.artifact, reference)
     && receipt?.stepKey === 'character_cards' && receipt.success === true
     && textHash(JSON.stringify(receipt)) === effect.receiptHash
     && (!dedicated || effect.contextHash === manifest.finalizationGenerationContextHash))
+  return valid ? effect! : null
+}
+
+function hasSealedFinalizationEffect(
+  db: Database.Database, attemptId: string, reference: FinalizedCharacterArtifact, manifest: Record<string, unknown>, dedicated: boolean,
+): boolean {
+  return readVerifiedSealedFinalizationEffect(db, attemptId, reference, manifest, dedicated) !== null
+}
+
+function hasSealedPartialFinalizationEffect(
+  db: Database.Database, attemptId: string, reference: FinalizedCharacterArtifact, manifest: Record<string, unknown>, dedicated: boolean,
+): boolean {
+  const effect = readVerifiedSealedFinalizationEffect(db, attemptId, reference, manifest, dedicated)
+  if (!effect) return false
+  const partial = (effect.receipt as { partialRepair?: unknown } | undefined)?.partialRepair
+  if (!partial || typeof partial !== 'object' || Array.isArray(partial)) return false
+  const record = partial as { recordId?: unknown; failedCount?: unknown }
+  return typeof record.recordId === 'string' && Boolean(record.recordId.trim())
+    && Number.isSafeInteger(record.failedCount) && (record.failedCount as number) > 0
 }
 
 function readPersistedFinalizedProposalProof(
@@ -117,7 +174,7 @@ function readPersistedFinalizedProposalProof(
 
 export function proveFinalizedCharacterGeneration(db: Database.Database, runs: GenerationRunRepository,
   projectId: string, handle: MainGenerationRunHandle, reference: FinalizedCharacterArtifact,
-  options?: { allowLegacySealedReplay?: boolean }) {
+  options?: { allowLegacySealedReplay?: boolean; allowPartial?: boolean }) {
   if (!handle || Object.keys(handle).some(key => !['projectId', 'epoch', 'rootActionId', 'runId'].includes(key)))
     throw new Error('CHARACTER_PROPOSAL_SOURCE_INVALID')
   const run = runs.get(handle.runId)
@@ -162,17 +219,33 @@ export function proveFinalizedCharacterGeneration(db: Database.Database, runs: G
     || !['settled', 'unknown'].includes(receipt.attempt.status) || receipt.result?.finishReason !== 'stop')
     throw new Error('CHARACTER_PROPOSAL_ARTIFACT_INVALID')
   const sourceHandle = dedicated ? { ...currentHandle, epoch: context.epoch } : currentHandle
-  const persistedProposal = options?.allowLegacySealedReplay === false
-    ? null
-    : readPersistedFinalizedProposalProof(db, projectId, sourceHandle, reference)
-  const allowLegacyReplay = options?.allowLegacySealedReplay === true
-    || (options?.allowLegacySealedReplay === undefined
-      && (hasSealedFinalizationEffect(db, row.attempt_id, reference, manifest, dedicated)
-        || persistedProposal !== null))
-  const response = parseCharacterArtifact(artifact.text, context, allowLegacyReplay, persistedProposal)
+  const allowPartial = options?.allowPartial === true
+    || (options?.allowPartial === undefined
+      && (isInActivePartialCommitScope(db, run.runId, reference)
+        || hasSealedPartialFinalizationEffect(db, row.attempt_id, reference, manifest, dedicated)))
+  let response: FinalizedCharacterStateResponse
+  let rejected: FinalizedCharacterRejectedItem[] = []
+  if (allowPartial) {
+    const partial = parseFinalizedCharacterStateResponsePartial(artifact.text, context, { legacySealedReplay: false })
+    if (!partial.ok) {
+      if (partial.error instanceof SyntaxError) throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
+      throw partial.error
+    }
+    response = partial.response
+    rejected = partial.rejectedItems
+  } else {
+    const persistedProposal = options?.allowLegacySealedReplay === false
+      ? null
+      : readPersistedFinalizedProposalProof(db, projectId, sourceHandle, reference)
+    const allowLegacyReplay = options?.allowLegacySealedReplay === true
+      || (options?.allowLegacySealedReplay === undefined
+        && (hasSealedFinalizationEffect(db, row.attempt_id, reference, manifest, dedicated)
+          || persistedProposal !== null))
+    response = parseCharacterArtifact(artifact.text, context, allowLegacyReplay, persistedProposal)
+  }
   const model = run.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt
   if (!model || !/^[a-f0-9]{64}$/u.test(model.modelRevision)) throw new Error('CHARACTER_PROPOSAL_PROVENANCE_REQUIRED')
-  return { context, response, model, run, artifact, currentHandle, sourceHandle, stableFinalizationSource: dedicated }
+  return { context, response, rejected, model, run, artifact, currentHandle, sourceHandle, stableFinalizationSource: dedicated }
 }
 
 export function normalizeFinalizedCharacterProposalSource(db: Database.Database, runs: GenerationRunRepository, projectId: string,

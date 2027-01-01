@@ -58,6 +58,9 @@ const PROJECT_SCOPED_EXACT_CHANNELS = [
   'book-cover:save',
   'book-cover:reset',
   'book-cover:generate-ai',
+  'finalization:character-repairs-list',
+  'finalization:character-repairs-record',
+  'finalization:character-repairs-mark-handled',
 ] as const
 
 export type ProjectScopedInvokeChannel = Exclude<

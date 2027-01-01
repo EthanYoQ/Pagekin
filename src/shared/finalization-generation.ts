@@ -1,6 +1,7 @@
 import type { MainGenerationRunHandle, MainGenerationRunView, MainGenerationExecuteReceipt } from '../services/generation/generation-runtime'
 import type { FinalizedCharacterContext, FinalizedSourceIdentity } from './finalized-continuity'
 import type { FinalizedCharacterArtifact, FinalizedCharacterGenerationReceipt } from './finalized-character-generation'
+import type { FinalizedCharacterPartialRepairSummary } from './finalization-character-repair'
 import type { RegenerableFinalizationStepKey } from './finalization-step-error'
 import type { PromptTemplate } from '../services/builtin-prompt-templates'
 import type { WritingLanguage } from './writing-language'
@@ -25,7 +26,11 @@ export type FinalizationGenerationEffect = {
   chapterNotes: string
   factCount: number
   blueprintUpdated: boolean
-} | (FinalizedCharacterGenerationReceipt & { success: true; stepKey: 'character_cards' })
+} | (FinalizedCharacterGenerationReceipt & {
+  success: true
+  stepKey: 'character_cards'
+  partialRepair?: FinalizedCharacterPartialRepairSummary
+})
 export interface FinalizationGenerationRunSnapshot {
   attemptCount: number
   latestAttempt?: { attemptId: string; inFlight: boolean; finishReason: string | null; failureCode: string | null }
