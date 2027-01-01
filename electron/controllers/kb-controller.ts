@@ -385,8 +385,8 @@ export function registerKBController() {
   registerKnowledgeBaseHandler('kb:clear-all', async (_event, expectedProjectPath: string, confirmedIds: string[]) => {
     const projectPath = requireProjectPath(expectedProjectPath)
     return knowledgeBaseLoader.run(async (kb) => {
-      const success = await kb.clearPlanningMaterials(projectPath, confirmedIds, () => requireProjectPath(projectPath))
-      return success ? { success: true } : { success: false, error: 'KNOWLEDGE_BASE_CLEAR_FAILED' }
+      const result = await kb.clearPlanningMaterials(projectPath, confirmedIds, () => requireProjectPath(projectPath))
+      return result.success ? result : { success: false, error: result.error ?? 'KNOWLEDGE_BASE_CLEAR_FAILED' }
     })
   })
 

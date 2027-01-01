@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { BookOpen, FileText, FileUp, Library, MoreHorizontal, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
+import { BookOpen, ChevronRight, FileText, FileUp, Library, MoreHorizontal, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
+import { failureText, resultFailure } from '../../../i18n/app-errors'
 import type { KBDocument } from '../../../services/knowledge-service'
-import type { ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
+import type { FinalChapterRestoreFailure, ModelProfile, ProjectSessionContext } from '../../../shared/ipc-channels'
 import type { PlanningImportConflict, SameNameChoice } from '../../../shared/planning-import'
 import { countDraftUnits } from '../../../shared/draft-units'
 import type { KnowledgeDocumentRole } from '../../../shared/knowledge-document-role'
 import { registerEditorExitSaveHandler, useEditorStore, type KnowledgeDraft } from '../../../stores/editor-store'
 import { useLLMStore } from '../../../stores/llm-store'
-import { useLocaleStore } from '../../../stores/locale-store'
+import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { useProjectStore } from '../../../stores/project-store'
 import { captureProjectSession } from '../../project-session-gate'
@@ -17,6 +18,8 @@ import { EmptyState } from '../../ui/EmptyState'
 import { Menu } from '../../ui/Menu'
 import { Notice } from '../../ui/Notice'
 import { InkDialog } from '../InkDialog'
+import { StopRebuildButton } from '../run/KnowledgeRebuildCard'
+import { rebuildProgressText, rebuildTitle } from '../run/run-format'
 import { commandLabel } from '../shortcut-keys'
 import { ReferenceArchiveReader } from './ReferenceArchiveReader'
 import { SameNameDialog } from './SameNameDialog'
@@ -27,6 +30,7 @@ import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 const TOP_K_OPTIONS = [5, 10, 20, 50] as const
 const DOCUMENT_RENDER_PAGE_SIZE = 100
+const VISIBLE_RESTORE_FAILURE_LIMIT = 5
 
 const SHELF_KEYS: Record<string, (index: number, count: number) => number> = {
   ArrowRight: (index, count) => (index + 1) % count,
@@ -66,6 +70,7 @@ function useQuestion<Subject, Answer>(answerWhenLeft: Answer) {
 
 export default function StageKnowledge({ tabId }: { tabId: string }) {
   const text = useLocaleStore(s => s.text)
+  const locale = useLocaleStore(activeInterfaceLocale)
   const draftUnits = useDraftUnits()
   const project = useProjectStore(s => s.currentProject)
   const tabDraft = useEditorStore(s => s.tabs.find(tab => tab.id === tabId)?.knowledgeDraft)
@@ -243,6 +248,22 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
 
   const openSettings = () => navigate({ kind: 'settings', section: 'embedding' })
 
+  const visibleRestoreFailures = kb.restoreFailures.slice(0, VISIBLE_RESTORE_FAILURE_LIMIT)
+  const collapsedRestoreFailures = kb.restoreFailures.slice(VISIBLE_RESTORE_FAILURE_LIMIT)
+  const renderRestoreFailure = (item: FinalChapterRestoreFailure) => {
+    const n = item.chapterNumber
+    const reason = failureText(locale, resultFailure({ error: item.error }))
+    const retrying = kb.restoringDraftIds.has(item.draftId)
+    return (
+      <p key={item.draftId} className="stage-kb-restore-failure">
+        <span>{text(`第 ${n} 章恢复失败：${reason}`, `Chapter ${n} failed: ${reason}`, `第${n}章の復元に失敗しました：${reason}`)}</span>
+        <Button variant="text" size="sm" disabled={kb.restoring || kb.clearing} onClick={() => void kb.restoreFinalChapters([item.draftId])}>
+          {retrying ? text('重试中…', 'Retrying…', '再試行中…') : text(`重试第 ${n} 章`, `Retry chapter ${n}`, `第${n}章を再試行`)}
+        </Button>
+      </p>
+    )
+  }
+
   return (
     <div className="stage-kb-frame">
       <div className="stage-kb">
@@ -407,10 +428,24 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
               tone="warn"
               title={text(`有 ${kb.missingCount} 章定稿还查不到`, `${kb.missingCount} final ${pluralEn(kb.missingCount, 'chapter')} missing from search`, `定稿済みの${kb.missingCount}章が検索できません`)}
               actions={<Button variant="secondary" size="sm" disabled={kb.restoring || kb.clearing} onClick={() => void kb.restoreFinalChapters()}>
-                {kb.restoring ? text('恢复中…', 'Restoring…', '復元中…') : text('恢复定稿检索', 'Restore search', '検索を復元')}
+                {kb.restoringAll ? text('恢复中…', 'Restoring…', '復元中…') : text('恢复定稿检索', 'Restore search', '検索を復元')}
               </Button>}
             >
-              {text('从当前定稿恢复字词检索。正文和版本不变。', 'Restore keyword search from the current final text. Manuscript and versions stay unchanged.', '現在の定稿からキーワード検索を復元します。本文や版は変わりません。')}
+              <p>{text('从当前定稿恢复字词检索。正文和版本不变。', 'Restore keyword search from the current final text. Manuscript and versions stay unchanged.', '現在の定稿からキーワード検索を復元します。本文や版は変わりません。')}</p>
+              {visibleRestoreFailures.map(renderRestoreFailure)}
+              {collapsedRestoreFailures.length > 0 && (
+                <details className="stage-kb-restore-more">
+                  <summary>
+                    <ChevronRight size={12} aria-hidden="true" />
+                    {text(
+                      `查看其余 ${collapsedRestoreFailures.length} 章失败原因`,
+                      `Show ${collapsedRestoreFailures.length} more failed ${pluralEn(collapsedRestoreFailures.length, 'chapter')}`,
+                      `ほか${collapsedRestoreFailures.length}章の失敗理由を表示`,
+                    )}
+                  </summary>
+                  {collapsedRestoreFailures.map(renderRestoreFailure)}
+                </details>
+              )}
             </Notice>
           )}
           {kb.blocked.length > 0 && !kb.loadError && (
@@ -549,11 +584,36 @@ export default function StageKnowledge({ tabId }: { tabId: string }) {
               </>
             )}
           </p>
-          {vectorless > 0 && (
+          {index.rebuilding ? (
+            <Notice
+              tone="info"
+              title={rebuildTitle(text)}
+              actions={<StopRebuildButton variant="secondary" projectPath={index.rebuilding.projectPath} />}
+            >
+              {rebuildProgressText(index.rebuilding, text, locale)}
+            </Notice>
+          ) : vectorless > 0 && (
             <Notice
               tone="warn"
               title={text(`有 ${vectorless} 段资料还不能按意思查找`, `${vectorless} ${pluralEn(vectorless, 'passage')} cannot be searched by meaning yet`, `資料のうち${vectorless}件はまだ意味で検索できません。`)}
-              actions={<Button variant="secondary" size="sm" onClick={openSettings}>{text('去设置补全', 'Complete in settings', '設定で不足分を補う')}</Button>}
+              actions={(
+                <>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={index.backfilling || kb.restoring || kb.clearing}
+                    aria-busy={index.backfilling || undefined}
+                    onClick={() => void index.backfill()}
+                  >
+                    {index.backfilling
+                      ? text('补全中…', 'Completing…', '補完中…')
+                      : text('补全语义索引', 'Complete semantic index', '意味索引を補完')}
+                  </Button>
+                  <Button variant="text" size="sm" onClick={openSettings}>
+                    {text('模型设置', 'Model settings', 'モデル設定')}
+                  </Button>
+                </>
+              )}
             />
           )}
           {searchResults.length > 0 && (

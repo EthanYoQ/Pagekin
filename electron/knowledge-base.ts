@@ -11,7 +11,13 @@ import { rebuildEmbeddings } from './embedding-rebuild'
 import { EmbeddingRequestError, EmbeddingResponseValidationError } from './services/embedding-response-error'
 import { knowledgeFillRunning, runKnowledgeFill } from './services/knowledge-fill'
 import { knowledgeRebuildRunning, knowledgeRebuildSettled, runKnowledgeRebuild, stopKnowledgeRebuild, type KnowledgeRebuildResult } from './services/knowledge-rebuild'
-import type { KnowledgeCopyView, MissingFinalChapter } from '../src/shared/ipc-channels'
+import type {
+  ClearPlanningMaterialsResult,
+  FinalChapterRestoreFailure,
+  KnowledgeCopyView,
+  MissingFinalChapter,
+  RestoreFinalChaptersResult,
+} from '../src/shared/ipc-channels'
 import { hasRequiredApiKey } from '../src/shared/provider-presets'
 import { connectionFailureCode } from '../src/shared/connection-failure'
 import { proxyFailureCode } from './network-proxy'
@@ -335,8 +341,14 @@ export async function removeDocument(docId: string, projectPath: string): Promis
   return removeDocFromStore(projectPath, docId)
 }
 
-export async function clearPlanningMaterials(projectPath: string, confirmedIds: string[], assertActive: () => void): Promise<boolean> {
-  if (!Array.isArray(confirmedIds) || !confirmedIds.length) return false
+export async function clearPlanningMaterials(
+  projectPath: string,
+  confirmedIds: string[],
+  assertActive: () => void,
+): Promise<ClearPlanningMaterialsResult> {
+  if (!Array.isArray(confirmedIds) || !confirmedIds.length) {
+    return { success: false, error: 'KNOWLEDGE_BASE_CLEAR_FAILED' }
+  }
   await ensureMigration(projectPath)
   await stopKnowledgeRebuild(projectPath)
   return withImportGate(projectPath, { assertActive }, async () => {
@@ -345,7 +357,13 @@ export async function clearPlanningMaterials(projectPath: string, confirmedIds: 
     const linked = FinalizationRepository.knowledgeDocumentChapters()
     const confirmed = new Set(confirmedIds)
     const ids = documents.filter(doc => confirmed.has(doc.id) && canClearPlanningMaterial(doc, linked)).map(doc => doc.id)
-    return removeDocuments(projectPath, ids)
+    const removed = await removeDocuments(projectPath, ids)
+    if (!removed) return { success: false, error: 'KNOWLEDGE_BASE_CLEAR_FAILED' }
+    const removedIds = new Set(ids)
+    const retainedFinalCount = documents.filter(
+      doc => !removedIds.has(doc.id) && knowledgeDocumentRole(doc, linked) === 'finalized-chapter',
+    ).length
+    return { success: true, removedCount: ids.length, retainedFinalCount }
   })
 }
 
@@ -452,20 +470,38 @@ export async function readProtectedFinalCopy(projectPath: string, draftId: numbe
   })
 }
 
-export async function restoreFinalChapters(projectPath: string, draftIds: number[], model: EmbeddingModel, assertActive: () => void) {
+export async function restoreFinalChapters(
+  projectPath: string,
+  draftIds: number[],
+  model: EmbeddingModel,
+  assertActive: () => void,
+): Promise<RestoreFinalChaptersResult> {
   await ensureMigration(projectPath)
   const requested = new Set(draftIds)
   return withImportGate(projectPath, { assertActive }, async () => {
     const missing = await missingFinalLinks(projectPath, assertActive)
+    const candidates = missing.filter(link => requested.has(link.draftId))
     let restored = 0
+    const restoredDraftIds: number[] = []
+    const failed: FinalChapterRestoreFailure[] = []
     let failure: string | undefined
-    for (const link of missing) {
+    for (const [index, link] of candidates.entries()) {
       const { draftId, documentId } = link
-      if (!requested.has(draftId)) continue
       assertActive()
       const state = finalCopyState(projectPath, link)
       if (state.status !== 'recoverable') continue
-      if (!knowledgeStoreSupportsCommits(projectPath)) return { success: false, restored, error: 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED' }
+      if (!knowledgeStoreSupportsCommits(projectPath)) {
+        const volumeError = 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED'
+        failure ??= volumeError
+        failed.push({ draftId, chapterNumber: link.chapterNumber, error: volumeError })
+        for (const next of candidates.slice(index + 1)) {
+          assertActive()
+          if (finalCopyState(projectPath, next).status === 'recoverable') {
+            failed.push({ draftId: next.draftId, chapterNumber: next.chapterNumber, error: volumeError })
+          }
+        }
+        return { success: false, restored, restoredDraftIds, failed, error: failure }
+      }
       const { contentSnapshot, targetFileName } = state.source
       try {
         await restoreFinalChapterChunks(projectPath, documentId, targetFileName, importedChunks(contentSnapshot, model),
@@ -480,12 +516,21 @@ export async function restoreFinalChapters(projectPath: string, draftIds: number
             })
           })
         restored += 1
+        restoredDraftIds.push(draftId)
       } catch (error) {
         assertActive()
-        failure ??= knowledgeFailureCode(error)
+        const code = knowledgeFailureCode(error)
+        failure ??= code
+        failed.push({ draftId, chapterNumber: link.chapterNumber, error: code })
       }
     }
-    return failure ? { success: false, restored, error: failure } : { success: true, restored }
+    return {
+      success: failed.length === 0,
+      restored,
+      restoredDraftIds,
+      failed,
+      ...(failure ? { error: failure } : {}),
+    }
   })
 }
 
