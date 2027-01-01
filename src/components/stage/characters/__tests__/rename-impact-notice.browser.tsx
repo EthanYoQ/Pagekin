@@ -27,7 +27,7 @@ import type { ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
 import { EMPTY_CARD, useCharacterStore, type CharacterCard } from '../../../../stores/character-store'
 import { useBlueprintRippleDraftStore } from '../../../../stores/blueprint-ripple-draft-store'
-import { useEditorStore } from '../../../../stores/editor-store'
+import { saveDirtyEditorChangesForExit, useEditorStore } from '../../../../stores/editor-store'
 import { useLocaleStore } from '../../../../stores/locale-store'
 import { useStageStore } from '../../../../stores/navigation/stage-store'
 import { useProjectStore } from '../../../../stores/project-store'
@@ -1540,5 +1540,149 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
     const persistedNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')
     expect(persistedNotice).not.toBeNull()
     expect(persistedNotice!.textContent).toContain('角色档案文本（1 位）')
+  })
+
+  it('0 章蓝图自动同步且仅残留在金手指或同名跳过时：中英日三语首段均清晰展示改名对照与金手指字段标签', async () => {
+    const zeroSyncedImpact: CharacterRenameImpact = {
+      renames: [
+        { characterId: 'c-lujiu', previousName: '陆九', newName: '陆沉' },
+        { characterId: 'c-shenqing', previousName: '沈青', newName: '沈砚' },
+      ],
+      approvedBlueprintReplacements: { 陆九: '陆沉' },
+      syncedBlueprintChapters: [],
+      syncedCharactersFieldCount: 0,
+      syncedPovFieldCount: 0,
+      skippedAmbiguousBlueprintChapters: [],
+      remnants: {
+        blueprintProseChapters: [],
+        coreFields: ['goldenFinger'],
+        characterProfileCount: 0,
+        finalizedChapters: [],
+        draftChapters: [],
+        continuityChapters: [],
+      },
+    }
+    useCharacterStore.setState({ renameImpact: { projectSession: session, impact: zeroSyncedImpact } } as never)
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    const zhNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(zhNotice).not.toBeNull()
+    expect(zhNotice.dataset.tone).toBe('info')
+    expect(zhNotice.textContent).toContain('本次改名：「陆九」→「陆沉」、「沈青」→「沈砚」。')
+    expect(zhNotice.textContent).toContain('设定与架构（金手指）')
+
+    await act(async () => {
+      useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+    const enNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(enNotice.textContent).toContain('Renamed: "陆九" to "陆沉", "沈青" to "沈砚".')
+    expect(enNotice.textContent).toContain('Setup and architecture (Core hook)')
+
+    await act(async () => {
+      useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+    const jaNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(jaNotice.textContent).toContain('今回の変更：「陆九」→「陆沉」、「沈青」→「沈砚」。')
+    expect(jaNotice.textContent).toContain('設定・構成（特殊能力）')
+
+    const ambiguousZeroSync: CharacterRenameImpact = {
+      ...zeroSyncedImpact,
+      approvedBlueprintReplacements: {},
+      skippedAmbiguousBlueprintChapters: [1],
+      remnants: {
+        blueprintProseChapters: [],
+        coreFields: [],
+        characterProfileCount: 0,
+        finalizedChapters: [],
+        draftChapters: [],
+        continuityChapters: [],
+      },
+    }
+    await act(async () => {
+      useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+      useCharacterStore.setState({ renameImpact: { projectSession: session, impact: ambiguousZeroSync } } as never)
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+    const warnNotice = host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')!
+    expect(warnNotice.dataset.tone).toBe('warn')
+    expect(warnNotice.textContent).toContain('本次改名：「陆九」→「陆沉」、「沈青」→「沈砚」。')
+    expect(warnNotice.textContent).toContain('第 1 章蓝图存在同名角色')
+  })
+
+  it('蓝图编辑后切走卸载再在角色页改名并触发退出保存：拦截残留退出保存不把旧名写回数据库，重开蓝图页加载后退出保存成功写入新名', async () => {
+    const baseInvoke = invoke.getMockImplementation()!
+    let upsertManyCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-upsert-many') {
+        upsertManyCalls += 1
+        blueprintRows = structuredClone(args[0] as typeof blueprintRows)
+        return { success: true }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·未保存标题')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    const nameInput = [...host!.querySelectorAll<HTMLElement>('.cast-field')]
+      .find(field => field.querySelector('label')?.textContent === '姓名')!
+      .querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '陆沉')
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const saveCharacterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent?.includes('保存角色'))!
+    await act(async () => saveCharacterButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector<HTMLElement>('.cast-profile-body .pi-notice')).not.toBeNull()
+    })
+
+    await expect(saveDirtyEditorChangesForExit(session.projectPath)).rejects.toMatchObject({
+      code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED',
+    })
+    expect(upsertManyCalls).toBe(0)
+    expect(blueprintRows[0]).toMatchObject({
+      chapterNumber: 1,
+      characters: ['沈青', '陆沉'],
+      povCharacter: '陆沉',
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')?.value).toBe('夜访盐港·未保存标题')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+    })
+
+    await expect(saveDirtyEditorChangesForExit(session.projectPath)).resolves.toBeUndefined()
+    expect(upsertManyCalls).toBe(1)
+    expect(blueprintRows[0]).toMatchObject({
+      chapterNumber: 1,
+      title: '夜访盐港·未保存标题',
+      characters: ['沈青', '陆沉'],
+      povCharacter: '陆沉',
+    })
   })
 })

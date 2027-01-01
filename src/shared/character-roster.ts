@@ -156,7 +156,7 @@ export interface CharacterRosterCommitRequest {
   stateEffectiveChapter?: number
 }
 
-export const CHARACTER_RENAME_CORE_FIELDS = ['coreOutline', 'worldSetting', 'protagonistProfile', 'premise', 'worldbuilding', 'synopsis', 'globalGuidance'] as const
+export const CHARACTER_RENAME_CORE_FIELDS = ['coreOutline', 'worldSetting', 'protagonistProfile', 'goldenFinger', 'premise', 'worldbuilding', 'synopsis', 'globalGuidance'] as const
 export type CharacterRenameCoreField = typeof CHARACTER_RENAME_CORE_FIELDS[number]
 export interface CharacterRenameRecord { characterId: string; previousName: string; newName: string }
 export interface CharacterRenameRemnants {

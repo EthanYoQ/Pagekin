@@ -10,7 +10,7 @@ import {
   refreshCharacterIdentityProjection,
 } from '../../repositories/character-roster-repository'
 import { commitAuthorCharacterRoster } from '../character-roster-author'
-import type { CharacterRosterCommitRequest, CharacterRosterCommitReceipt } from '../../../src/shared/character-roster'
+import { hasCharacterRenameImpact, type CharacterRosterCommitRequest, type CharacterRosterCommitReceipt } from '../../../src/shared/character-roster'
 
 const Database = createRequire(import.meta.url)('better-sqlite3') as typeof import('better-sqlite3')
 const cleanup: (() => void)[] = []
@@ -749,5 +749,42 @@ describe('角色改名同步蓝图结构化引用与影响统计', () => {
     expect(row.characters).toBeNull()
     expect(row.pov_character).toBe('陆沉')
     expect(receipt.renameImpact?.syncedBlueprintChapters).toContain(5)
+  })
+
+  it('旧名仅残留在 project_core.golden_finger 中时：正确报出 goldenFinger 残余且不静默隐藏影响提示', () => {
+    const f = createFixture()
+    f.db.exec('DELETE FROM blueprints; DELETE FROM drafts_all; DELETE FROM contents;')
+    f.db.exec(`
+      UPDATE project_core SET
+        core_outline = '',
+        world_setting = '',
+        protagonist_profile = '',
+        golden_finger = '陆九继承的潮汐怀表能回溯一刻钟。',
+        premise = '',
+        worldbuilding = '',
+        synopsis = '',
+        global_guidance = ''
+      WHERE id = 'main'
+    `)
+    f.db.exec("UPDATE characters SET background = '', notes = ''")
+    f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+    const request = f.buildRequest('golden-finger-only-remnant')
+    request.entries.find(entry => entry.characterId === 'c-lujiu')!.name = '陆沉'
+    const receipt = f.save(request)
+
+    expect(receipt.renameImpact?.syncedBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.skippedAmbiguousBlueprintChapters).toEqual([])
+    expect(receipt.renameImpact?.remnants).toEqual({
+      blueprintProseChapters: [],
+      coreFields: ['goldenFinger'],
+      characterProfileCount: 0,
+      finalizedChapters: [],
+      draftChapters: [],
+      continuityChapters: [],
+    })
+    expect(hasCharacterRenameImpact(receipt.renameImpact)).toBe(true)
+    expect(f.db.prepare("SELECT golden_finger FROM project_core WHERE id='main'").pluck().get())
+      .toBe('陆九继承的潮汐怀表能回溯一刻钟。')
   })
 })

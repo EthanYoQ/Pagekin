@@ -16,6 +16,8 @@ import {
 import {
   clearPendingBlueprintRenameSync,
   getPendingBlueprintRenameRefreshSnapshot,
+  isBlueprintRenameSaveBlocked,
+  onDirectoryBlueprintsLoaded,
   recordBlueprintRenameRefreshRequired,
   registerMountedBlueprintEditor,
 } from '../../../shared/blueprint-rename-refresh'
@@ -433,6 +435,63 @@ describe('blueprint persistence helpers', () => {
       expect(firstAttempt).toBe(2)
     } finally {
       editor.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('蓝图页已卸载时完成改名：后台退出保存被 BLUEPRINT_RENAME_REFRESH_REQUIRED 拦截，无挂载读不解锁，重挂载加载后恢复保存', async () => {
+    const invoke = stubIpcInvoke({ success: true })
+    invoke.mockImplementation(async (channel: string) => (channel === 'db:blueprint-get-all' ? [blueprint] : { success: true }))
+    let editor: ReturnType<typeof registerMountedBlueprintEditor> | null = null
+    try {
+      recordBlueprintRenameRefreshRequired(session)
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+      await expect(saveChapterBlueprint(blueprint, 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+      expect(invoke.mock.calls.some(([ch]) => ch === 'db:blueprint-upsert' || ch === 'db:blueprint-upsert-many')).toBe(false)
+
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+
+      editor = registerMountedBlueprintEditor(session)
+      await expect(loadDirectoryBlueprints('C:/NovelA', session)).resolves.toEqual([blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN'))).resolves.toBeUndefined()
+      expect(invoke).toHaveBeenCalledWith('db:blueprint-upsert-many', [blueprint], 'C:/NovelA', session)
+    } finally {
+      editor?.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('蓝图页改名时已挂载但未重载即卸载：残留退出保存仍被拦截，直到重新挂载加载最新蓝图后才解除', async () => {
+    const invoke = stubIpcInvoke({ success: true })
+    const initialEditor = registerMountedBlueprintEditor(session)
+    let remountedEditor: ReturnType<typeof registerMountedBlueprintEditor> | null = null
+    try {
+      recordBlueprintRenameRefreshRequired(session)
+      initialEditor.unregister()
+
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+      expect(invoke).not.toHaveBeenCalled()
+
+      onDirectoryBlueprintsLoaded(session, [blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+      remountedEditor = registerMountedBlueprintEditor(session)
+      onDirectoryBlueprintsLoaded(session, [blueprint])
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      await expect(saveAllBlueprints([blueprint], 'C:/NovelA', session, shown('zh-CN'))).resolves.toBeUndefined()
+    } finally {
+      initialEditor.unregister()
+      remountedEditor?.unregister()
       clearPendingBlueprintRenameSync()
     }
   })

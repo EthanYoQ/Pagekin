@@ -18,6 +18,7 @@ const CORE_FIELD_LABELS: Readonly<Record<CharacterRenameCoreField, Trilingual>> 
   coreOutline: ['核心大纲', 'Core outline', 'コアアウトライン'],
   worldSetting: ['世界观（设定）', 'World (Setup)', '世界観（設定）'],
   protagonistProfile: ['主角人设', 'Protagonist', '主人公の設定'],
+  goldenFinger: ['金手指', 'Core hook', '特殊能力'],
   premise: ['故事前提', 'Premise', '物語の前提'],
   worldbuilding: ['世界观（架构）', 'World (Architecture)', '世界観（構成）'],
   synopsis: ['情节大纲', 'Outline', 'プロットアウトライン'],
@@ -53,8 +54,8 @@ function formatChapterList(chapters: readonly number[], text: LocalizedText) {
   return { inline: render(truncated ? ranges.slice(0, MAX_INLINE_RANGES) : ranges, truncated), full: render(ranges, false), truncated }
 }
 
-function formatRenamePairs(impact: CharacterRenameImpact, text: LocalizedText): string {
-  const approved = impact.approvedBlueprintReplacements
+function formatRenamePairs(impact: CharacterRenameImpact, text: LocalizedText, onlyApproved: boolean): string {
+  const approved = onlyApproved ? impact.approvedBlueprintReplacements : undefined
   const matched = approved ? impact.renames.filter(item => Object.prototype.hasOwnProperty.call(approved, characterRosterIdentityKey(item.previousName))) : impact.renames
   const source = matched.length > 0 ? matched : impact.renames
   const pairs = source.slice(0, MAX_INLINE_RENAMES).map(item => text(`「${item.previousName}」→「${item.newName}」`, `"${item.previousName}" to "${item.newName}"`, `「${item.previousName}」→「${item.newName}」`)).join(text('、', ', ', '、'))
@@ -127,10 +128,12 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
   const titleFields = syncedFieldsLabel(impact.syncedCharactersFieldCount, impact.syncedPovFieldCount, text, false)
   const bodyFields = syncedFieldsLabel(impact.syncedCharactersFieldCount, impact.syncedPovFieldCount, text, true)
   const title = resolveNoticeTitle(syncedCount, ambiguousCount, titleFields, text)
-  const pairs = formatRenamePairs(impact, text)
+  const pairs = formatRenamePairs(impact, text, syncedCount > 0)
   const syncedChapters = syncedCount > 0 ? formatChapterList(impact.syncedBlueprintChapters, text) : null
   const ambiguousChapters = ambiguousCount > 0 ? formatChapterList(impact.skippedAmbiguousBlueprintChapters, text) : null
-  const syncedSentence = syncedChapters ? formatSyncedSentence(pairs, syncedChapters.inline, bodyFields, hasPromptRemnants, ambiguousCount, text) : null
+  const leadSentence = syncedChapters
+    ? formatSyncedSentence(pairs, syncedChapters.inline, bodyFields, hasPromptRemnants, ambiguousCount, text)
+    : (pairs ? text(`本次改名：${pairs}。`, `Renamed: ${pairs}.`, `今回の変更：${pairs}。`) : null)
 
   const scopeItems: string[] = []
   const overflowDetails: Array<{ label: string; full: string }> = []
@@ -172,7 +175,7 @@ export function CharacterRenameImpactNotice({ projectKey }: { projectKey: string
         </>
       )}
     >
-      {syncedSentence && <p>{syncedSentence}</p>}
+      {leadSentence && <p>{leadSentence}</p>}
       {ambiguousChapters && (
         <p>{text(
           `${ambiguousChapters.inline}蓝图存在同名角色，对应的同名引用未自动改写，请前往蓝图手动确认。`,

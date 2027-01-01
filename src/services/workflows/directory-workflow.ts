@@ -35,7 +35,7 @@ import { requireWorkflowProjectSession } from './workflow-project-session'
 import { specificWriteFailure } from '../specific-write-failure'
 import { authorError, authorErrorOr, catalogNote, caughtFailure, errorCodeOf, failureText, resultFailure, titledFallback } from '../../i18n/app-errors'
 import { AuthorError, failureCode, note, type AuthorNote } from '../../shared/failure'
-import { hasPendingBlueprintRenameRefresh, onDirectoryBlueprintsLoaded } from '../../shared/blueprint-rename-refresh'
+import { isBlueprintRenameSaveBlocked, onDirectoryBlueprintsLoaded } from '../../shared/blueprint-rename-refresh'
 import { planningRecoverable } from '../../shared/planning-recovery'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
 
@@ -195,7 +195,7 @@ export function blueprintRenameRefreshRequiredError(interfaceLocale: ErrorDispla
 }
 
 function assertBlueprintRenameRefreshSettled(projectSession: ProjectSessionContext, interfaceLocale: ErrorDisplayLocale): void {
-  if (hasPendingBlueprintRenameRefresh(projectSession)) throw blueprintRenameRefreshRequiredError(interfaceLocale)
+  if (isBlueprintRenameSaveBlocked(projectSession)) throw blueprintRenameRefreshRequiredError(interfaceLocale)
 }
 
 export async function loadDirectoryBlueprints(

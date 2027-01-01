@@ -22,6 +22,7 @@ import {
   getPendingBlueprintRenameRefreshSnapshot,
   hasPendingBlueprintRenameRefresh,
   isBlueprintEditorLockedForRename,
+  isBlueprintRenameSaveBlocked,
   markBlueprintEditorRefreshFailed,
   onDirectoryBlueprintsLoaded,
   recordBlueprintRenameRefreshRequired,
@@ -1161,11 +1162,29 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
     expect(invoke.mock.calls.some(([ch]) => ch === 'db:blueprint-upsert' || ch === 'db:blueprint-upsert-many')).toBe(false)
 
-    resolveGetAll([{ ...savedCh1, characters: ['陆沉', '沈青'], povCharacter: '陆沉' }])
+    const reloadedCh1 = { ...savedCh1, characters: ['陆沉', '沈青'], povCharacter: '陆沉' }
+    resolveGetAll([reloadedCh1])
     await savePromise
 
     expect(hasPendingBlueprintRenameRefresh(sessionA)).toBe(false)
-    await expect(saveChapterBlueprint(savedCh1, sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
+    expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+    expect(isBlueprintRenameSaveBlocked(sessionB)).toBe(false)
+    await expect(saveChapterBlueprint(savedCh1, sessionA.projectPath, sessionA, shown('zh-CN')))
+      .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+
+    onDirectoryBlueprintsLoaded(sessionA, [reloadedCh1])
+    expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+    await expect(saveAllBlueprints([savedCh1], sessionA.projectPath, sessionA, shown('zh-CN')))
+      .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+
+    const editor = registerMountedBlueprintEditor(sessionA)
+    try {
+      onDirectoryBlueprintsLoaded(sessionA, [reloadedCh1])
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
+      await expect(saveChapterBlueprint(reloadedCh1, sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
+    } finally {
+      editor.unregister()
+    }
 
     const releaseA = beginBlueprintRenameSync(sessionA)
     const releaseB = beginBlueprintRenameSync(sessionB)
@@ -1176,6 +1195,83 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
     } finally {
       releaseA()
       releaseB()
+    }
+  })
+
+  it('蓝图页已卸载时完成角色改名：残留保存与后台旁路读取均不能解除保存锁，重挂载蓝图页加载后才放行保存', async () => {
+    const staleCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆九'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆九',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    const freshCh1: ChapterBlueprint = { ...staleCh1, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }
+    invoke.mockImplementation(async (channel: string) => {
+      if (channel === 'db:character-roster-commit') {
+        return {
+          success: true,
+          receipt: {
+            operationId: 'op-unmounted-exit-barrier',
+            payloadHash: '6'.repeat(64),
+            revision: 2,
+            idempotent: false,
+            snapshot: makeSnapshot('陆沉', 2),
+            renameImpact: {
+              renames: [{ characterId: 'c-1', previousName: '陆九', newName: '陆沉' }],
+              approvedBlueprintReplacements: { 陆九: '陆沉' },
+              syncedBlueprintChapters: [1],
+              syncedCharactersFieldCount: 1,
+              syncedPovFieldCount: 1,
+              skippedAmbiguousBlueprintChapters: [],
+              remnants: {
+                blueprintProseChapters: [],
+                coreFields: [],
+                characterProfileCount: 0,
+                finalizedChapters: [],
+                draftChapters: [],
+                continuityChapters: [],
+              },
+            },
+          },
+        }
+      }
+      if (channel === 'db:blueprint-get-all') return [freshCh1]
+      return { success: true }
+    })
+
+    let remountedEditor: ReturnType<typeof registerMountedBlueprintEditor> | null = null
+    try {
+      useCharacterStore.getState().renameCharacter('c-1', '陆沉')
+      await useCharacterStore.getState().saveAll(sessionA.projectPath, sessionA)
+
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+      await expect(saveAllBlueprints([staleCh1], sessionA.projectPath, sessionA, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+      expect(invoke.mock.calls.some(([ch]) => ch === 'db:blueprint-upsert-many')).toBe(false)
+
+      await loadDirectoryBlueprints(sessionA.projectPath, sessionA)
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+      await expect(saveAllBlueprints([staleCh1], sessionA.projectPath, sessionA, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+
+      remountedEditor = registerMountedBlueprintEditor(sessionA)
+      await loadDirectoryBlueprints(sessionA.projectPath, sessionA)
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
+      await expect(saveAllBlueprints([freshCh1], sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
+      expect(invoke).toHaveBeenCalledWith('db:blueprint-upsert-many', [freshCh1], sessionA.projectPath, sessionA)
+    } finally {
+      remountedEditor?.unregister()
+      clearPendingBlueprintRenameSync()
     }
   })
 

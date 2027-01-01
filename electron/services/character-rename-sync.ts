@@ -26,7 +26,7 @@ interface BlueprintSyncRow {
 }
 
 const CORE_COLUMN_MAP: ReadonlyArray<readonly [CharacterRenameCoreField, string]> = [
-  ['coreOutline', 'core_outline'], ['worldSetting', 'world_setting'], ['protagonistProfile', 'protagonist_profile'],
+  ['coreOutline', 'core_outline'], ['worldSetting', 'world_setting'], ['protagonistProfile', 'protagonist_profile'], ['goldenFinger', 'golden_finger'],
   ['premise', 'premise'], ['worldbuilding', 'worldbuilding'], ['synopsis', 'synopsis'], ['globalGuidance', 'global_guidance'],
 ]
 const CONTINUITY_COLUMNS = ['character_states', 'continuity_facts', 'character_state_candidates', 'chapter_notes'] as const
