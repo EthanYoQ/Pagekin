@@ -141,8 +141,18 @@ async function verifyReferenceFormat({ app, page, shoot, previousName, targetNam
   await dialog.getByTestId('import-target-current').click()
 
   await withStubbedOpenDialog(app, [filePath], async () => {
-    await dialog.getByTestId('import-source-choose').click()
-    await dialog.locator('.import-preview').waitFor({ state: 'visible', timeout: 20_000 })
+    const chooseButton = dialog.getByTestId('import-source-choose')
+    await chooseButton.click()
+    await assert.doesNotReject(async () => {
+      const deadline = Date.now() + 20_000
+      while (Date.now() < deadline) {
+        if (readPersistedReferenceChapters(targetPath).length > 0 && await chooseButton.isEnabled()) return
+        await page.waitForTimeout(100)
+      }
+      throw new Error(`${shotName}: timed out waiting for persisted reference chapters`)
+    })
+    await dialog.locator('.import-splitting').waitFor({ state: 'hidden', timeout: 20_000 })
+    await dialog.locator('.import-preview-title').filter({ hasText: expectedChapters[0].title }).waitFor({ state: 'visible', timeout: 20_000 })
   })
 
   const previewSummary = (await dialog.locator('.import-preview-head').innerText()).trim()
