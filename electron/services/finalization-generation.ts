@@ -26,7 +26,6 @@ import {
 import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-character-generation'
 import {
   parseFinalizedCharacterStateResponse,
-  type FinalizedCharacterContext,
   type FinalizedCharacterRejectedItem,
   type FinalizedSourceIdentity,
 } from '../../src/shared/finalized-continuity'
@@ -740,38 +739,51 @@ export class FinalizationGeneration {
             cancelledProposals = characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
           } else if (hasStageableUnresolved || characterProof.response.updates.length > 0) {
             const labelCounts = new Map<string, number>()
-            const characterById = new Map<string, FinalizedCharacterContext['characters'][number]>()
+            const characterLabelKeysById = new Map<string, Set<string>>()
             for (const character of characterProof.context.characters) {
-              characterById.set(character.characterId, character)
-              const key = characterRosterIdentityKey(character.displayNameSnapshot)
-              if (key) labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1)
+              const keys = new Set<string>()
+              const primaryKey = characterRosterIdentityKey(character.displayNameSnapshot)
+              if (primaryKey) keys.add(primaryKey)
+              for (const alias of character.aliases) {
+                const aliasKey = characterRosterIdentityKey(alias)
+                if (aliasKey) keys.add(aliasKey)
+              }
+              characterLabelKeysById.set(character.characterId, keys)
+              for (const key of keys) {
+                labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1)
+              }
             }
-            const replacedGroupKeys = new Set(
+            const replacedByUnresolvedKeys = new Set(
               characterProof.response.unresolved
                 .map(item => characterRosterIdentityKey(item.displayName))
                 .filter(Boolean),
             )
-            const acceptedUpdateCharacterIds = new Set(characterProof.response.updates.map(item => item.characterId))
-            for (const characterId of acceptedUpdateCharacterIds) {
-              const character = characterById.get(characterId)
-              if (!character) continue
-              const key = characterRosterIdentityKey(character.displayNameSnapshot)
-              if (key && labelCounts.get(key) === 1) {
-                replacedGroupKeys.add(key)
+            const acceptedUpdateIds = new Set(characterProof.response.updates.map(item => item.characterId))
+            const uniqueUpdatedLabelKeys = new Set<string>()
+            for (const characterId of acceptedUpdateIds) {
+              const keys = characterLabelKeysById.get(characterId)
+              if (!keys) continue
+              for (const key of keys) {
+                if (labelCounts.get(key) === 1) {
+                  uniqueUpdatedLabelKeys.add(key)
+                }
               }
             }
-            if (replacedGroupKeys.size > 0 || acceptedUpdateCharacterIds.size > 0) {
+            if (replacedByUnresolvedKeys.size > 0 || acceptedUpdateIds.size > 0) {
               const revision = characters.identitySnapshot().revision
               for (const group of characters.listPendingFinalizedGroups()) {
-                const groupReplaced = replacedGroupKeys.has(group.groupKey)
+                const replacedByUnresolved = replacedByUnresolvedKeys.has(group.groupKey)
+                const replacedByUniqueUpdatedLabel = uniqueUpdatedLabelKeys.has(group.groupKey)
                 const items = group.occurrences
-                  .filter(occurrence =>
-                    occurrence.finalizationId === context.slot.source.finalizationId
-                    && (
-                      groupReplaced
-                      || (occurrence.candidateIds.length === 1 && acceptedUpdateCharacterIds.has(occurrence.candidateIds[0]!))
-                    ),
-                  )
+                  .filter(occurrence => {
+                    if (occurrence.finalizationId !== context.slot.source.finalizationId) return false
+                    if (replacedByUnresolved) return true
+                    if (occurrence.candidateIds.length === 1) {
+                      return acceptedUpdateIds.has(occurrence.candidateIds[0]!)
+                    }
+                    if (occurrence.candidateIds.length > 1) return false
+                    return replacedByUniqueUpdatedLabel
+                  })
                   .map(occurrence => ({
                     proposalBatchId: occurrence.proposalBatchId,
                     selectionKey: occurrence.selectionKey,

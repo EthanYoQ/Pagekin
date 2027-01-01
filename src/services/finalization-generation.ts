@@ -46,7 +46,7 @@ function canReuseExistingModel(existing: FinalizationGenerationRecovery): boolea
   if (existing.view.status === 'cancelled' || existing.sourceStatus !== 'current') return false
   if (existing.view.ledger?.blockedCode) return false
   if (existing.latestAttempt?.inFlight) return true
-  if (existing.view.budgetDiagnostics?.some(item => Boolean(item.failureCode))) return false
+  if (existing.view.budgetDiagnostics?.some(item => isRootBudgetExhaustedFailure(item.failureCode))) return false
   if (!hasReusableFinalizationCandidate(existing)) return false
   if (existing.context.slot.stepKey === 'character_cards') {
     const rawIdentity: unknown = existing.context.identity

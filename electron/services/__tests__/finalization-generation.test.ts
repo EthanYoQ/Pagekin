@@ -2947,3 +2947,87 @@ it('#1642 局部部分刷新接受已手动建卡角色的 updates 时，清理�
  expect(f.db.prepare("SELECT name FROM characters WHERE name='陌生旅人' AND retired=0").pluck().get()).toBe('陌生旅人')
  expect(hasOpenFinalizedCharacterRepair(f.db, source.finalizationId)).toBe(true)
 })
+
+it('#1642 局部部分刷新清理旧待审提案时计入别名并保护多候选歧义提案', async () => {
+ const content = '林岚走进北塔。小七站在廊下。陌生旅人推门而入。'
+ let replyText = ''
+ const f = fixture(async (_req, opts) => {
+  opts.onVisible({ kind: 'delta', text: replyText })
+  return { finishReason: 'stop', usage: null }
+ }, {
+  content,
+  secondCharacter: true,
+  beforeFinalize: db => {
+   db.transaction(() => refreshCharacterIdentityProjection(db))()
+  },
+ })
+ const source = f.prepared.context.source
+ const notesSlot: FinalizationGenerationSlot = { source, stepKey: 'chapter_notes' }
+ const cardsSlot: FinalizationGenerationSlot = { source, stepKey: 'character_cards' }
+
+ replyText = '林岚走进北塔。'
+ const notesRun = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+ f.owner.commitFinalizationGeneration({ handle: notesRun.view.handle, artifact: f.artifactOf(await f.owner.executeFinalizationGeneration({ handle: notesRun.view.handle })) })
+
+ replyText = JSON.stringify({
+  updates: [
+   { name: '小七', currentState: { location: '廊下' }, evidence: { text: '小七站在廊下。' } },
+   { name: '陌生旅人', currentState: { location: '塔门' }, evidence: { text: '陌生旅人推门而入。' } },
+  ],
+ })
+ const initialRun = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' })
+ const initialExec = await f.owner.executeFinalizationGeneration({ handle: initialRun.view.handle })
+ const initialReceipt = f.owner.commitFinalizationGeneration({ handle: initialRun.view.handle, artifact: f.artifactOf(initialExec) })
+ expect(initialReceipt.stepKey).toBe('character_cards')
+ if (initialReceipt.stepKey !== 'character_cards') throw new Error('unexpected stepKey')
+ const firstBatchId = initialReceipt.proposalBatchId!
+ expect(firstBatchId).toBeTruthy()
+
+ const identityRevision = f.owner.characterProposals.identitySnapshot().revision
+ f.db.exec(`
+  INSERT INTO characters(name,character_id,cs_provenance) VALUES('小七','character-xiaoqi','{}');
+  INSERT INTO character_aliases(character_id,name,source_key,valid_from,valid_through) VALUES
+   ('character-xiaoqi','小七','seed-xiaoqi',${identityRevision},NULL),
+   ('character-shen','小七','alias:seed-shen-xiaoqi',${identityRevision},NULL);
+ `)
+ f.db.transaction(() => refreshCharacterIdentityProjection(f.db))()
+
+ const groupsBefore = f.owner.characterProposals.listPendingFinalizedGroups()
+ const ambiguousBefore = groupsBefore.find(group => group.displayName === '小七')
+ expect(ambiguousBefore?.occurrences).toHaveLength(1)
+ expect(ambiguousBefore?.occurrences[0]!.candidateIds).toEqual(['character-shen', 'character-xiaoqi'])
+
+ replyText = JSON.stringify({
+  updates: [
+   { characterId: 'character-xiaoqi', currentState: { location: '北塔廊下' }, evidence: { text: '小七站在廊下。' } },
+   { name: '陌生旅人', currentState: { location: '塔内' } },
+  ],
+ })
+ const refreshRun = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ const refreshExec = await f.owner.executeFinalizationGeneration({ handle: refreshRun.view.handle })
+ const partialReceipt = f.owner.commitFinalizationGeneration({
+  handle: refreshRun.view.handle,
+  artifact: f.artifactOf(refreshExec),
+  allowPartialCommit: true,
+ })
+ expect(partialReceipt).toMatchObject({ success: true, stepKey: 'character_cards', applied: 1 })
+ expect(f.db.prepare("SELECT cs_location FROM characters WHERE character_id='character-xiaoqi'").pluck().get()).toBe('北塔廊下')
+
+ const groupsAfter = f.owner.characterProposals.listPendingFinalizedGroups()
+ expect(groupsAfter.map(group => group.displayName).sort()).toEqual(['小七', '陌生旅人'].sort())
+ const ambiguousAfter = groupsAfter.find(group => group.displayName === '小七')!
+ expect(ambiguousAfter.occurrences).toHaveLength(1)
+ expect(ambiguousAfter.occurrences[0]!.proposalBatchId).toBe(firstBatchId)
+ expect(ambiguousAfter.occurrences[0]!.candidateIds).toEqual(['character-shen', 'character-xiaoqi'])
+
+ const mappedToShen = f.owner.characterProposals.resolveFinalizedGroup({
+  action: 'map',
+  expectedRevision: ambiguousAfter.occurrences[0]!.revision,
+  operationId: 'map-ambiguous-xiaoqi-to-shen',
+  characterId: 'character-shen',
+  items: [{ proposalBatchId: firstBatchId, selectionKey: ambiguousAfter.occurrences[0]!.selectionKey }],
+ })
+ expect(mappedToShen).toMatchObject({ action: 'map', resolvedCount: 1 })
+ expect(f.db.prepare("SELECT cs_location FROM characters WHERE character_id='character-shen'").pluck().get()).toBe('廊下')
+ expect(hasOpenFinalizedCharacterRepair(f.db, source.finalizationId)).toBe(true)
+})
