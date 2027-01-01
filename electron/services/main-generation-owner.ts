@@ -1264,9 +1264,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         ? { draftId, chapterNumber: row.chapter_number, version: row.version, contentHash: ref.contentHash, content: row.body,
             ...(requiredCandidateDraftIds.has(draftId) ? { required: true } : {}) } : null
     })
+    const frozenModel = modelReceipt(run.binding)
     const rows = deps.database.prepare('SELECT attempt_id,usage_receipt_json FROM generation_attempts WHERE run_id=? ORDER BY rowid').all(run.runId) as { attempt_id: string; usage_receipt_json: string }[]
     const last = composition ? deps.database.prepare('SELECT attempt_id FROM generation_artifacts WHERE artifact_id=?').pluck().get(composition.artifactIds.at(-1)) as string : undefined
-    return { modelId: modelReceipt(run.binding).modelId, handle: handleOf(run), operation: manifest.operation as string, chapterNumber: manifest.chapterNumber as number | undefined,
+    return { modelId: frozenModel.modelId, modelReasoning: typeof frozenModel.capabilityEvidence?.reasoning === 'boolean' ? frozenModel.capabilityEvidence.reasoning : null, handle: handleOf(run), operation: manifest.operation as string, chapterNumber: manifest.chapterNumber as number | undefined,
       ...(plotOutline ? { plotOutline, plotOutlineRecovery: plotOutlineRecovery(run, plotOutline) } : {}),
       ...(continuation ? { planningContinuation: continuation } : {}),
       ...(draft ? { planningDraft: draft } : {}),

@@ -154,6 +154,7 @@ export interface GenerationRecoveryContext {
   plotOutlineRecovery?: import('./plot-outline-contract').PlotOutlineRecovery
   plotOutline?: import('./plot-outline-contract').PlotOutlineProgress
   modelId: string
+  modelReasoning?: boolean | null
   handle: MainGenerationRunHandle
   operation: string
   chapterNumber?: number
