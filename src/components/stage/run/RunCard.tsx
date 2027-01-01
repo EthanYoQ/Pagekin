@@ -124,7 +124,7 @@ export function RunDetails({ run, primary = true, confirmationActive = true }: {
     && (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled')
   return (
     <>
-      <RunSteps run={run} live={ACTIVE_RUN_STATUSES.has(run.status)} text={text} />
+      <RunSteps run={run} live={ACTIVE_RUN_STATUSES.has(run.status)} confirmationActive={confirmationActive} text={text} />
       {run.status === 'failed' && <RunFailureNotice run={run} primary={primary} />}
       {run.status === 'awaiting_confirmation' && confirmationActive && run.confirmationPause && <RunConfirmationPauseNotice pause={run.confirmationPause} />}
       {run.type === 'novel_import' && run.status === 'cancelled' && <RunCancelledImportNotice run={run} primary={primary} />}
@@ -161,7 +161,12 @@ function RunConfirmation({ confirmation, primary, text }: { confirmation: Workfl
   )
 }
 
-function RunSteps({ run, live, text }: { run: WorkflowRun; live: boolean; text: LocalizedText }) {
+function RunSteps({ run, live, confirmationActive, text }: {
+  run: WorkflowRun
+  live: boolean
+  confirmationActive: boolean
+  text: LocalizedText
+}) {
   const reasoning = useWorkflowReasoningStore(s => live ? s.entries[run.id]?.text ?? '' : '')
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const gap = finalizationGap(run) !== null
@@ -175,6 +180,7 @@ function RunSteps({ run, live, text }: { run: WorkflowRun; live: boolean; text: 
             key={step.id}
             step={step}
             gap={gap}
+            confirmationActive={confirmationActive}
             runStatus={run.status}
             runLocale={run.uiLocale}
             live={live && step.status === 'running'}
@@ -321,9 +327,10 @@ function isBlueprintStepFailure(step: WorkflowStep | undefined): boolean {
     || step.failure?.code === 'AUTHOR_BLUEPRINT_NOT_INFERRED'
 }
 
-function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onToggle, text }: {
+function RunStep({ step, gap, confirmationActive, runStatus, runLocale, live, reasoning, open, onToggle, text }: {
   step: WorkflowStep
   gap: boolean
+  confirmationActive: boolean
   runStatus: WorkflowRun['status']
   runLocale: WorkflowRun['uiLocale']
   live: boolean
@@ -349,7 +356,9 @@ function RunStep({ step, gap, runStatus, runLocale, live, reasoning, open, onTog
     : undefined
   const hideLiveStructured = live && step.generationActivity?.operation === 'refine-from-review'
   const visibleContent = hideLiveStructured ? '' : output.content
-  const confirmationText = step.confirmationNote ? failureText(interfaceLocale, { note: step.confirmationNote }) : undefined
+  const confirmationText = confirmationActive && step.confirmationNote
+    ? failureText(interfaceLocale, { note: step.confirmationNote })
+    : undefined
   const hasDetail = Boolean((hideLiveStructured ? false : output.raw) || thinking || failed || failedDetail || confirmationText)
   const expanded = hasDetail && open
   const reviewing = runStatus === 'running' && step.generationActivity?.operation === 'review-chapter'
