@@ -16,7 +16,7 @@ import { isDraftVisibleTextVersion, splitDraftReply, splitsReply } from '../../s
 import { generationOutputContract, generationOutputFor, tightenMaterialBudget, type GenerationAuthorInput } from '../../src/shared/generation-owner-contract'
 import type { MainGenerationExecuteReceipt, MainGenerationRunHandle, MainGenerationRunSummary, MainGenerationRunView, MainGenerationSnapshot } from '../../src/services/generation/generation-runtime'
 import type { ModelProfile, ModelExecutionLeaseReceipt, LLMFinishReason } from '../../src/shared/ipc-channels'
-import type { CreativeStrategy } from '../../src/shared/reasoning-types'
+import type { CreativeStrategy, ProviderReasoningDirective } from '../../src/shared/reasoning-types'
 import { GENERATION_FAILURE_CODES, rootBudgetExhausted, tokenLiability, transportTimedOut, type GenerationFailureCode } from '../../src/shared/generation-contract'
 import { PROVIDER_CONTENT_FILTERED, type ProviderFailureCode } from '../llm/provider-context-length'
 import { DRAFT_RECONCILE_PURPOSE, stripDraftReconciliationBlock, withoutDraftReconciliationArtifacts } from '../../src/shared/draft-reconciliation'
@@ -211,6 +211,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   })
   const preparations = new Map<string, { binding: RunBinding; knowledgeSnapshot: GenerationKnowledgeSnapshotV2 }>()
   const learnedWindows = new Map<string, number>()
+  const pendingOmittedReasoning = new Map<string, { invocationNonce: string; directives: readonly ProviderReasoningDirective[] }>()
   let closed = false
   const assertCurrent = () => {
     if (closed || !deps.database.open) throw new Error('GENERATION_OWNER_CLOSED')
@@ -424,7 +425,13 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
   }
   const unrecordedCalls = new Set<() => void>()
   const recordedDispatch: GenerationRunServiceDependencies['dispatch'] = async (request, options) => {
-    const { model, task } = request as ProviderRequest, startedAt = Date.now()
+    const { runId, model, task } = request as ProviderRequest, startedAt = Date.now()
+    const omitted = pendingOmittedReasoning.get(runId)
+    if (omitted) {
+      pendingOmittedReasoning.delete(runId)
+      ignoreFailureSync('Failed to persist omitted reasoning directives', () =>
+        imports.recordOmittedReasoningByInvocation(runId, omitted.invocationNonce, omitted.directives))
+    }
     const record = (success: boolean, usage: Awaited<ReturnType<typeof providerDispatch>>['usage'], errorMessage?: string) => {
       if (!unrecordedCalls.delete(recordCancelled)) return
       const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
@@ -730,7 +737,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (importAdmission?.retryOf && !importAdmission.resetCompactSingle) {
         const inheritCompactSingle = !repository.importRetired(importAdmission.retryOf.runId)
           && repository.importBlueprintRetryMode(importAdmission.retryOf.runId) === 'compact-single'
-          && (importAdmission.retryOf.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId === selection.modelId
         if (selection.importBlueprintRetryMode === 'compact-single' || inheritCompactSingle) {
           repository.recordImportBlueprintRetryModeWithinTransaction(next.runId, 'compact-single')
         }
@@ -913,7 +919,27 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         const model = resolution ? applyLearnedReasoning(preReadinessModel, resolution) : snapshot
         const creativeStrategy = deps.database.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
         const plan = buildMainGenerationPlan(model, modelReceipt(run.binding), task, repository.budget(run.rootActionId), creativeStrategy)
+        const omittedReasoning: ProviderReasoningDirective[] = []
+        if (run.binding.sourceManifest.importSlot && resolution) {
+          if (resolution.kind === 'uncontrolled'
+            && !plan.options.reasoning
+            && (resolution.reason === 'quarantined'
+              || resolveModelProfileReasoningSource(preReadinessModel) !== 'probed'
+              || hasFreshProbedReasoning(preReadinessModel))) {
+            const stages = task.reasoningStage
+              ? [task.reasoningStage]
+              : [imports.defaultReasoningStage(run), task.output === 'visible-text' ? 'drafting' as const : 'planning' as const]
+            for (const reasoningStage of stages) {
+              try {
+                const omitted = resolveGenerationParameters(preReadinessModel, { creativeStrategy, reasoningStage }).reasoning
+                if (omitted) omittedReasoning.push(omitted)
+              } catch { void 0 }
+            }
+          }
+          if (gate?.rejectedDirectives) omittedReasoning.push(...gate.rejectedDirectives(preReadinessModel))
+        }
         assertCurrent()
+        if (omittedReasoning.length > 0) pendingOmittedReasoning.set(run.runId, { invocationNonce: request.invocationNonce, directives: omittedReasoning })
         const receipt = await service.execute({ runId: run.runId, invocationNonce: request.invocationNonce, requestHash, compatibilityRetryOf,
           trackPreAnswerTime: Boolean(importExecution),
           providerRequest: { runId: run.runId, model, task, plan, conversationId: run.rootActionId } satisfies ProviderRequest, reservedTokens: plan.reservedTokens,
@@ -923,22 +949,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           reasoning: plan.options.reasoning ?? null,
           ...(plan.budgetDecision ? { budgetDecision: plan.budgetDecision } : {}),
           ...(run.binding.sourceManifest.importSlot || materialDecision?.shortOutlinePromptHash || repository.readPlotOutline(run.runId) ? { replayTask: task } : {}),
-          ...(reconciliationInjected ? { reconciliationInjected } : {}) })
-        if (run.binding.sourceManifest.importSlot
-          && resolution?.kind === 'uncontrolled'
-          && !plan.options.reasoning
-          && (resolution.reason === 'quarantined'
-            || resolveModelProfileReasoningSource(preReadinessModel) !== 'probed'
-            || hasFreshProbedReasoning(preReadinessModel))) {
-          const stages = task.reasoningStage
-            ? [task.reasoningStage]
-            : [imports.defaultReasoningStage(run), task.output === 'visible-text' ? 'drafting' as const : 'planning' as const]
-          for (const reasoningStage of stages) {
-            try {
-              const omitted = resolveGenerationParameters(preReadinessModel, { creativeStrategy, reasoningStage }).reasoning
-              if (omitted) imports.recordOmittedReasoning(run.rootActionId, modelReceipt(run.binding), omitted)
-            } catch { void 0 }
-          }
+          ...(reconciliationInjected ? { reconciliationInjected } : {}) }).finally(() => pendingOmittedReasoning.delete(run.runId))
+        if (omittedReasoning.length > 0 && receipt.failureCode !== 'GENERATION_STORAGE_FAILED') {
+          ignoreFailureSync('Failed to persist omitted reasoning directives', () =>
+            imports.recordOmittedReasoning(receipt.attempt.attemptId, omittedReasoning))
         }
         if (receipt.failureCode === REASONING_REJECTED && !compatibilityRetryOf && gate && plan.options.reasoning && !receipt.artifact?.text.trim()) {
           assertCurrent()

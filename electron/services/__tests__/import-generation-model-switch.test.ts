@@ -2010,7 +2010,7 @@ it('#1651 R3 Codex P2 reasoningEvidenceFor 仅查一次根预算，消除多运�
   const rootRuns = f.db.prepare('SELECT COUNT(*) FROM generation_runs WHERE root_action_id=?').pluck().get(lastRun.rootActionId) as number
   expect(rootRuns).toBeGreaterThanOrEqual(4)
 
-  const imports = new ImportGeneration(f.db, repo, f.projectId, () => true, () => false, only(model))
+  const imports = new ImportGeneration(f.db, repo, lastRun.binding.projectId, () => true, () => false, only(model))
   const budgetSpy = vi.spyOn(repo, 'budget')
   imports.modelTransition(lastRun, model.id, true)
   expect(budgetSpy).toHaveBeenCalledTimes(1)
@@ -2114,24 +2114,20 @@ it('#1651 R3 P1-1 保留旧模型切换同底层无升级/更弱克隆条目：s
 it('#1651 R3 P2-1 无兼容性重试的末次 REASONING_REJECTED 不误写 latest，修正映射后可解锁新根', async () => {
   let readinessCalls = 0
   const f1 = importGenerationFixture(cleanup, 3, stop, {
-    ensureReady: vi.fn(async () => {
+    ensureReady: vi.fn(async leased => {
       readinessCalls += 1
       if (readinessCalls === 1) {
         return { kind: 'uncontrolled' as const, reason: 'wait-timeout' as const }
       }
       return {
         kind: 'verified' as const,
-        mapping: {
-          adapter: 'openai-reasoning-effort' as const,
-          supportedEfforts: ['off', 'low'] as const,
-          providerValues: { off: 'off', low: 'low' },
-        },
+        mapping: leased.reasoningMapping!,
       }
     }),
     quarantineDirective: vi.fn(),
     invalidateNegativeCache: vi.fn(),
   })
-  const relayReject: ModelProfile = {
+  const relayRejectBase: ModelProfile = {
     ...model,
     id: 'relay-r3-final-reject',
     provider: 'custom',
@@ -2141,12 +2137,20 @@ it('#1651 R3 P2-1 无兼容性重试的末次 REASONING_REJECTED 不误写 lates
     maxTokens: 4096,
     temperature: 0.7,
     reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const relayReject: ModelProfile = {
+    ...relayRejectBase,
     reasoningMapping: {
       adapter: 'openai-reasoning-effort',
       supportedEfforts: ['off', 'low'],
       providerValues: { off: 'off', low: 'low' },
     },
-    capabilities: undefined,
+    reasoningMappingProvenance: {
+      source: 'probed',
+      probedFor: resolveAutoProbeFingerprint(relayRejectBase)!,
+      probedAt: new Date().toISOString(),
+    },
   }
   const owner1 = f1.openOwner('epoch-r3-p2-1', only(relayReject))
   const exec1 = ImportRunRepository.startOrResume(RUN, '末次拒收耗尽').execution
@@ -2180,6 +2184,7 @@ it('#1651 R3 P2-1 无兼容性重试的末次 REASONING_REJECTED 不误写 lates
     supportedEfforts: ['off', 'low'],
     providerValues: { off: 0, low: 1024 },
   }
+  relayReject.reasoningMappingProvenance = undefined
   f1.spy.mockClear()
   f1.current.dispatch = stop
   const unlocked = beginImport(owner1, child1Slot, exec2, relayReject.id)
@@ -2222,7 +2227,7 @@ it('#1651 R3 P2-1 无兼容性重试的末次 REASONING_REJECTED 不误写 lates
 
   const repo2 = new GenerationRunRepository(() => f2.db)
   const storedSole = repo2.get(sRunView.handle.runId)
-  const imports2 = new ImportGeneration(f2.db, repo2, f2.projectId, () => true, () => false, only(soleRejectModel))
+  const imports2 = new ImportGeneration(f2.db, repo2, storedSole.binding.projectId, () => true, () => false, only(soleRejectModel))
   soleRejectModel.temperature = 0.4
   expect(imports2.modelTransition(storedSole, soleRejectModel.id, true)).toEqual({ kind: 'unchanged' })
 

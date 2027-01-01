@@ -25,6 +25,7 @@ export type ImportModelTransition =
   | { kind: 'unchanged' }
   | { kind: 'previous-model-removed' }
   | { kind: 'switched-model'; previousModelId: string; nextModelId: string }
+  | { kind: 'switched-same-underlying-model'; previousModelId: string; nextModelId: string }
   | { kind: 'capacity-upgraded'; modelId: string; reason: 'max-output-increased' | 'reasoning-reduced' }
   | { kind: 'identity-changed-disallowed'; modelId: string }
 
@@ -114,6 +115,9 @@ function reasoningDirectiveWeight(
     case 'openai-reasoning-effort': {
       const normalized = directive.reasoningEffort.trim().toLowerCase()
       if (OPENAI_OFF_VALUES.has(normalized)) return { kind: 'off' }
+      if (Object.hasOwn(OPENAI_EFFORT_RANK, normalized)) {
+        return { kind: 'rank', rank: OPENAI_EFFORT_RANK[normalized]! }
+      }
       if (options?.effective !== undefined && options.effective !== null) {
         return options.effective === 'off'
           ? { kind: 'off' }
@@ -123,9 +127,6 @@ function reasoningDirectiveWeight(
       if (mappedRanks.length > 0) {
         const rank = options?.bound === 'max' ? Math.max(...mappedRanks) : Math.min(...mappedRanks)
         return rank === 0 ? { kind: 'off' } : { kind: 'rank', rank }
-      }
-      if (Object.hasOwn(OPENAI_EFFORT_RANK, normalized)) {
-        return { kind: 'rank', rank: OPENAI_EFFORT_RANK[normalized]! }
       }
       return { kind: 'unknown' }
     }
@@ -170,8 +171,8 @@ export function isReasoningBudgetReduced(
       || (context?.hasReasoningControl ?? previousCapabilityReasoning === null)
     if (!knownReasoningCapable) return false
     if (next.kind === 'off') return true
-    if (context?.currentEffective === 'off' || context?.currentEffective === 'low') return true
-    return next.kind === 'rank' && next.rank <= EFFORT_WEIGHT_RANK.low
+    if (next.kind === 'rank') return next.rank <= EFFORT_WEIGHT_RANK.low
+    return context?.currentEffective === 'off' || context?.currentEffective === 'low'
   }
   if (prev.kind === 'off') return false
   if (next.kind === 'off') return true
@@ -258,77 +259,7 @@ export function hasUnderlyingModelIdentityChanged(
       && previousReceipt.capabilityEvidence.subjectFingerprint !== currentReceipt.capabilityEvidence.subjectFingerprint)
 }
 
-function evaluateSameModelUpgrade(
-  previousRun: DurableGenerationRun,
-  previousReceipt: SafeGenerationModelReceipt,
-  currentModel: ModelProfile,
-  currentReceipt: SafeGenerationModelReceipt,
-  previousReasoning: ProviderReasoningDirective | null,
-  previousReasoningTokens: number | null,
-  previousReasoningObserved: boolean,
-  rejectedDirectives: readonly ProviderReasoningDirective[],
-  reasoningStage: GenerationReasoningStage,
-  creativeStrategy: CreativeStrategy | undefined,
-  sameModelId = true,
-): ImportModelTransition {
-  const limits = resolveGenerationCapabilityConstraints(currentModel)
-  if (limits.userMaxOutputTokens === null) {
-    return { kind: 'unchanged' }
-  }
-  const sameRevision = sameModelId && currentReceipt.modelRevision === previousReceipt.modelRevision
-  if (!sameRevision) {
-    const previousPolicy = readMainGenerationPolicy(previousRun.binding.sourceManifest.policy)
-    const modelOutputCap = limits.modelMaxOutputTokens ?? Infinity
-    const previousMaxOutput = Math.min(
-      previousReceipt.capabilityEvidence.maxOutputTokens,
-      previousPolicy.budget.maxOutputPerRequest,
-      modelOutputCap,
-    )
-    const currentPolicyCap = Math.min(
-      limits.userMaxOutputTokens,
-      limits.modelMaxOutputTokens ?? limits.userMaxOutputTokens,
-    )
-    const currentMaxOutput = Math.min(
-      currentReceipt.capabilityEvidence.maxOutputTokens,
-      currentPolicyCap,
-    )
-    if (currentMaxOutput > previousMaxOutput) {
-      return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'max-output-increased' }
-    }
-    if (currentMaxOutput < previousMaxOutput) {
-      return { kind: 'unchanged' }
-    }
-  }
-  const mappingSource = resolveModelProfileReasoningSource(currentModel)
-  if (mappingSource === 'probed' && !hasFreshProbedReasoning(currentModel)) {
-    return { kind: 'unchanged' }
-  }
-  if (sameRevision
-    && previousReasoning === null
-    && !(mappingSource === 'probed' && hasFreshReasoningAutoProbe(currentModel))) {
-    return { kind: 'unchanged' }
-  }
-  const mapping = resolveModelProfileReasoningMapping(currentModel)
-  const currentReasoning = tryResolveCurrentReasoning(currentModel, creativeStrategy, reasoningStage)
-  if (isReasoningBudgetReduced(
-    previousReasoning,
-    previousReceipt.capabilityEvidence.reasoning,
-    currentReasoning?.directive,
-    {
-      mapping,
-      currentEffective: currentReasoning?.effective ?? null,
-      previousReasoningTokens,
-      hasReasoningControl: Boolean(mapping),
-      previousReasoningObserved,
-      rejectedDirectives,
-    },
-  )) {
-    return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'reasoning-reduced' }
-  }
-  return { kind: 'unchanged' }
-}
-
-export function evaluateImportModelTransition(input: {
+export interface ImportModelTransitionInput {
   previousRun: DurableGenerationRun
   candidateModelId?: string
   allowModelSwitch: boolean
@@ -339,49 +270,76 @@ export function evaluateImportModelTransition(input: {
   rejectedReasoningDirectives?: readonly ProviderReasoningDirective[]
   reasoningStage: GenerationReasoningStage
   creativeStrategy?: CreativeStrategy
-}): ImportModelTransition {
+}
+
+function evaluateSameModelUpgrade(
+  input: ImportModelTransitionInput,
+  previousReceipt: SafeGenerationModelReceipt,
+  currentModel: ModelProfile,
+  currentReceipt: SafeGenerationModelReceipt,
+  sameModelId = true,
+): ImportModelTransition {
+  const limits = resolveGenerationCapabilityConstraints(currentModel)
+  if (limits.userMaxOutputTokens === null) return { kind: 'unchanged' }
+  const sameRevision = sameModelId && currentReceipt.modelRevision === previousReceipt.modelRevision
+  if (!sameRevision) {
+    const previousPolicy = readMainGenerationPolicy(input.previousRun.binding.sourceManifest.policy)
+    const previousMaxOutput = Math.min(
+      previousReceipt.capabilityEvidence.maxOutputTokens,
+      previousPolicy.budget.maxOutputPerRequest,
+      limits.modelMaxOutputTokens ?? Infinity,
+    )
+    const currentPolicyCap = Math.min(limits.userMaxOutputTokens, limits.modelMaxOutputTokens ?? limits.userMaxOutputTokens)
+    const currentMaxOutput = Math.min(currentReceipt.capabilityEvidence.maxOutputTokens, currentPolicyCap)
+    if (currentMaxOutput > previousMaxOutput) {
+      return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'max-output-increased' }
+    }
+    if (currentMaxOutput < previousMaxOutput) return { kind: 'unchanged' }
+  }
+  const mappingSource = resolveModelProfileReasoningSource(currentModel)
+  if (mappingSource === 'probed' && !hasFreshProbedReasoning(currentModel)) return { kind: 'unchanged' }
+  if (sameRevision && input.previousReasoning === null
+    && !(mappingSource === 'probed' && hasFreshReasoningAutoProbe(currentModel))) {
+    return { kind: 'unchanged' }
+  }
+  const mapping = resolveModelProfileReasoningMapping(currentModel)
+  const currentReasoning = tryResolveCurrentReasoning(currentModel, input.creativeStrategy, input.reasoningStage)
+  if (isReasoningBudgetReduced(input.previousReasoning, previousReceipt.capabilityEvidence.reasoning, currentReasoning?.directive, {
+    mapping,
+    currentEffective: currentReasoning?.effective ?? null,
+    previousReasoningTokens: input.previousReasoningTokens ?? null,
+    hasReasoningControl: Boolean(mapping),
+    previousReasoningObserved: input.previousReasoningObserved ?? true,
+    rejectedDirectives: input.rejectedReasoningDirectives ?? [],
+  })) {
+    return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'reasoning-reduced' }
+  }
+  return { kind: 'unchanged' }
+}
+
+export function evaluateImportModelTransition(input: ImportModelTransitionInput): ImportModelTransition {
   const previousReceipt = input.previousRun.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt
   const previousModel = input.loadModel(previousReceipt.modelId)
   const candidateId = input.candidateModelId?.trim() || previousReceipt.modelId
-  const rejectedDirectives = input.rejectedReasoningDirectives ?? []
-  if (!previousModel) {
-    if (input.allowModelSwitch && candidateId !== previousReceipt.modelId) {
-      const nextModel = input.loadModel(candidateId)
-      const nextReceipt = nextModel && nextModel.id === candidateId && isGenerationModel(nextModel)
-        ? trySafeModelReceipt(nextModel)
-        : null
-      if (nextModel && nextReceipt) {
-        if (hasUnderlyingModelIdentityChanged(previousReceipt, nextReceipt)
-          || evaluateSameModelUpgrade(
-            input.previousRun,
-            previousReceipt,
-            nextModel,
-            nextReceipt,
-            input.previousReasoning,
-            input.previousReasoningTokens ?? null,
-            input.previousReasoningObserved ?? true,
-            rejectedDirectives,
-            input.reasoningStage,
-            input.creativeStrategy,
-            false,
-          ).kind === 'capacity-upgraded') {
-          return { kind: 'switched-model', previousModelId: previousReceipt.modelId, nextModelId: candidateId }
-        }
-      }
-    }
-    return { kind: 'previous-model-removed' }
-  }
-
-  if (candidateId !== previousReceipt.modelId && input.allowModelSwitch) {
+  const evaluateCandidateSwitch = (): ImportModelTransition | null => {
+    if (!input.allowModelSwitch || candidateId === previousReceipt.modelId) return null
     const nextModel = input.loadModel(candidateId)
-    if (nextModel && nextModel.id === candidateId && isGenerationModel(nextModel) && trySafeModelReceipt(nextModel)) {
+    const nextReceipt = nextModel && nextModel.id === candidateId && isGenerationModel(nextModel)
+      ? trySafeModelReceipt(nextModel)
+      : null
+    if (!nextModel || !nextReceipt) return null
+    if (hasUnderlyingModelIdentityChanged(previousReceipt, nextReceipt)
+      || evaluateSameModelUpgrade(input, previousReceipt, nextModel, nextReceipt, false).kind === 'capacity-upgraded') {
       return { kind: 'switched-model', previousModelId: previousReceipt.modelId, nextModelId: candidateId }
     }
+    return previousModel
+      ? { kind: 'switched-same-underlying-model', previousModelId: previousReceipt.modelId, nextModelId: candidateId }
+      : null
   }
-
-  if (previousModel.id !== previousReceipt.modelId || !isGenerationModel(previousModel)) {
-    return { kind: 'unchanged' }
-  }
+  if (!previousModel) return evaluateCandidateSwitch() ?? { kind: 'previous-model-removed' }
+  const candidateSwitch = evaluateCandidateSwitch()
+  if (candidateSwitch) return candidateSwitch
+  if (previousModel.id !== previousReceipt.modelId || !isGenerationModel(previousModel)) return { kind: 'unchanged' }
   const currentReceipt = trySafeModelReceipt(previousModel)
   if (!currentReceipt) return { kind: 'unchanged' }
   if (hasUnderlyingModelIdentityChanged(previousReceipt, currentReceipt)) {
@@ -389,18 +347,5 @@ export function evaluateImportModelTransition(input: {
       ? { kind: 'switched-model', previousModelId: previousReceipt.modelId, nextModelId: previousReceipt.modelId }
       : { kind: 'identity-changed-disallowed', modelId: previousReceipt.modelId }
   }
-
-  return evaluateSameModelUpgrade(
-    input.previousRun,
-    previousReceipt,
-    previousModel,
-    currentReceipt,
-    input.previousReasoning,
-    input.previousReasoningTokens ?? null,
-    input.previousReasoningObserved ?? true,
-    rejectedDirectives,
-    input.reasoningStage,
-    input.creativeStrategy,
-    true,
-  )
+  return evaluateSameModelUpgrade(input, previousReceipt, previousModel, currentReceipt, true)
 }
