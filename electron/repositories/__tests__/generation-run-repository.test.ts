@@ -263,4 +263,193 @@ describe('GenerationRunRepository.importBlueprintLedgerState downscaledBatchCaps
     expect(state.splitBatches[batchSealed]).toBeUndefined()
     expect(state.downscaledBatchCaps).toEqual({})
   })
+
+  it('attributes split caps only to the final split run in a retry chain without polluting failed predecessors', () => {
+    const db = getProjectDb()!
+    const repository = new GenerationRunRepository(getProjectDb)
+    const revA1 = textHash('rev-a1')
+    const revB1 = textHash('rev-b1')
+    const revC1 = textHash('rev-c1')
+    const revC2 = textHash('rev-c2')
+    const revD1 = textHash('rev-d1')
+    const batch123 = batchCheckpoint([1, 2, 3])
+    const batch456 = batchCheckpoint([4, 5, 6])
+    const batch789 = batchCheckpoint([7, 8, 9])
+
+    const runModelAFailed = openBlueprintImportRun(repository, {
+      importRunId: 'run-chain',
+      batchId: batch123,
+      nonceSuffix: 'attempt-1',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+    })
+    const runModelBLength = openBlueprintImportRun(repository, {
+      importRunId: 'run-chain',
+      batchId: batch123,
+      nonceSuffix: `retry:${runModelAFailed.runId}`,
+      modelReceipt: { modelId: 'model-b', modelRevision: revB1 },
+      parentRootActionId: runModelAFailed.rootActionId,
+    })
+
+    const runRev1Failed = openBlueprintImportRun(repository, {
+      importRunId: 'run-chain',
+      batchId: batch456,
+      nonceSuffix: 'rev-1',
+      modelReceipt: { modelId: 'model-c', modelRevision: revC1 },
+    })
+    const runRev2Length = openBlueprintImportRun(repository, {
+      importRunId: 'run-chain',
+      batchId: batch456,
+      nonceSuffix: `retry:${runRev1Failed.runId}`,
+      modelReceipt: { modelId: 'model-c', modelRevision: revC2 },
+      parentRootActionId: runRev1Failed.rootActionId,
+    })
+
+    const runWithReceiptFailed = openBlueprintImportRun(repository, {
+      importRunId: 'run-chain',
+      batchId: batch789,
+      nonceSuffix: 'legacy-1',
+      modelReceipt: { modelId: 'model-d', modelRevision: revD1 },
+    })
+    const runMissingReceiptLength = openBlueprintImportRun(repository, {
+      importRunId: 'run-chain',
+      batchId: batch789,
+      nonceSuffix: `retry:${runWithReceiptFailed.runId}`,
+      parentRootActionId: runWithReceiptFailed.rootActionId,
+    })
+
+    db.transaction(() => {
+      repository.retireSplitImportBlueprintRunsWithinTransaction(
+        [runModelAFailed.runId, runModelBLength.runId],
+        runModelBLength.runId,
+        1,
+      )
+      repository.retireSplitImportBlueprintRunsWithinTransaction(
+        [runRev1Failed.runId, runRev2Length.runId],
+        runRev2Length.runId,
+        1,
+      )
+      repository.retireSplitImportBlueprintRunsWithinTransaction(
+        [runWithReceiptFailed.runId, runMissingReceiptLength.runId],
+        runMissingReceiptLength.runId,
+        1,
+      )
+    }).immediate()
+
+    const caps = repository.importBlueprintLedgerState('run-chain', [], []).downscaledBatchCaps
+    expect(caps).toEqual({
+      [importBlueprintModelCapKey('model-b', revB1)]: 2,
+      [importBlueprintModelCapKey('model-c', revC2)]: 2,
+    })
+    expect(caps[importBlueprintModelCapKey('model-a', revA1)]).toBeUndefined()
+    expect(caps[importBlueprintModelCapKey('model-c', revC1)]).toBeUndefined()
+    expect(caps[importBlueprintModelCapKey('model-d', revD1)]).toBeUndefined()
+  })
+
+  it('clears downscaled cap attribution when a later non-split run supersedes the same batchId', () => {
+    const db = getProjectDb()!
+    const repository = new GenerationRunRepository(getProjectDb)
+    const revA1 = textHash('rev-a1')
+    const batch123 = batchCheckpoint([1, 2, 3])
+    const batch45 = batchCheckpoint([4, 5])
+
+    const split3Run = openBlueprintImportRun(repository, {
+      importRunId: 'run-supersede',
+      batchId: batch123,
+      nonceSuffix: 'split-3',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+    })
+    const split2Run = openBlueprintImportRun(repository, {
+      importRunId: 'run-supersede',
+      batchId: batch45,
+      nonceSuffix: 'split-2',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+    })
+    db.transaction(() => {
+      repository.retireSplitImportBlueprintRunsWithinTransaction([split3Run.runId], split3Run.runId, 1)
+      repository.retireSplitImportBlueprintRunsWithinTransaction([split2Run.runId], split2Run.runId, 1)
+    }).immediate()
+    expect(repository.importBlueprintLedgerState('run-supersede', [], []).downscaledBatchCaps).toEqual({
+      [importBlueprintModelCapKey('model-a', revA1)]: 1,
+    })
+
+    openBlueprintImportRun(repository, {
+      importRunId: 'run-supersede',
+      batchId: batch45,
+      nonceSuffix: 'non-split-rerun',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+    })
+    const afterSupersede2 = repository.importBlueprintLedgerState('run-supersede', [], [])
+    expect(afterSupersede2.splitBatches[batch45]).toBeUndefined()
+    expect(afterSupersede2.downscaledBatchCaps).toEqual({
+      [importBlueprintModelCapKey('model-a', revA1)]: 2,
+    })
+
+    openBlueprintImportRun(repository, {
+      importRunId: 'run-supersede',
+      batchId: batch123,
+      nonceSuffix: 'non-split-rerun',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+    })
+    const afterSupersedeAll = repository.importBlueprintLedgerState('run-supersede', [], [])
+    expect(afterSupersedeAll.splitBatches).toEqual({})
+    expect(afterSupersedeAll.downscaledBatchCaps).toEqual({})
+  })
+
+  it('retains historical downscaledBatchCaps from healthy sealed roots while still skipping sealed roots for splitBatches and activeBatch', () => {
+    const db = getProjectDb()!
+    const repository = new GenerationRunRepository(getProjectDb)
+    const revA1 = textHash('rev-a1')
+    const revCorrupt = textHash('rev-corrupt')
+    const batch123 = batchCheckpoint([1, 2, 3])
+    const batch1 = batchCheckpoint([1])
+    const batch23 = batchCheckpoint([2, 3])
+    const batch456 = batchCheckpoint([4, 5, 6])
+    const batch789 = batchCheckpoint([7, 8, 9])
+    const batchCorrupt = batchCheckpoint([10, 11])
+
+    const run123 = openBlueprintImportRun(repository, {
+      importRunId: 'run-sealed-cap',
+      batchId: batch123,
+      nonceSuffix: 'day1-split',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+    })
+    db.transaction(() => {
+      repository.retireSplitImportBlueprintRunsWithinTransaction([run123.runId], run123.runId, 1)
+    }).immediate()
+    openBlueprintImportRun(repository, {
+      importRunId: 'run-sealed-cap',
+      batchId: batch456,
+      nonceSuffix: 'day1-active-in-sealed',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+      parentRootActionId: run123.rootActionId,
+    })
+    db.prepare(`UPDATE generation_roots SET action_json=json_set(action_json,'$.status','sealed') WHERE root_action_id=?`)
+      .run(run123.rootActionId)
+
+    const runCorrupt = openBlueprintImportRun(repository, {
+      importRunId: 'run-sealed-cap',
+      batchId: batchCorrupt,
+      nonceSuffix: 'corrupt',
+      modelReceipt: { modelId: 'model-corrupt', modelRevision: revCorrupt },
+    })
+    db.transaction(() => {
+      repository.retireSplitImportBlueprintRunsWithinTransaction([runCorrupt.runId], runCorrupt.runId, 1)
+    }).immediate()
+    db.prepare('UPDATE generation_roots SET blocked_code=? WHERE root_action_id=?')
+      .run(GENERATION_LEDGER_UNREADABLE, runCorrupt.rootActionId)
+
+    openBlueprintImportRun(repository, {
+      importRunId: 'run-sealed-cap',
+      batchId: batch789,
+      nonceSuffix: 'day2-active',
+      modelReceipt: { modelId: 'model-a', modelRevision: revA1 },
+    })
+
+    const state = repository.importBlueprintLedgerState('run-sealed-cap', [batch1, batch23], [])
+    expect(state.splitBatches).toEqual({})
+    expect(state.activeBatch).toBe(batch789)
+    expect(state.downscaledBatchCaps).toEqual({
+      [importBlueprintModelCapKey('model-a', revA1)]: 2,
+    })
+  })
 })
