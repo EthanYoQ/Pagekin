@@ -1,5 +1,6 @@
 import type { LocalizedText } from '../../i18n/core'
 import type { CharacterProposalChoices } from '../../services/character-proposal-choices'
+import { CHARACTER_ROLE_LABELS, tryNormalizeCharacterRole } from '../../shared/character-role'
 import type { MaterialCharacterGroup } from '../../shared/material-character-groups'
 
 export type MaterialGroupDiffField =
@@ -34,33 +35,39 @@ const DIFF_FIELD_LABELS: Record<MaterialGroupDiffField, readonly [string, string
   relationships: ['人物关系', 'Relationships', '関係性'],
 }
 
+export interface MaterialGroupMatchIdentity {
+  characterId: string
+  name: string
+  role?: string
+}
+
 export interface MaterialGroupMatchClues {
-  resolvedNames: string[]
-  candidateNames: string[]
+  resolved: MaterialGroupMatchIdentity[]
+  candidates: MaterialGroupMatchIdentity[]
 }
 
 export function groupExistingMatches(
   group: MaterialCharacterGroup,
   identities: CharacterProposalChoices['identities'],
 ): MaterialGroupMatchClues {
-  const resolvedSet = new Set<string>()
-  const candidateSet = new Set<string>()
-  const nameById = new Map(identities.map(identity => [identity.characterId, identity.name]))
+  const resolved = new Map<string, MaterialGroupMatchIdentity>()
+  const candidates = new Map<string, MaterialGroupMatchIdentity>()
+  const identityById = new Map(identities.map(identity => [identity.characterId, identity]))
   for (const item of group.items) {
     if (item.resolution.status === 'resolved') {
-      const name = nameById.get(item.resolution.characterId)
-      if (name) resolvedSet.add(name)
+      const identity = identityById.get(item.resolution.characterId)
+      if (identity?.name.trim()) resolved.set(identity.characterId, identity)
       continue
     }
     for (const characterId of item.resolution.candidateIds) {
-      const name = nameById.get(characterId)
-      if (name) candidateSet.add(name)
+      const identity = identityById.get(characterId)
+      if (identity?.name.trim()) candidates.set(identity.characterId, identity)
     }
   }
-  for (const name of resolvedSet) candidateSet.delete(name)
+  for (const characterId of resolved.keys()) candidates.delete(characterId)
   return {
-    resolvedNames: [...resolvedSet],
-    candidateNames: [...candidateSet],
+    resolved: [...resolved.values()],
+    candidates: [...candidates.values()],
   }
 }
 
@@ -99,11 +106,64 @@ export function formatDifferingFieldsLabel(
   )
 }
 
+function formatMatchIdentityLabels(
+  matches: MaterialGroupMatchClues,
+  text: LocalizedText,
+): { resolvedNames: string[]; candidateNames: string[] } {
+  const all = [...matches.resolved, ...matches.candidates]
+  const nameCounts = new Map<string, number>()
+  const nameRoleCounts = new Map<string, number>()
+  for (const entry of all) {
+    const nameKey = entry.name.trim()
+    nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1)
+    const roleKey = tryNormalizeCharacterRole(entry.role) ?? ''
+    const compositeKey = `${nameKey}\0${roleKey}`
+    nameRoleCounts.set(compositeKey, (nameRoleCounts.get(compositeKey) ?? 0) + 1)
+  }
+
+  const nameSeen = new Map<string, number>()
+  const nameRoleSeen = new Map<string, number>()
+  const formatEntry = (entry: MaterialGroupMatchIdentity): string => {
+    const name = entry.name.trim()
+    const nameOrdinal = (nameSeen.get(name) ?? 0) + 1
+    nameSeen.set(name, nameOrdinal)
+    if ((nameCounts.get(name) ?? 0) <= 1) return name
+
+    const normalizedRole = tryNormalizeCharacterRole(entry.role)
+    const compositeKey = `${name}\0${normalizedRole ?? ''}`
+    const roleOrdinal = (nameRoleSeen.get(compositeKey) ?? 0) + 1
+    nameRoleSeen.set(compositeKey, roleOrdinal)
+
+    if (!normalizedRole) {
+      return text(
+        `${name}（第 ${nameOrdinal} 位）`,
+        `${name} (#${nameOrdinal})`,
+        `${name}（${nameOrdinal}人目）`,
+      )
+    }
+    const { zhCN, enUS, jaJP } = CHARACTER_ROLE_LABELS[normalizedRole]
+    const role = text(zhCN, enUS, jaJP)
+    if ((nameRoleCounts.get(compositeKey) ?? 0) === 1) {
+      return text(`${name}（${role}）`, `${name} (${role})`, `${name}（${role}）`)
+    }
+    return text(
+      `${name}（${role} · 第 ${roleOrdinal} 位）`,
+      `${name} (${role} #${roleOrdinal})`,
+      `${name}（${role}・${roleOrdinal}人目）`,
+    )
+  }
+
+  return {
+    resolvedNames: matches.resolved.map(formatEntry),
+    candidateNames: matches.candidates.map(formatEntry),
+  }
+}
+
 export function formatExistingMatchClue(
   matches: MaterialGroupMatchClues,
   text: LocalizedText,
 ): string {
-  const { resolvedNames, candidateNames } = matches
+  const { resolvedNames, candidateNames } = formatMatchIdentityLabels(matches, text)
   if (resolvedNames.length > 0 && candidateNames.length > 0) {
     return text(
       `匹配已有角色：${resolvedNames.join('、')}；可能匹配：${candidateNames.join('、')}`,

@@ -38,12 +38,15 @@ describe('material-group-clues', () => {
       { characterId: 'id-1', name: '林岚', role: 'protagonist' },
       { characterId: 'id-2', name: '小岚', role: 'supporting' },
     ])
-    expect(matches).toEqual({ resolvedNames: ['林岚'], candidateNames: ['小岚'] })
+    expect(matches).toEqual({
+      resolved: [{ characterId: 'id-1', name: '林岚', role: 'protagonist' }],
+      candidates: [{ characterId: 'id-2', name: '小岚', role: 'supporting' }],
+    })
     expect(formatExistingMatchClue(matches, zhText)).toBe('匹配已有角色：林岚；可能匹配：小岚')
     expect(formatExistingMatchClue(matches, enText)).toBe('Matches existing: 林岚; possible: 小岚')
     expect(formatExistingMatchClue(matches, jaText)).toBe('既存の人物に一致：林岚／候補：小岚')
-    expect(formatExistingMatchClue({ resolvedNames: [], candidateNames: ['小岚'] }, zhText)).toBe('可能匹配已有角色：小岚')
-    expect(formatExistingMatchClue({ resolvedNames: [], candidateNames: [] }, zhText)).toBe('匹配已有角色，建议合并前核对')
+    expect(formatExistingMatchClue({ resolved: [], candidates: [{ characterId: 'id-2', name: '小岚', role: 'supporting' }] }, zhText)).toBe('可能匹配已有角色：小岚')
+    expect(formatExistingMatchClue({ resolved: [], candidates: [] }, zhText)).toBe('匹配已有角色，建议合并前核对')
   })
 
   it('deduplicates existing character matches by characterId and disambiguates same-name characters in tri-locale clues', () => {
@@ -60,6 +63,10 @@ describe('material-group-clues', () => {
       { characterId: 'id-1', name: '林岚', role: 'protagonist' },
       { characterId: 'id-2', name: '林岚', role: 'supporting' },
     ])
+    expect(mixedMatches).toEqual({
+      resolved: [{ characterId: 'id-1', name: '林岚', role: 'protagonist' }],
+      candidates: [{ characterId: 'id-2', name: '林岚', role: 'supporting' }],
+    })
     expect(formatExistingMatchClue(mixedMatches, zhText)).toBe('匹配已有角色：林岚（主角）；可能匹配：林岚（配角）')
     expect(formatExistingMatchClue(mixedMatches, enText)).toBe('Matches existing: 林岚 (Protagonist); possible: 林岚 (Supporting character)')
     expect(formatExistingMatchClue(mixedMatches, jaText)).toBe('既存の人物に一致：林岚（主人公）／候補：林岚（脇役）')
@@ -77,6 +84,13 @@ describe('material-group-clues', () => {
       { characterId: 'id-1', name: '林岚', role: 'supporting' },
       { characterId: 'id-2', name: '林岚', role: 'supporting' },
     ])
+    expect(sameRoleMatches).toEqual({
+      resolved: [],
+      candidates: [
+        { characterId: 'id-1', name: '林岚', role: 'supporting' },
+        { characterId: 'id-2', name: '林岚', role: 'supporting' },
+      ],
+    })
     expect(formatExistingMatchClue(sameRoleMatches, zhText)).toBe('可能匹配已有角色：林岚（配角 · 第 1 位）、林岚（配角 · 第 2 位）')
     expect(formatExistingMatchClue(sameRoleMatches, enText)).toBe('Possible existing match: 林岚 (Supporting character #1), 林岚 (Supporting character #2)')
     expect(formatExistingMatchClue(sameRoleMatches, jaText)).toBe('既存の人物候補：林岚（脇役・1人目）、林岚（脇役・2人目）')
@@ -88,6 +102,23 @@ describe('material-group-clues', () => {
     expect(formatExistingMatchClue(noRoleMatches, zhText)).toBe('可能匹配已有角色：林岚（第 1 位）、林岚（第 2 位）')
     expect(formatExistingMatchClue(noRoleMatches, enText)).toBe('Possible existing match: 林岚 (#1), 林岚 (#2)')
     expect(formatExistingMatchClue(noRoleMatches, jaText)).toBe('既存の人物候補：林岚（1人目）、林岚（2人目）')
+
+    const twoResolvedSameNameGroup: MaterialCharacterGroup = {
+      selectionKey: '1:1:c3',
+      identical: false,
+      hasMatch: true,
+      items: [
+        item({ selectionKey: '1:1:c3', resolution: { status: 'resolved', characterId: 'id-1' } }),
+        item({ selectionKey: '1:2:c3', resolution: { status: 'resolved', characterId: 'id-2' } }),
+      ],
+    }
+    const twoResolvedMatches = groupExistingMatches(twoResolvedSameNameGroup, [
+      { characterId: 'id-1', name: '林岚', role: 'protagonist' },
+      { characterId: 'id-2', name: '林岚', role: 'antagonist' },
+    ])
+    expect(formatExistingMatchClue(twoResolvedMatches, zhText)).toBe('匹配已有角色：林岚（主角）、林岚（反派）')
+    expect(formatExistingMatchClue(twoResolvedMatches, enText)).toBe('Matches existing: 林岚 (Protagonist), 林岚 (Antagonist)')
+    expect(formatExistingMatchClue(twoResolvedMatches, jaText)).toBe('既存の人物に一致：林岚（主人公）、林岚（敵対者）')
   })
 
   it('detects static field differences and relationship-only differences', () => {

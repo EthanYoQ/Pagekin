@@ -218,9 +218,9 @@ function batchToolbarClue(summary: MaterialGroupBatchSummary, text: LocalizedTex
   }
   if (summary.pendingWithDiffCount > 0) {
     return text(
-      `${summary.pendingWithDiffCount} 组有内容差异；合并后会保留各段不同描述，可在下方核对编辑`,
-      `${summary.pendingWithDiffCount} ${pluralEn(summary.pendingWithDiffCount, 'group')} ${pluralEn(summary.pendingWithDiffCount, 'has', 'have')} differing details. Merging keeps every distinct detail to edit below.`,
-      `${summary.pendingWithDiffCount}組に内容の差分があります。統合すると各箇所の異なる記述を残したまま下で編集できます`,
+      `${summary.pendingWithDiffCount} 组有内容差异；合并保留各段不同内容（定位沿用第一条），可在下方核对编辑`,
+      `${summary.pendingWithDiffCount} ${pluralEn(summary.pendingWithDiffCount, 'group')} ${pluralEn(summary.pendingWithDiffCount, 'has', 'have')} differing details. Merging keeps distinct details (the first role is used) for editing below.`,
+      `${summary.pendingWithDiffCount}組に内容の差分があります。統合すると各箇所の異なる記述を残し（役割は最初のものを使用）、下で編集できます`,
     )
   }
   return undefined
@@ -388,6 +388,8 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
       const matchedNames = (editable || batch.source.kind === 'finalized-generation' || batch.source.kind === 'import') && candidateIds.length > 0
         ? identities.filter(identity => candidateIds.includes(identity.characterId)).map(identity => identity.name)
         : []
+      const showPreselectedMergeClue = Boolean(group && group.identical && !group.hasMatch && mode === 'merge')
+      const showGroupClues = Boolean(group && (group.hasMatch || !group.identical || showPreselectedMergeClue))
       return <div className="block space-y-2" key={item.selectionKey}>
         {group && <div className="space-y-1 text-xs">
           <p className="font-medium text-[var(--ink)]">{groupDocumentId
@@ -401,7 +403,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
                 `${group.items.length} ${pluralEn(group.items.length, 'candidate')} named “${groupName}” in one document`,
                 `同じ資料に「${groupName}」の候補が${group.items.length}件あります`,
               )}</p>
-          <div className="proposal-group-clues">
+          {showGroupClues && <div className="proposal-group-clues">
             {group.hasMatch && (
               <p className="proposal-group-clue" data-kind="match">
                 <TriangleAlert size={13} className="proposal-group-clue-icon" aria-hidden />
@@ -413,12 +415,12 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
                 {formatDifferingFieldsLabel(groupDifferingFields(group), text)}
               </p>
             )}
-            {group.identical && !group.hasMatch && (
+            {showPreselectedMergeClue && (
               <p className="proposal-group-clue" data-kind="identical">
                 {text('内容一致，已建议合并', 'Identical details; merge preselected', '内容が一致するため統合を推奨')}
               </p>
             )}
-          </div>
+          </div>}
           <details open={!mode}>
             <summary className="cursor-pointer font-medium text-[var(--ink-2)]">{hasSamePassageDuplicates
               ? text('核对各条候选', 'Compare candidates', '各候補の内容を確認')
