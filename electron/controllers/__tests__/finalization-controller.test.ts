@@ -114,6 +114,33 @@ describe('finalization:commit 乐观正文哈希校验边界与竞态防护 (#16
     expect(console.error).not.toHaveBeenCalled()
   })
 
+  it('当 expectedDraftContentHash 与库内正文一致但待提交正文不同步时拒绝并返回 SOURCE_DRAFT_CHANGED', async () => {
+    const storedBody = '库内已保存正文。'
+    const differentBody = '调用方错误提交的不同正文。'
+    const draftId = DraftRepository.create({ chapterNumber: 1, source: 'write', content: storedBody, wordCount: storedBody.length })
+
+    const result = await commitIpc({
+      tabId: `batch:run-1:${draftId}`,
+      projectPath: session.projectPath,
+      projectSession: { ...session },
+      draftId,
+      chapterNumber: 1,
+      chapterTitle: '雨夜来客',
+      content: differentBody,
+      contentRevision: 1,
+      expectedDraftContentHash: sha256(storedBody),
+    })
+
+    expect(result).toMatchObject({
+      success: false,
+      committed: false,
+      failure: { code: 'SOURCE_DRAFT_CHANGED' },
+    })
+    expect(DraftRepository.getFull(draftId)).toMatchObject({ status: 'draft', content: storedBody })
+    expect(FinalizationRepository.getByDraftId(draftId)).toBeNull()
+    expect(console.error).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['空串', ''],
     ['非十六进制', 'not-a-valid-sha256-hash'],

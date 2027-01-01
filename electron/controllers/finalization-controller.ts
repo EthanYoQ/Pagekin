@@ -7,11 +7,7 @@ import type { FailureCode } from '../../src/shared/failure'
 import type { ProjectSessionContext } from '../../src/shared/ipc-channels'
 import { isProjectSessionContext } from '../../src/shared/project-session-context'
 import { isContentHash } from '../../src/shared/source-ref'
-import type { FinalizationSnapshot } from '../../src/services/finalization-snapshot'
-
-type FinalizationCommitSnapshot = FinalizationSnapshot & {
-  readonly expectedDraftContentHash?: string
-}
+import type { FinalizationCommitSnapshot } from '../../src/shared/finalization-snapshot'
 
 const finalizationService = new FinalizationService()
 
@@ -35,7 +31,7 @@ function isFinalizationSnapshot(value: unknown): value is FinalizationCommitSnap
 }
 
 function snapshotMatchesContext(
-  snapshot: FinalizationSnapshot,
+  snapshot: FinalizationCommitSnapshot,
   context: ProjectSessionContext,
 ): boolean {
   return snapshot.projectPath === context.projectPath

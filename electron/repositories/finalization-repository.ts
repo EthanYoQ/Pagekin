@@ -279,7 +279,12 @@ export class FinalizationRepository {
         throw new Error('FINALIZATION_COMMIT_SUPERSEDED')
       }
       if (input.expectedDraftContentHash !== undefined) {
-        if (typeof draft.body !== 'string' || sha256(draft.body) !== input.expectedDraftContentHash) {
+        if (
+          input.contentHash !== input.expectedDraftContentHash
+          || sha256(input.content) !== input.expectedDraftContentHash
+          || typeof draft.body !== 'string'
+          || sha256(draft.body) !== input.expectedDraftContentHash
+        ) {
           throw new Error('SOURCE_DRAFT_CHANGED')
         }
         const latestDraft = db.prepare(`

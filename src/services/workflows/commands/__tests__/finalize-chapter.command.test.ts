@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -368,7 +369,9 @@ describe('RunFinalizePostProcessCommand retryInvalidResult 刷新候选复用 (#
 })
 
 describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)', () => {
-  const EXPECTED_HASH = 'c'.repeat(64)
+  const PREFLIGHT_BODY = '批量预检正文'
+  const EXPECTED_HASH = createHash('sha256').update(PREFLIGHT_BODY, 'utf8').digest('hex')
+  const OTHER_HASH = createHash('sha256').update('另一版正文', 'utf8').digest('hex')
   const chapterInfo = {
     projectPath: SESSION.projectPath,
     chapterNumber: 3,
@@ -475,6 +478,95 @@ describe('FinalizeChapterCommand 乐观草稿哈希透传与冲突中止 (#1611)
     expect(caught).toBeInstanceOf(AuthorError)
     expect((caught as AuthorError).code).toBe('SOURCE_DRAFT_CHANGED')
     expect((caught as AuthorError).message).toBe(expectedMessage)
+    expect(mocks.commitFinalizationSnapshot).toHaveBeenCalledTimes(1)
+    expect(emitSpy).not.toHaveBeenCalledWith('FINALIZE_COMPLETE', expect.anything())
+    expect(postProcessSpy).not.toHaveBeenCalled()
+  })
+
+  it('待提交快照正文与 expectedDraftContentHash 不一致或两处期望哈希冲突时在 IPC 前即拒绝', async () => {
+    const emitSpy = vi.spyOn(globalEventBus, 'emit')
+    const postProcessSpy = vi.spyOn(RunFinalizePostProcessCommand.prototype, 'execute')
+    vi.spyOn(ipc, 'invokeWithProjectSession').mockImplementation(async (_session, channel, ...args) => {
+      if (channel === 'db:draft-get-meta' && args[0] === 33) return { id: 33, version: 1, status: 'draft', source: 'write' } as never
+      throw new Error(`Unexpected channel: ${String(channel)}`)
+    })
+
+    const mismatchedSnapshotCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: PREFLIGHT_BODY,
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      snapshot: Object.freeze({
+        tabId: 'tab-33',
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        draftId: 33,
+        chapterNumber: 3,
+        chapterTitle: '雨夜归客',
+        content: '被改过的待提交正文',
+        contentRevision: 1,
+        expectedDraftContentHash: EXPECTED_HASH,
+      }),
+    })
+
+    await expect(mismatchedSnapshotCommand.execute({
+      step: {},
+      context: contextOf(),
+      callbacks: callbacks(),
+    })).rejects.toMatchObject({
+      code: 'SOURCE_DRAFT_CHANGED',
+      message: '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+    })
+
+    const mismatchedBatchCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: '与期望哈希不同的正文',
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      expectedDraftContentHash: EXPECTED_HASH,
+    })
+
+    await expect(mismatchedBatchCommand.execute({
+      step: {},
+      context: contextOf(),
+      callbacks: callbacks(),
+    })).rejects.toMatchObject({
+      code: 'SOURCE_DRAFT_CHANGED',
+      message: '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+    })
+
+    const conflictingHashesCommand = new FinalizeChapterCommand({
+      draftPath: 'ai-novel://draft/33',
+      draftContent: PREFLIGHT_BODY,
+      chapterNumber: 3,
+      chapterInfo,
+      eventSource: 'batch',
+      expectedDraftContentHash: OTHER_HASH,
+      snapshot: Object.freeze({
+        tabId: 'tab-33',
+        projectPath: SESSION.projectPath,
+        projectSession: SESSION,
+        draftId: 33,
+        chapterNumber: 3,
+        chapterTitle: '雨夜归客',
+        content: PREFLIGHT_BODY,
+        contentRevision: 1,
+        expectedDraftContentHash: EXPECTED_HASH,
+      }),
+    })
+
+    await expect(conflictingHashesCommand.execute({
+      step: {},
+      context: contextOf(),
+      callbacks: callbacks(),
+    })).rejects.toMatchObject({
+      code: 'SOURCE_DRAFT_CHANGED',
+      message: '第 3 章草稿刚有新保存，已暂停自动定稿，请核对后再定稿。',
+    })
+
+    expect(mocks.commitFinalizationSnapshot).not.toHaveBeenCalled()
     expect(emitSpy).not.toHaveBeenCalledWith('FINALIZE_COMPLETE', expect.anything())
     expect(postProcessSpy).not.toHaveBeenCalled()
   })

@@ -398,6 +398,39 @@ describe('FinalizationRepository transaction seam', () => {
     expect(db.prepare('SELECT * FROM finalization_outbox').all()).toEqual([])
   })
 
+  it('aborts with SOURCE_DRAFT_CHANGED and writes nothing when expectedDraftContentHash matches DB draft but disagrees with submitted content', () => {
+    const initialBody = '数据库中的旧正文'
+    const differentBody = '调用方误传的不同正文'
+
+    expect(() => FinalizationRepository.commit({
+      finalizationId: 'finalization-mismatch-hash',
+      draftId: 17,
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      content: differentBody,
+      contentHash: hash(differentBody),
+      contentRevision: 1,
+      targetFileName: '第1章 第一章.txt',
+      expectedDraftContentHash: hash(initialBody),
+    })).toThrow('SOURCE_DRAFT_CHANGED')
+
+    expect(() => FinalizationRepository.commit({
+      finalizationId: 'finalization-mismatch-body',
+      draftId: 17,
+      chapterNumber: 1,
+      chapterTitle: '第一章',
+      content: differentBody,
+      contentHash: hash(initialBody),
+      contentRevision: 1,
+      targetFileName: '第1章 第一章.txt',
+      expectedDraftContentHash: hash(initialBody),
+    })).toThrow('SOURCE_DRAFT_CHANGED')
+
+    expect(db.prepare('SELECT body FROM contents WHERE id = 11').get()).toEqual({ body: initialBody })
+    expect(db.prepare('SELECT status FROM drafts WHERE id = 17').get()).toEqual({ status: 'draft' })
+    expect(db.prepare('SELECT * FROM finalization_outbox').all()).toEqual([])
+  })
+
   it('preserves manual direct finalization of unsaved edits or older versions when expectedDraftContentHash is omitted', () => {
     db.prepare('INSERT INTO contents (id, body) VALUES (?, ?)').run(12, '另一份较新版本')
     db.prepare(`
