@@ -2,13 +2,15 @@ import type Database from 'better-sqlite3'
 import { isDeepStrictEqual } from 'node:util'
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
 import { rootBudgetExhausted } from '../../src/shared/generation-contract'
-import type {
-  FinalizationGenerationChannels,
-  FinalizationGenerationContext,
-  FinalizationGenerationEffect,
-  FinalizationGenerationRefreshAttempt,
-  FinalizationGenerationRunSnapshot,
-  FinalizationGenerationSlot,
+import {
+  characterContractFailure,
+  hasReusableFinalizationCandidate,
+  type FinalizationGenerationChannels,
+  type FinalizationGenerationContext,
+  type FinalizationGenerationEffect,
+  type FinalizationGenerationRefreshAttempt,
+  type FinalizationGenerationRunSnapshot,
+  type FinalizationGenerationSlot,
 } from '../../src/shared/finalization-generation'
 import {
   FINALIZATION_CONTENT_FILTERED,
@@ -62,21 +64,7 @@ import {
 } from './finalized-character-repair-store'
 import type { CharacterProposalService } from './character-proposal-service'
 
-export function characterContractFailure(text: string, identity: FinalizedCharacterContext): Error | undefined {
-  try {
-    parseFinalizedCharacterStateResponse(text, identity)
-    return undefined
-  } catch (error) {
-    if (
-      error instanceof SyntaxError
-      || (error instanceof Error
-        && /^FINALIZED_CHARACTER_(UPDATES_INVALID|UPDATE_INVALID|EVIDENCE_MISSING|EVIDENCE_NOT_UNIQUE|EVIDENCE_INVALID|FIELD_INVALID|IDENTITY_REQUIRED|DUPLICATE_ID)$/.test(error.message))
-    ) {
-      return error
-    }
-    throw error
-  }
-}
+export { characterContractFailure }
 
 function legacyPostProcessStepSucceeded(
   db: Database.Database,
@@ -137,13 +125,21 @@ function hasLatestCompletedCandidate(
   view: MainGenerationRunView,
   receipt: GenerationExecutionReceipt | undefined,
 ): boolean {
-  if (!receipt || receipt.failureCode || receipt.result?.finishReason !== 'stop' || !receipt.artifact?.text.trim()) {
+  if (!receipt || !receipt.artifact?.text.trim()) {
     return false
   }
-  const latestCandidate = (view.candidates ?? view.artifacts).at(-1)
-  return latestCandidate?.artifactId === receipt.artifact.artifactId
-    && latestCandidate.status === 'completed'
-    && latestCandidate.compositionEligible === true
+  return hasReusableFinalizationCandidate(
+    {
+      view,
+      latestAttempt: {
+        attemptId: receipt.attempt.attemptId,
+        inFlight: ['reserved', 'dispatch-marked'].includes(receipt.attempt.status),
+        finishReason: receipt.result?.finishReason ?? null,
+        failureCode: receipt.failureCode || null,
+      },
+    },
+    { expectedArtifactId: receipt.artifact.artifactId },
+  )
 }
 
 export interface FinalizationBeginPlanHelpers {
@@ -333,7 +329,7 @@ export class FinalizationGeneration {
     return { ...snapshot, state: 'failed', failureCode }
   }
 
-  private hasReusablePendingRefreshCandidate(
+  private hasReusableUnsealedCandidate(
     prior: DurableGenerationRun,
     priorContext: FinalizationGenerationContext,
     notesStatus: ReturnType<typeof readFinalizedNotesStatus>,
@@ -416,6 +412,9 @@ export class FinalizationGeneration {
         if (priorInFlight || (!hasOpenRepair && !priorFailed)) {
           throw new Error('GENERATION_FINALIZATION_SLOT_CONFLICT')
         }
+        if (hasOpenRepair && !explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {
+          return { kind: 'reuse', run: prior }
+        }
         uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
       } else if (
         !priorIsRefresh
@@ -428,7 +427,7 @@ export class FinalizationGeneration {
       } else {
         const inFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
         if (inFlight) return { kind: 'reuse', run: prior }
-        if (!explicitRetry && this.hasReusablePendingRefreshCandidate(prior, priorContext!, notesStatus, helpers)) {
+        if (!explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {
           return { kind: 'reuse', run: prior }
         }
         uiActionNonce = `finalization:${slotKey}:retry:${prior.runId}`
@@ -449,7 +448,7 @@ export class FinalizationGeneration {
       const priorInFlight = !helpers.finalizationOpen(prior) || helpers.pendingRunIds().includes(prior.runId)
       if (priorInFlight) return { kind: 'reuse', run: prior }
       const notesStatus = readFinalizedNotesStatus(this.db, slot.source.draftId)
-      if (!explicitRetry && this.hasReusablePendingRefreshCandidate(prior, priorContext!, notesStatus, helpers)) {
+      if (!explicitRetry && this.hasReusableUnsealedCandidate(prior, priorContext!, notesStatus, helpers)) {
         return { kind: 'reuse', run: prior }
       }
       if (hasOpenRepair) {
@@ -739,18 +738,40 @@ export class FinalizationGeneration {
           let cancelledProposals = false
           if (!hasPartialRejections) {
             cancelledProposals = characters.cancelPendingFinalizedForSource(context.slot.source.finalizationId)
-          } else if (hasStageableUnresolved) {
+          } else if (hasStageableUnresolved || characterProof.response.updates.length > 0) {
+            const labelCounts = new Map<string, number>()
+            const characterById = new Map<string, FinalizedCharacterContext['characters'][number]>()
+            for (const character of characterProof.context.characters) {
+              characterById.set(character.characterId, character)
+              const key = characterRosterIdentityKey(character.displayNameSnapshot)
+              if (key) labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1)
+            }
             const replacedGroupKeys = new Set(
               characterProof.response.unresolved
                 .map(item => characterRosterIdentityKey(item.displayName))
                 .filter(Boolean),
             )
-            if (replacedGroupKeys.size > 0) {
+            const acceptedUpdateCharacterIds = new Set(characterProof.response.updates.map(item => item.characterId))
+            for (const characterId of acceptedUpdateCharacterIds) {
+              const character = characterById.get(characterId)
+              if (!character) continue
+              const key = characterRosterIdentityKey(character.displayNameSnapshot)
+              if (key && labelCounts.get(key) === 1) {
+                replacedGroupKeys.add(key)
+              }
+            }
+            if (replacedGroupKeys.size > 0 || acceptedUpdateCharacterIds.size > 0) {
               const revision = characters.identitySnapshot().revision
               for (const group of characters.listPendingFinalizedGroups()) {
-                if (!replacedGroupKeys.has(group.groupKey)) continue
+                const groupReplaced = replacedGroupKeys.has(group.groupKey)
                 const items = group.occurrences
-                  .filter(occurrence => occurrence.finalizationId === context.slot.source.finalizationId)
+                  .filter(occurrence =>
+                    occurrence.finalizationId === context.slot.source.finalizationId
+                    && (
+                      groupReplaced
+                      || (occurrence.candidateIds.length === 1 && acceptedUpdateCharacterIds.has(occurrence.candidateIds[0]!))
+                    ),
+                  )
                   .map(occurrence => ({
                     proposalBatchId: occurrence.proposalBatchId,
                     selectionKey: occurrence.selectionKey,

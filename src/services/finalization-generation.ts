@@ -2,17 +2,21 @@ import { ipc } from './ipc-client'
 import { ignoreFailure } from '../shared/ignore-failure'
 import type { ProjectSessionContext } from '../shared/ipc-channels'
 import {
+  characterContractFailure,
+  hasReusableFinalizationCandidate,
+  latestFinalizationCandidate,
   refreshRetryRunId,
   type FinalizationGenerationSlot,
   type FinalizationGenerationRecovery,
 } from '../shared/finalization-generation'
+import type { FinalizedCharacterContext } from '../shared/finalized-continuity'
 import { FINALIZATION_CONTENT_FILTERED, FINALIZATION_REQUEST_REJECTED } from '../shared/finalization-step-error'
 import type { FinalizedCharacterArtifact } from '../shared/finalized-character-generation'
 import type { MainGenerationRunHandle } from './generation/generation-runtime'
 import { isNonRetryableGenerationFailure, isNonTransientProviderHttpStatus, isRootBudgetExhaustedFailure } from '../shared/generation-contract'
 import { throwIfTerminalProviderFailure } from './generation/generation-harness'
 
-export async function runFinalizationGeneration(options: {
+export interface RunFinalizationGenerationOptions {
   session: ProjectSessionContext
   slot: FinalizationGenerationSlot
   modelId: () => string
@@ -20,9 +24,43 @@ export async function runFinalizationGeneration(options: {
   retryOf?: FinalizedCharacterArtifact
   retryRunId?: string
   refreshMode?: boolean
+  allowPartialCommit?: boolean
   cancelled: () => boolean
   onHandle?: (handle: MainGenerationRunHandle, modelId: string) => void
-}) {
+}
+
+function isCharacterContextSnapshot(value: unknown): value is FinalizedCharacterContext {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  const source = candidate.source
+  return typeof candidate.content === 'string'
+    && Array.isArray(candidate.characters)
+    && (candidate.identityStatus === 'bound' || candidate.identityStatus === 'legacy')
+    && Boolean(source)
+    && typeof source === 'object'
+    && typeof (source as Record<string, unknown>).chapterNumber === 'number'
+}
+
+function canReuseExistingModel(existing: FinalizationGenerationRecovery): boolean {
+  if (existing.attemptCount <= 0) return false
+  if (existing.view.status === 'cancelled' || existing.sourceStatus !== 'current') return false
+  if (existing.view.ledger?.blockedCode) return false
+  if (existing.latestAttempt?.inFlight) return true
+  if (existing.view.budgetDiagnostics?.some(item => Boolean(item.failureCode))) return false
+  if (!hasReusableFinalizationCandidate(existing)) return false
+  if (existing.context.slot.stepKey === 'character_cards') {
+    const rawIdentity: unknown = existing.context.identity
+    if (isCharacterContextSnapshot(rawIdentity)) {
+      const latestCandidate = latestFinalizationCandidate(existing.view)
+      if (!latestCandidate || characterContractFailure(latestCandidate.text, rawIdentity)) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+export async function runFinalizationGeneration(options: RunFinalizationGenerationOptions) {
   const session = Object.freeze({ ...options.session })
   let cancellableHandle: MainGenerationRunHandle | null = null
   const cancelByRunId = new Map<string, Promise<unknown>>()
@@ -60,7 +98,9 @@ export async function runFinalizationGeneration(options: {
       slot: options.slot,
       modelId: options.refreshMode
         ? options.modelId()
-        : existing && existing.attemptCount > 0 && !retryRunId ? existing.modelId : options.modelId(),
+        : !retryRunId && existing && canReuseExistingModel(existing)
+          ? existing.modelId
+          : options.modelId(),
       ...(options.parentRootActionId ? { parentRootActionId: options.parentRootActionId } : {}),
       ...(retryRunId ? { retryRunId } : {}),
       ...(options.refreshMode ? { refreshMode: true } : {}),
@@ -106,8 +146,10 @@ export async function runFinalizationGeneration(options: {
     if (!candidate || candidate.status !== 'completed' || candidate.compositionEligible !== true) {
       throw new Error(executed || candidate?.status === 'completed' ? 'FINALIZATION_GENERATION_RESULT_UNUSABLE' : 'FINALIZATION_GENERATION_ARTIFACT_REQUIRED')
     }
-    return await ipc.invokeWithProjectSession(session, 'finalization-generation:commit', { handle: recovery.view.handle,
+    return await ipc.invokeWithProjectSession(session, 'finalization-generation:commit', {
+      handle: recovery.view.handle,
       artifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash },
+      ...(options.allowPartialCommit ? { allowPartialCommit: true } : {}),
     })
   } finally {
     clearInterval(timer)

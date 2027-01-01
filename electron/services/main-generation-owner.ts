@@ -2027,8 +2027,16 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     },
     commitFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:commit']['args'][0]) => {
       assertCurrent()
-      if (!request || Object.keys(request).some(key => !['handle', 'artifact'].includes(key))) throw new Error('GENERATION_FINALIZATION_REQUEST_INVALID')
-      return finalizations.commit(request.handle, request.artifact, characters, assertFinalizationSources)
+      if (
+        !request
+        || typeof request !== 'object'
+        || Array.isArray(request)
+        || Object.keys(request).some(key => !['handle', 'artifact', 'allowPartialCommit'].includes(key))
+        || (request.allowPartialCommit !== undefined && typeof request.allowPartialCommit !== 'boolean')
+      ) throw new Error('GENERATION_FINALIZATION_REQUEST_INVALID')
+      return finalizations.commit(request.handle, request.artifact, characters, assertFinalizationSources, {
+        allowPartialCommit: request.allowPartialCommit === true,
+      })
     },
     cancelFinalizationGeneration: (request: FinalizationGenerationChannels['finalization-generation:cancel']['args'][0]) => {
       assertCurrent()
