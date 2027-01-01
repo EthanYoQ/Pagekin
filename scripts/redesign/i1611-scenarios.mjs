@@ -136,12 +136,25 @@ export const I1611_SCENARIOS = {
       await capsule.waitFor({ state: 'hidden', timeout: 10_000 })
       assert.equal(await pausedCard.locator('.pi-notice').count(), 0, '点不再恢复后上一次运行卡应隐藏待确认指引')
       assert.equal(await pausedCard.locator('.run-badge[data-tone="warn"]').count(), 0, '点不再恢复后上一次运行卡应隐藏待确认徽标')
+      await pausedStep.locator('button.run-step-row').click()
+      await pausedStep.locator('.run-step-detail').waitFor({ state: 'visible' })
+      assert.match(await pausedStep.locator('.run-step-detail .run-output').innerText(), /雾钟比往常早响了一刻/u)
+      assert.equal(await pausedStep.locator('.run-step-detail .run-step-note').count(), 0, '点不再恢复后展开步骤不应再展示过时待确认指引')
       await page.waitForTimeout(200)
       await shoot('i1611-short-draft-dismissed')
 
       await runSheet.tab(page, '历史').click()
-      const dismissedHistoryMeta = await runSheet.sheet(page).locator('.run-history-row').first().locator('.run-history-meta').innerText()
+      const dismissedHistoryRow = runSheet.sheet(page).locator('.run-history-row').first()
+      const dismissedHistoryMeta = await dismissedHistoryRow.locator('.run-history-meta').innerText()
       assert.match(dismissedHistoryMeta, /待确认/u, '点不再恢复后历史分页仍应保留待确认状态')
+      await dismissedHistoryRow.click()
+      const dismissedHistoryStep = runSheet.sheet(page).locator('.run-history-detail li.run-step[data-status="awaiting_confirmation"]')
+      await dismissedHistoryStep.locator('button.run-step-row').click()
+      assert.match(
+        await dismissedHistoryStep.locator('.run-step-detail .run-step-note').innerText(),
+        /第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。/u,
+        '点不再恢复后历史页展开步骤仍应保留原始暂停说明',
+      )
 
       await runSheet.tab(page, '进行中').click()
       const undoButton = page.locator('.pi-toast:not([data-exiting])').getByRole('button', { name: '撤销' }).first()
@@ -150,6 +163,12 @@ export const I1611_SCENARIOS = {
       await recoveryCard.waitFor({ state: 'visible', timeout: 10_000 })
       await capsule.waitFor({ state: 'visible', timeout: 10_000 })
       assert.equal(await pausedCard.locator('.pi-notice[data-tone="warn"]').count(), 1, '撤销不再恢复后上一次运行卡应同步恢复待确认指引')
+      await pausedStep.locator('button.run-step-row').click()
+      assert.match(
+        await pausedStep.locator('.run-step-detail .run-step-note').innerText(),
+        /第 3 章草稿偏短，已保存，待你确认后再继续自动定稿。/u,
+        '撤销不再恢复后展开步骤应同步恢复待确认指引',
+      )
 
       return {
         capsuleText,
