@@ -1990,6 +1990,106 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       .batches.map(b => b.map(c => c.number))).toEqual([[1], [2], [3], [4], [5], [6]])
   })
 
+  it('classifies Ollama colon tags as default-reasoning while excluding non-reasoning Qwen3 variants and tolerates malformed store/model mocks', () => {
+    const customModel = (id: string, modelName: string): ModelProfile => ({
+      id,
+      name: id,
+      provider: 'custom',
+      protocol: 'openai',
+      modelName,
+      apiKey: 'sk-test',
+      baseUrl: 'https://relay.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      purposes: ['generation'],
+    })
+    const reasoningModels = [
+      customModel('qwen3-bare', 'qwen3'),
+      customModel('qwen38-27b', 'Qwen/Qwen3.8-27B'),
+      customModel('qwen3-32b', 'qwen3-32b'),
+      customModel('qwen3-235b-a22b', 'qwen3-235b-a22b'),
+      customModel('qwen3-ollama-8b', 'qwen3:8b'),
+      customModel('qwen3-ollama-14b', 'qwen3:14b'),
+      customModel('qwen3-ollama-32b', 'qwen3:32b'),
+      customModel('deepseek-r1-ollama', 'deepseek-r1:14b'),
+      customModel('o3-ollama', 'o3:latest'),
+      customModel('o4-mini', 'o4-mini'),
+      customModel('qwen3-max-thinking', 'qwen3-max-thinking'),
+    ]
+    const nonReasoningModels = [
+      customModel('qwen3-coder-plus', 'qwen3-coder-plus'),
+      customModel('qwen3-max', 'qwen3-max'),
+      customModel('qwen3-vl-plus', 'qwen3-vl-plus'),
+      customModel('qwen3-turbo', 'qwen3-turbo'),
+      customModel('qwen3-coder-30b', 'qwen3-coder-30b'),
+      customModel('qwen3-ollama-instruct', 'qwen3:14b-instruct'),
+      customModel('qwen3-no-think', 'qwen3-32b-no-think'),
+    ]
+
+    useLLMStore.setState({
+      models: [...reasoningModels, ...nonReasoningModels],
+      defaultModelId: 'qwen3-max',
+      stageModelIds: {},
+    })
+
+    for (const model of reasoningModels) {
+      expect(
+        resolveBlueprintModelBatchProfile(model.id, { writingLanguage: 'zh-CN' }),
+        model.modelName,
+      ).toMatchObject({
+        modelId: model.id,
+        reasoningActive: true,
+        initialBatchSize: 2,
+      })
+    }
+    for (const model of nonReasoningModels) {
+      expect(
+        resolveBlueprintModelBatchProfile(model.id, { writingLanguage: 'zh-CN' }),
+        model.modelName,
+      ).toMatchObject({
+        modelId: model.id,
+        reasoningActive: false,
+        initialBatchSize: 3,
+      })
+    }
+
+    const malformed = resolveBlueprintModelBatchProfile({ bad: true } as unknown as string, {
+      writingLanguage: 'zh-CN',
+      modelState: {
+        models: [
+          null as unknown as ModelProfile,
+          { id: 123 } as unknown as ModelProfile,
+          { id: 'partial-only', name: 'Partial', purposes: ['generation'] } as unknown as ModelProfile,
+        ],
+        defaultModelId: { success: true } as unknown as string,
+        stageModelIds: [] as unknown as Record<string, string>,
+      },
+    })
+    expect(malformed).toMatchObject({
+      modelId: null,
+      modelRevision: null,
+      reasoningActive: false,
+      initialBatchSize: 3,
+    })
+
+    const partialRouted = resolveBlueprintModelBatchProfile('partial-only', {
+      writingLanguage: 'zh-CN',
+      modelState: {
+        models: [
+          { id: 'partial-only', name: 'Partial', purposes: ['generation'] } as unknown as ModelProfile,
+        ],
+        defaultModelId: 'partial-only',
+        stageModelIds: { planning: { bad: true } } as unknown as Record<string, string>,
+      },
+    })
+    expect(partialRouted).toMatchObject({
+      modelId: 'partial-only',
+      modelRevision: null,
+      reasoningActive: false,
+      initialBatchSize: 3,
+    })
+  })
+
   it('downscales a 9-chapter mainOwned run through split-blueprint-slot handoff without committing after length or repeating 3-chapter collisions', async () => {
     const modelLarge = makeModel({
       id: 'model-128k-adaptive',

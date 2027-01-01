@@ -13,6 +13,7 @@ import { computeModelExecutionRevision } from '../../shared/model-execution-revi
 import { contextWindowOutputCap, resolveContextWindow } from '../../shared/model-profile-draft'
 import {
   availableGenerationModelId,
+  parseStageModelIds,
   routeStageModel,
   stageOfOperation,
   type StageModelIds,
@@ -106,18 +107,49 @@ function positiveInteger(value: unknown): number | undefined {
     : undefined
 }
 
-function isKnownDefaultReasoningModelName(modelName: string): boolean {
+function isRoutableModelCandidate(candidate: unknown): candidate is ModelProfile {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false
+  return 'id' in candidate
+    && typeof candidate.id === 'string'
+    && 'purposes' in candidate
+    && Array.isArray(candidate.purposes)
+}
+
+function sanitizeModelRoutingState(
+  rawState: BlueprintModelBatchProfileOptions['modelState'] | ReturnType<typeof useLLMStore.getState> | undefined,
+): {
+  readonly models: readonly ModelProfile[]
+  readonly defaultModelId: string | null
+  readonly stageModelIds: StageModelIds
+} {
+  const models = Array.isArray(rawState?.models)
+    ? rawState.models.filter(isRoutableModelCandidate)
+    : []
+  const defaultModelId = typeof rawState?.defaultModelId === 'string'
+    ? rawState.defaultModelId
+    : null
+  const stageModelIds = parseStageModelIds(rawState?.stageModelIds)
+  return { models, defaultModelId, stageModelIds }
+}
+
+function isKnownDefaultReasoningModelName(modelName: unknown): boolean {
+  if (typeof modelName !== 'string') return false
   const normalized = modelName.trim().toLowerCase()
   if (!normalized) return false
   const baseName = normalized.split('/').at(-1) ?? normalized
   if (/(?:^|[-_.:])(?:instruct|non-?thinking|no-?think)(?:$|[-_.:])/u.test(baseName)) {
     return false
   }
-  if (/^o[134](?:$|[-_.])/u.test(baseName)) return true
+  if (/^o[134](?:$|[-_.:])/u.test(baseName)) return true
   if (/(?:^|[-_.:])(?:deepseek[-_.]?r1|r1[-_.]?distill|qwq|reasoner|thinking)(?:$|[-_.:])/u.test(baseName)) {
     return true
   }
-  if (/^qwen3(?:$|[-_.])/u.test(baseName)) return true
+  if (/(?:^|[-_.:])(?:coder|max|plus|turbo|vl)(?:$|[-_.:])/u.test(baseName)) {
+    return false
+  }
+  if (/^qwen3(?:\.\d+)?(?:$|[-_.:](?:\d+(?:\.\d+)?b|a\d+b)(?:$|[-_.:]))/u.test(baseName)) {
+    return true
+  }
   return false
 }
 
@@ -165,16 +197,17 @@ export function resolveBlueprintModelBatchProfile(
   preferredModelId?: string | null,
   options?: BlueprintModelBatchProfileOptions,
 ): BlueprintModelBatchProfile {
-  const state = options?.modelState ?? useLLMStore.getState()
+  const state = sanitizeModelRoutingState(options?.modelState ?? useLLMStore.getState())
   const operation = options?.operation ?? 'import-blueprints'
   const stage = options?.stage ?? 'extraction'
-  const modelId = availableGenerationModelId(state.models, preferredModelId)
+  const normalizedPreferredModelId = typeof preferredModelId === 'string' ? preferredModelId : null
+  const modelId = availableGenerationModelId(state.models, normalizedPreferredModelId)
     ?? routeStageModel(stageOfOperation(operation), state).modelId
   const model = modelId ? state.models.find(candidate => candidate.id === modelId) : undefined
   const contextWindowTokens = model ? resolveContextWindow(model).tokens : DEFAULT_CONTEXT_WINDOW_TOKENS
   const maxOutputTokens = model ? resolveBlueprintModelMaxOutputTokens(model) : undefined
   const creativeStrategy = options?.creativeStrategy
-    ?? useProjectStore.getState().currentProject?.novelConfig.creativeStrategy
+    ?? useProjectStore.getState().currentProject?.novelConfig?.creativeStrategy
   const reasoningActive = model ? resolveBlueprintReasoningActive(model, creativeStrategy, stage) : false
   const initialBatchSize = resolveInitialBlueprintBatchSize({
     maxOutputTokens,
@@ -184,7 +217,9 @@ export function resolveBlueprintModelBatchProfile(
   })
   return {
     modelId: model?.id ?? null,
-    modelRevision: model ? computeModelExecutionRevision(model) : null,
+    modelRevision: model && typeof model.baseUrl === 'string'
+      ? computeModelExecutionRevision(model)
+      : null,
     contextWindowTokens,
     maxOutputTokens,
     reasoningActive,

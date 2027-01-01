@@ -1210,20 +1210,25 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
   const effectiveStyleSample = styleSampleActive && !preparedModulesChanged
     ? inspection?.styleSample
     : undefined
-  const writingLanguage = resolveWritingLanguage(currentProject?.novelConfig.writingLanguage)
+  const destinationWritingLanguage = targetMode === 'new'
+    ? resolveWritingLanguage(locale)
+    : resolveWritingLanguage(currentProject?.novelConfig?.writingLanguage)
+  const destinationCreativeStrategy = targetMode === 'new'
+    ? undefined
+    : currentProject?.novelConfig?.creativeStrategy
   const blueprintBatchSize = useMemo(
     () => resolveBlueprintModelBatchProfile(undefined, {
       operation: 'import-blueprints',
-      writingLanguage,
-      creativeStrategy: currentProject?.novelConfig.creativeStrategy,
+      writingLanguage: destinationWritingLanguage,
+      creativeStrategy: destinationCreativeStrategy,
       modelState: { models: llmModels, defaultModelId, stageModelIds },
     }).initialBatchSize,
-    [currentProject?.novelConfig.creativeStrategy, defaultModelId, llmModels, stageModelIds, writingLanguage],
+    [defaultModelId, destinationCreativeStrategy, destinationWritingLanguage, llmModels, stageModelIds],
   )
   const costEstimate = purpose === 'reference' && splitDone && inspection && referenceModulesValid
     ? estimateImportCost(inspection.totalWords, inspection.chapterCount, {
       ...moduleOptions,
-      writingLanguage,
+      writingLanguage: destinationWritingLanguage,
       blueprintBatchSize,
       ...(effectiveStyleSample ? { styleSample: effectiveStyleSample } : {}),
     })
@@ -1480,6 +1485,8 @@ export default function ImportNovelDialog({ open, onClose }: ImportNovelDialogPr
             <ReferenceModulesList
               referenceModules={referenceModules}
               inspectedChapterCount={inspection?.chapterCount}
+              writingLanguage={destinationWritingLanguage}
+              creativeStrategy={destinationCreativeStrategy}
               onChangeReferenceModules={changeReferenceModules}
             />
           )}

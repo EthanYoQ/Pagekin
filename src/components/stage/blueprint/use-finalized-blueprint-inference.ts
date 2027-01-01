@@ -7,7 +7,10 @@ import {
   loadFinalizedChaptersWithoutBlueprint,
   type BlueprintInferencePromptOverheadContext,
 } from '../../../services/finalized-blueprint-inference'
-import { createBlueprintInferenceBudgetEstimator } from '../../../services/workflows/blueprint-inference-task'
+import {
+  createBlueprintInferenceBudgetEstimator,
+  resolveBlueprintModelBatchProfile,
+} from '../../../services/workflows/blueprint-inference-task'
 import type { ChapterBlueprint } from '../../../services/workflows/directory-workflow'
 import { createFinalizedBlueprintInferenceWorkflow } from '../../../services/workflows/finalized-blueprint-inference-workflow'
 import type { ChapterGap } from '../../../shared/chapter-sequence'
@@ -19,10 +22,8 @@ import {
   type BlueprintInferenceBatchPlan,
   type FinalizedChapterWithoutBlueprint,
 } from '../../../shared/finalized-blueprint-inference'
-import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../../shared/generation-owner-contract'
 import { LatestRequestGate } from '../../../shared/latest-request-gate'
-import { resolveContextWindow } from '../../../shared/model-profile-draft'
-import { isGenerationModel, routeStageModel } from '../../../shared/model-stage-routing'
+import { isGenerationModel } from '../../../shared/model-stage-routing'
 import { sameProjectPathKey } from '../../../shared/project-session-context'
 import { resolveWritingLanguage } from '../../../shared/writing-language'
 import { useLLMStore } from '../../../stores/llm-store'
@@ -51,6 +52,7 @@ export interface FinalizedBlueprintInferenceController {
   missingChapterNumbers: readonly number[]
   chapters: readonly FinalizedChapterWithoutBlueprint[]
   batchPlan: BlueprintInferenceBatchPlan<FinalizedChapterWithoutBlueprint>
+  initialBatchSize: number
   planningModelId: string | null
   planningModelName: string | null
   loadError: string | null
@@ -98,6 +100,7 @@ export function useFinalizedBlueprintInference({
   const writingLanguage = resolveWritingLanguage(
     useProjectStore(state => state.currentProject?.novelConfig?.writingLanguage),
   )
+  const creativeStrategy = useProjectStore(state => state.currentProject?.novelConfig?.creativeStrategy)
 
   const currentProjectState = scopedState.projectKey === projectKey
     ? scopedState
@@ -139,15 +142,33 @@ export function useFinalizedBlueprintInference({
   const defaultModelId = useLLMStore(state => state.defaultModelId)
   const stageModelIds = useLLMStore(state => state.stageModelIds)
 
-  const { planningModelId, planningModelName, contextWindowTokens } = useMemo(() => {
-    const routed = routeStageModel('planning', { models, defaultModelId, stageModelIds })
-    const model = routed.modelId ? models.find(item => item.id === routed.modelId) : undefined
+  const {
+    planningModelId,
+    planningModelName,
+    contextWindowTokens,
+    maxOutputTokens,
+    reasoningActive,
+    initialBatchSize,
+  } = useMemo(() => {
+    const profile = resolveBlueprintModelBatchProfile(undefined, {
+      operation: 'infer-finalized-blueprints',
+      writingLanguage,
+      creativeStrategy,
+      maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+      modelState: { models, defaultModelId, stageModelIds },
+    })
+    const model = profile.modelId && Array.isArray(models)
+      ? models.find(item => item && typeof item === 'object' && item.id === profile.modelId)
+      : undefined
     return {
-      planningModelId: routed.modelId,
+      planningModelId: profile.modelId,
       planningModelName: model?.name ?? null,
-      contextWindowTokens: model ? resolveContextWindow(model).tokens : DEFAULT_CONTEXT_WINDOW_TOKENS,
+      contextWindowTokens: profile.contextWindowTokens,
+      maxOutputTokens: profile.maxOutputTokens,
+      reasoningActive: profile.reasoningActive,
+      initialBatchSize: profile.initialBatchSize,
     }
-  }, [defaultModelId, models, stageModelIds])
+  }, [creativeStrategy, defaultModelId, models, stageModelIds, writingLanguage])
 
   const budgetEstimator = useMemo(
     () =>
@@ -168,12 +189,15 @@ export function useFinalizedBlueprintInference({
       planBlueprintInferenceBatches(chapters, {
         contextWindowTokens,
         maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+        maxOutputTokens,
+        reasoningActive,
+        writingLanguage,
         extraPromptBytesForBatch: budgetEstimator.forPlannedChapters(
           chapters.map(chapter => chapter.chapterNumber),
         ),
         chapterByteMultiplier: budgetEstimator.chapterByteMultiplier,
       }),
-    [budgetEstimator, chapters, contextWindowTokens],
+    [budgetEstimator, chapters, contextWindowTokens, maxOutputTokens, reasoningActive, writingLanguage],
   )
 
   const currentSession = useCallback(() => {
@@ -304,6 +328,7 @@ export function useFinalizedBlueprintInference({
     missingChapterNumbers,
     chapters,
     batchPlan,
+    initialBatchSize,
     planningModelId,
     planningModelName,
     loadError,

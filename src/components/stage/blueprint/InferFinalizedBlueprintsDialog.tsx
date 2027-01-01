@@ -1,6 +1,5 @@
 import { ChevronRight, RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
-import { FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE } from '../../../shared/finalized-blueprint-inference'
 import { pluralEn } from '../../../shared/plural-en'
 import type { InterfaceLocale } from '../../../i18n/types'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
@@ -47,6 +46,7 @@ export default function InferFinalizedBlueprintsDialog({
     loading,
     chapters,
     batchPlan,
+    initialBatchSize,
     planningModelId,
     planningModelName,
     loadError,
@@ -160,16 +160,28 @@ export default function InferFinalizedBlueprintsDialog({
                 </summary>
                 <p className="stage-bp-infer-batch-detail">
                   {planningModelName
-                    ? text(
-                        `按「${planningModelName}」上下文上限自动分组，每次最多处理 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章，避免内容过长影响准确度。`,
-                        `Grouped to fit “${planningModelName}” context limits, up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per pass to keep accuracy steady.`,
-                        `「${planningModelName}」の上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ処理し、精度を保ちます。`,
-                      )
-                    : text(
-                        `按当前规划模型的上下文上限自动分组，每次最多处理 ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} 章，避免内容过长影响准确度。`,
-                        `Grouped to fit the planning model’s context limits, up to ${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE} ${pluralEn(FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE, 'chapter')} per pass to keep accuracy steady.`,
-                        `計画モデルの上限に合わせて最大${FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE}章ずつ処理し、精度を保ちます。`,
-                      )}
+                    ? initialBatchSize === 1
+                      ? text(
+                          `按「${planningModelName}」上下文与输出上限自动分组，每次处理 1 章，避免内容过长影响准确度。`,
+                          `Grouped to fit “${planningModelName}” context and output limits, 1 chapter per pass to keep accuracy steady.`,
+                          `「${planningModelName}」の上限に合わせて1章ずつ処理し、精度を保ちます。`,
+                        )
+                      : text(
+                          `按「${planningModelName}」上下文与输出上限自动分组，每次最多处理 ${initialBatchSize} 章，避免内容过长影响准确度。`,
+                          `Grouped to fit “${planningModelName}” context and output limits, up to ${initialBatchSize} ${pluralEn(initialBatchSize, 'chapter')} per pass to keep accuracy steady.`,
+                          `「${planningModelName}」の上限に合わせて最大${initialBatchSize}章ずつ処理し、精度を保ちます。`,
+                        )
+                    : initialBatchSize === 1
+                      ? text(
+                          '按当前规划模型的上下文与输出上限自动分组，每次处理 1 章，避免内容过长影响准确度。',
+                          'Grouped to fit the planning model’s context and output limits, 1 chapter per pass to keep accuracy steady.',
+                          '計画モデルの上限に合わせて1章ずつ処理し、精度を保ちます。',
+                        )
+                      : text(
+                          `按当前规划模型的上下文与输出上限自动分组，每次最多处理 ${initialBatchSize} 章，避免内容过长影响准确度。`,
+                          `Grouped to fit the planning model’s context and output limits, up to ${initialBatchSize} ${pluralEn(initialBatchSize, 'chapter')} per pass to keep accuracy steady.`,
+                          `計画モデルの上限に合わせて最大${initialBatchSize}章ずつ処理し、精度を保ちます。`,
+                        )}
                 </p>
               </details>
             </div>

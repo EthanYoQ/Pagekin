@@ -447,9 +447,9 @@ describe('InferFinalizedBlueprintsCommand', () => {
           apiKey: 'k',
           baseUrl: 'https://api.openai.com/v1',
           modelName: 'plan-16k',
-          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+          capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
           capabilitySources: { contextWindowTokens: 'manual' },
-          maxTokens: 4096,
+          maxTokens: 16_384,
           temperature: 0.3,
           purposes: ['generation'],
         },
@@ -924,5 +924,134 @@ describe('InferFinalizedBlueprintsCommand', () => {
     } finally {
       offRefresh()
     }
+  })
+
+  it('shrinks contiguous finalized batches by model maxOutputTokens and reasoningActive on a 128K context model', async () => {
+    const models = [
+      {
+        id: 'gpt-4.1-16k',
+        name: 'GPT-4.1',
+        provider: 'openai' as const,
+        protocol: 'openai' as const,
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        modelName: 'gpt-4.1',
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+        maxTokens: 16_384,
+        temperature: 0.3,
+        purposes: ['generation' as const],
+      },
+      {
+        id: 'qwen-3.8-auto',
+        name: 'Qwen 3.8 27B',
+        provider: 'siliconflow' as const,
+        protocol: 'openai' as const,
+        apiKey: 'k',
+        baseUrl: 'https://api.siliconflow.cn/v1',
+        modelName: 'Qwen/Qwen3.8-27B',
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: true, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+        maxTokens: 16_384,
+        reasoningOverride: 'auto' as const,
+        temperature: 0.3,
+        purposes: ['generation' as const],
+      },
+      {
+        id: 'qwen-3.8-off',
+        name: 'Qwen 3.8 27B Off',
+        provider: 'siliconflow' as const,
+        protocol: 'openai' as const,
+        apiKey: 'k',
+        baseUrl: 'https://api.siliconflow.cn/v1',
+        modelName: 'Qwen/Qwen3.8-27B',
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 16_384, reasoning: true, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+        maxTokens: 16_384,
+        reasoningOverride: 'off' as const,
+        temperature: 0.3,
+        purposes: ['generation' as const],
+      },
+      {
+        id: 'gpt-4-turbo-4k',
+        name: 'GPT-4 Turbo 4K',
+        provider: 'openai' as const,
+        protocol: 'openai' as const,
+        apiKey: 'k',
+        baseUrl: 'https://api.openai.com/v1',
+        modelName: 'gpt-4-turbo',
+        capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+        capabilitySources: { contextWindowTokens: 'manual' as const },
+        maxTokens: 4096,
+        temperature: 0.3,
+        purposes: ['generation' as const],
+      },
+    ]
+    useLLMStore.setState({
+      models,
+      defaultModelId: 'gpt-4.1-16k',
+      stageModelIds: { planning: 'gpt-4.1-16k' },
+    })
+
+    const runForModel = async (modelId: string): Promise<number[][]> => {
+      const requestedBatches: number[][] = []
+      useFakeModelStream.setState({
+        generateStream: async (messages, streamCallbacks) => {
+          const prompt = messages.map(m => m.content).join('\n')
+          const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(prompt)
+          const nums = (match?.[1] ?? '').split('、').filter(Boolean).map(Number)
+          requestedBatches.push(nums)
+          const reply = modelBlueprintPayload(nums)
+          streamCallbacks.onDone?.(reply, undefined, 'stop')
+          return reply
+        },
+      })
+      let capturedCommit: BlueprintMissingFinalizedCommitRequest | undefined
+      mockInvokeWithSession.mockImplementation(async (_session: unknown, channel: string, ...args: unknown[]) => {
+        if (channel === 'fs:check-exists') return false
+        if (channel === 'db:blueprint-commit-missing') {
+          capturedCommit = args[0] as BlueprintMissingFinalizedCommitRequest
+          return { success: true, receipt: makeCommitReceipt(capturedCommit) }
+        }
+        if (channel === 'db:blueprint-character-sync-get') {
+          return {
+            operationId: args[0] as string,
+            blueprintCommitOperationId: capturedCommit?.operationId ?? 'op',
+            blueprintCommitPayloadHash: 'b'.repeat(64),
+            status: 'completed',
+            startChapter: 2,
+            endChapter: 4,
+            characterSyncInput: [],
+            completionReceipt: { proposalBatchId: 'batch-1', stagedCandidateCount: 0 },
+            createdAt: '2026-12-24T00:00:00Z',
+            updatedAt: '2026-12-24T00:00:00Z',
+            completedAt: '2026-12-24T00:00:00Z',
+          }
+        }
+        throw new Error(`unexpected channel ${channel}`)
+      })
+      const context: WorkflowContext = {
+        ...createContext(),
+        generationModelId: modelId,
+      }
+      const shortBody = '海雾在灯塔下盘旋不散。'.repeat(40)
+      await new InferFinalizedBlueprintsCommand({
+        ...defaultBatchInput(),
+        chapters: [2, 3, 4].map(number => ({
+          draftId: 200 + number,
+          number,
+          title: `第${number}章`,
+          content: shortBody,
+          wordCount: shortBody.length,
+          contentHash: String(number).repeat(64),
+        })),
+      }).execute({ step: {}, context, callbacks })
+      return requestedBatches
+    }
+
+    expect(await runForModel('gpt-4.1-16k')).toEqual([[2, 3, 4]])
+    expect(await runForModel('qwen-3.8-auto')).toEqual([[2, 3], [4]])
+    expect(await runForModel('qwen-3.8-off')).toEqual([[2, 3, 4]])
+    expect(await runForModel('gpt-4-turbo-4k')).toEqual([[2], [3], [4]])
   })
 })

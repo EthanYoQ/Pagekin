@@ -1,7 +1,8 @@
 import { useId } from 'react'
 import { pluralEn } from '../../shared/plural-en'
+import type { CreativeStrategy } from '../../shared/reasoning-types'
 import type { StyleSampleSelectionStats } from '../../shared/style-sample-selection'
-import { resolveWritingLanguage } from '../../shared/writing-language'
+import { resolveWritingLanguage, type WritingLanguage } from '../../shared/writing-language'
 import { resolveBlueprintModelBatchProfile } from '../../services/workflows/blueprint-inference-task'
 import type { ModularImportCostEstimate } from '../../services/workflows/import-workflow'
 import { useLLMStore } from '../../stores/llm-store'
@@ -103,18 +104,26 @@ export function ImportIntentStep({
 export function ReferenceModulesList({
   referenceModules,
   inspectedChapterCount,
+  writingLanguage: writingLanguageProp,
+  creativeStrategy: creativeStrategyProp,
   onChangeReferenceModules,
 }: {
   referenceModules: ReferenceModuleSelection
   inspectedChapterCount?: number
+  writingLanguage?: WritingLanguage
+  creativeStrategy?: CreativeStrategy
   onChangeReferenceModules: (next: ReferenceModuleSelection) => void
 }) {
   const text = useLocaleStore(s => s.text)
   const models = useLLMStore(s => s.models)
   const defaultModelId = useLLMStore(s => s.defaultModelId)
   const stageModelIds = useLLMStore(s => s.stageModelIds)
-  const writingLanguage = useProjectStore(s => resolveWritingLanguage(s.currentProject?.novelConfig.writingLanguage))
-  const creativeStrategy = useProjectStore(s => s.currentProject?.novelConfig.creativeStrategy)
+  const currentWritingLanguage = useProjectStore(s => resolveWritingLanguage(s.currentProject?.novelConfig?.writingLanguage))
+  const currentCreativeStrategy = useProjectStore(s => s.currentProject?.novelConfig?.creativeStrategy)
+  const writingLanguage = writingLanguageProp ?? currentWritingLanguage
+  const creativeStrategy = writingLanguageProp !== undefined
+    ? creativeStrategyProp
+    : (creativeStrategyProp ?? currentCreativeStrategy)
   const blueprintBatchSize = resolveBlueprintModelBatchProfile(undefined, {
     operation: 'import-blueprints',
     writingLanguage,

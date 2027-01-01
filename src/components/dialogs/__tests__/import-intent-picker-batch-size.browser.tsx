@@ -240,4 +240,56 @@ describe('ImportIntentPicker model-aware blueprint batch & call estimate', () =>
     await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('调用 9 次')
     await expect.element(page.getByTestId('reference-cost-estimate')).toHaveTextContent('预计调用模型 9 次')
   })
+
+  it('uses destination writingLanguage from UI locale in new-book mode with a 6144-token model', async () => {
+    const model6144: ModelProfile = {
+      id: 'model-6144',
+      name: 'Mid 6144',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'gpt-4.1',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.openai.com',
+      temperature: 0.7,
+      maxTokens: 6_144,
+      purposes: ['generation'],
+    }
+    Object.defineProperty(window, 'aiNovelAPI', {
+      configurable: true,
+      value: {
+        invoke: vi.fn(async (channel: string) => {
+          if (channel === 'db:import-run-list-resumable') return []
+          return { success: true }
+        }),
+        on: vi.fn(() => () => {}),
+        once: vi.fn(),
+        send: vi.fn(),
+        setZoomLevel: vi.fn(),
+        setZoomFactor: vi.fn(),
+        getZoomLevel: vi.fn(() => 0),
+      },
+    })
+    useLocaleStore.setState({ interfaceLocale: 'en-US', locale: 'en-US' })
+    useProjectStore.setState({ currentProject: null })
+    useLLMStore.setState({
+      models: [model6144],
+      defaultModelId: model6144.id,
+      stageModelIds: { planning: model6144.id },
+    })
+
+    await act(async () => root.render(<ImportNovelDialog open onClose={vi.fn()} />))
+    await act(async () => page.getByTestId('import-purpose-reference').click())
+    await act(async () => page.getByTestId('import-step-next').click())
+
+    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('~1 call per 2 chapters.')
+
+    await act(async () => useProjectStore.setState({ currentProject: project as never }))
+    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('~1 call per 2 chapters.')
+
+    await act(async () => page.getByTestId('import-target-current').click())
+    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('~1 call per chapter.')
+
+    await act(async () => page.getByTestId('import-target-new').click())
+    await expect.element(page.getByTestId('reference-blueprints-calls')).toHaveTextContent('~1 call per 2 chapters.')
+  })
 })
