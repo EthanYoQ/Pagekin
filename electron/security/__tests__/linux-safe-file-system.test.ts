@@ -199,7 +199,7 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
         .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
       await expect(system().writeTextAtomically(capability('nested/existing.txt'), '覆盖稿', undefined, 'replace'))
         .rejects.toThrow(/^SECURE_FS_WRITE_FAILED$/u)
-      expect(fs.readdirSync(readOnlyDir)).toEqual(['existing.txt'])
+      expect(listTemporaryDirectory(readOnlyDir).map(entry => entry.name)).toEqual(['existing.txt'])
     } finally {
       fs.chmodSync(readOnlyDir, 0o755)
     }
