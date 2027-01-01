@@ -419,7 +419,7 @@ it('清空创作资料只删除已确认的资料，保留拆书、定稿和旧�
   mocks.chapters.set('legacy', 1)
 
   expect(await call('kb:clear-all', mocks.projectPath, [material.docId, second.docId, 'novel', 'legacy', 'unknown', chapter.docId])).toEqual({
-    success: true, removedCount: 2, retainedFinalCount: 2,
+    success: true, removedCount: 2, retainedFinalCount: 2, retainedProtectedCount: 2,
   })
   expect((await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)).map(item => item.id).sort())
     .toEqual(['legacy', 'novel', 'unknown', chapter.docId, newMaterial.docId].sort())
@@ -672,7 +672,7 @@ it('多章恢复各章失败原因分别回报，单章按 draftId 重试只补�
 it('清空创作资料返回准确保留定稿数，无定稿时返回 0 且与定稿书架一致', async () => {
   const onlyMaterial = await importMaterial('纯创作资料', '设定.txt')
   expect(await call('kb:clear-all', mocks.projectPath, [onlyMaterial.docId])).toEqual({
-    success: true, removedCount: 1, retainedFinalCount: 0,
+    success: true, removedCount: 1, retainedFinalCount: 0, retainedProtectedCount: 0,
   })
 
   const planning = await importMaterial('新的提纲', '提纲.txt')
@@ -682,9 +682,51 @@ it('清空创作资料返回准确保留定稿数，无定稿时返回 0 且与�
   mocks.chapters.set(chapter2.docId, 2)
   await addChunks(mocks.projectPath, 'ref-book', '拆书.txt', ['参考片段'], undefined, undefined, { corpusKind: 'reference' })
 
-  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number }>('kb:clear-all', mocks.projectPath, [planning.docId])
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>('kb:clear-all', mocks.projectPath, [planning.docId])
   const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
   const finalShelfCount = listed.filter(doc => doc.role === 'finalized-chapter').length
-  expect(cleared).toEqual({ success: true, removedCount: 1, retainedFinalCount: finalShelfCount })
+  expect(cleared).toEqual({ success: true, removedCount: 1, retainedFinalCount: finalShelfCount, retainedProtectedCount: 0 })
   expect(finalShelfCount).toBe(2)
+})
+
+it('普通资料与受保护旧资料并存时，清空回执如实返回删除数与保留受保护资料数且与创作资料书架一致', async () => {
+  const first = await importMaterial('普通资料一', '设定一.txt')
+  const second = await importMaterial('普通资料二', '设定二.txt')
+  await addChunks(mocks.projectPath, 'legacy-protected', '旧版地名.txt', ['旧版地名表内容'])
+  const chapter = await importChapter('第一章正文', '第1章 雾钟.txt')
+  mocks.chapters.set(chapter.docId, 1)
+
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>(
+    'kb:clear-all', mocks.projectPath, [first.docId, second.docId],
+  )
+  const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
+  const planningShelfCount = listed.filter(doc => doc.role === 'author-material').length
+  const finalShelfCount = listed.filter(doc => doc.role === 'finalized-chapter').length
+  expect(cleared).toEqual({
+    success: true,
+    removedCount: 2,
+    retainedFinalCount: finalShelfCount,
+    retainedProtectedCount: planningShelfCount,
+  })
+  expect(planningShelfCount).toBe(1)
+  expect(finalShelfCount).toBe(1)
+})
+
+it('仅有受保护旧资料时，清空回执返回 removedCount 为 0 并如实上报保留受保护资料数', async () => {
+  await addChunks(mocks.projectPath, 'legacy-only', '旧版设定.txt', ['仅受保护的旧版灯塔资料'])
+  const chapter = await importChapter('第一章正文', '第1章 雾钟.txt')
+  mocks.chapters.set(chapter.docId, 1)
+
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>(
+    'kb:clear-all', mocks.projectPath, ['legacy-only'],
+  )
+  const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
+  expect(cleared).toEqual({
+    success: true,
+    removedCount: 0,
+    retainedFinalCount: 1,
+    retainedProtectedCount: 1,
+  })
+  expect(listed.map(doc => doc.id).sort()).toEqual(['legacy-only', chapter.docId].sort())
+  expect(await call('kb:search', '灯塔', 5, mocks.projectPath)).toHaveLength(1)
 })

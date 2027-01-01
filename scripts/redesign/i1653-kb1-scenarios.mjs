@@ -153,6 +153,7 @@ export const I1653_KB1_SCENARIOS = {
       await retryToastBackfill.waitFor({ state: 'visible', timeout: 10_000 })
       await retryToastBackfill.click()
       await stage.toastStack(page).locator(stage.LIVE_TOAST).filter({ hasText: '检索已重建' }).waitFor({ state: 'visible', timeout: 20_000 })
+      assert.equal(await stage.toastStack(page).locator(stage.LIVE_TOAST).getByRole('button', { name: '补全语义索引', exact: true }).count(), 0)
       await page.locator('.stage-kb-search').getByText('可以按意思和字词查找。').waitFor({ state: 'visible', timeout: 15_000 })
       const statusAfterBackfill = await invoke(page, 'kb:get-vector-rebuild-status', session.projectPath, session)
       assert.equal(statusAfterBackfill.vectorlessCount, 0, `补全后缺语义分片应清零：${JSON.stringify(statusAfterBackfill)}`)

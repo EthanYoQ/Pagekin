@@ -360,10 +360,14 @@ export async function clearPlanningMaterials(
     const removed = await removeDocuments(projectPath, ids)
     if (!removed) return { success: false, error: 'KNOWLEDGE_BASE_CLEAR_FAILED' }
     const removedIds = new Set(ids)
-    const retainedFinalCount = documents.filter(
-      doc => !removedIds.has(doc.id) && knowledgeDocumentRole(doc, linked) === 'finalized-chapter',
+    const remaining = documents.filter(doc => !removedIds.has(doc.id))
+    const retainedFinalCount = remaining.filter(
+      doc => knowledgeDocumentRole(doc, linked) === 'finalized-chapter',
     ).length
-    return { success: true, removedCount: ids.length, retainedFinalCount }
+    const retainedProtectedCount = remaining.filter(
+      doc => knowledgeDocumentRole(doc, linked) === 'author-material',
+    ).length
+    return { success: true, removedCount: ids.length, retainedFinalCount, retainedProtectedCount }
   })
 }
 

@@ -235,6 +235,7 @@ export interface ClearPlanningMaterialsResult {
   success: boolean
   removedCount?: number
   retainedFinalCount?: number
+  retainedProtectedCount?: number
   error?: string
 }
 
