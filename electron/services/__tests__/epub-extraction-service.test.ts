@@ -219,4 +219,126 @@ describe('EPUB chapter extraction', () => {
       { title: 'Arrival', content: expected },
     ])
   })
+
+  it('skips leading standard front-matter spine items while preserving real chapters', async () => {
+    const archive = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>',
+      'OPS/content.opf': `<package version="2.0">
+        <manifest>
+          <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+          <item id="titlepage" href="titlepage.xhtml" media-type="application/xhtml+xml"/>
+          <item id="copyright" href="copyright.xhtml" media-type="application/xhtml+xml"/>
+          <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+          <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine>
+          <itemref idref="cover"/>
+          <itemref idref="titlepage"/>
+          <itemref idref="copyright"/>
+          <itemref idref="ch1"/>
+          <itemref idref="ch2"/>
+        </spine>
+      </package>`,
+      'OPS/cover.xhtml': '<html><head><title>封面</title></head><body><h1>断碑录</h1></body></html>',
+      'OPS/titlepage.xhtml': '<html><head><title>断碑录</title></head><body><h1>断碑录</h1><p>断碑录 · 作者：测试</p></body></html>',
+      'OPS/copyright.xhtml': '<html><head><title>版权页</title></head><body><p>Copyright 2026</p></body></html>',
+      'OPS/ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><h1>第1章 碑裂</h1><p>正文一，风吹过断碑。</p></body></html>',
+      'OPS/ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>正文二，江水漫上石阶。</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(archive)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第1章 碑裂\n\n正文一，风吹过断碑。' },
+      { title: '第2章 潮生', content: '第2章 潮生\n\n正文二，江水漫上石阶。' },
+    ])
+  })
+
+  it('skips leading EPUB 3 epub:type and EPUB 2 guide title-page entries without dropping real chapter 1', async () => {
+    const epub3Archive = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0">
+        <manifest>
+          <item id="front" href="p0.xhtml" media-type="application/xhtml+xml"/>
+          <item id="ch1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine><itemref idref="front"/><itemref idref="ch1"/></spine>
+      </package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="titlepage"><h1>断碑录</h1><p>作者：测试</p></body></html>',
+      'p1.xhtml': '<html><body><h1>第1章 碑裂</h1><p>正文一。</p></body></html>',
+    })
+    const epub2GuideArchive = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0">
+        <manifest>
+          <item id="front" href="p0.xhtml" media-type="application/xhtml+xml"/>
+          <item id="ch1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine><itemref idref="front"/><itemref idref="ch1"/></spine>
+        <guide><reference type="title-page" href="p0.xhtml"/></guide>
+      </package>`,
+      'p0.xhtml': '<html><body><h1>断碑录</h1><p>作者：测试</p></body></html>',
+      'p1.xhtml': '<html><body><h1>第1章 碑裂</h1><p>正文一。</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(epub3Archive)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第1章 碑裂\n\n正文一。' },
+    ])
+    await expect(extractEpubChapters(epub2GuideArchive)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第1章 碑裂\n\n正文一。' },
+    ])
+  })
+
+  it('never drops a front-matter filename that contains a real chapter or is the sole spine item', async () => {
+    const chapterInTitlepage = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package><manifest>
+        <item id="tp" href="titlepage.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="tp"/><itemref idref="ch2"/></spine></package>`,
+      'titlepage.xhtml': '<html><body><h1>第1章 误放扉页</h1><p>第一章真实正文。</p></body></html>',
+      'ch2.xhtml': '<html><body><h1>第2章 后续</h1><p>第二章正文。</p></body></html>',
+    })
+    const singleCoverOnly = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package><manifest>
+        <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="cover"/></spine></package>`,
+      'cover.xhtml': '<html><head><title>短篇</title></head><body><p>整篇只有这一页正文。</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(chapterInTitlepage)).resolves.toHaveLength(2)
+    await expect(extractEpubChapters(singleCoverOnly)).resolves.toEqual([
+      { title: '短篇', content: '整篇只有这一页正文。' },
+    ])
+  })
+
+  it.each([
+    {
+      name: 'zh chapter number and subtitle in head title with bare h1',
+      html: '<html><head><title>第5章 暗潮</title></head><body><h1>暗潮</h1><p>正文五。</p></body></html>',
+      expected: { title: '第5章 暗潮', content: '正文五。' },
+    },
+    {
+      name: 'zh chapter number only in head title with subtitle in h1',
+      html: '<html><head><title>第5章</title></head><body><h1>暗潮</h1><p>正文五。</p></body></html>',
+      expected: { title: '第5章 暗潮', content: '正文五。' },
+    },
+    {
+      name: 'book prefix plus chapter number in head title with bare h1',
+      html: '<html><head><title>断碑录 - 第5章 暗潮</title></head><body><h1>暗潮</h1><p>正文五。</p></body></html>',
+      expected: { title: '第5章 暗潮', content: '正文五。' },
+    },
+    {
+      name: 'en chapter number in head title with bare h1',
+      html: '<html><head><title>Chapter 5 Dark Tide</title></head><body><h1>Dark Tide</h1><p>Body five.</p></body></html>',
+      expected: { title: 'Chapter 5 Dark Tide', content: 'Body five.' },
+    },
+    {
+      name: 'non-chapter possessive phrase in head title does not override h1',
+      html: '<html><head><title>第5章的秘密</title></head><body><h1>暗潮</h1><p>正文五。</p></body></html>',
+      expected: { title: '暗潮', content: '暗潮\n\n正文五。' },
+    },
+  ])('preserves chapter number from head title without duplicating bare h1 ($name)', async ({ html, expected }) => {
+    const archive = simpleBook({ 'chapter.xhtml': html })
+    await expect(extractEpubChapters(archive)).resolves.toEqual([expected])
+  })
 })
