@@ -64,6 +64,7 @@ export function isFinalizedCharacterRepairRecordInput(value: unknown): value is 
   if (typeof value.failureCode !== 'string' || !value.failureCode.trim()) return false
   if (typeof value.summary !== 'string' || !value.summary.trim()) return false
   if (!Array.isArray(value.failedItems) || value.failedItems.length > 1_000) return false
+  if ((value.kind === 'partial' || value.kind === 'chapter-failed') && value.failedItems.length < 1) return false
   if (value.failedItems.some(item => normalizeFailedItem(item) === null)) return false
   if (value.appliedCharacterNames !== undefined) {
     if (!Array.isArray(value.appliedCharacterNames) || value.appliedCharacterNames.length > 1_000) return false
@@ -100,6 +101,7 @@ function parseStoredRepairRow(row: ProposalRow | undefined): FinalizedCharacterR
     if (!normalized) return null
     failedItems.push(normalized)
   }
+  if ((parsed.kind === 'partial' || parsed.kind === 'chapter-failed') && failedItems.length < 1) return null
   if (parsed.appliedCharacterNames.some(name => typeof name !== 'string')) return null
   if (parsed.rawExcerpt !== undefined && typeof parsed.rawExcerpt !== 'string') return null
   if (typeof parsed.createdAt !== 'string' || !parsed.createdAt.trim()) return null
@@ -123,29 +125,39 @@ function parseStoredRepairRow(row: ProposalRow | undefined): FinalizedCharacterR
   }
 }
 
-function isActiveFinalizedRepair(db: Database.Database, record: FinalizedCharacterRepairRecord): boolean {
-  const snapshot = readFinalizedSourceFromDb(db, record.draftId)
+function isActiveFinalizedSource(
+  db: Database.Database,
+  draftId: number,
+  finalizationId: string,
+  chapterNumber: number,
+): boolean {
+  const snapshot = readFinalizedSourceFromDb(db, draftId)
   if (!snapshot) return false
   if (
-    snapshot.source.finalizationId !== record.finalizationId
-    || snapshot.source.chapterNumber !== record.chapterNumber
+    snapshot.source.finalizationId !== finalizationId
+    || snapshot.source.chapterNumber !== chapterNumber
   ) {
     return false
   }
   const latestDraftId = db.prepare(
     "SELECT id FROM drafts WHERE chapter_number=? AND status='finalized' ORDER BY version DESC, id DESC LIMIT 1",
-  ).pluck().get(record.chapterNumber) as number | undefined
-  return latestDraftId === record.draftId
+  ).pluck().get(chapterNumber) as number | undefined
+  return latestDraftId === draftId
+}
+
+function isActiveFinalizedRepair(db: Database.Database, record: FinalizedCharacterRepairRecord): boolean {
+  return isActiveFinalizedSource(db, record.draftId, record.finalizationId, record.chapterNumber)
 }
 
 export function readFinalizedCharacterRepair(
   db: Database.Database,
   finalizationId: string,
 ): FinalizedCharacterRepairRecord | null {
-  if (!finalizationId.trim() || !hasProposalsTable(db)) return null
+  const trimmed = finalizationId.trim()
+  if (!trimmed || !hasProposalsTable(db)) return null
   const row = db.prepare(
     'SELECT proposal_id, source_key, source_hash, raw_value FROM character_identity_proposals WHERE proposal_id = ?',
-  ).get(finalizedCharacterRepairProposalId(finalizationId)) as ProposalRow | undefined
+  ).get(finalizedCharacterRepairProposalId(trimmed)) as ProposalRow | undefined
   return parseStoredRepairRow(row)
 }
 
@@ -181,10 +193,16 @@ export function upsertFinalizedCharacterRepair(
   now: () => string = () => new Date().toISOString(),
 ): FinalizedCharacterRepairRecord {
   if (!isFinalizedCharacterRepairRecordInput(input)) {
-    throw new Error('FINALIZATION_CHARACTER_REPAIR_INVALID')
+    throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
+  }
+  if (!hasProposalsTable(db)) {
+    throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
   }
   return db.transaction(() => {
     const finalizationId = input.finalizationId.trim()
+    if (!isActiveFinalizedSource(db, input.draftId, finalizationId, input.chapterNumber)) {
+      throw new Error('GENERATION_FINALIZATION_SOURCE_CHANGED')
+    }
     const proposalId = finalizedCharacterRepairProposalId(finalizationId)
     const existing = readFinalizedCharacterRepair(db, finalizationId)
     const timestamp = now()

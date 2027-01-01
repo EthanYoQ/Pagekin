@@ -154,10 +154,11 @@ describe('finalized-character-repair-store 零迁移持久化存储 (#1642)', ()
       kind: 'chapter-failed',
       failureCode: 'FINALIZED_CHARACTER_UPDATES_INVALID',
       summary: '返回格式不完整',
-      failedItems: [],
+      failedItems: [{ characterName: '全章角色提取', code: 'FINALIZED_CHARACTER_UPDATES_INVALID', reason: '返回格式不完整' }],
     }, () => '2027-01-01T00:10:00.000Z')
     expect(reopened).toMatchObject({ status: 'open', createdAt: '2027-01-01T00:01:00.000Z', updatedAt: '2027-01-01T00:10:00.000Z' })
     expect(hasOpenFinalizedCharacterRepair(db, 'fin-1')).toBe(true)
+    expect(readFinalizedCharacterRepair(db, '  fin-1  ')).toEqual(reopened)
 
     expect(clearFinalizedCharacterRepair(db, 'fin-1')).toBe(true)
     expect(clearFinalizedCharacterRepair(db, 'fin-1')).toBe(false)
@@ -178,7 +179,7 @@ describe('finalized-character-repair-store 零迁移持久化存储 (#1642)', ()
       kind: 'chapter-failed',
       failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
       summary: '缺少正文依据',
-      failedItems: [],
+      failedItems: [{ characterName: '林岚', code: 'FINALIZED_CHARACTER_EVIDENCE_MISSING', reason: '缺少正文依据' }],
     })
     upsertFinalizedCharacterRepair(db, {
       finalizationId: 'fin-2-v1',
@@ -188,7 +189,7 @@ describe('finalized-character-repair-store 零迁移持久化存储 (#1642)', ()
       kind: 'chapter-failed',
       failureCode: 'FINALIZED_CHARACTER_FIELD_INVALID',
       summary: '字段格式错误',
-      failedItems: [],
+      failedItems: [{ characterName: '周研', code: 'FINALIZED_CHARACTER_FIELD_INVALID', reason: '字段格式错误' }],
     })
 
     db.prepare('UPDATE character_identity_proposals SET raw_value = ? WHERE proposal_id = ?')
@@ -259,5 +260,80 @@ describe('finalized-character-repair-store 零迁移持久化存储 (#1642)', ()
     expect(clearFinalizedCharacterRepair(db, 'fin-1')).toBe(true)
     expect(readFrozenCharacterSnapshot(db, source)?.characters.map(item => item.characterId)).toEqual(['char-lin'])
     expect(db.prepare('SELECT COUNT(*) FROM character_identity_proposals WHERE proposal_id = ?').pluck().get('cpb:test-1')).toBe(1)
+  })
+
+  it('拒绝重开或错配定稿写入并保护原待修记录，且校验 partial/chapter-failed 的非空 failedItems 与表存在性', () => {
+    const { db, finalizeChapter } = openFixtureDb()
+    finalizeChapter(1, 1, 'fin-1-v1', '第一版正文。', 1)
+
+    expect(() => upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-1-v1',
+      draftId: 1,
+      chapterNumber: 1,
+      chapterTitle: '第1章',
+      kind: 'partial',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '空明细应被拒绝',
+      failedItems: [],
+    })).toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+
+    expect(() => upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-1-v1',
+      draftId: 1,
+      chapterNumber: 1,
+      chapterTitle: '第1章',
+      kind: 'chapter-failed',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '整章失败空明细应被拒绝',
+      failedItems: [],
+    })).toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+
+    const saved = upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-1-v1',
+      draftId: 1,
+      chapterNumber: 1,
+      chapterTitle: '第1章',
+      kind: 'partial',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '原始合法待修记录',
+      failedItems: [{ characterId: 'char-zhou', characterName: '周研', code: 'FINALIZED_CHARACTER_EVIDENCE_MISSING', reason: '缺少正文依据' }],
+    })
+    expect(readFinalizedCharacterRepair(db, ' fin-1-v1 ')).toEqual(saved)
+
+    expect(() => upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-1-v1',
+      draftId: 1,
+      chapterNumber: 2,
+      chapterTitle: '第2章',
+      kind: 'circuit-broken',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '章号错配不得覆盖',
+      failedItems: [],
+    })).toThrow('GENERATION_FINALIZATION_SOURCE_CHANGED')
+    expect(readFinalizedCharacterRepair(db, 'fin-1-v1')?.summary).toBe('原始合法待修记录')
+
+    finalizeChapter(1, 2, 'fin-1-v2', '重开后新版正文。', 2)
+    expect(() => upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-1-v1',
+      draftId: 1,
+      chapterNumber: 1,
+      chapterTitle: '第1章',
+      kind: 'circuit-broken',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '旧定稿已被取代应拒写',
+      failedItems: [],
+    })).toThrow('GENERATION_FINALIZATION_SOURCE_CHANGED')
+
+    db.exec('DROP TABLE character_identity_proposals')
+    expect(() => upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-1-v2',
+      draftId: 2,
+      chapterNumber: 1,
+      chapterTitle: '第1章',
+      kind: 'circuit-broken',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '缺表应抛已登记错误码',
+      failedItems: [],
+    })).toThrow('GENERATION_FINALIZATION_SOURCE_CHANGED')
   })
 })

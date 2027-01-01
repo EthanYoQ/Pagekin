@@ -280,6 +280,7 @@ export interface FinalizedCharacterStateCommitReceipt {
   applied: number
   unchanged: number
   candidates: FinalizedCharacterStateCandidate[]
+  appliedCharacterIds?: string[]
   keyItemsRecheckNotices?: KeyItemsReplayNotice[]
 }
 
@@ -1066,13 +1067,17 @@ function parseFinalizedCharacterStateCore(
   const result: FinalizedCharacterStateParseResult = { updates: [], unresolved: [], relations: parseRelationChanges(parsed.relations, context, cache, legacySealedReplay), rejected: [] }
   const groupedByCharacterId = new Map<string, CollectedCharacterUpdate[]>()
   const rejectedCharacterIds = new Set<string>()
+  const updateQuarantinedIds = new Set<string>()
 
   for (const [index, input] of parsed.updates.entries()) {
     const pushRejected = (
       code: FinalizedCharacterValidationErrorCode, reasonKind: FinalizedCharacterRejectionReasonKind,
       meta: Partial<Pick<FinalizedCharacterRejectedUpdate, 'characterId' | 'characterName' | 'field' | 'detail' | 'itemIndex' | 'separator'>>,
     ) => {
-      if (meta.characterId) rejectedCharacterIds.add(meta.characterId)
+      if (meta.characterId) {
+        rejectedCharacterIds.add(meta.characterId)
+        updateQuarantinedIds.add(meta.characterId)
+      }
       result.rejected.push({ updateIndex: index, code, reasonKind, ...meta, rawSnippet: rejectedSnippetOf(input) })
     }
 
@@ -1083,9 +1088,24 @@ function parseFinalizedCharacterStateCore(
       const idResult = readAliasedString(input, 'characterId', ['character_id', 'id'])
       const nameResult = readAliasedString(input, 'name', ['characterName', 'character_name'])
       if (!idResult.ok) {
-        for (const conflictingId of idResult.values) rejectedCharacterIds.add(conflictingId)
         const hintName = nameResult.ok ? nameResult.value.trim() || undefined : undefined
-        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(hintName ? { characterName: hintName } : {}), field: 'characterId', detail: 'conflicting character identity aliases' })
+        const matchedIds = hintName && context.identityStatus === 'bound'
+          ? idResult.values.filter(id => {
+            const candidate = context.characters.find(item => item.characterId === id)
+            return candidate !== undefined && (candidate.displayNameSnapshot === hintName || candidate.aliases.includes(hintName))
+          })
+          : []
+        if (matchedIds.length === 1) {
+          pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', {
+            characterId: matchedIds[0],
+            ...(hintName ? { characterName: hintName } : {}),
+            field: 'characterId',
+            detail: 'conflicting character identity aliases',
+          })
+        } else {
+          for (const conflictingId of idResult.values) updateQuarantinedIds.add(conflictingId)
+          pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(hintName ? { characterName: hintName } : {}), field: 'characterId', detail: 'conflicting character identity aliases' })
+        }
         continue
       }
       characterId = idResult.value.trim()
@@ -1174,10 +1194,11 @@ function parseFinalizedCharacterStateCore(
     if (!merged.ok) {
       const { conflictEntry } = merged
       rejectedCharacterIds.add(characterId)
+      updateQuarantinedIds.add(characterId)
       result.rejected.push({ updateIndex: conflictEntry.updateIndex, code: 'FINALIZED_CHARACTER_DUPLICATE_ID', reasonKind: 'duplicate-id', ...conflictEntry.idMeta, field: 'characterId', detail: 'conflicting duplicate update', rawSnippet: rejectedSnippetOf(conflictEntry.rawInput) })
       continue
     }
-    if (!rejectedCharacterIds.has(characterId)) result.updates.push(merged.update)
+    if (!updateQuarantinedIds.has(characterId)) result.updates.push(merged.update)
   }
   if (result.rejected.length > 1) result.rejected.sort((left, right) => left.updateIndex - right.updateIndex)
   return { result, rejectedCharacterIds }
@@ -1223,6 +1244,7 @@ export function parseFinalizedCharacterStateResponsePartial(
   if (result.rejected.some(item => item.updateIndex < 0)) {
     return { ok: false, error: buildStrictParseError(result.rejected) }
   }
+  const knownCharacterIds = new Set(context.characters.map(character => character.characterId))
   const relations = rejectedCharacterIds.size === 0
     ? result.relations
     : result.relations.filter(rel => !rejectedCharacterIds.has(rel.sourceId) && !rejectedCharacterIds.has(rel.targetId))
@@ -1230,10 +1252,15 @@ export function parseFinalizedCharacterStateResponsePartial(
     ? result.unresolved
     : result.unresolved.filter(entry => {
       const explicitId = extractExplicitUnresolvedCharacterId(entry.rawValue, legacySealedReplay)
-      if (explicitId) return !rejectedCharacterIds.has(explicitId)
+      if (explicitId !== undefined) {
+        if (rejectedCharacterIds.has(explicitId)) return false
+        if (knownCharacterIds.has(explicitId)) return true
+      }
       return entry.candidateIds.length === 0 || !entry.candidateIds.every(id => rejectedCharacterIds.has(id))
     })
-  const hasValidPayload = result.updates.length > 0 || unresolved.length > 0 || relations.length > 0
+  const hasValidPayload = result.updates.length > 0
+    || unresolved.some(item => item.displayName.trim().length > 0)
+    || relations.length > 0
   if (!hasValidPayload) {
     return { ok: false, error: buildStrictParseError(result.rejected) }
   }

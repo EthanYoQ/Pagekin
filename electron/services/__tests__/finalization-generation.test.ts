@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createMainGenerationOwner } from '../main-generation-owner'
 import { FinalizationGeneration } from '../finalization-generation'
+import { withPartialFinalizedCharacterCommitScope } from '../finalized-character-generation-proof'
 import {
   hasOpenFinalizedCharacterRepair,
   listOpenFinalizedCharacterRepairs,
@@ -2131,7 +2132,7 @@ it('#1642 未封存整章失败与熔断跳过章节经 refreshMode:true 乱序�
   kind: 'chapter-failed',
   failureCode: 'FINALIZED_CHARACTER_UPDATES_INVALID',
   summary: '返回格式不完整',
-  failedItems: [],
+  failedItems: [{ characterName: '全章角色提取', code: 'FINALIZED_CHARACTER_UPDATES_INVALID', reason: '返回格式不完整' }],
  })
 
  const ch2Source = finalizeCh2()
@@ -2255,4 +2256,253 @@ it('#1642 失败或熔断后换新模型真正切用模型 B 并独立开新预�
   .toMatchObject({ success: true, applied: 1 })
  expect(dispatchedModels(fSkipped).at(-1)).toBe('synthetic-b')
  expect(hasOpenFinalizedCharacterRepair(fSkipped.db, skSource.finalizationId)).toBe(false)
+})
+
+it('#1672 部分补修刷新仅替换已接受角色并完整保留被拒角色的既有字段、衍生事件与关系', async () => {
+ const ch1Content = '林岚初到青城。'
+ const ch2Content = '林岚登上北塔顶层。沈砚守在石阶下。林岚与沈砚结盟。'
+ let replyText = ''
+ const f = fixture(async (_req, opts) => {
+  opts.onVisible({ kind: 'delta', text: replyText })
+  return { finishReason: 'stop', usage: null }
+ }, { content: ch1Content, secondCharacter: true })
+
+ f.db.exec("INSERT INTO blueprints(chapter_number,title) VALUES(2,'北塔结盟'); INSERT INTO contents(id,body) VALUES(2,'二稿'); INSERT INTO drafts_all(id,chapter_number,version,status,content_id,word_count) VALUES(2,2,1,'draft',2,25)")
+ FinalizationRepository.commit({
+  finalizationId: 'finalized-2', draftId: 2, chapterNumber: 2, chapterTitle: '北塔结盟',
+  content: ch2Content, contentHash: textHash(ch2Content), contentRevision: 1, targetFileName: '第二章.txt',
+ })
+ const ch2Source = f.owner.readFinalizedCharacterContext(2).context.source
+ const ch2NotesSlot: FinalizationGenerationSlot = { source: ch2Source, stepKey: 'chapter_notes' }
+ const ch2CardsSlot: FinalizationGenerationSlot = { source: ch2Source, stepKey: 'character_cards' }
+
+ replyText = '林岚登上北塔顶层，沈砚守在石阶下。'
+ const notesRun = f.owner.beginFinalizationGeneration({ slot: ch2NotesSlot, modelId: 'synthetic' })
+ f.owner.commitFinalizationGeneration({ handle: notesRun.view.handle, artifact: f.artifactOf(await f.owner.executeFinalizationGeneration({ handle: notesRun.view.handle })) })
+
+ replyText = JSON.stringify({
+  updates: [
+   { characterId: 'character-lan', currentState: { location: '北塔底层', recentEvents: '抵达北塔' }, evidence: { text: '林岚登上北塔顶层。' } },
+   { characterId: 'character-shen', currentState: { location: '石阶下', recentEvents: '在石阶下守望' }, evidence: { text: '沈砚守在石阶下。' } },
+  ],
+  relations: [
+   { source: 'character-lan', target: 'character-shen', relation: '结盟', evidence: { text: '林岚与沈砚结盟。' } },
+  ],
+ })
+ const baseCards = f.owner.beginFinalizationGeneration({ slot: ch2CardsSlot, modelId: 'synthetic' })
+ f.owner.commitFinalizationGeneration({ handle: baseCards.view.handle, artifact: f.artifactOf(await f.owner.executeFinalizationGeneration({ handle: baseCards.view.handle })) })
+ expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get('character-lan')).toBe('北塔底层')
+ expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get('character-shen')).toBe('石阶下')
+
+ replyText = JSON.stringify({
+  updates: [
+   { characterId: 'character-lan', currentState: { location: '北塔顶层', recentEvents: '登上北塔顶层' }, evidence: { text: '林岚登上北塔顶层。' } },
+   { characterId: 'character-shen', currentState: { location: '偏殿' } },
+  ],
+  relations: [
+   { source: 'character-lan', target: 'character-shen', relation: '反目', evidence: { text: '林岚与沈砚结盟。' } },
+  ],
+ })
+ const refreshRun = f.owner.beginFinalizationGeneration({ slot: ch2CardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ const refreshExec = await f.owner.executeFinalizationGeneration({ handle: refreshRun.view.handle })
+ const runs = new GenerationRunRepository(() => f.db)
+ const characters = new CharacterProposalService(f.db, 'project', (source, forWrite) =>
+  proveCharacterProposal(f.db, runs, 'project', source, forWrite, () => {}),
+ )
+ const finalizations = new FinalizationGeneration(f.db, runs, 'project', characters)
+ const partialReceipt = finalizations.commit(refreshRun.view.handle, f.artifactOf(refreshExec), characters, () => {}, { allowPartialCommit: true })
+
+ expect(partialReceipt).toMatchObject({ success: true, stepKey: 'character_cards', applied: 2, appliedCharacterIds: ['character-lan'] })
+ expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get('character-lan')).toBe('北塔顶层')
+ expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get('character-shen')).toBe('石阶下')
+ expect(f.db.prepare("SELECT value FROM character_continuity_events WHERE subject_id='character-shen' AND aspect='location' AND json_extract(provenance_json,'$.source.finalizationId')=?")
+  .pluck().all(ch2Source.finalizationId)).toEqual(['石阶下'])
+ expect(f.db.prepare("SELECT value FROM character_continuity_events WHERE aspect='relation' AND json_extract(provenance_json,'$.source.finalizationId')=?")
+  .pluck().all(ch2Source.finalizationId)).toEqual(['结盟'])
+ expect(listOpenFinalizedCharacterRepairs(f.db)).toEqual([
+  expect.objectContaining({
+   finalizationId: ch2Source.finalizationId,
+   kind: 'partial',
+   appliedCharacterNames: ['林岚'],
+   failedItems: [expect.objectContaining({ characterId: 'character-shen', characterName: '沈砚', code: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' })],
+  }),
+ ])
+
+ replyText = JSON.stringify({
+  updates: [
+   { characterId: 'character-lan', currentState: { location: '北塔顶层', recentEvents: '登上北塔顶层' }, evidence: { text: '林岚登上北塔顶层。' } },
+  ],
+  relations: [],
+ })
+ const cleanRefresh = f.owner.beginFinalizationGeneration({ slot: ch2CardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ const cleanExec = await f.owner.executeFinalizationGeneration({ handle: cleanRefresh.view.handle })
+ f.owner.commitFinalizationGeneration({ handle: cleanRefresh.view.handle, artifact: f.artifactOf(cleanExec) })
+ expect(f.db.prepare('SELECT cs_location FROM characters WHERE character_id=?').pluck().get('character-shen')).toBe('')
+ expect(f.db.prepare("SELECT value FROM character_continuity_events WHERE aspect='relation' AND json_extract(provenance_json,'$.source.finalizationId')=?")
+  .pluck().all(ch2Source.finalizationId)).toEqual([])
+ expect(listOpenFinalizedCharacterRepairs(f.db)).toEqual([])
+})
+
+it('#1672 合法角色仅命中保护字段生成 candidate（applied=0）时待修记录不虚报已更新角色', async () => {
+ const content = '林岚走进北塔。沈砚站在石阶下。'
+ const f = fixture(async (_req, opts) => {
+  opts.onVisible({
+   kind: 'delta',
+   text: JSON.stringify({
+    updates: [
+     { characterId: 'character-lan', currentState: { location: '北塔' }, evidence: { text: '林岚走进北塔。' } },
+     { characterId: 'character-shen', currentState: { location: '石阶下' } },
+    ],
+   }),
+  })
+  return { finishReason: 'stop', usage: null }
+ }, {
+  content,
+  secondCharacter: true,
+  seed: db => {
+   db.prepare("UPDATE characters SET cs_location='旧城驿站', cs_provenance='{}' WHERE character_id='character-lan'").run()
+  },
+ })
+ const source = f.prepared.context.source
+ SummaryRepository.saveFinalizedContinuity({
+  draftId: source.draftId,
+  chapterNumber: 1,
+  chapterNotes: '林岚走进北塔。',
+  facts: [],
+  projectionGeneration: 0,
+  source,
+ }, f.db)
+ const cardsSlot: FinalizationGenerationSlot = { source, stepKey: 'character_cards' }
+ const cardsBegin = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' })
+ const cardsExec = await f.owner.executeFinalizationGeneration({ handle: cardsBegin.view.handle })
+ const runs = new GenerationRunRepository(() => f.db)
+ const characters = new CharacterProposalService(f.db, 'project', (src, forWrite) =>
+  proveCharacterProposal(f.db, runs, 'project', src, forWrite, () => {}),
+ )
+ const finalizations = new FinalizationGeneration(f.db, runs, 'project', characters)
+ const receipt = finalizations.commit(cardsBegin.view.handle, f.artifactOf(cardsExec), characters, () => {}, { allowPartialCommit: true })
+
+ expect(receipt).toMatchObject({ success: true, stepKey: 'character_cards', applied: 0 })
+ if (receipt.stepKey !== 'character_cards') throw new Error('unexpected stepKey')
+ expect(receipt.candidates).toHaveLength(1)
+ expect(receipt.appliedCharacterIds).toBeUndefined()
+ expect(listOpenFinalizedCharacterRepairs(f.db)).toEqual([
+  expect.objectContaining({
+   finalizationId: source.finalizationId,
+   appliedCharacterNames: [],
+   summary: '已保留有效部分，暂无新增字段变更，另有 1 项待补修',
+  }),
+ ])
+})
+
+it('#1672 未封存补修槽位在途/可提交/失败重试以及非生效 sealedEffect 前序换模型均保持一致不顶号', async () => {
+ const content = '林岚走进北塔。沈砚留在石阶下。'
+ let releaseInFlight!: () => void
+ let enteredInFlight!: () => void
+ const inFlightPause = new Promise<void>(resolve => { releaseInFlight = resolve })
+ const inFlightStarted = new Promise<void>(resolve => { enteredInFlight = resolve })
+ let cardsMode: 'hang' | 'fail' | 'ok' = 'hang'
+ const f = fixture(async (request, opts) => {
+  const isCards = (request as { task: { purpose: string } }).task.purpose.includes('character')
+  if (!isCards) {
+   opts.onVisible({ kind: 'delta', text: '林岚走进北塔。' })
+   return { finishReason: 'stop', usage: null }
+  }
+  if (cardsMode === 'hang') {
+   enteredInFlight()
+   await inFlightPause
+   opts.onVisible({ kind: 'delta', text: JSON.stringify({ updates: [{ characterId: 'character-lan', currentState: { location: '北塔' }, evidence: { text: '林岚走进北塔。' } }] }) })
+   return { finishReason: 'stop', usage: null }
+  }
+  if (cardsMode === 'fail') {
+   opts.onVisible({ kind: 'delta', text: '坏JSON{{{' })
+   return { finishReason: 'stop', usage: null }
+  }
+  opts.onVisible({ kind: 'delta', text: JSON.stringify({ updates: [{ characterId: 'character-lan', currentState: { location: '北塔' }, evidence: { text: '林岚走进北塔。' } }] }) })
+  return { finishReason: 'stop', usage: null }
+ }, { content, secondCharacter: true })
+ const source = f.prepared.context.source
+ const notesSlot: FinalizationGenerationSlot = { source, stepKey: 'chapter_notes' }
+ const cardsSlot: FinalizationGenerationSlot = { source, stepKey: 'character_cards' }
+ const notesRun = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'synthetic' })
+ f.owner.commitFinalizationGeneration({ handle: notesRun.view.handle, artifact: f.artifactOf(await f.owner.executeFinalizationGeneration({ handle: notesRun.view.handle })) })
+ upsertFinalizedCharacterRepair(f.db, {
+  finalizationId: source.finalizationId,
+  draftId: source.draftId,
+  chapterNumber: 1,
+  chapterTitle: '北塔',
+  kind: 'circuit-broken',
+  failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+  summary: '待补修',
+  failedItems: [],
+ })
+
+ const pendingRefresh = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic-b', refreshMode: true })
+ const executing = f.owner.executeFinalizationGeneration({ handle: pendingRefresh.view.handle })
+ await inFlightStarted
+ const reusedWhileInFlight = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' })
+ expect(reusedWhileInFlight.view.handle).toEqual(pendingRefresh.view.handle)
+ releaseInFlight()
+ await executing
+
+ const reusedWhenCommittable = f.owner.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic' })
+ expect(reusedWhenCommittable.view.handle).toEqual(pendingRefresh.view.handle)
+
+ const fFail = fixture(async (request, opts) => {
+  const isCards = (request as { task: { purpose: string } }).task.purpose.includes('character')
+  opts.onVisible({ kind: 'delta', text: isCards ? (cardsMode === 'fail' ? '坏JSON{{{' : JSON.stringify({ updates: [{ characterId: 'character-lan', currentState: { location: '北塔' }, evidence: { text: '林岚走进北塔。' } }] })) : '林岚走进北塔。' })
+  return { finishReason: 'stop', usage: null }
+ }, { content, secondCharacter: true })
+ const failSource = fFail.prepared.context.source
+ const failNotes = fFail.owner.beginFinalizationGeneration({ slot: { source: failSource, stepKey: 'chapter_notes' }, modelId: 'synthetic' })
+ fFail.owner.commitFinalizationGeneration({ handle: failNotes.view.handle, artifact: fFail.artifactOf(await fFail.owner.executeFinalizationGeneration({ handle: failNotes.view.handle })) })
+ upsertFinalizedCharacterRepair(fFail.db, {
+  finalizationId: failSource.finalizationId,
+  draftId: failSource.draftId,
+  chapterNumber: 1,
+  chapterTitle: '北塔',
+  kind: 'circuit-broken',
+  failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+  summary: '待补修',
+  failedItems: [],
+ })
+ cardsMode = 'fail'
+ const failCardsSlot: FinalizationGenerationSlot = { source: failSource, stepKey: 'character_cards' }
+ const failedRefresh = fFail.owner.beginFinalizationGeneration({ slot: failCardsSlot, modelId: 'synthetic', refreshMode: true })
+ await fFail.owner.executeFinalizationGeneration({ handle: failedRefresh.view.handle })
+
+ expect(() => fFail.owner.beginFinalizationGeneration({ slot: failCardsSlot, modelId: 'synthetic-b', refreshMode: false }))
+  .toThrow('GENERATION_FINALIZATION_SLOT_INVALID')
+ const retriedAsRefresh = fFail.owner.beginFinalizationGeneration({ slot: failCardsSlot, modelId: 'synthetic-b' })
+ expect(retriedAsRefresh.context.refreshMode).toBe(true)
+ expect(retriedAsRefresh.modelId).toBe('synthetic-b')
+ expect(retriedAsRefresh.view.handle.runId).not.toBe(failedRefresh.view.handle.runId)
+ expect(retriedAsRefresh.view.handle.rootActionId).not.toBe(failedRefresh.view.handle.rootActionId)
+
+ const fExpired = fixture(async (_req, opts) => {
+  opts.onVisible({ kind: 'delta', text: JSON.stringify({ updates: [{ name: '周明', currentState: { location: '北塔' }, evidence: { text: prose } }] }) })
+  return { finishReason: 'stop', usage: null }
+ })
+ const expiredSlot: FinalizationGenerationSlot = { source: fExpired.prepared.context.source, stepKey: 'character_cards' }
+ const sealedRun = fExpired.owner.beginFinalizationGeneration({ slot: expiredSlot, modelId: 'synthetic' })
+ const sealedExec = await fExpired.owner.executeFinalizationGeneration({ handle: sealedRun.view.handle })
+ fExpired.owner.commitFinalizationGeneration({ handle: sealedRun.view.handle, artifact: fExpired.artifactOf(sealedExec) })
+ invalidateContinuityProjectionFrom(fExpired.db, 1)
+
+ const switchedAfterExpired = fExpired.owner.beginFinalizationGeneration({ slot: expiredSlot, modelId: 'synthetic-b' })
+ expect(switchedAfterExpired.modelId).toBe('synthetic-b')
+ expect(switchedAfterExpired.view.handle.runId).not.toBe(sealedRun.view.handle.runId)
+ expect(switchedAfterExpired.view.handle.rootActionId).not.toBe(sealedRun.view.handle.rootActionId)
+})
+
+it('#1672 withPartialFinalizedCharacterCommitScope 拒绝异步 Promise 回调并清理作用域栈', () => {
+ const f = fixture()
+ const fakeArtifact = { artifactId: 'art-1', revision: 1, textHash: textHash('test') }
+ expect(() => withPartialFinalizedCharacterCommitScope(
+  f.db,
+  'run-async',
+  fakeArtifact,
+  (() => Promise.resolve('async-result')) as unknown as () => string,
+ )).toThrow('FINALIZED_CHARACTER_TRANSACTION_REQUIRED')
+ expect(withPartialFinalizedCharacterCommitScope(f.db, 'run-sync', fakeArtifact, () => 'sync-ok')).toBe('sync-ok')
 })

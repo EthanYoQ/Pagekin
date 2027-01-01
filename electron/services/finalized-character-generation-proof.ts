@@ -88,15 +88,26 @@ interface ActivePartialCommitScope {
 
 const activePartialCommitScopes: ActivePartialCommitScope[] = []
 
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (typeof value === 'object' || typeof value === 'function')
+    && value !== null
+    && typeof (value as { then?: unknown }).then === 'function'
+}
+
 export function withPartialFinalizedCharacterCommitScope<T>(
   db: Database.Database,
   runId: string,
   reference: FinalizedCharacterArtifact,
-  fn: () => T,
+  fn: () => T & (T extends PromiseLike<unknown> ? never : unknown),
 ): T {
   activePartialCommitScopes.push({ db, runId, reference: structuredClone(reference) })
   try {
-    return fn()
+    const result = fn()
+    if (isPromiseLike(result)) {
+      void Promise.resolve(result).catch(() => undefined)
+      throw new Error('FINALIZED_CHARACTER_TRANSACTION_REQUIRED')
+    }
+    return result
   } finally {
     activePartialCommitScopes.pop()
   }

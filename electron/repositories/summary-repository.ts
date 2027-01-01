@@ -90,6 +90,7 @@ import {
   readActiveFinalizedCharacterContextFromDb,
   refreshFinalizedContinuityInDb,
   writeFrozenCharacterSnapshot,
+  type RefreshedFinalizedCharacterStateCommitOptions,
 } from './finalized-character-state-refresh'
 import type { ProjectEpoch } from '../../src/shared/source-ref'
 import { RECEIPTED_DRAFT_STATUS_SQL } from '../../src/shared/draft-status'
@@ -251,6 +252,7 @@ export class SummaryRepository {
       )
       if (verified.unresolved.length) throw new Error('FINALIZED_CHARACTER_IDENTITY_REQUIRED')
       const receipt: FinalizedCharacterStateCommitReceipt = { applied: 0, unchanged: 0, candidates: [] }
+      const appliedCharacterIds = new Set<string>()
       const keyItemsRecheckNotices: NonNullable<FinalizedCharacterStateCommitReceipt['keyItemsRecheckNotices']> = []
       for (const update of verified.updates) {
         const captured = context.characters.find(item => item.characterId === update.characterId)!
@@ -333,6 +335,7 @@ export class SummaryRepository {
                 })
                 if (appended) {
                   receipt.applied++
+                  appliedCharacterIds.add(update.characterId)
                   keyItemsChanged = true
                 } else {
                   receipt.unchanged++
@@ -379,6 +382,7 @@ export class SummaryRepository {
             sourceOrder: structuredClone(context.sourceOrder),
           }
           receipt.applied++; changed = true
+          appliedCharacterIds.add(update.characterId)
           if (field === 'keyItems') keyItemsChanged = true
         }
         if (changed) updateCharacterStateMeta(db, update.characterId, provenance, context.source.chapterNumber)
@@ -393,6 +397,7 @@ export class SummaryRepository {
           if (notice) keyItemsRecheckNotices.push(notice)
         }
       }
+      if (appliedCharacterIds.size > 0) receipt.appliedCharacterIds = [...appliedCharacterIds]
       if (keyItemsRecheckNotices.length) receipt.keyItemsRecheckNotices = keyItemsRecheckNotices
       if (receipt.candidates.length) {
         SummaryRepository.saveFinalizedCharacterStateCandidates({
@@ -415,9 +420,10 @@ export class SummaryRepository {
     database = getProjectDb(),
     originProjectId?: string,
     refreshToken?: string,
+    options?: RefreshedFinalizedCharacterStateCommitOptions,
   ): FinalizedCharacterStateCommitReceipt {
     if (!database) throw new Error('PROJECT_NOT_OPEN')
-    return commitRefreshedFinalizedCharacterStatesInDb(context, response, database, originProjectId, refreshToken)
+    return commitRefreshedFinalizedCharacterStatesInDb(context, response, database, originProjectId, refreshToken, options)
   }
 
   static listPendingFinalizedCharacterStateCandidates(database = getProjectDb()): PendingFinalizedCharacterStateCandidateSummary[] {

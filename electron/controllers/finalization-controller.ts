@@ -125,7 +125,7 @@ export function registerFinalizationController(): void {
   handle('finalization:character-repairs-record', async (_event, input: unknown, context: unknown) => {
     const db = requireAuthorizedProjectDb(context)
     if (!isFinalizedCharacterRepairRecordInput(input)) {
-      throw new Error('FINALIZATION_CHARACTER_REPAIR_INVALID')
+      throw new Error('FINALIZED_CHARACTER_UPDATES_INVALID')
     }
     return upsertFinalizedCharacterRepair(db, input)
   })

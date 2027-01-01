@@ -141,15 +141,44 @@ export function updateCharacterStateMeta(
     WHERE character_id=?`).run(JSON.stringify(provenance), updatedChapter, updatedChapter, characterId)
 }
 
+export interface DerivedContinuityDeleteScope {
+  stateCharacterIds?: readonly string[]
+  relationPairs?: ReadonlyArray<{ sourceId: string; targetId: string }>
+}
+
 export function deleteDerivedContinuityForFinalization(
   db: BetterSqlite3.Database,
   finalizationId: string,
+  scope?: DerivedContinuityDeleteScope,
 ): boolean {
   requireTransaction(db)
-  const result = db.prepare(`DELETE FROM character_continuity_events
-    WHERE json_extract(provenance_json,'$.kind')='derived'
-      AND json_extract(provenance_json,'$.source.finalizationId')=?`).run(finalizationId)
-  return result.changes > 0
+  if (!scope) {
+    const result = db.prepare(`DELETE FROM character_continuity_events
+      WHERE json_extract(provenance_json,'$.kind')='derived'
+        AND json_extract(provenance_json,'$.source.finalizationId')=?`).run(finalizationId)
+    return result.changes > 0
+  }
+  let changed = false
+  if (scope.stateCharacterIds && scope.stateCharacterIds.length > 0) {
+    const result = db.prepare(`DELETE FROM character_continuity_events
+      WHERE aspect <> 'relation'
+        AND json_extract(provenance_json,'$.kind')='derived'
+        AND json_extract(provenance_json,'$.source.finalizationId')=?
+        AND subject_id IN (SELECT value FROM json_each(?))`).run(finalizationId, JSON.stringify(scope.stateCharacterIds))
+    if (result.changes > 0) changed = true
+  }
+  if (scope.relationPairs && scope.relationPairs.length > 0) {
+    const deletePair = db.prepare(`DELETE FROM character_continuity_events
+      WHERE aspect = 'relation'
+        AND json_extract(provenance_json,'$.kind')='derived'
+        AND json_extract(provenance_json,'$.source.finalizationId')=?
+        AND ((subject_id = ? AND target_id = ?) OR (subject_id = ? AND target_id = ?))`)
+    for (const pair of scope.relationPairs) {
+      const result = deletePair.run(finalizationId, pair.sourceId, pair.targetId, pair.targetId, pair.sourceId)
+      if (result.changes > 0) changed = true
+    }
+  }
+  return changed
 }
 
 export function appendDerivedCharacterStateNode(

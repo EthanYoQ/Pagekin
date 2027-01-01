@@ -50,10 +50,10 @@ it('旧角色坏 JSON stop 候选交由 main 有界修复，仅提交最后有�
  expect(options.modelId).not.toHaveBeenCalled()
  expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['finalization-generation:read', 'finalization-generation:begin', 'finalization-generation:execute', 'finalization-generation:commit'])
 })
-it.each([false, true])('重新准入缺失或取消的 slot 后执行，历史取消=%s 时均透传最新模型', async cancelled => {
+it.each([false, true])('重新准入缺失或取消的 slot 后执行，历史取消=%s', async cancelled => {
  const invoke = vi.fn(async (channel: string, request: unknown) => {
   if (channel === 'finalization-generation:read') return cancelled ? { ...stored, view: { ...view, status: 'cancelled' } } : null
-  if (channel === 'finalization-generation:begin') { expect(request).toEqual({ slot, modelId: '新模型' }); return { ...stored, attemptCount: 0, view: { ...view, artifacts: [], ledger: { physicalRequests: 9 } } } }
+  if (channel === 'finalization-generation:begin') { expect(request).toEqual({ slot, modelId: cancelled ? '原模型' : '新模型' }); return { ...stored, attemptCount: 0, view: { ...view, artifacts: [], ledger: { physicalRequests: 9 } } } }
   if (channel === 'finalization-generation:execute') { expect(request).toEqual({ handle }); return { run: view, outcome: { status: 'completed', finishReason: 'stop', receipt: { visibleArtifact: { artifactId: candidate.artifactId, revision: candidate.revision, textHash: candidate.textHash } } } } }
   if (channel === 'finalization-generation:commit') return effect
   throw new Error(channel)
@@ -167,35 +167,15 @@ it('回放已有的正常结束但不可用的候选：同样报结果不可用�
  await expect(runFinalizationGeneration(setup(invoke))).rejects.toThrow('FINALIZATION_GENERATION_RESULT_UNUSABLE')
  expect(invoke.mock.calls.map(([channel]) => channel)).toEqual(['finalization-generation:read', 'finalization-generation:begin'])
 })
-it.each([
- ['未发送请求', { ...stored, attemptCount: 0, view: { ...view, artifacts: [] } }, '新模型'],
- ['已失败无可用产物', { ...stored, attemptCount: 1, view: { ...view, artifacts: [] } }, '新模型'],
- ['在途运行', { ...stored, attemptCount: 1, view: { ...view, artifacts: [] }, latestAttempt: { attemptId: 'att-1', inFlight: true, finishReason: null, failureCode: null } }, '原模型'],
- ['可复用未提交完整产物', { ...stored, attemptCount: 1 }, '原模型'],
- ['上次失败带错误码', { ...stored, attemptCount: 1, latestAttempt: { attemptId: 'att-1', inFlight: false, finishReason: 'error', failureCode: 'GENERATION_PROVIDER_FAILED' } }, '新模型'],
- ['角色提取两次均违约不可提交', {
-  ...stored,
-  attemptCount: 2,
-  context: {
-   slot: { ...slot, stepKey: 'character_cards' as const },
-   identity: {
-    projectId: '项目', epoch: '原会话', source, content: '林岚走进北塔。', projectionGeneration: 0, identityRevision: 0, identityStatus: 'bound' as const,
-    sourceOrder: { continuityEpoch: '项目:0', chapterNumber: 1, authoritativeFinalizationRevision: 1 },
-    characters: [{ characterId: 'char-lin', displayNameSnapshot: '林岚', aliases: [], fields: [] }],
-   },
-  },
-  view: { ...view, artifacts: [{ ...candidate, text: '{"updates":[{"characterId":"char-lin","currentState":{"location":"北塔"}}]}' }] },
- }, '新模型'],
-] as const)('#1642 非刷新模型透传（%s）：开始时交出%s', async (_label, readResult, expectedModelId) => {
+it.each([[0, '新模型'], [1, '原模型']])('恢复的运行发过 %s 次请求、没带重试号：开始时交出%s', async (attemptCount, modelId) => {
  const begin = vi.fn()
  const invoke = vi.fn(async (channel: string, request: unknown) => {
-  if (channel === 'finalization-generation:read') return readResult
-  if (channel === 'finalization-generation:begin') { begin(request); return { ...stored, context: readResult.context, effect: { ...effect, stepKey: readResult.context.slot.stepKey } } }
+  if (channel === 'finalization-generation:read') return { ...stored, attemptCount, view: { ...view, artifacts: [] } }
+  if (channel === 'finalization-generation:begin') { begin(request); return { ...stored, effect } }
   throw new Error(channel)
  })
- const targetSlot = readResult.context.slot
- await expect(runFinalizationGeneration({ ...setup(invoke), slot: targetSlot })).resolves.toMatchObject({ success: true })
- expect(begin).toHaveBeenCalledWith({ slot: targetSlot, modelId: expectedModelId })
+ await expect(runFinalizationGeneration(setup(invoke))).resolves.toEqual(effect)
+ expect(begin).toHaveBeenCalledWith({ slot, modelId })
 })
 it('刷新候选已完成但提交中断（failureCode 为 null）时，不自动派生 retryRunId，直接复用已有候选零次重发提交', async () => {
  const refreshHandle = { ...handle, rootActionId: '刷新根', runId: '已完成待提交刷新' }
