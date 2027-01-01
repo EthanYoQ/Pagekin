@@ -2545,6 +2545,71 @@ describe('StructuredBatchExecutor seam', () => {
       'chapter-blueprints:compact-single',
     ])
   })
+
+  it('records failedItemKeys for the exact batch that hits output_limit after earlier batches succeed', async () => {
+    const items = Array.from({ length: 10 }, (_, index) => index + 1)
+    let call = 0
+    const singleFail = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: {
+        complete: vi.fn<GenerationSession['complete']>(async task => {
+          call += 1
+          const { items: batchItems } = taskPayload(task)
+          if (batchItems.every(number => number <= 3)) {
+            return batchOutcome(blueprintJson(batchItems), call, 100, call * 100, 'stop')
+          }
+          return batchOutcome('{"blueprints":[', call, 100, call * 100, 'length')
+        }),
+      },
+      writingLanguage: 'zh-CN',
+    }).execute({
+      items,
+      batches: [[1, 2, 3], [4, 5, 6], [7, 8, 9, 10]],
+      limits: { maxBatchItems: 4, maxCompactSingleFallbacks: 10 },
+    })
+    expect(singleFail).toMatchObject({
+      ok: false,
+      validatedItems: [
+        { chapterNumber: 1 },
+        { chapterNumber: 2 },
+        { chapterNumber: 3 },
+      ],
+      failure: {
+        code: 'limit_exceeded',
+        reason: 'output_limit',
+        failedItemKeys: [4],
+      },
+    })
+
+    let stopCall = 0
+    const rangeStop = await createRuntimeStructuredBatchExecutor({
+      contract: blueprintContract,
+      session: {
+        complete: vi.fn<GenerationSession['complete']>(async task => {
+          stopCall += 1
+          const { items: batchItems } = taskPayload(task)
+          if (batchItems.every(number => number <= 3)) {
+            return batchOutcome(blueprintJson(batchItems), stopCall, 100, stopCall * 100, 'stop')
+          }
+          return batchOutcome('{"blueprints":[', stopCall, 100, stopCall * 100, 'length')
+        }),
+      },
+      writingLanguage: 'zh-CN',
+      onBeforePostDispatchLengthRecovery: async () => 'stop',
+    }).execute({
+      items,
+      batches: [[1, 2, 3], [4, 5], [6, 7, 8, 9, 10]],
+      limits: { maxBatchItems: 5, maxCompactSingleFallbacks: 10 },
+    })
+    expect(rangeStop).toMatchObject({
+      ok: false,
+      failure: {
+        code: 'limit_exceeded',
+        reason: 'output_limit',
+        failedItemKeys: [4, 5],
+      },
+    })
+  })
 })
 it('failure exposes only fully validated items, never the later JSON fragment', async () => {
   const executor = createStructuredBatchExecutor({ contract: blueprintContract, session: createSession(async request => request.items[0] === 1

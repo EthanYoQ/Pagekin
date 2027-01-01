@@ -46,7 +46,7 @@ import { authorChapterTitle } from '../../chapter-retitle-rules'
 import type { WritingLanguage } from '../../../shared/writing-language'
 import { withoutBlueprintBridge } from '../../../shared/blueprint-bridge-fields'
 import { GenerationAttemptError, TerminalProviderFailureError, type GenerationAttemptReceipt } from '../../generation/generation-harness'
-import { createStructuredBatchExecutor, type StructuredBatchContract } from '../structured-batch-executor'
+import { createStructuredBatchExecutor, type StructuredBatchContract, type StructuredItemKey } from '../structured-batch-executor'
 import type { ChapterBlueprint } from '../directory-workflow'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
 import type {
@@ -768,9 +768,11 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
 }
 
 
+type OutputLimitDetailKind = 'modelLimit' | 'limit' | 'model' | 'plain'
+
 const BLUEPRINT_OUTPUT_LIMIT_KEYS: Readonly<Record<
   'chapter' | 'range',
-  Readonly<Record<'modelLimit' | 'limit' | 'model' | 'plain', Readonly<Record<'reasoning' | 'standard', MessageKey>>>>
+  Readonly<Record<OutputLimitDetailKind, Readonly<Record<'reasoning' | 'standard', MessageKey>>>>
 >> = {
   chapter: {
     modelLimit: {
@@ -832,26 +834,67 @@ function resolveEffectiveMaxOutputTokens(
   return profileCaps.length > 0 ? Math.min(...profileCaps) : undefined
 }
 
+function trimmedImportRecoveryModelId(context: WorkflowContext): string | undefined {
+  const raw = context.data.importRecoveryModelId
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function resolveOutputLimitDetailKind(
+  modelName: string | undefined,
+  effectiveMaxOutputTokens: number | undefined,
+): OutputLimitDetailKind {
+  if (modelName && effectiveMaxOutputTokens !== undefined) return 'modelLimit'
+  if (effectiveMaxOutputTokens !== undefined) return 'limit'
+  if (modelName) return 'model'
+  return 'plain'
+}
+
+function hasActiveReasoningEvidence(attempt: GenerationAttemptReceipt | undefined): boolean {
+  const reasoningEvents = attempt?.diagnostics?.reasoningEvents
+  if (typeof reasoningEvents === 'number' && reasoningEvents > 0) return true
+  const reasoningTokens = attempt?.usage?.reasoningTokens
+  if (typeof reasoningTokens === 'number' && reasoningTokens > 0) return true
+  return false
+}
+
+function resolveFailedBlueprintChapterRange(
+  orderedChapters: readonly ImportedChapter[],
+  validatedItems: readonly ChapterBlueprint[],
+  failedItemKeys: readonly StructuredItemKey[] | undefined,
+): { firstChapter: number; lastChapter: number } {
+  const orderedNumbers = new Set(orderedChapters.map(chapter => chapter.number))
+  const failedNumbers = (failedItemKeys ?? [])
+    .filter((key): key is number => typeof key === 'number' && orderedNumbers.has(key))
+    .sort((left, right) => left - right)
+  if (failedNumbers.length > 0) {
+    return { firstChapter: failedNumbers[0]!, lastChapter: failedNumbers.at(-1)! }
+  }
+  const validatedNumbers = new Set(validatedItems.map(item => item.chapterNumber))
+  const firstRemaining = orderedChapters.find(chapter => !validatedNumbers.has(chapter.number))
+    ?? orderedChapters[0]!
+  return { firstChapter: firstRemaining.number, lastChapter: firstRemaining.number }
+}
+
 function describeBlueprintOutputLimitFailure(
   orderedChapters: readonly ImportedChapter[],
   validatedItems: readonly ChapterBlueprint[],
+  failedItemKeys: readonly StructuredItemKey[] | undefined,
   attempts: readonly GenerationAttemptReceipt[],
   context: WorkflowContext,
 ): { note: AuthorNote; logZh: string; logEn: string } {
-  const validatedNumbers = new Set(validatedItems.map(item => item.chapterNumber))
-  const remainingChapters = orderedChapters.filter(chapter => !validatedNumbers.has(chapter.number))
-  const targetChapters = remainingChapters.length > 0 ? remainingChapters : orderedChapters
-  const firstChapter = targetChapters[0]!.number
-  const lastChapter = targetChapters.at(-1)!.number
+  const { firstChapter, lastChapter } = resolveFailedBlueprintChapterRange(
+    orderedChapters,
+    validatedItems,
+    failedItemKeys,
+  )
   const isSingle = firstChapter === lastChapter
   const lastAttempt = [...attempts].reverse().find(attempt => attempt.finishReason === 'length')
     ?? attempts.at(-1)
   const llmState = useLLMStore.getState()
-  const recoveryModelId = typeof context.data.importRecoveryModelId === 'string' && context.data.importRecoveryModelId.trim()
-    ? context.data.importRecoveryModelId.trim()
-    : undefined
   const modelId = lastAttempt?.model?.id?.trim()
-    || recoveryModelId
+    || trimmedImportRecoveryModelId(context)
     || context.generationModelId?.trim()
     || routeModelId('import-blueprints')
     || llmState.defaultModelId?.trim()
@@ -861,22 +904,12 @@ function describeBlueprintOutputLimitFailure(
     : undefined
   const modelName = profile?.name?.trim() || profile?.modelName?.trim() || undefined
   const effectiveMaxOutputTokens = resolveEffectiveMaxOutputTokens(lastAttempt, profile)
-  const reasoningActive = (typeof lastAttempt?.usage?.reasoningTokens === 'number' && lastAttempt.usage.reasoningTokens > 0)
-    || lastAttempt?.capabilities?.reasoning === true
-    || (lastAttempt?.capabilities?.reasoning === undefined
-      && profile?.capabilities?.reasoning === true
-      && profile.reasoningOverride !== 'off')
+  const reasoningActive = hasActiveReasoningEvidence(lastAttempt)
   const scope = isSingle ? 'chapter' : 'range'
-  const detailKind = modelName && effectiveMaxOutputTokens !== undefined
-    ? 'modelLimit'
-    : effectiveMaxOutputTokens !== undefined
-      ? 'limit'
-      : modelName
-        ? 'model'
-        : 'plain'
+  const detailKind = resolveOutputLimitDetailKind(modelName, effectiveMaxOutputTokens)
   const key = BLUEPRINT_OUTPUT_LIMIT_KEYS[scope][detailKind][reasoningActive ? 'reasoning' : 'standard']
   const params: NoteParams = {
-    ...(isSingle ? { chapter: firstChapter } : { start: firstChapter, end: lastChapter }),
+    ...(isSingle ? { chapter: firstChapter } : { range: authorOwned(`${firstChapter}–${lastChapter}`) }),
     ...(modelName ? { model: authorOwned(modelName) } : {}),
     ...(effectiveMaxOutputTokens !== undefined ? { limit: effectiveMaxOutputTokens } : {}),
   }
@@ -977,9 +1010,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
-    const planningModelId = typeof context.data.importRecoveryModelId === 'string' && context.data.importRecoveryModelId.trim()
-      ? context.data.importRecoveryModelId.trim()
-      : context.generationModelId
+    const planningModelId = trimmedImportRecoveryModelId(context) ?? context.generationModelId
     const planned = planImportBlueprintBatches(orderedChapters, planningModelId)
     if (planned.oversizedChapters.length > 0) {
       throw authorError(context.interfaceLocale, {
@@ -1155,6 +1186,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         const outputLimit = describeBlueprintOutputLimitFailure(
           orderedChapters,
           batch.validatedItems,
+          batch.failure.failedItemKeys,
           batch.receipt.attempts,
           context,
         )

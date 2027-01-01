@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fixtureArtifact } from '../../../../../test/helpers/generation-outcome'
 import type { BlueprintRangeCommitReceipt, BlueprintRangeCommitRequest } from '../../../../../electron/repositories/blueprint-repository'
 import { failureText, importFailureRecordOf, reasonOf, wireFailure } from '../../../../i18n/app-errors'
+import { enUS } from '../../../../i18n/messages/en-US'
+import { jaJP } from '../../../../i18n/messages/ja-JP'
+import { zhCN } from '../../../../i18n/messages/zh-CN'
 import { shown } from '../../../../i18n/__tests__/shown-locale'
 import type { InterfaceLocale } from '../../../../i18n/types'
 import type { ImportGenerationContext, ImportGenerationSlot } from '../../../../shared/import-generation'
@@ -138,6 +141,7 @@ function makeAttemptReceipt(
     capabilityMaxOutputTokens: number
     reasoning?: boolean | null
     reasoningTokens?: number
+    reasoningEvents?: number
   },
 ): GenerationAttemptReceipt {
   return {
@@ -151,7 +155,7 @@ function makeAttemptReceipt(
     capabilities: {
       contextWindowTokens: 32768,
       maxOutputTokens: options.capabilityMaxOutputTokens,
-      reasoning: options.reasoning ?? false,
+      reasoning: options.reasoning === undefined ? false : options.reasoning,
       structuredOutput: true,
       usage: true,
       source: {
@@ -170,6 +174,20 @@ function makeAttemptReceipt(
       deadlineAt: 9999999999999,
     },
     finishReason,
+    ...(options.reasoningEvents !== undefined
+      ? {
+          diagnostics: {
+            startedAt: 1,
+            elapsedMs: 1200,
+            firstResponseMs: 100,
+            lastResponseMs: 1200,
+            lastOutputMs: 1200,
+            phase: 'complete' as const,
+            visibleEvents: 3,
+            reasoningEvents: options.reasoningEvents,
+          },
+        }
+      : {}),
     ...(options.reasoningTokens !== undefined
       ? {
           usage: {
@@ -544,17 +562,17 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
   })
 
   it.each([
-    ['zh-CN', 'author-manuscript', '第 3 章', 'DeepSeek-R1', '4096', '关思考', '继续导入', '原稿已保存，还差蓝图'],
+    ['zh-CN', 'author-manuscript', '第3章', 'DeepSeek-R1', '输出上限（4096）', '思考占额', '到设置', '原稿已保存，还差蓝图'],
     ['en-US', 'reference', 'Chapter 3', 'DeepSeek-R1', '4096', 'reasoning', 'Continue import', 'Some blueprints are still missing'],
     ['ja-JP', 'author-manuscript', '第3章', 'DeepSeek-R1', '4096', '思考', '取り込みを再開', 'ブループリントが一部未作成です'],
-  ] as const)('单章超限在 %s（%s）返回精准三语报错（含章号、模型名、实际单次输出上限、思考提示与继续导入），不退回泛化文案', async (
+  ] as const)('单章超限在 %s（%s）返回精准三语报错（含章号、模型名、实际单次输出上限、思考原因与设置入口），不退回泛化文案', async (
     locale,
     purpose,
     expectedChapter,
     expectedModel,
     expectedLimit,
     expectedReasoning,
-    expectedResume,
+    expectedAction,
     forbiddenFallback,
   ) => {
     const model = makeModel({
@@ -609,7 +627,7 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
               maxRequestedOutputTokensPerAttempt: 4096,
               capabilityMaxOutputTokens: 16384,
               reasoning: true,
-              reasoningTokens: 2800,
+              reasoningEvents: 14,
             }),
           },
         }
@@ -631,9 +649,13 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
     expect(message).toContain(expectedModel)
     expect(message).toContain(expectedLimit)
     expect(message).toContain(expectedReasoning)
-    expect(message).toContain(expectedResume)
+    expect(message).toContain(expectedAction)
     expect(message).not.toContain(forbiddenFallback)
     expect(message).not.toMatch(/[{}]/u)
+    if (locale === 'zh-CN') {
+      expect(message).not.toContain('/')
+      expect(message).toContain('关思考')
+    }
     if (locale === 'en-US') {
       expect(message).not.toMatch(HAN)
       expect(message).not.toMatch(BARE_CODE)
@@ -683,6 +705,7 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
               maxRequestedOutputTokensPerAttempt: 16384,
               capabilityMaxOutputTokens: 8192,
               reasoning: false,
+              reasoningEvents: 0,
             }),
           },
         }
@@ -697,19 +720,200 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
       callbacks: { log: vi.fn(), appendText: vi.fn(), setProgress: vi.fn() },
     }).then(() => null, error => error)
 
-    expect((caught as Error).message).toContain('第 2 章')
+    expect((caught as Error).message).toContain('第2章')
     expect((caught as Error).message).toContain('Standard 8K')
-    expect((caught as Error).message).toContain('8192')
+    expect((caught as Error).message).toContain('输出上限（8192）')
+    expect((caught as Error).message).toContain('到设置')
     expect((caught as Error).message).not.toContain('16384')
     expect((caught as Error).message).not.toContain('关思考')
-    expect((caught as Error).message).toContain('继续导入')
+    expect((caught as Error).message).not.toContain('思考占额')
   })
 
   it.each([
-    ['zh-CN', '第 1–3 章', '继续导入'],
+    [
+      '硅基流动/自定义思考模型（usage 缺失、capabilities.reasoning=null、diagnostics.reasoningEvents=12）命中思考分支',
+      { reasoning: null, reasoningEvents: 12, reasoningOverride: 'auto' as const },
+      true,
+    ],
+    [
+      '官方预设思考模型已关思考（usage 缺失、capabilities.reasoning=true、diagnostics.reasoningEvents=0、reasoningOverride=off）走标准分支',
+      { reasoning: true, reasoningEvents: 0, reasoningOverride: 'off' as const },
+      false,
+    ],
+    [
+      '官方预设思考模型缺少单次尝试思考证据（usage 缺失、capabilities.reasoning=true、diagnostics 缺失）走标准分支',
+      { reasoning: true, reasoningEvents: undefined, reasoningOverride: 'auto' as const },
+      false,
+    ],
+  ] as const)('按主进程真实 outcomeOf 回执判定思考分支：%s', async (_label, scenario, expectReasoning) => {
+    const model = makeModel({
+      id: 'siliconflow-v4',
+      name: 'DeepSeek-V4-Flash',
+      maxTokens: 4096,
+      reasoningOverride: scenario.reasoningOverride,
+      capabilities: {
+        contextWindowTokens: 65536,
+        maxOutputTokens: 16384,
+        reasoning: scenario.reasoning === true,
+        structuredOutput: true,
+        usage: true,
+      },
+    })
+    useLLMStore.setState({ models: [model], defaultModelId: model.id, stageModelIds: {} })
+    const slot: ImportGenerationSlot = { runId: 'import-run-reasoning', stage: 'blueprints', batchId: '4-4-44444444' }
+    const frozen = makeFrozenContext(slot, [{ number: 4, title: '迷雾', content: '第四章正文。' }])
+    const view = makeView('run-reasoning-evidence', 'root-reasoning')
+
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        on: () => () => {},
+        invoke: vi.fn(async (channel: string) => {
+          if (channel === 'import-generation:read') {
+            return { view, modelId: model.id, frozenContext: frozen, blueprintRetryMode: 'compact-single' as const }
+          }
+          if (channel === 'generation:read') return view
+          if (channel === 'import-generation:execute') {
+            return {
+              run: view,
+              outcome: {
+                status: 'incomplete',
+                content: '{"blueprints":[{"chapterNumber":4',
+                finishReason: 'length',
+                receipt: makeAttemptReceipt(0, '{"blueprints":[{"chapterNumber":4', 'length', {
+                  modelId: model.id,
+                  maxRequestedOutputTokensPerAttempt: 4096,
+                  capabilityMaxOutputTokens: 16384,
+                  reasoning: scenario.reasoning,
+                  ...(scenario.reasoningEvents !== undefined ? { reasoningEvents: scenario.reasoningEvents } : {}),
+                }),
+              },
+            }
+          }
+          throw new Error(`unexpected channel: ${channel}`)
+        }),
+      },
+    })
+
+    const caught = await new InferBlueprintsPerChapterCommand(undefined, undefined, false, true).execute({
+      step: {},
+      context: makeContext(slot, { locale: 'zh-CN' }),
+      callbacks: { log: vi.fn(), appendText: vi.fn(), setProgress: vi.fn() },
+    }).then(() => null, error => error)
+
+    const message = (caught as Error).message
+    expect(message).toContain('第4章')
+    expect(message).toContain('DeepSeek-V4-Flash')
+    expect(message).toContain('输出上限（4096）')
+    expect(message).toContain('到设置')
+    if (expectReasoning) {
+      expect(message).toContain('思考占额')
+      expect(message).toContain('关思考')
+    } else {
+      expect(message).not.toContain('思考占额')
+      expect(message).not.toContain('关思考')
+    }
+  })
+
+  it('多批 50 章导入在第 4 章单章超限时精准报第4章而非第4–50章', async () => {
+    const model = makeModel({
+      id: 'batch-50-model',
+      name: 'Batch 8K',
+      maxTokens: 8192,
+      capabilities: {
+        contextWindowTokens: 128000,
+        maxOutputTokens: 8192,
+        reasoning: false,
+        structuredOutput: true,
+        usage: true,
+      },
+    })
+    useLLMStore.setState({ models: [model], defaultModelId: model.id, stageModelIds: {} })
+    const chapters = Array.from({ length: 50 }, (_, index) => ({
+      number: index + 1,
+      title: `第${index + 1}章`,
+      content: `第${index + 1}章正文。`,
+      wordCount: 8,
+    }))
+    let callCount = 0
+    const complete = vi.fn(async (task: { messages: readonly { role: string; content: string }[] }) => {
+      callCount += 1
+      const userText = task.messages.find(message => message.role === 'user')?.content ?? ''
+      const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(userText)
+      const requested = match ? match[1]!.split('、').map(Number) : []
+      if (requested.every(number => number <= 3)) {
+        const content = makeBlueprintJson(requested)
+        return {
+          status: 'completed' as const,
+          content,
+          finishReason: 'stop' as const,
+          receipt: makeAttemptReceipt(callCount - 1, content, 'stop', {
+            modelId: model.id,
+            maxRequestedOutputTokensPerAttempt: 8192,
+            capabilityMaxOutputTokens: 8192,
+            reasoning: false,
+            reasoningEvents: 0,
+          }),
+        }
+      }
+      return {
+        status: 'incomplete' as const,
+        content: '{"blueprints":[',
+        finishReason: 'length' as const,
+        receipt: makeAttemptReceipt(callCount - 1, '{"blueprints":[', 'length', {
+          modelId: model.id,
+          maxRequestedOutputTokensPerAttempt: 8192,
+          capabilityMaxOutputTokens: 8192,
+          reasoning: false,
+          reasoningEvents: 0,
+        }),
+      }
+    })
+    const slot50: ImportGenerationSlot = { runId: 'import-run-50', stage: 'blueprints', batchId: '1-50-batch' }
+    const frozen50 = makeFrozenContext(slot50, chapters)
+    const context: WorkflowContext = {
+      runId: 'workflow-50-chapters',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      writingSkills: {},
+      cancelled: false,
+      generationModelId: model.id,
+      data: {
+        importRunPurpose: 'reference',
+        importGenerationSlot: slot50,
+        importRunExecution: { owner: 'importer-50', epoch: 1 },
+        importGenerationContext: frozen50,
+        chapters,
+      },
+    }
+
+    const caught = await new InferBlueprintsPerChapterCommand({
+      createRuntime: async () => ({
+        execute: operation => operation({ session: { complete } }),
+        close: async () => {},
+      }),
+    }).execute({
+      step: {},
+      context,
+      callbacks: { log: vi.fn(), appendText: vi.fn(), setProgress: vi.fn() },
+    }).then(() => null, error => error)
+
+    const message = (caught as Error).message
+    expect(message).toContain('第4章')
+    expect(message).not.toContain('4–50')
+    expect(message).not.toContain('第4–')
+    expect(message).toContain('Batch 8K')
+    expect(message).toContain('输出上限（8192）')
+    expect(message).toContain('到设置')
+  })
+
+  it.each([
+    ['zh-CN', '第1–3章', '到设置'],
     ['en-US', 'Chapters 1–3', 'Continue import'],
     ['ja-JP', '第1–3章', '取り込みを再開'],
-  ] as const)('多章未交接超限在 %s 下精准显示章区间（%s）并可持久化往返', async (locale, expectedRange, expectedResume) => {
+  ] as const)('多章未交接超限在 %s 下精准显示章区间（%s）并可持久化往返', async (locale, expectedRange, expectedAction) => {
     const model = makeModel({ id: 'range-model', name: 'Range 4K', maxTokens: 4096 })
     useLLMStore.setState({ models: [model], defaultModelId: model.id, stageModelIds: {} })
     const slot: ImportGenerationSlot = { runId: 'import-run-range', stage: 'blueprints', batchId: '1-3-11111111.22222222.33333333' }
@@ -737,6 +941,7 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
                   modelId: model.id,
                   maxRequestedOutputTokensPerAttempt: 4096,
                   capabilityMaxOutputTokens: 8192,
+                  reasoningEvents: 0,
                 }),
               },
             }
@@ -756,9 +961,34 @@ describe('Issue #1651 PR-1B: 渲染端续跑透传最新模型 + 防旧槽毒化
     expect(message).toContain(expectedRange)
     expect(message).toContain('Range 4K')
     expect(message).toContain('4096')
-    expect(message).toContain(expectedResume)
+    expect(message).toContain(expectedAction)
+    if (locale === 'zh-CN') {
+      expect(message).toContain('输出上限（4096）')
+      expect(message).not.toContain('/')
+    }
     const persisted = wireFailure(importFailureRecordOf(reasonOf(caught)))
     expect(failureText(shown(locale), persisted)).toBe(message)
+  })
+
+  it('全部 16 条蓝图输出超限中文文案满足 30 字内、零斜杠、含输出上限与到设置，且三语占位符严格对齐', () => {
+    const keys = Object.keys(zhCN).filter(key => key.startsWith('error.importBlueprintOutputLimit')) as Array<keyof typeof zhCN>
+    expect(keys).toHaveLength(16)
+    const placeholdersOf = (copy: string) => [...copy.matchAll(/\{(\w+)\}/gu)].map(match => match[1]!).sort()
+    const copyLength = (copy: string) => [...copy.replace(/\$?\{[^{}]*\}/gu, 'x')].length
+
+    for (const key of keys) {
+      const zh = zhCN[key]
+      const en = enUS[key]
+      const ja = jaJP[key]
+      expect(copyLength(zh), `${key}: ${zh}`).toBeLessThanOrEqual(30)
+      expect(zh, key).toContain('输出上限')
+      expect(zh, key).toContain('到设置')
+      expect(zh, key).not.toContain('/')
+      if (key.endsWith('Reasoning')) expect(zh, key).toContain('思考占额')
+      if (key.slice('error.importBlueprintOutputLimit'.length).includes('Limit')) expect(zh, key).toContain('（{limit}）')
+      expect(placeholdersOf(en), key).toEqual(placeholdersOf(zh))
+      expect(placeholdersOf(ja), key).toEqual(placeholdersOf(zh))
+    }
   })
 
   it('同模型未升配场景回归：保留 #1622 多章拆批交接、单章 compact-single 与同底层模型防绕过语义', async () => {
