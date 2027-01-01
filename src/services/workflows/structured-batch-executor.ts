@@ -194,7 +194,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
   allowPostDispatchIncompleteRetry?: boolean
   onBeforePostDispatchLengthRecovery?: (
     event: StructuredBatchLengthRecoveryEvent<TInput>,
-  ) => Promise<'continue' | 'continue-fresh-run' | 'handoff' | 'stop'>
+  ) => Promise<'continue' | 'continue-fresh-run' | 'retry-normal-fresh-run' | 'handoff' | 'stop'>
   onAttempt?: (receipt: GenerationAttemptReceipt) => void
 }): StructuredBatchExecutor<TInput, TOutput> {
   const { contract, session, writingLanguage } = dependencies
@@ -233,6 +233,7 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
       const validated: TOutput[] = []
       let repairUsed = false
       const compactFallbackKeys = new Set<StructuredItemKey>()
+      const normalFreshRetryKeys = new Set<StructuredItemKey>()
       const recordAttempt = (attempt: GenerationAttemptReceipt): void => {
         attemptReceipts.push(attempt)
         receipt.calls = attemptReceipts.length
@@ -421,6 +422,14 @@ export function createStructuredBatchExecutor<TInput, TOutput>(dependencies: {
                 reason: 'output_limit',
                 failure: { note: OUTPUT_TOO_LONG },
               })
+            }
+            if (action === 'retry-normal-fresh-run') {
+              repairUsed = false
+              if (!normalFreshRetryKeys.has(singleItemKey!)) {
+                normalFreshRetryKeys.add(singleItemKey!)
+                await executeBatch(items)
+                return
+              }
             }
             if (action === 'continue-fresh-run') repairUsed = false
             await runCompactFallback()

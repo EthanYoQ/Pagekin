@@ -1045,7 +1045,7 @@ describe('InferBlueprintsPerChapterCommand', () => {
       step: {},
       context: truncatedContext,
       callbacks: { ...callbacks, log: truncatedLog },
-    })).rejects.toThrow('已导入的都在，还差蓝图')
+    })).rejects.toThrow('第 1 章超输出上限(8192)')
     expect(truncatedLog.mock.calls.flat().join('\n')).toContain('内容太长写不下')
     expect(truncatedResumed.attempts()).toBe(1)
     expect(truncatedResumed.advances()).toBe(0)

@@ -152,31 +152,49 @@ describe('stage routing at the workflow generation seam', () => {
   })
 })
 
-describe('#1293 导入时回放出来的旧运行用的模型已被删', () => {
+describe('#1293 与 #1651 导入槽回放与换模型防毒化', () => {
   const importSelection = (batchId: string): WorkflowMainGenerationSelection => ({ operation: 'import-blueprints', promptKeys: [], skillStages: [], output: 'structured-data',
     importSlot: { runId: 'import', stage: 'blueprints', batchId }, importExecution: { owner: 'importer', epoch: 1 } })
   const stored = (modelId: string) => ({ view, modelId, frozenContext: {} })
 
-  async function replayThenBegin(replayedModelId: string) {
-    mocks.invoke.mockImplementation(async (_session: unknown, channel: string, request: { slot: { batchId: string }; runId?: string }) => {
+  async function replayThenBegin(replayedModelId: string, expectedNextModelId = 'reviewer') {
+    const readRequests: Array<{ slot: { batchId: string }; runId?: string; preferredModelId?: string }> = []
+    mocks.invoke.mockImplementation(async (_session: unknown, channel: string, request: { slot: { batchId: string }; runId?: string; preferredModelId?: string }) => {
       if (channel !== 'import-generation:read') return undefined
+      readRequests.push(request)
       if (request.slot.batchId === 'replayed') return stored(replayedModelId)
-      return request.runId ? stored('reviewer') : null
+      return request.runId ? stored(expectedNextModelId) : null
     })
     const main = transport()
     const workflowContext = context()
     await open(workflowContext, importSelection('replayed'), main.value)
     expect(main.begin).not.toHaveBeenCalled()
+    expect(workflowContext.data.importRecoveryModelId).toBeUndefined()
     await open(workflowContext, importSelection('next'), main.value)
-    return main.begin.mock.calls.map(([, request]) => request.modelId)
+    return {
+      begunModels: main.begin.mock.calls.map(([, request]) => request.modelId),
+      readRequests,
+      finalContextModelId: workflowContext.generationModelId,
+    }
   }
 
   it('下一批的新请求带现在选的模型，不带已删的编号', async () => {
-    expect(await replayThenBegin('gone')).toEqual(['reviewer'])
+    const result = await replayThenBegin('gone', 'reviewer')
+    expect(result.begunModels).toEqual(['reviewer'])
+    expect(result.readRequests.slice(0, 2).map(request => request.preferredModelId)).toEqual(['reviewer', 'reviewer'])
   })
 
-  it('旧运行的模型还在时，下一批照旧沿用它', async () => {
-    expect(await replayThenBegin('writer')).toEqual(['writer'])
+  it('旧模型仍在注册但已切换到新模型时，回放旧已完成槽不毒化下一批', async () => {
+    const result = await replayThenBegin('writer', 'reviewer')
+    expect(result.begunModels).toEqual(['reviewer'])
+    expect(result.finalContextModelId).toBe('reviewer')
+  })
+
+  it('未切换模型时，回放旧已完成槽后下一批照旧沿用同模型', async () => {
+    useLLMStore.setState({ stageModelIds: { review: 'reviewer', planning: 'writer' } })
+    const result = await replayThenBegin('writer', 'writer')
+    expect(result.begunModels).toEqual(['writer'])
+    expect(result.finalContextModelId).toBe('writer')
   })
 })
 

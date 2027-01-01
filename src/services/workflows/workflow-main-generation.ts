@@ -84,25 +84,36 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
     const previousRoot = context.mainGenerationRootHandle, previousRun = context.mainGenerationRunHandle
     const previousModelId = context.generationModelId, previousImportContext = context.data.importGenerationContext
     const previousImportRetryMode = context.data.importBlueprintRetryMode
+    const previousImportRecoveryModelId = context.data.importRecoveryModelId
+    const previousLocalModelId = modelId
     const previousImportOrdinal = importOrdinal, previousImportStage = importStage
     importOrdinal = 0
     importStage = !!intent.importSlot
     let openedView: MainGenerationRunView | undefined
     let begunModelId: string | null = null
     try {
+      const preferredImportModelId = intent.importSlot
+        ? availableGenerationModelId(useLLMStore.getState().models, modelId) ?? routeModelId(selection.operation)
+        : null
+      context.data.importRecoveryModelId = undefined
       const importRecovery = intent.importSlot
         ? await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', {
             slot: intent.importSlot,
             ...(recoverPendingBlueprintSplit ? { recoverPendingBlueprintSplit: true } : {}),
+            ...(preferredImportModelId ? { preferredModelId: preferredImportModelId } : {}),
           })
         : null
       if (importRecovery) {
         if (resumeHandle && resumeHandle.runId !== importRecovery.view.handle.runId) throw new Error('GENERATION_IMPORT_SLOT_CHANGED')
         view = importRecovery.view
-        modelId = importRecovery.modelId
-        context.generationModelId = importRecovery.modelId
         context.data.importGenerationContext = importRecovery.frozenContext
         context.data.importBlueprintRetryMode = importRecovery.blueprintRetryMode
+        if (preferredImportModelId && importRecovery.modelId !== preferredImportModelId) {
+          context.data.importRecoveryModelId = importRecovery.modelId
+        } else {
+          modelId = importRecovery.modelId
+          context.generationModelId = importRecovery.modelId
+        }
       } else if (resumeHandle) {
         const stored = await transport.read(resumeHandle)
         if (context.mainGenerationRootHandle && context.mainGenerationRootHandle.rootActionId !== resumeHandle.rootActionId)
@@ -115,7 +126,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
           throw error
         }) : stored
       } else {
-        if (importStage) modelId = availableGenerationModelId(useLLMStore.getState().models, modelId) ?? routeModelId(selection.operation)
+        if (importStage) modelId = preferredImportModelId
         if (!modelId) throw new Error('GENERATION_MODEL_REQUIRED')
         begunModelId = modelId
         const parent = intent.continueDirectoryOperationId || restartHandle ? undefined : context.mainGenerationRootHandle
@@ -139,6 +150,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         const stored = await ipc.invokeWithProjectSession(projectSession, 'import-generation:read', { slot: intent.importSlot, runId: view.handle.runId })
         if (!stored || stored.view.handle.runId !== view.handle.runId) throw new Error('GENERATION_IMPORT_CONTEXT_REQUIRED')
         context.data.importGenerationContext = stored.frozenContext
+        modelId = stored.modelId
         context.generationModelId = stored.modelId
         context.data.importBlueprintRetryMode = stored.blueprintRetryMode
       } else if (!intent.importSlot) {
@@ -164,6 +176,8 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
       context.generationModelId = previousModelId
       context.data.importGenerationContext = previousImportContext
       context.data.importBlueprintRetryMode = previousImportRetryMode
+      context.data.importRecoveryModelId = previousImportRecoveryModelId
+      modelId = previousLocalModelId
       importOrdinal = previousImportOrdinal
       importStage = previousImportStage
       throw error
@@ -178,6 +192,7 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
   const close = async () => {
     if (closed) return
     closed = true; clearInterval(cancellationTimer)
+    context.data.importRecoveryModelId = undefined
     unsubscribeReasoning?.(); unsubscribeProject(); clearReasoning()
     await cancelPromise
     await inner?.close()

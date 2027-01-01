@@ -1,6 +1,7 @@
 import { authorError, catalogNote, failureText, importStopFailure, resultFailure, titledFailure, titledFallback } from '../../../i18n/app-errors'
+import type { MessageKey } from '../../../i18n/core'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
-import { AuthorError, codeOf, note, type Failure } from '../../../shared/failure'
+import { AuthorError, authorOwned, codeOf, note, type AuthorNote, type Failure, type NoteParams } from '../../../shared/failure'
 import { specificWriteFailure } from '../../specific-write-failure'
 import { IMPORT_SLOT_MAX_REQUESTS } from '../../../shared/import-generation'
 import {
@@ -28,6 +29,8 @@ import {
   type WorkflowGenerationRuntimeDependencies,
 } from './base-command'
 import { useProjectStore } from '../../../stores/project-store'
+import { useLLMStore } from '../../../stores/llm-store'
+import { routeModelId } from '../../model-routing'
 import { composePromptSystemRole, resolvePromptTemplate } from '../../prompt-templates'
 import { ImportPromptBuilder } from '../../prompts/prompt-builder'
 import { ipc } from '../../ipc-client'
@@ -42,7 +45,7 @@ import { promptChapterHeading, promptLanguageText } from '../../prompt-language'
 import { authorChapterTitle } from '../../chapter-retitle-rules'
 import type { WritingLanguage } from '../../../shared/writing-language'
 import { withoutBlueprintBridge } from '../../../shared/blueprint-bridge-fields'
-import { GenerationAttemptError, TerminalProviderFailureError } from '../../generation/generation-harness'
+import { GenerationAttemptError, TerminalProviderFailureError, type GenerationAttemptReceipt } from '../../generation/generation-harness'
 import { createStructuredBatchExecutor, type StructuredBatchContract } from '../structured-batch-executor'
 import type { ChapterBlueprint } from '../directory-workflow'
 import { retryDirectoryCharacterSync } from '../directory-character-sync-recovery'
@@ -765,6 +768,141 @@ export class InferGlobalSettingsCommand extends BaseWorkflowCommand<void> {
 }
 
 
+const BLUEPRINT_OUTPUT_LIMIT_KEYS: Readonly<Record<
+  'chapter' | 'range',
+  Readonly<Record<'modelLimit' | 'limit' | 'model' | 'plain', Readonly<Record<'reasoning' | 'standard', MessageKey>>>>
+>> = {
+  chapter: {
+    modelLimit: {
+      reasoning: 'error.importBlueprintOutputLimitChapterModelLimitReasoning',
+      standard: 'error.importBlueprintOutputLimitChapterModelLimit',
+    },
+    limit: {
+      reasoning: 'error.importBlueprintOutputLimitChapterLimitReasoning',
+      standard: 'error.importBlueprintOutputLimitChapterLimit',
+    },
+    model: {
+      reasoning: 'error.importBlueprintOutputLimitChapterModelReasoning',
+      standard: 'error.importBlueprintOutputLimitChapterModel',
+    },
+    plain: {
+      reasoning: 'error.importBlueprintOutputLimitChapterReasoning',
+      standard: 'error.importBlueprintOutputLimitChapter',
+    },
+  },
+  range: {
+    modelLimit: {
+      reasoning: 'error.importBlueprintOutputLimitRangeModelLimitReasoning',
+      standard: 'error.importBlueprintOutputLimitRangeModelLimit',
+    },
+    limit: {
+      reasoning: 'error.importBlueprintOutputLimitRangeLimitReasoning',
+      standard: 'error.importBlueprintOutputLimitRangeLimit',
+    },
+    model: {
+      reasoning: 'error.importBlueprintOutputLimitRangeModelReasoning',
+      standard: 'error.importBlueprintOutputLimitRangeModel',
+    },
+    plain: {
+      reasoning: 'error.importBlueprintOutputLimitRangeReasoning',
+      standard: 'error.importBlueprintOutputLimitRange',
+    },
+  },
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined
+}
+
+function resolveEffectiveMaxOutputTokens(
+  attempt: GenerationAttemptReceipt | undefined,
+  profile: { maxTokens?: number; capabilities?: { maxOutputTokens?: number | null } } | undefined,
+): number | undefined {
+  const attemptCaps = [
+    positiveInteger(attempt?.budget?.maxRequestedOutputTokensPerAttempt),
+    positiveInteger(attempt?.capabilities?.maxOutputTokens),
+  ].filter((value): value is number => value !== undefined)
+  if (attemptCaps.length > 0) return Math.min(...attemptCaps)
+  const profileCaps = [
+    positiveInteger(profile?.maxTokens),
+    positiveInteger(profile?.capabilities?.maxOutputTokens),
+  ].filter((value): value is number => value !== undefined)
+  return profileCaps.length > 0 ? Math.min(...profileCaps) : undefined
+}
+
+function describeBlueprintOutputLimitFailure(
+  orderedChapters: readonly ImportedChapter[],
+  validatedItems: readonly ChapterBlueprint[],
+  attempts: readonly GenerationAttemptReceipt[],
+  context: WorkflowContext,
+): { note: AuthorNote; logZh: string; logEn: string } {
+  const validatedNumbers = new Set(validatedItems.map(item => item.chapterNumber))
+  const remainingChapters = orderedChapters.filter(chapter => !validatedNumbers.has(chapter.number))
+  const targetChapters = remainingChapters.length > 0 ? remainingChapters : orderedChapters
+  const firstChapter = targetChapters[0]!.number
+  const lastChapter = targetChapters.at(-1)!.number
+  const isSingle = firstChapter === lastChapter
+  const lastAttempt = [...attempts].reverse().find(attempt => attempt.finishReason === 'length')
+    ?? attempts.at(-1)
+  const llmState = useLLMStore.getState()
+  const recoveryModelId = typeof context.data.importRecoveryModelId === 'string' && context.data.importRecoveryModelId.trim()
+    ? context.data.importRecoveryModelId.trim()
+    : undefined
+  const modelId = lastAttempt?.model?.id?.trim()
+    || recoveryModelId
+    || context.generationModelId?.trim()
+    || routeModelId('import-blueprints')
+    || llmState.defaultModelId?.trim()
+    || undefined
+  const profile = modelId
+    ? llmState.models.find(candidate => candidate.id === modelId)
+    : undefined
+  const modelName = profile?.name?.trim() || profile?.modelName?.trim() || undefined
+  const effectiveMaxOutputTokens = resolveEffectiveMaxOutputTokens(lastAttempt, profile)
+  const reasoningActive = (typeof lastAttempt?.usage?.reasoningTokens === 'number' && lastAttempt.usage.reasoningTokens > 0)
+    || lastAttempt?.capabilities?.reasoning === true
+    || (lastAttempt?.capabilities?.reasoning === undefined
+      && profile?.capabilities?.reasoning === true
+      && profile.reasoningOverride !== 'off')
+  const scope = isSingle ? 'chapter' : 'range'
+  const detailKind = modelName && effectiveMaxOutputTokens !== undefined
+    ? 'modelLimit'
+    : effectiveMaxOutputTokens !== undefined
+      ? 'limit'
+      : modelName
+        ? 'model'
+        : 'plain'
+  const key = BLUEPRINT_OUTPUT_LIMIT_KEYS[scope][detailKind][reasoningActive ? 'reasoning' : 'standard']
+  const params: NoteParams = {
+    ...(isSingle ? { chapter: firstChapter } : { start: firstChapter, end: lastChapter }),
+    ...(modelName ? { model: authorOwned(modelName) } : {}),
+    ...(effectiveMaxOutputTokens !== undefined ? { limit: effectiveMaxOutputTokens } : {}),
+  }
+  const chapterZh = isSingle ? `第 ${firstChapter} 章` : `第 ${firstChapter}–${lastChapter} 章`
+  const chapterEn = isSingle ? `Chapter ${firstChapter}` : `Chapters ${firstChapter}–${lastChapter}`
+  const detailPartsZh = [
+    ...(modelName ? [`模型 ${modelName}`] : []),
+    ...(effectiveMaxOutputTokens !== undefined ? [`当前单次输出上限 ${effectiveMaxOutputTokens} tokens`] : []),
+  ]
+  const detailZh = detailPartsZh.length > 0 ? `（${detailPartsZh.join('，')}）` : ''
+  const reasoningZh = reasoningActive ? '，深度思考会占用单次输出额度' : ''
+  const logZh = `蓝图输出超限：${chapterZh}超出单次输出上限${detailZh}${reasoningZh}。请到设置调大最大输出${reasoningActive ? '、关闭深度思考' : ''}，或切换到输出上限更高的模型后点击「继续导入」。`
+  const detailPartsEn = [
+    ...(modelName ? [`model ${modelName}`] : []),
+    ...(effectiveMaxOutputTokens !== undefined ? [`max output ${effectiveMaxOutputTokens} tokens`] : []),
+    ...(reasoningActive ? ['reasoning shares this output budget'] : []),
+  ]
+  const detailEn = detailPartsEn.length > 0 ? ` (${detailPartsEn.join('; ')})` : ''
+  const logEn = `Blueprint output limit exceeded: ${chapterEn} exceeded the single-response output limit${detailEn}. In Settings, raise max output${reasoningActive ? ', turn off reasoning,' : ''} or switch to a higher-limit model, then click Continue import.`
+  return {
+    note: catalogNote(key, params),
+    logZh,
+    logEn,
+  }
+}
+
 export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> {
   private static readonly MAX_CHAPTERS_PER_OPERATION = 50
   private static readonly MAX_ITEMS_PER_BATCH = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
@@ -839,7 +977,10 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
-    const planned = planImportBlueprintBatches(orderedChapters, context.generationModelId)
+    const planningModelId = typeof context.data.importRecoveryModelId === 'string' && context.data.importRecoveryModelId.trim()
+      ? context.data.importRecoveryModelId.trim()
+      : context.generationModelId
+    const planned = planImportBlueprintBatches(orderedChapters, planningModelId)
     if (planned.oversizedChapters.length > 0) {
       throw authorError(context.interfaceLocale, {
         note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
@@ -962,15 +1103,24 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
             return 'stop'
           }
           if (recovery.kind === 'compact-single' && recovery.validatedCount === 0) {
-            await this.advanceMainGenerationRun({
-              operation: 'import-blueprints',
-              promptKeys: ['infer_single_chapter_blueprint'],
-              skillStages: ['planning'],
-              output: 'structured-data',
-              importBlueprintRetryMode: 'compact-single',
-              ...currentImportSelection,
-            })
-            return 'continue-fresh-run'
+            const previousRetryMode = context.data.importBlueprintRetryMode
+            context.data.importBlueprintRetryMode = 'compact-single'
+            try {
+              await this.advanceMainGenerationRun({
+                operation: 'import-blueprints',
+                promptKeys: ['infer_single_chapter_blueprint'],
+                skillStages: ['planning'],
+                output: 'structured-data',
+                importBlueprintRetryMode: 'compact-single',
+                ...currentImportSelection,
+              })
+            } catch (error) {
+              context.data.importBlueprintRetryMode = previousRetryMode
+              throw error
+            }
+            return context.data.importBlueprintRetryMode === 'compact-single'
+              ? 'continue-fresh-run'
+              : 'retry-normal-fresh-run'
           }
           return 'stop'
         }
@@ -1001,6 +1151,16 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       if (batch.failure.detail) callbacks.log(text(`蓝图推演诊断：${batch.failure.detail}`, `Blueprint inference diagnostic: ${batch.failure.detail}`))
       const reason = failureText(context.interfaceLocale, batch.failure.failure)
       callbacks.log(text(`蓝图推演没完成：${reason}`, `Blueprint inference did not finish: ${reason}`))
+      if (batch.failure.code === 'limit_exceeded' && batch.failure.reason === 'output_limit') {
+        const outputLimit = describeBlueprintOutputLimitFailure(
+          orderedChapters,
+          batch.validatedItems,
+          batch.receipt.attempts,
+          context,
+        )
+        callbacks.log(text(outputLimit.logZh, outputLimit.logEn))
+        throw authorError(context.interfaceLocale, { note: outputLimit.note })
+      }
       const stopped = errorCode && importStopFailure(errorCode, batch.failure.code === 'deadline', importRunPurpose(context))
       if (stopped) throw authorError(context.interfaceLocale, stopped)
       if (errorCode) throw authorError(context.interfaceLocale, titledFailure(note('蓝图推演失败', 'Blueprint inference failed.', 'ブループリントの推定に失敗しました。'), batch.failure.failure))
