@@ -1,3 +1,4 @@
+import { safeTransportError, transportTimedOut } from '../../src/shared/generation-contract'
 import { ignoreFailure } from '../../src/shared/ignore-failure'
 import type { ModelProfile } from '../../src/shared/ipc-channels'
 import { resolveReasoningRequestFingerprint } from '../../src/shared/openai-compatible-endpoint'
@@ -340,11 +341,11 @@ async function runProbeCall(
         }
       }
       const classified = classifyAuthOrBalanceHttpStatus(httpStatus, text, response.headers.get('content-type') ?? undefined)
+      const isTimeoutStatus = httpStatus === 408 || httpStatus === 504 || httpStatus === 524
       const error = callerSignal?.aborted ? 'PROBE_CANCELLED'
         : classified === 'LLM_NO_BALANCE' ? 'PROBE_NO_BALANCE'
         : classified === 'LLM_AUTH_FAILED' ? 'PROBE_AUTH_FAILED'
-        : timedOut ? 'PROBE_TIMEOUT'
-        : httpStatus === 504 ? 'PROBE_TIMEOUT'
+        : timedOut || isTimeoutStatus ? 'PROBE_TIMEOUT'
         : withoutKeys(text, model).replace(/\s+/gu, ' ').trim().slice(0, ERROR_LIMIT) || `HTTP ${httpStatus}`
       return {
         httpStatus,
@@ -554,6 +555,7 @@ async function runProbeCall(
         abortedEarly: true,
       }
     }
+    const effectiveTimedOut = timedOut || (!callerSignal?.aborted && transportTimedOut(safeTransportError(error)))
     return {
       httpStatus,
       elapsedMs: elapsed(),
@@ -564,8 +566,8 @@ async function runProbeCall(
       finishReason,
       sawDone,
       abortedEarly: false,
-      timedOut,
-      error: timedOut
+      timedOut: effectiveTimedOut,
+      error: effectiveTimedOut
         ? 'PROBE_TIMEOUT'
         : callerSignal?.aborted ? 'PROBE_CANCELLED' : sanitizeError(error, model),
     }

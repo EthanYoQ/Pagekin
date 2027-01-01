@@ -1725,13 +1725,13 @@ describe('first use readiness', () => {
       const pending = deferred<ReasoningProbeResult>()
       const restartedGate = createCoordinator(() => pending.promise)
       try {
+        const readiness = restartedGate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 })
         const received = vi.fn()
-        void restartedGate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 }).then(received)
+        void readiness.then(received)
         await vi.advanceTimersByTimeAsync(0)
         expect(received).not.toHaveBeenCalled()
         pending.resolve({ status: 'non-reasoning', attempts: [] })
-        await pending.promise
-        expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'non-reasoning' })
+        expect(await readiness).toEqual({ kind: 'uncontrolled', reason: 'non-reasoning' })
       } finally {
         restartedGate.cancelAll()
       }
