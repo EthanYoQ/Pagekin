@@ -9,6 +9,7 @@ import type { ModelProfile } from '../../../src/shared/ipc-channels'
 import type { GenerationRunServiceDependencies } from '../generation-run-service'
 import type { MainGenerationPlan } from '../main-generation-plan'
 import { evaluateImportModelTransition, isReasoningBudgetReduced } from '../import-generation-model'
+import { ImportGeneration } from '../import-generation'
 import { resolveReasoningRequestFingerprint } from '../../../src/shared/openai-compatible-endpoint'
 import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
 import { createAutoReasoningProbeCoordinator } from '../../llm/auto-reasoning-probe'
@@ -1874,3 +1875,411 @@ it('#1651 R2 产品 P2-4 同根按底层模型身份回溯尝试证据，支持�
   await owner2.executeImportGeneration({ execution: qExec3, handle: qRun4.handle, ordinal: 0, task: blueprintTask })
   expect(providerCalls(f2)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
 }, 60_000)
+
+it('#1651 R3 P1-2 + Codex P1 omittedReasoning 持久落盘：重开项目/重启清空内存后仅改温度或删旧重加仍拒 ROOT_BUDGET_EXHAUSTED', async () => {
+  const rejectedDirective = { adapter: 'openai-reasoning-effort' as const, reasoningEffort: 'off' }
+  const timeoutGate = {
+    ensureReady: vi.fn(async () => ({ kind: 'uncontrolled' as const, reason: 'wait-timeout' as const })),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  }
+  const f1 = importGenerationFixture(cleanup, 3, lengthTruncated, timeoutGate)
+  const timeoutBase: ModelProfile = {
+    ...model,
+    id: 'relay-r3-reopen-timeout',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'qwen3-r3-timeout',
+    baseUrl: 'https://relay.invalid/v1',
+    maxTokens: 4096,
+    temperature: 0.7,
+    reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const timeoutModel: ModelProfile = {
+    ...timeoutBase,
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'off', low: 'low' },
+    },
+    reasoningMappingProvenance: {
+      source: 'probed',
+      probedFor: resolveAutoProbeFingerprint(timeoutBase)!,
+      probedAt: new Date().toISOString(),
+    },
+  }
+  const owner1 = f1.openOwner('epoch-r3-timeout-1', only(timeoutModel))
+  const exec1 = ImportRunRepository.startOrResume(RUN, '超时未控首轮').execution
+  f1.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot123 = blueprintSlot(RUN, f1.chapters)
+  const handle123 = beginImport(owner1, slot123, exec1, timeoutModel.id).handle
+  await owner1.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(owner1.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhausted1 = rootBudget(f1, handle123.rootActionId).maxActiveElapsedMs
+  f1.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted1, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  fenceProjectSession(f1.db)
+  const reopened1 = f1.openOwner('epoch-r3-timeout-2', only(timeoutModel))
+  timeoutModel.temperature = 0.4
+  const exec2 = ImportRunRepository.startOrResume(RUN, '重开项目后改温度').execution
+  const child1Slot = blueprintSlot(RUN, f1.chapters.slice(0, 1))
+  expect(() => beginImport(reopened1, child1Slot, exec2, timeoutModel.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  const persistedUsage = JSON.parse(
+    f1.db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE run_id=?').pluck().get(handle123.runId) as string,
+  ) as { omittedReasoning?: unknown }
+  expect(persistedUsage.omittedReasoning).toContainEqual(rejectedDirective)
+
+  timeoutModel.reasoningMapping = {
+    adapter: 'openai-thinking-budget',
+    supportedEfforts: ['off', 'low'],
+    providerValues: { off: 0, low: 1024 },
+  }
+  timeoutModel.reasoningMappingProvenance = undefined
+  const unlocked1 = beginImport(reopened1, child1Slot, exec2, timeoutModel.id)
+  expect(unlocked1.handle.rootActionId).not.toBe(handle123.rootActionId)
+
+  const preQuarantined: ModelProfile[] = [{
+    ...timeoutBase,
+    id: 'relay-r3-prequarantined',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'off', low: 'low' },
+    },
+  }]
+  const gateBeforeRestart = createAutoReasoningProbeCoordinator({
+    loadModelsForUpdate: () => preQuarantined,
+    saveModels: next => { preQuarantined.splice(0, preQuarantined.length, ...next) },
+    probe: async () => ({ status: 'uncontrollable', attempts: [] }),
+    emit: () => {},
+  })
+  gateBeforeRestart.quarantineDirective(
+    preQuarantined[0]!.id,
+    resolveAutoProbeFingerprint(preQuarantined[0]!)!,
+    rejectedDirective,
+    preQuarantined[0]!.apiKey,
+  )
+  const f2 = importGenerationFixture(cleanup, 3, lengthTruncated, gateBeforeRestart)
+  const owner2 = f2.openOwner('epoch-r3-quarantine-1', id => preQuarantined.find(item => item.id === id) ?? null)
+  const qExec1 = ImportRunRepository.startOrResume(RUN, '预隔离首轮').execution
+  f2.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const qSlot = blueprintSlot(RUN, f2.chapters)
+  const qHandle = beginImport(owner2, qSlot, qExec1, preQuarantined[0]!.id).handle
+  await owner2.executeImportGeneration({ execution: qExec1, handle: qHandle, ordinal: 0, task: blueprintTask })
+  expect(owner2.splitImportBlueprintSlot({ handle: qHandle, execution: qExec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhausted2 = rootBudget(f2, qHandle.rootActionId).maxActiveElapsedMs
+  f2.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted2, qHandle.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, qExec1)
+
+  gateBeforeRestart.invalidateConfig(preQuarantined[0]!.id)
+  preQuarantined[0]!.temperature = 0.5
+  fenceProjectSession(f2.db)
+  const reopened2Same = f2.openOwner('epoch-r3-quarantine-2a', only(preQuarantined[0]!))
+  const qExec2 = ImportRunRepository.startOrResume(RUN, '重启后改温度与删旧重加').execution
+  expect(() => beginImport(reopened2Same, blueprintSlot(RUN, f2.chapters.slice(0, 1)), qExec2, preQuarantined[0]!.id))
+    .toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  const readdedClone: ModelProfile = {
+    ...preQuarantined[0]!,
+    id: 'relay-r3-prequarantined-clone',
+  }
+  const reopened2Clone = f2.openOwner('epoch-r3-quarantine-2b', only(readdedClone))
+  expect(() => beginImport(reopened2Clone, blueprintSlot(RUN, f2.chapters.slice(0, 1)), qExec2, readdedClone.id))
+    .toThrow('ROOT_BUDGET_EXHAUSTED')
+}, 60_000)
+
+it('#1651 R3 Codex P2 reasoningEvidenceFor 仅查一次根预算，消除多运行 O(N^2) 重复扫描', async () => {
+  const f = importGenerationFixture(cleanup, 12)
+  await runGlobal(f)
+  await runStyle(f)
+  const exec = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  let lastRunId = ''
+  for (let start = 0; start < 12; start += 3) {
+    const batch = f.chapters.slice(start, start + 3)
+    const slot = blueprintSlot(RUN, batch)
+    const handle = openSlot(f, slot, exec)
+    await f.owner.executeImportGeneration({ execution: exec, handle, ordinal: 0, task: blueprintTask })
+    commitSlot(f, slot, exec, blueprintEffect(RUN, batch)(handle))
+    lastRunId = handle.runId
+  }
+  const repo = new GenerationRunRepository(() => f.db)
+  const lastRun = repo.get(lastRunId)
+  const rootRuns = f.db.prepare('SELECT COUNT(*) FROM generation_runs WHERE root_action_id=?').pluck().get(lastRun.rootActionId) as number
+  expect(rootRuns).toBeGreaterThanOrEqual(4)
+
+  const imports = new ImportGeneration(f.db, repo, f.projectId, () => true, () => false, only(model))
+  const budgetSpy = vi.spyOn(repo, 'budget')
+  imports.modelTransition(lastRun, model.id, true)
+  expect(budgetSpy).toHaveBeenCalledTimes(1)
+}, 60_000)
+
+it('#1651 R3 P1-1 保留旧模型切换同底层无升级/更弱克隆条目：splitLineage 守住 ROOT_BUDGET_EXHAUSTED，未耗尽时允许切换但复用同根且保留 compact-single 与待拆批恢复', async () => {
+  const f1 = importGenerationFixture(cleanup, 3)
+  const smallOld: ModelProfile = structuredClone(model)
+  const identicalClone: ModelProfile = {
+    ...smallOld,
+    id: 'identical-clone-r3',
+    name: '同款低温克隆',
+    temperature: 0.3,
+    apiKey: 'backup-key-r3',
+  }
+  const weakerClone: ModelProfile = {
+    ...smallOld,
+    id: 'weaker-clone-r3',
+    name: '更弱克隆',
+    maxTokens: 1024,
+    capabilities: { ...smallOld.capabilities!, maxOutputTokens: 1024 },
+  }
+  const upgradedClone: ModelProfile = {
+    ...smallOld,
+    id: 'upgraded-clone-r3',
+    name: '高上限克隆',
+    maxTokens: 8192,
+    capabilities: { ...smallOld.capabilities!, maxOutputTokens: 8192 },
+  }
+  const available = only(smallOld, identicalClone, weakerClone, upgradedClone)
+  const owner1 = f1.openOwner('epoch-r3-p1-1-split', available)
+  await runGlobal(f1)
+  await runStyle(f1)
+  const exec1 = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot123 = blueprintSlot(RUN, f1.chapters)
+  f1.current.dispatch = lengthTruncated
+  const handle123 = openSlot(f1, slot123, exec1, owner1)
+  await owner1.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(owner1.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhausted = rootBudget(f1, handle123.rootActionId).maxActiveElapsedMs
+  f1.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  const run123 = new GenerationRunRepository(() => f1.db).get(handle123.runId)
+  expect(evaluateImportModelTransition({
+    previousRun: run123,
+    candidateModelId: identicalClone.id,
+    allowModelSwitch: true,
+    loadModel: available,
+    previousReasoning: null,
+    reasoningStage: 'extraction',
+  })).toEqual({ kind: 'switched-same-underlying-model', previousModelId: smallOld.id, nextModelId: identicalClone.id })
+  expect(evaluateImportModelTransition({
+    previousRun: run123,
+    candidateModelId: weakerClone.id,
+    allowModelSwitch: true,
+    loadModel: available,
+    previousReasoning: null,
+    reasoningStage: 'extraction',
+  })).toEqual({ kind: 'switched-same-underlying-model', previousModelId: smallOld.id, nextModelId: weakerClone.id })
+
+  const exec2 = ImportRunRepository.startOrResume(RUN, '保留旧模型切同款与更弱克隆').execution
+  const child1Slot = blueprintSlot(RUN, f1.chapters.slice(0, 1))
+  expect(() => beginImport(owner1, child1Slot, exec2, identicalClone.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+  expect(() => beginImport(owner1, child1Slot, exec2, weakerClone.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  const unlocked = beginImport(owner1, child1Slot, exec2, upgradedClone.id)
+  expect(unlocked.handle.rootActionId).not.toBe(handle123.rootActionId)
+
+  const f2 = importGenerationFixture(cleanup, 1)
+  const owner2 = f2.openOwner('epoch-r3-p1-1-compact', available)
+  const cExec1 = ImportRunRepository.startOrResume(RUN, '单章克隆保留compact').execution
+  f2.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot = blueprintSlot(RUN, f2.chapters)
+  f2.current.dispatch = lengthTruncated
+  const firstSingle = beginImport(owner2, singleSlot, cExec1, smallOld.id)
+  await owner2.executeImportGeneration({ execution: cExec1, handle: firstSingle.handle, ordinal: 0, task: blueprintTask })
+
+  expect(readWithPreferred(owner2, singleSlot, { recoverPendingBlueprintSplit: true, preferredModelId: identicalClone.id })?.view.handle.runId)
+    .toBe(firstSingle.handle.runId)
+
+  const compactSingle = beginImport(owner2, singleSlot, cExec1, smallOld.id, {
+    parentRootActionId: firstSingle.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  await owner2.executeImportGeneration({ execution: cExec1, handle: compactSingle.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, cExec1)
+
+  f2.spy.mockClear()
+  f2.current.dispatch = stop
+  const cExec2 = ImportRunRepository.startOrResume(RUN, '切备用Key同款克隆').execution
+  const switchedSame = beginImport(owner2, singleSlot, cExec2, identicalClone.id)
+  expect(switchedSame.handle.rootActionId).toBe(firstSingle.handle.rootActionId)
+  expect(owner2.readImportGeneration(singleSlot, switchedSame.handle.runId)?.modelId).toBe(identicalClone.id)
+  expect(owner2.readImportGeneration(singleSlot, switchedSame.handle.runId)?.blueprintRetryMode).toBe('compact-single')
+  await owner2.executeImportGeneration({ execution: cExec2, handle: switchedSame.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f2)[0]!.model.id).toBe(identicalClone.id)
+  expect(providerCalls(f2)[0]!.model.apiKey).toBe('backup-key-r3')
+}, 60_000)
+
+it('#1651 R3 P2-1 无兼容性重试的末次 REASONING_REJECTED 不误写 latest，修正映射后可解锁新根', async () => {
+  let readinessCalls = 0
+  const f1 = importGenerationFixture(cleanup, 3, stop, {
+    ensureReady: vi.fn(async () => {
+      readinessCalls += 1
+      if (readinessCalls === 1) {
+        return { kind: 'uncontrolled' as const, reason: 'wait-timeout' as const }
+      }
+      return {
+        kind: 'verified' as const,
+        mapping: {
+          adapter: 'openai-reasoning-effort' as const,
+          supportedEfforts: ['off', 'low'] as const,
+          providerValues: { off: 'off', low: 'low' },
+        },
+      }
+    }),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const relayReject: ModelProfile = {
+    ...model,
+    id: 'relay-r3-final-reject',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'custom-final-reject',
+    baseUrl: 'https://relay.invalid/v1',
+    maxTokens: 4096,
+    temperature: 0.7,
+    reasoningOverride: 'auto',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'off', low: 'low' },
+    },
+    capabilities: undefined,
+  }
+  const owner1 = f1.openOwner('epoch-r3-p2-1', only(relayReject))
+  const exec1 = ImportRunRepository.startOrResume(RUN, '末次拒收耗尽').execution
+  f1.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot123 = blueprintSlot(RUN, f1.chapters)
+  f1.current.dispatch = lengthTruncated
+  const handle123 = beginImport(owner1, slot123, exec1, relayReject.id).handle
+  await owner1.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(owner1.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+
+  const exhausted1 = rootBudget(f1, handle123.rootActionId).maxActiveElapsedMs
+  let rejectAttempts = 0
+  f1.current.dispatch = async () => {
+    rejectAttempts += 1
+    f1.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted1, handle123.rootActionId)
+    throw new Error('GENERATION_REASONING_REJECTED')
+  }
+  const child1Slot = blueprintSlot(RUN, f1.chapters.slice(0, 1))
+  const child1 = beginImport(owner1, child1Slot, exec1, relayReject.id, { parentRootActionId: handle123.rootActionId })
+  const rejectedOutcome = await owner1.executeImportGeneration({ execution: exec1, handle: child1.handle, ordinal: 0, task: blueprintTask })
+  expect(rejectedOutcome.outcome.status).toBe('incomplete')
+  expect(rejectAttempts).toBe(1)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  const exec2 = ImportRunRepository.startOrResume(RUN, '末次拒收后修映射').execution
+  relayReject.temperature = 0.5
+  expect(() => beginImport(owner1, child1Slot, exec2, relayReject.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
+  relayReject.reasoningMapping = {
+    adapter: 'openai-thinking-budget',
+    supportedEfforts: ['off', 'low'],
+    providerValues: { off: 0, low: 1024 },
+  }
+  f1.spy.mockClear()
+  f1.current.dispatch = stop
+  const unlocked = beginImport(owner1, child1Slot, exec2, relayReject.id)
+  expect(unlocked.handle.rootActionId).not.toBe(handle123.rootActionId)
+  await owner1.executeImportGeneration({ execution: exec2, handle: unlocked.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f1)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
+
+  const f2 = importGenerationFixture(cleanup, 1, stop, {
+    ensureReady: vi.fn(async () => ({
+      kind: 'verified' as const,
+      mapping: {
+        adapter: 'openai-reasoning-effort' as const,
+        supportedEfforts: ['off', 'low'] as const,
+        providerValues: { off: 'off', low: 'low' },
+      },
+    })),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const soleRejectModel: ModelProfile = {
+    ...relayReject,
+    id: 'relay-r3-sole-reject',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'off', low: 'low' },
+    },
+  }
+  const owner2 = f2.openOwner('epoch-r3-p2-1-sole', only(soleRejectModel))
+  const sExec = ImportRunRepository.startOrResume(RUN, '单次即拒收').execution
+  f2.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const sSlot = blueprintSlot(RUN, f2.chapters)
+  const sRunView = beginImport(owner2, sSlot, sExec, soleRejectModel.id)
+  const sExhausted = rootBudget(f2, sRunView.handle.rootActionId).maxActiveElapsedMs
+  f2.current.dispatch = async () => {
+    f2.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(sExhausted, sRunView.handle.rootActionId)
+    throw new Error('GENERATION_REASONING_REJECTED')
+  }
+  await owner2.executeImportGeneration({ execution: sExec, handle: sRunView.handle, ordinal: 0, task: blueprintTask })
+
+  const repo2 = new GenerationRunRepository(() => f2.db)
+  const storedSole = repo2.get(sRunView.handle.runId)
+  const imports2 = new ImportGeneration(f2.db, repo2, f2.projectId, () => true, () => false, only(soleRejectModel))
+  soleRejectModel.temperature = 0.4
+  expect(imports2.modelTransition(storedSole, soleRejectModel.id, true)).toEqual({ kind: 'unchanged' })
+
+  soleRejectModel.reasoningMapping = {
+    adapter: 'openai-thinking-budget',
+    supportedEfforts: ['off', 'low'],
+    providerValues: { off: 0, low: 1024 },
+  }
+  expect(imports2.modelTransition(storedSole, soleRejectModel.id, true)).toEqual({
+    kind: 'capacity-upgraded',
+    modelId: soleRejectModel.id,
+    reason: 'reasoning-reduced',
+  })
+}, 60_000)
+
+it('#1651 R3 P2-2 openai-reasoning-effort 优先匹配标准线值 OPENAI_EFFORT_RANK，再退回 options.effective', () => {
+  const mislabeledMapping = {
+    adapter: 'openai-reasoning-effort' as const,
+    supportedEfforts: ['off', 'low', 'medium', 'high'] as const,
+    providerValues: { off: 'off', low: 'high', medium: 'medium', high: 'max' },
+  }
+  expect(isReasoningBudgetReduced(
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'medium' },
+    true,
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'high' },
+    { mapping: mislabeledMapping, currentEffective: 'low' },
+  )).toBe(false)
+  expect(isReasoningBudgetReduced(
+    null,
+    true,
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'high' },
+    { mapping: mislabeledMapping, currentEffective: 'low', hasReasoningControl: true, previousReasoningObserved: true },
+  )).toBe(false)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'high' },
+    true,
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'low' },
+    {
+      mapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['off', 'low', 'high'],
+        providerValues: { off: 'off', low: 'high', high: 'low' },
+      },
+      currentEffective: 'high',
+    },
+  )).toBe(true)
+  expect(isReasoningBudgetReduced(
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'intensive' },
+    true,
+    { adapter: 'openai-reasoning-effort', reasoningEffort: 'light' },
+    {
+      mapping: {
+        adapter: 'openai-reasoning-effort',
+        supportedEfforts: ['off', 'low', 'high'],
+        providerValues: { off: 'off', low: 'light', high: 'intensive' },
+      },
+      currentEffective: 'low',
+    },
+  )).toBe(true)
+})
