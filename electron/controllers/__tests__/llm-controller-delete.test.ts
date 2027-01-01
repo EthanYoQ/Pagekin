@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
     autoOpenNextChapterAfterFinalize: false,
     editorFontSize: 16,
     editorFontFamily: 'Noto Serif SC',
-    autoSaveInterval: 30,
     proxy: { enabled: false, type: 'http', host: '', port: 7890 },
   },
   writeJsonFile: vi.fn(),

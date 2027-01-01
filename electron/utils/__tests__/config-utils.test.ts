@@ -195,5 +195,22 @@ describe('config-utils', () => {
       customSetting: 'preserve-me',
     })
     expect(Object.hasOwn(migratedWritten, 'autoSaveInterval')).toBe(false)
+
+    fs.writeFileSync(
+      configUtils.GLOBAL_CONFIG_PATH,
+      JSON.stringify({ theme: 'dark', locale: 'en-US', autoSaveInterval: 30 }),
+      'utf-8',
+    )
+    const readLegacy = configUtils.readGlobalConfig() as unknown as Record<string, unknown>
+    expect(readLegacy).toEqual({ theme: 'dark', locale: 'en-US' })
+    expect(Object.hasOwn(readLegacy, 'autoSaveInterval')).toBe(false)
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    fs.writeFileSync(configUtils.GLOBAL_CONFIG_PATH, 'null', 'utf-8')
+    const readMalformed = configUtils.readGlobalConfig() as unknown as Record<string, unknown>
+    expect(readMalformed).toEqual(configUtils.DEFAULT_GLOBAL_CONFIG)
+    expect(Object.hasOwn(readMalformed, 'autoSaveInterval')).toBe(false)
+    expect(fs.readFileSync(configUtils.GLOBAL_CONFIG_PATH, 'utf-8')).toBe('null')
+    expect(warn).toHaveBeenCalledOnce()
   })
 })

@@ -104,7 +104,6 @@ export const DEFAULT_GLOBAL_CONFIG: GlobalConfig = {
   autoOpenNextChapterAfterFinalize: false,
   editorFontSize: 16,
   editorFontFamily: 'Noto Serif SC',
-  autoSaveInterval: 30,
   proxy: {
     enabled: false,
     type: 'http',
@@ -117,16 +116,34 @@ export function isGlobalConfigRecord(value: unknown): value is GlobalConfig {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function withoutLegacyGlobalConfigKeys(config: GlobalConfig): GlobalConfig {
+  if (!isGlobalConfigRecord(config) || !Object.hasOwn(config, 'autoSaveInterval')) return config
+  const next: GlobalConfig & { autoSaveInterval?: unknown } = { ...config }
+  delete next.autoSaveInterval
+  return next
+}
+
+export function readGlobalConfig(): GlobalConfig {
+  const result = tryReadJsonFile<unknown>(GLOBAL_CONFIG_PATH)
+  if (result.status === 'ok' && isGlobalConfigRecord(result.value)) {
+    return withoutLegacyGlobalConfigKeys(result.value)
+  }
+  if (result.status === 'error' || (result.status === 'ok' && !isGlobalConfigRecord(result.value))) {
+    console.warn('[App Data] 配置不可安全读取，已保留原文件。')
+  }
+  return { ...DEFAULT_GLOBAL_CONFIG }
+}
+
 export function updateGlobalConfig(update: (config: GlobalConfig) => GlobalConfig): boolean {
   const current = tryReadJsonFile<unknown>(GLOBAL_CONFIG_PATH)
   if (current.status === 'missing') {
-    writeJsonFile(GLOBAL_CONFIG_PATH, update({ ...DEFAULT_GLOBAL_CONFIG }))
+    writeJsonFile(GLOBAL_CONFIG_PATH, withoutLegacyGlobalConfigKeys(update({ ...DEFAULT_GLOBAL_CONFIG })))
     return true
   }
   if (current.status === 'error' || !isGlobalConfigRecord(current.value)) {
     console.error('[App Data] 全局配置无法解析，已拒绝覆盖:', current.status === 'error' ? current.error : 'root is not an object')
     return false
   }
-  writeJsonFile(GLOBAL_CONFIG_PATH, update(current.value))
+  writeJsonFile(GLOBAL_CONFIG_PATH, withoutLegacyGlobalConfigKeys(update(withoutLegacyGlobalConfigKeys(current.value))))
   return true
 }

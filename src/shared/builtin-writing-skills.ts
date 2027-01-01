@@ -23,7 +23,7 @@ interface BuiltinWritingSkillDefinition {
   displayNameJa: string
   descriptionEn: string
   descriptionJa: string
-  stage: WritingSkillStage
+  stages: readonly [WritingSkillStage, ...WritingSkillStage[]]
   localizedContent: Record<WritingLanguage, string>
 }
 
@@ -44,7 +44,7 @@ const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[
     displayNameJa: '長編の連続性と場面展開',
     descriptionEn: 'Preserves author facts, causal chains, character state, and foreshadowing progress during planning and drafting.',
     descriptionJa: '計画と執筆で、作者が定めた事実、因果関係、人物の状態、伏線の進み具合を保ちます。',
-    stage: 'planning',
+    stages: ['planning', 'drafting'],
     localizedContent: {
       'zh-CN': '以作者已经确认的事实为最高依据。持续核对因果链、角色状态和未回收的叙事线索。每个场景围绕角色的主动选择、选择的代价，以及故事状态发生的具体变化展开。',
       'en-US': 'Treat established author facts as authoritative. Track causality, character state, and unresolved narrative threads. Build each scene around a character choice, its cost, and a concrete change in the story state.',
@@ -61,7 +61,7 @@ const BUILTIN_WRITING_SKILL_DEFINITIONS: readonly BuiltinWritingSkillDefinition[
     displayNameJa: '自然な文章への推敲',
     descriptionEn: 'Reduces formulaic phrasing during revision so actions, sensory details, and sentence rhythm serve the characters and scene.',
     descriptionJa: '改稿で型どおりの表現を減らし、人物や場面に合った動作、感覚描写、文のリズムに整えます。',
-    stage: 'refinement',
+    stages: ['refinement'],
     localizedContent: {
       'zh-CN': `# 自然语言润色
 
@@ -100,7 +100,7 @@ Revise the prose without changing confirmed author facts, explicit revision guid
     displayNameJa: 'AI執筆痕跡のレビュー',
     descriptionEn: 'Pinpoints 8 common AI writing patterns in the draft with exact quotes and character-grounded rewrite directions.',
     descriptionJa: '草稿からAI特有の8種の定型表現を具体的な箇所ごと見つけ、人物の語り口に合った書き換えの方向性を示します。',
-    stage: 'review',
+    stages: ['review'],
     localizedContent: {
       'zh-CN': `# AI 写作痕迹审阅
 
@@ -142,7 +142,7 @@ For every finding, cite the exact **quote** from the draft, name the trace categ
     displayNameJa: '章のレビュー',
     descriptionEn: 'Reviews a chapter for plot logic, character consistency, pacing, foreshadowing, and prose quality.',
     descriptionJa: '指定した章のプロットの筋道、人物の一貫性、テンポ、伏線のつながりなどを総合的に確認します。',
-    stage: 'review',
+    stages: ['review'],
     localizedContent: {
       'zh-CN': `# 章节审阅
 
@@ -206,7 +206,7 @@ For each dimension, provide a 1-5 rating, specific evidence from the draft, and 
     displayNameJa: 'アイデアの発想',
     descriptionEn: 'Generates multiple creative directions and ideas for a chosen topic.',
     descriptionJa: '指定したテーマについてブレインストーミングを行い、複数の方向性やアイデアを提案します。',
-    stage: 'planning',
+    stages: ['planning'],
     localizedContent: {
       'zh-CN': `# 创意脑暴
 
@@ -240,7 +240,7 @@ Provide at least five genuinely distinct directions. For each direction, include
     displayNameJa: '人物分析',
     descriptionEn: 'Analyzes a character\'s personality, motivation, arc, and relationships in depth.',
     descriptionJa: '指定した人物の性格、動機、成長の軌跡、人間関係を掘り下げます。',
-    stage: 'planning',
+    stages: ['planning'],
     localizedContent: {
       'zh-CN': `# 角色深度分析
 
@@ -276,7 +276,7 @@ Analyze the target character strictly from the provided character profiles, stor
     displayNameJa: '連続性のチェック',
     descriptionEn: 'Checks the novel for continuity and setting inconsistencies, contradictions, and omissions.',
     descriptionJa: '作品の設定と展開の一貫性を確認し、矛盾や抜けを見つけます。',
-    stage: 'review',
+    stages: ['review'],
     localizedContent: {
       'zh-CN': `# 连续性与一致性检查
 
@@ -314,7 +314,7 @@ Present findings in a clear table or structured list, labeling each item as crit
     displayNameJa: '執筆コーチ',
     descriptionEn: 'Provides professional writing guidance and suggestions for improving prose.',
     descriptionJa: '執筆技法を指導し、文章を磨くための具体的な改善案を示します。',
-    stage: 'refinement',
+    stages: ['refinement'],
     localizedContent: {
       'zh-CN': `# 写作教练
 
@@ -354,7 +354,7 @@ function formatBuiltinWritingSkillMarkdown(
     description: definition.descriptionEn,
     version: definition.metadata.version,
     language: 'bilingual',
-    stage: definition.stage,
+    stage: definition.stages.join(', '),
   }
   const frontmatter = Object.entries(fields)
     .filter(([, value]) => value !== undefined)

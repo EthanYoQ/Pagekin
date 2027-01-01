@@ -13,11 +13,11 @@ import { InkDialog } from '../stage/InkDialog'
 import { Button } from '../ui/Button'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import {
+  bestForStagesCopy,
   formatCompatibilityReasons,
   languageLabel,
   LOCAL_SOURCE_COPY,
   scopeSegmentOptions,
-  stageCopy,
   type SkillCandidate,
 } from './skill-settings-model'
 
@@ -44,7 +44,7 @@ function CandidateSummary({ candidate }: { candidate: SkillCandidate }) {
   const listSep = text('、', ', ', '、')
   const metaParts = [
     sourceLabel,
-    text(`适合 ${stageCopy(text, inspection.suggestedStage)}`, `Best for ${stageCopy(text, inspection.suggestedStage)}`, `${stageCopy(text, inspection.suggestedStage)}向け`),
+    bestForStagesCopy(text, inspection),
     languageLabel(inspection.metadata.language, text),
   ].filter(Boolean)
 

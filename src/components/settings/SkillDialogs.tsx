@@ -12,6 +12,7 @@ import { Button } from '../ui/Button'
 import { Notice } from '../ui/Notice'
 import { SegmentedControl } from '../ui/SegmentedControl'
 import {
+  bestForStagesCopy,
   canEditWritingSkillInPlace,
   evaluateEditorDraft,
   formatCompatibilityReasons,
@@ -24,8 +25,8 @@ import {
   scopeSegmentOptions,
   skillLabel,
   SOURCE_COPY,
-  stageCopy,
   stripSkillFrontmatter,
+  suggestedStagesCopy,
   type SkillEditorState,
 } from './skill-settings-model'
 
@@ -50,11 +51,7 @@ export function SkillViewerDialog({
   const metaSummary = skill
     ? [
         text(...SOURCE_COPY[skill.source]),
-        text(
-          `适合 ${stageCopy(text, skill.writingSkill.suggestedStage)}`,
-          `Best for ${stageCopy(text, skill.writingSkill.suggestedStage)}`,
-          `${stageCopy(text, skill.writingSkill.suggestedStage)}向け`,
-        ),
+        bestForStagesCopy(text, skill.writingSkill),
         languageLabel(skill.writingSkill.metadata.language, text),
       ].filter(Boolean).join(' · ')
     : ''
@@ -215,7 +212,7 @@ export function SkillEditorDialog({
   const validSummary = evaluation
     ? [
         evaluation.inspection.metadata.name,
-        stageCopy(text, evaluation.inspection.suggestedStage),
+        suggestedStagesCopy(text, evaluation.inspection),
         languageLabel(evaluation.inspection.metadata.language, text),
       ].filter(Boolean).join(' · ')
     : ''
