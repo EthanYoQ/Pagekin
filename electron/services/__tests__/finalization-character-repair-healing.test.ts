@@ -442,8 +442,16 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
         payload: {
           updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'consume', item: '银票', detail: 2 }], evidence: { text: quote } }],
         },
-        zhMustContain: ['keyItemsDelta[0].detail', 'quantity', 'delta', '不要把消耗数量写进 detail'],
-        enMustContain: ['keyItemsDelta[0].detail', 'quantity or delta', 'instead of putting a number in detail'],
+        zhMustContain: ['keyItemsDelta[0].detail', 'quantity', 'delta', '不要把消耗数量写进 detail 或 unit'],
+        enMustContain: ['keyItemsDelta[0].detail', 'quantity or delta', 'instead of putting a number in detail or unit'],
+      },
+      {
+        label: 'consume-numeric-unit',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'consume', item: '丹药', unit: '２枚' }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].unit', 'quantity', 'delta', 'detail 或 unit'],
+        enMustContain: ['keyItemsDelta[0].unit', 'quantity or delta', 'detail or unit'],
       },
       {
         label: 'invalid-unit',
@@ -736,6 +744,7 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       approveBeforeUpgrade: boolean
       expectedUnresolvedReason: 'name-only'
       expectedCurrentState: Record<string, string>
+      expectedUnresolvedKeyItemsDelta?: unknown[]
     }> = [
       {
         name: 'top-level-location-pending',
@@ -869,12 +878,67 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
         expectedUnresolvedReason: 'name-only',
         expectedCurrentState: { location: '北塔' },
       },
+      {
+        name: 'legacy-fullwidth-unit-sealed',
+        legacyReply: JSON.stringify({
+          updates: [
+            {
+              characterId: 'char-lin',
+              currentState: { recentEvents: '逼问银票' },
+              keyItemsDelta: [
+                { op: 'acquire', item: '银票', quantity: 5, unit: '２两' },
+                { op: 'remove', item: '丹药', unit: '２枚' },
+              ],
+              evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+            },
+            {
+              name: '黑衣人',
+              currentState: { recentEvents: '守在北塔门前' },
+              keyItemsDelta: [
+                { op: 'consume', item: '丹药', unit: '２枚' },
+                { op: 'update', item: '灵石', quantity: 10, unit: '品２' },
+              ],
+              evidence: { text: '周研握紧长剑守在北塔门前。' },
+            },
+          ],
+        }),
+        approveBeforeUpgrade: false,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { recentEvents: '守在北塔门前' },
+        expectedUnresolvedKeyItemsDelta: [
+          { op: 'consume', item: '丹药', unit: '２枚' },
+          { op: 'update', item: '灵石', quantity: 10, unit: '品２' },
+        ],
+      },
+      {
+        name: 'legacy-fullwidth-unit-proposal-source-hash',
+        legacyReply: JSON.stringify({
+          updates: [
+            {
+              characterId: 'char-lin',
+              currentState: { recentEvents: '逼问银票' },
+              evidence: { text: '林岚冷声说：\u3000「快把银票交出来……」' },
+            },
+            {
+              name: '黑衣人',
+              currentState: { recentEvents: '守在北塔门前' },
+              keyItemsDelta: [{ op: 'acquire', item: '灵石', unit: '品２' }],
+              evidence: { text: '周研握紧长剑守在北塔门前。' },
+            },
+          ],
+        }),
+        approveBeforeUpgrade: false,
+        expectedUnresolvedReason: 'name-only',
+        expectedCurrentState: { recentEvents: '守在北塔门前' },
+        expectedUnresolvedKeyItemsDelta: [{ op: 'acquire', item: '灵石', unit: '品２' }],
+      },
     ]
 
     for (const scenario of scenarioCases) {
       const isLegacyWhitespaceScenario = scenario.name === 'legacy-whitespace-exact-offset-evidence'
         || scenario.name === 'legacy-whitespace-unique-no-offset-evidence'
-      const strictReplyForRefresh = isLegacyWhitespaceScenario ? scenario.legacyReply : duplicateStrictReply
+      const isLegacyFullwidthUnitStrictReject = scenario.name === 'legacy-fullwidth-unit-sealed'
+      const strictReplyForRefresh = isLegacyWhitespaceScenario || isLegacyFullwidthUnitStrictReject ? scenario.legacyReply : duplicateStrictReply
       const f = makeOwnerFixture(['第一章要点：北塔对峙。', cleanReply, strictReplyForRefresh, strictReplyForRefresh])
       const notesSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'chapter_notes' }
       const cardsSlot: FinalizationGenerationSlot = { source: f.prepared.context.source, stepKey: 'character_cards' }
@@ -970,9 +1034,10 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
         expect(pendingList, scenario.name).toHaveLength(1)
         expect(pendingList[0]!.proposalBatchId, scenario.name).toBe(newBatchId)
         const pendingBatch = reopened.characterProposals.readPendingFinalized(newBatchId)
-        expect((pendingBatch.items[0]!.rawValue as { currentState: Record<string, string>; reason: string }), scenario.name).toMatchObject({
+        expect((pendingBatch.items[0]!.rawValue as { currentState: Record<string, string>; reason: string; keyItemsDelta?: unknown[] }), scenario.name).toMatchObject({
           currentState: scenario.expectedCurrentState,
           reason: scenario.expectedUnresolvedReason,
+          ...(scenario.expectedUnresolvedKeyItemsDelta ? { keyItemsDelta: scenario.expectedUnresolvedKeyItemsDelta } : {}),
         })
         const approved = reopened.characterProposals.approve({
           proposalBatchId: newBatchId,
@@ -988,10 +1053,12 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       const cardsRefresh = reopened.beginFinalizationGeneration({ slot: cardsSlot, modelId: 'synthetic', refreshMode: true })
       expect(cardsRefresh.view.handle.runId, scenario.name).toBeTruthy()
 
-      if (scenario.name === 'conflicting-bound-id-duplicate-id' || isLegacyWhitespaceScenario) {
+      if (scenario.name === 'conflicting-bound-id-duplicate-id' || isLegacyWhitespaceScenario || isLegacyFullwidthUnitStrictReject) {
         const expectedCode = isLegacyWhitespaceScenario
           ? 'FINALIZED_CHARACTER_EVIDENCE_INVALID'
-          : 'FINALIZED_CHARACTER_DUPLICATE_ID'
+          : isLegacyFullwidthUnitStrictReject
+            ? 'FINALIZED_CHARACTER_FIELD_INVALID'
+            : 'FINALIZED_CHARACTER_DUPLICATE_ID'
         const strictRefreshExec = await reopened.executeFinalizationGeneration({ handle: cardsRefresh.view.handle })
         const strictArtifact = strictRefreshExec.run.artifacts.at(-1)!
         expect(() => reopened.commitFinalizationGeneration({
@@ -1005,7 +1072,7 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
         })).toThrow(expectedCode)
       }
 
-      if (scenario.name === 'top-level-location-pending') {
+      if (scenario.name === 'top-level-location-pending' || scenario.name === 'legacy-fullwidth-unit-proposal-source-hash') {
         const tampered = JSON.parse(newProposalRaw) as typeof oldEnvelope
         ;(tampered.proof.items[0]!.rawValue as { currentState: Record<string, string> }).currentState.recentEvents = '被篡改事件'
         tampered.proof.sourceHash = textHash(JSON.stringify([tampered.batch.source, tampered.proof.items]))

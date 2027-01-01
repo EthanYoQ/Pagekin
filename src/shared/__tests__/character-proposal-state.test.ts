@@ -81,5 +81,22 @@ describe('character-proposal-state preview', () => {
     expect(parseKeyItemsDelta([{ op: 'consume', item: 'pills', detail: 'all' }])).toEqual([
       { op: 'consume', item: 'pills', detail: 'all' },
     ])
+
+    const legacyUnitRawValue = {
+      currentState: {},
+      keyItemsDelta: [
+        { op: 'acquire', item: '银票', quantity: 5, unit: '２两' },
+        { op: 'remove', item: '丹药', unit: '２枚' },
+        { op: 'acquire', item: '灵石', unit: '品２' },
+      ],
+      evidence: { start: 0, end: content.length, text: content },
+    }
+    expect(extractFinalizedProposalStateForApproval(legacyUnitRawValue, content)).toEqual({
+      currentState: {},
+      keyItemsDelta: legacyUnitRawValue.keyItemsDelta,
+      evidence: { start: 0, end: content.length, text: content },
+    })
+    expect(extractProposalStatePreview('finalized-generation', legacyUnitRawValue)?.fields.keyItems)
+      .toBe('acquire: 银票, remove: 丹药, acquire: 灵石')
   })
 })

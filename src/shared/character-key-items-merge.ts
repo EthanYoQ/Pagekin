@@ -68,6 +68,7 @@ const UNIT_REST_SOURCE = '[^\\p{Nd}\\s、，,;；：:—\\-()（）【】\\[\\]\
 const UNIT_SEGMENT_SOURCE = '[^\\p{Nd}\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]+'
 const UNIT_PATTERN_SOURCE = `${UNIT_START_SOURCE}${UNIT_REST_SOURCE}(?:\\s+${UNIT_SEGMENT_SOURCE})*`
 const VALID_UNIT_PATTERN = new RegExp(`^${UNIT_PATTERN_SOURCE}$`, 'u')
+const LEGACY_VALID_UNIT_PATTERN = new RegExp(`^${UNIT_PATTERN_SOURCE.replaceAll('\\p{Nd}', '\\d')}$`, 'u')
 const QUANTITY_DETAIL_PATTERN = new RegExp(
   `^((?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(?:(${UNIT_PATTERN_SOURCE}))?(?:\\s*(?:[，,;；：:—-]\\s*(.+)|[（(]\\s*(.+)\\s*[）)]))?$`,
   'u',
@@ -310,6 +311,7 @@ function parseDeltaScaled(raw: unknown): bigint | undefined | null {
 const ALLOWED_KEY_ITEM_DELTA_KEYS = new Set(['op', 'item', 'detail', 'quantity', 'delta', 'unit'])
 const UNICODE_DIGIT_PATTERN = /\p{Nd}/u
 const isPopulatedUnknown = (value: unknown): boolean => value != null && (typeof value !== 'string' || value.trim() !== '')
+const isLegacyValidUnit = (canonical: string): boolean => [...canonical].length <= MAX_UNIT_LENGTH && LEGACY_VALID_UNIT_PATTERN.test(canonical)
 
 function isNumericDetail(value: string): boolean {
   const normalized = value.replace(/[０-９＋－．，]/gu, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
@@ -387,7 +389,7 @@ export function parseKeyItemsDelta(
       if (typeof entry.unit !== 'string') failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'unit must be a string')
       const canonical = canonicalizeUnit(entry.unit)
       if (canonical) {
-        if (isValidUnit(canonical)) {
+        if (isValidUnit(canonical) || (options?.legacySealedReplay && isLegacyValidUnit(canonical))) {
           unit = canonical
         } else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
           const annotated = splitAnnotatedUnit(canonical)

@@ -885,4 +885,37 @@ describe('character-key-items-merge', () => {
     expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', detail: 'lost in tower' }], 0))
       .toEqual([{ op: 'remove', item: 'coins', detail: 'lost in tower' }])
   })
+
+  it('legacySealedReplay 保留 origin/master 原 ASCII \\d 单位规则以兼容历史已封存全角数字 unit，严格路径与 applyKeyItemsDelta 仍用 \\p{Nd} 拦截', () => {
+    for (const [entry, expectedDetail] of [
+      [{ op: 'acquire', item: '银票', quantity: 5, unit: '２两' }, 'invalid unit for numeric quantity or delta'],
+      [{ op: 'update', item: '灵石', quantity: 10, unit: '品２' }, 'invalid unit for numeric quantity or delta'],
+      [{ op: 'remove', item: '丹药', unit: '２枚' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'consume', item: '丹药', unit: '２枚' }, 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'acquire', item: '灵石', quantity: 1, unit: '品２' }, 'invalid unit for numeric quantity or delta'],
+    ] as const) {
+      expect(() => parseKeyItemsDelta([entry], 0), JSON.stringify(entry))
+        .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].unit', detail: expectedDetail }))
+    }
+    expect(parseKeyItemsDelta([{ op: 'acquire', item: '灵石', unit: '品２' }], 0))
+      .toEqual([{ op: 'acquire', item: '灵石', detail: '品２' }])
+    expect(applyKeyItemsDelta('', [{ op: 'acquire', item: '银票', quantity: 5, unit: '２两' }])).toBe('')
+    expect(applyKeyItemsDelta('丹药（5枚）', [{ op: 'remove', item: '丹药', unit: '２枚' }])).toBe('丹药（5枚）')
+
+    for (const entry of [
+      { op: 'acquire', item: '银票', quantity: 5, unit: '２两' },
+      { op: 'update', item: '灵石', quantity: 10, unit: '品２' },
+      { op: 'remove', item: '丹药', unit: '２枚' },
+      { op: 'consume', item: '丹药', unit: '２枚' },
+      { op: 'acquire', item: '灵石', unit: '品２' },
+    ] as const) {
+      expect(parseKeyItemsDelta([entry], 0, { legacySealedReplay: true }), JSON.stringify(entry))
+        .toEqual([entry])
+    }
+
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: 5, unit: '2两' }], 0, { legacySealedReplay: true }))
+      .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '灵石', quantity: 5, unit: '２'.repeat(49) }], 0, { legacySealedReplay: true }))
+      .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
 })
