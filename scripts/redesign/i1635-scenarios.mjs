@@ -54,11 +54,17 @@ async function measureDialogBox(page) {
   })
 }
 
+async function dismissAllToasts(page) {
+  await dismissCompletionToasts(page)
+  const closeToast = page.locator('.pi-toast button[aria-label="关闭通知"]')
+  while (await closeToast.count() > 0) await closeToast.first().click()
+}
+
 export const I1635_SCENARIOS = {
   'i1635-planning-model-override': {
     model: true,
     setup: context => seedStageSample(context, {
-      totalChapters: 12,
+      totalChapters: 16,
       beforeReload: async ({ page, invoke }) => {
         for (const model of [PLANNER, BACKUP]) {
           const saved = await invoke(page, 'llm:save-model', model, { deferAutoProbe: true })
@@ -98,7 +104,7 @@ export const I1635_SCENARIOS = {
       const archChat = await nextChat(fake, beforeArch)
       assert.equal(archChat.model, BACKUP.modelName, '生成故事架构向备用模型发出请求')
       await runsSettled(page)
-      await dismissCompletionToasts(page)
+      await dismissAllToasts(page)
 
       const stagesAfterArch = await invoke(page, 'llm:get-stage-models')
       const defaultAfterArch = await invoke(page, 'llm:get-default-model')
@@ -139,7 +145,7 @@ export const I1635_SCENARIOS = {
       const bpChat = await nextChat(fake, beforeBp, 'directory-blueprints')
       assert.equal(bpChat.model, BACKUP.modelName, 'AI 生成蓝图向备用模型发出请求')
       await runsSettled(page)
-      await dismissCompletionToasts(page)
+      await dismissAllToasts(page)
 
       const stagesAfterBp = await invoke(page, 'llm:get-stage-models')
       const defaultAfterBp = await invoke(page, 'llm:get-default-model')
