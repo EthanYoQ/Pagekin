@@ -37,7 +37,7 @@ fnm exec --using=22.23.1 -- pnpm build
 
 ```bash
 fnm exec --using=22.23.1 -- node scripts/evidence/build-manifest.mjs generate --repo <目标工作树，默认 .> --out .runtime/build-manifest.json --build-id "<build-id>"
-fnm exec --using=22.23.1 -- node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--expected-sha <40位SHA>] [--host agy|codex|claude] [--check-dialog-visibility]
+fnm exec --using=22.23.1 -- node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--allow-dirty] [--host agy|codex|claude] [--check-dialog-visibility] [--require-dialog-visible]
 fnm exec --using=22.23.1 -- node scripts/evidence/verify-evidence.mjs --repo <与生成清单一致的工作树> --sha <40位SHA> --profile <验收配置> --platform <win32|darwin> --arch <x64|arm64> --themes <light|dark|light,dark> --evidence-dir <目录> --build-manifest .runtime/build-manifest.json --host agy --json
 ```
 
@@ -98,7 +98,7 @@ fnm exec --using=22.23.1 -- node scripts/quality/check-change-scope.mjs --base o
 | 产品行为契约、改动规模与防弱化门禁 | `docs/quality/product-contracts.md` |
 | 人机决策边界、决策卡与六态问题处置 | `docs/quality/maintainer-decisions.md` |
 | 治理规则到结构门禁总表 | `docs/quality/enforcement-table.md` |
-| 按 10 大产品功能区查当前全量实机验证场景与 1.5.6 后双主题截图清单 | `references/feature-map.md` |
+| 按 10 大产品功能区查当前全量实机验证场景（含 1.5.6 至 1.6.2 新增功能）与双主题截图清单 | `references/feature-map.md` |
 | 查参数细节、结果 JSON 每个字段、会话结束检查的范围、只读诊断、改页面对象或假模型 | `references/driver.md` |
 | 找纸墨外壳某一页的现成场景（流程脊、运行侧页、书房、设定、设置、架构、角色、蓝图、正文、作品资料页） | `references/rd-stage-scenarios.md` |
 | 键盘、英文界面、宽度、对比度、标签菜单这类横跨页面的场景 | `references/rd-review-scenarios.md` |
