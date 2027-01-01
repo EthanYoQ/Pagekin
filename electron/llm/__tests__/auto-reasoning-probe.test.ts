@@ -1619,4 +1619,53 @@ describe('first use readiness', () => {
     expect(probe).toHaveBeenCalledTimes(5)
     gate.cancelAll()
   })
+
+  it('guards rejectedDirectives fail-closed and connectionSucceeded non-throwing when model config is corrupt', async () => {
+    vi.useFakeTimers()
+    const profile = modelProfile()
+    const models = [profile]
+    let corrupt = false
+    const reportError = vi.fn()
+    const probe = vi.fn(async (): Promise<ReasoningProbeResult> => ({
+      status: 'error',
+      attempts: [],
+      error: 'PROBE_TIMEOUT',
+    }))
+    const gate = createAutoReasoningProbeCoordinator({
+      loadModelsForUpdate: () => {
+        if (corrupt) throw new Error('LLM_MODEL_CONFIG_CORRUPT')
+        return structuredClone(models)
+      },
+      saveModels: next => { models.splice(0, models.length, ...structuredClone(next)) },
+      probe,
+      emit: vi.fn(),
+      reportError,
+    })
+    try {
+      const directive = { adapter: 'openai-reasoning-effort' as const, reasoningEffort: 'off' }
+      gate.quarantineDirective(profile.id, resolveAutoProbeFingerprint(profile)!, directive, profile.apiKey)
+      expect(gate.rejectedDirectives(profile)).toEqual([directive])
+
+      const backoffModel = modelProfile({ id: 'm2', modelName: 'acme/backoff-corrupt' })
+      models.push(backoffModel)
+      const ac = new AbortController()
+      expect(await gate.ensureReady(backoffModel, { signal: ac.signal, waitMs: 5_000 }))
+        .toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+
+      corrupt = true
+      expect(gate.rejectedDirectives(profile)).toEqual([directive])
+      expect(() => gate.connectionSucceeded(backoffModel)).not.toThrow()
+      expect(reportError).toHaveBeenCalledTimes(2)
+
+      corrupt = false
+      expect(await gate.ensureReady(backoffModel, { signal: ac.signal, waitMs: 5_000 }))
+        .toEqual({ kind: 'uncontrolled', reason: 'backoff' })
+      gate.connectionSucceeded(backoffModel)
+      expect(await gate.ensureReady(backoffModel, { signal: ac.signal, waitMs: 5_000 }))
+        .toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
 })

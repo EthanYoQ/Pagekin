@@ -2559,3 +2559,162 @@ it('#1651 R4 Codex P2 + r5115234209 候选同底层克隆模型已被内存隔�
   expect(providerCalls(f)[0]!.model.id).toBe(cloneB.id)
   expect(providerCalls(f)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
 }, 60_000)
+
+it('#1651 R5 P1-1 损坏回执不得被 readRunAttemptReasoning 静默吞掉，非 split 解锁路径与 modelTransition 必须 fail-closed 抛 GENERATION_LEDGER_UNREADABLE', async () => {
+  const f = importGenerationFixture(cleanup, 1)
+  const thinker: ModelProfile = {
+    ...model,
+    id: 'thinker-corrupt-receipt-r5',
+    name: '损坏回执思考模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-corrupt-r5',
+    baseUrl: 'https://relay-corrupt-r5.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'low',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'medium', 'high'],
+      providerValues: { off: 'off', low: 'low', medium: 'medium', high: 'high' },
+    },
+    capabilities: undefined,
+  }
+  const large = makeLargeModel({ id: 'large-after-corrupt-r5' })
+  const owner = f.openOwner('epoch-r5-p1-1', only(thinker, large))
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, '首轮low截断').execution
+  const firstRun = beginImport(owner, singleSlot, exec1, thinker.id)
+  await owner.executeImportGeneration({ execution: exec1, handle: firstRun.handle, ordinal: 0, task: blueprintTask })
+
+  thinker.reasoningOverride = 'high'
+  const compactRun = beginImport(owner, singleSlot, exec1, thinker.id, {
+    parentRootActionId: firstRun.handle.rootActionId,
+    importBlueprintRetryMode: 'compact-single',
+  })
+  expect(compactRun.handle.rootActionId).toBe(firstRun.handle.rootActionId)
+  await owner.executeImportGeneration({ execution: exec1, handle: compactRun.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  const firstArtifactId = f.db.prepare('SELECT artifact_id FROM generation_artifacts WHERE run_id=?')
+    .pluck().get(firstRun.handle.runId) as string
+  f.db.prepare("UPDATE generation_artifacts SET artifact_json=json_set(artifact_json,'$.text','篡改损坏回执') WHERE artifact_id=?")
+    .run(firstArtifactId)
+
+  thinker.reasoningOverride = 'low'
+  const repo = new GenerationRunRepository(() => f.db)
+  const storedCompact = repo.get(compactRun.handle.runId)
+  const imports = new ImportGeneration(f.db, repo, storedCompact.binding.projectId, () => true, () => false, only(thinker, large))
+  expect(() => imports.modelTransition(storedCompact, thinker.id, true)).toThrow('GENERATION_LEDGER_UNREADABLE')
+
+  const exec2 = ImportRunRepository.startOrResume(RUN, '损坏账本不得解锁').execution
+  expect(() => beginImport(owner, singleSlot, exec2, thinker.id)).toThrow('GENERATION_LEDGER_UNREADABLE')
+  expect(() => beginImport(owner, singleSlot, exec2, large.id)).toThrow('GENERATION_LEDGER_UNREADABLE')
+}, 60_000)
+
+it('#1651 R5 P2-1 isReasoningBudgetReduced 对未知能力 null 在无 hasReasoningControl 且无实测思考 token 时失败封闭', () => {
+  const offDirective = { adapter: 'openai-reasoning-effort' as const, reasoningEffort: 'off' }
+  expect(isReasoningBudgetReduced(null, null, offDirective)).toBe(false)
+  expect(isReasoningBudgetReduced(null, null, offDirective, { hasReasoningControl: false })).toBe(false)
+  expect(isReasoningBudgetReduced(null, null, offDirective, { hasReasoningControl: true })).toBe(true)
+  expect(isReasoningBudgetReduced(null, null, offDirective, { hasReasoningControl: false, previousReasoningTokens: 64 })).toBe(true)
+  expect(isReasoningBudgetReduced(null, true, offDirective)).toBe(true)
+  expect(isReasoningBudgetReduced(null, false, offDirective, { hasReasoningControl: true })).toBe(false)
+  expect(isReasoningBudgetReduced(null, false, offDirective, { hasReasoningControl: false, previousReasoningTokens: 64 })).toBe(true)
+})
+
+it('#1651 R5 P2-2 非 REASONING_REJECTED 的 supersededByCompatibilityRetry 尝试不写入 rejectedDirectives 且仍不计入已执行基线', async () => {
+  const f = importGenerationFixture(cleanup, 3, stop, {
+    ensureReady: vi.fn(async () => ({
+      kind: 'verified' as const,
+      mapping: {
+        adapter: 'openai-reasoning-effort' as const,
+        supportedEfforts: ['off', 'low', 'high'] as const,
+        providerValues: { off: 'off', low: 'low', high: 'high' },
+      },
+    })),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const thinker: ModelProfile = {
+    ...model,
+    id: 'thinker-superseded-non-reject-r5',
+    name: '非拒收兼容替代模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-superseded-r5',
+    baseUrl: 'https://relay-superseded-r5.invalid/v1',
+    maxTokens: 4096,
+    temperature: 0.7,
+    reasoningOverride: 'auto',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'high'],
+      providerValues: { off: 'off', low: 'low', high: 'high' },
+    },
+    capabilities: undefined,
+  }
+  const owner = f.openOwner('epoch-r5-p2-2', only(thinker))
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const slot123 = blueprintSlot(RUN, f.chapters)
+
+  let callCount = 0
+  f.current.dispatch = async (request, options) => {
+    callCount += 1
+    if (callCount === 1) throw new Error('GENERATION_REASONING_REJECTED')
+    return lengthTruncated(request, options)
+  }
+  const exec1 = ImportRunRepository.startOrResume(RUN, '兼容替代执行器').execution
+  const handle123 = beginImport(owner, slot123, exec1, thinker.id).handle
+  await owner.executeImportGeneration({ execution: exec1, handle: handle123, ordinal: 0, task: blueprintTask })
+  expect(callCount).toBe(2)
+  expect(owner.splitImportBlueprintSlot({ handle: handle123, execution: exec1 })).toEqual({ retired: true, splitAt: 1 })
+
+  const supersededAttemptId = f.db.prepare(
+    "SELECT attempt_id FROM generation_attempts WHERE run_id=? AND json_extract(attempt_json,'$.supersededByCompatibilityRetry') = 1",
+  ).pluck().get(handle123.runId) as string
+  expect(supersededAttemptId).toBeTruthy()
+  f.db.prepare(
+    "UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.result.failureCode','GENERATION_CONTEXT_LENGTH_EXCEEDED') WHERE attempt_id=?",
+  ).run(supersededAttemptId)
+
+  const exhausted = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
+  f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted, handle123.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, exec1)
+
+  const child1Slot = blueprintSlot(RUN, f.chapters.slice(0, 1))
+  thinker.temperature = 0.5
+  const exec2 = ImportRunRepository.startOrResume(RUN, '非拒收替代后允许关思考解锁').execution
+  f.spy.mockClear()
+  f.current.dispatch = stop
+  const unlocked = beginImport(owner, child1Slot, exec2, thinker.id)
+  expect(unlocked.handle.rootActionId).not.toBe(handle123.rootActionId)
+  await owner.executeImportGeneration({ execution: exec2, handle: unlocked.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(f)[0]!.plan.options.reasoning).toEqual({
+    adapter: 'openai-reasoning-effort',
+    reasoningEffort: 'off',
+  })
+
+  const fOnlySuperseded = importGenerationFixture(cleanup, 1)
+  const soloModel: ModelProfile = { ...thinker, id: 'solo-superseded-r5', reasoningOverride: 'high' }
+  const soloOwner = fOnlySuperseded.openOwner('epoch-r5-p2-2-solo', only(soloModel))
+  fOnlySuperseded.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const soloSlot = blueprintSlot(RUN, fOnlySuperseded.chapters)
+  fOnlySuperseded.current.dispatch = lengthTruncated
+  const soloExec = ImportRunRepository.startOrResume(RUN, '仅含非拒收替代尝试').execution
+  const soloRun = beginImport(soloOwner, soloSlot, soloExec, soloModel.id)
+  await soloOwner.executeImportGeneration({ execution: soloExec, handle: soloRun.handle, ordinal: 0, task: blueprintTask })
+  const soloAttemptId = fOnlySuperseded.db.prepare('SELECT attempt_id FROM generation_attempts WHERE run_id=?')
+    .pluck().get(soloRun.handle.runId) as string
+  fOnlySuperseded.db.prepare(
+    "UPDATE generation_attempts SET attempt_json=json_set(attempt_json,'$.supersededByCompatibilityRetry',json('true')), usage_receipt_json=json_set(usage_receipt_json,'$.result.failureCode','GENERATION_CONTEXT_LENGTH_EXCEEDED') WHERE attempt_id=?",
+  ).run(soloAttemptId)
+
+  soloModel.reasoningOverride = 'off'
+  const soloRepo = new GenerationRunRepository(() => fOnlySuperseded.db)
+  const soloStored = soloRepo.get(soloRun.handle.runId)
+  const soloImports = new ImportGeneration(fOnlySuperseded.db, soloRepo, soloStored.binding.projectId, () => true, () => false, only(soloModel))
+  expect(soloImports.modelTransition(soloStored, soloModel.id, true)).toEqual({ kind: 'unchanged' })
+}, 60_000)
