@@ -80,7 +80,7 @@ describe('定稿后处理步骤错误', () => {
       expect(finalizationStepErrorCode(raw), code).toBe(code)
       const zhText = describeFinalizationStepError(raw, zh), enText = describeFinalizationStepError(raw, en)
       expect(zhText, code).toContain('定稿已保存')
-      expect(zhText, code).toMatch(/请重试(?:，或给「定稿后处理」|或)换模型/u)
+      expect(zhText, code).toMatch(/请重试(?:，或给「定稿后处理」换模型|或换「定稿后处理」模型)/u)
       expect(enText, code).toContain('Retry, or change the model for After finalizing')
       expect(canAutomaticallyRetryFinalizationStep(code, 'character_cards'), code).toBe(false)
       zhCopies.add(zhText!)

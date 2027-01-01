@@ -118,13 +118,17 @@ function describeRejectedIssue(item: FinalizedCharacterRejectedUpdate, english: 
       return english ? `${path} contains the forbidden separator ${separator}. ${KEY_ITEM_NAME_RULE['en-US']}` : `${path} 含有禁止使用的分隔符 ${separator}。${KEY_ITEM_NAME_RULE['zh-CN']}`
     }
     case 'evidence-missing':
-      return english ? `updates[${item.updateIndex}].evidence.text: evidence is missing.` : `updates[${item.updateIndex}].evidence.text：缺少 evidence。`
+      return english
+        ? `updates[${item.updateIndex}].evidence.text: evidence text is missing; copy one verbatim quote from the frozen chapter and omit start/end.`
+        : `updates[${item.updateIndex}].evidence.text：缺少原文依据，请从冻结正文逐字复制一句原文并省略 start/end。`
     case 'no-exact-match':
       return english ? `updates[${item.updateIndex}].evidence.text: 0 exact matches.` : `updates[${item.updateIndex}].evidence.text：精确匹配 0 次。`
     case 'multiple-exact-matches':
       return english ? `updates[${item.updateIndex}].evidence.text: at least 2 exact matches.` : `updates[${item.updateIndex}].evidence.text：精确匹配至少 2 次。`
     case 'offset-mismatch':
-      return english ? `updates[${item.updateIndex}].evidence.text: start/end do not match the exact source span.` : `updates[${item.updateIndex}].evidence.text：start/end 与精确原文片段不符。`
+      return english
+        ? `updates[${item.updateIndex}].evidence.text: no verbatim match in the frozen chapter (provided start/end did not match); copy one contiguous verbatim quote from the frozen chapter and omit start/end.`
+        : `updates[${item.updateIndex}].evidence.text：原文中找不到逐字匹配（且提供的 start/end 与原文不符），请从冻结正文逐字复制一句连续原文并省略 start/end。`
     case 'updates-invalid':
       return english ? 'The top-level JSON must be an object with an updates array (at most 1000 items).' : '顶层 JSON 必须是包含 updates 数组（不超过 1000 项）的对象。'
     case 'update-invalid':
@@ -134,7 +138,9 @@ function describeRejectedIssue(item: FinalizedCharacterRejectedUpdate, english: 
     case 'identity-required':
       return english ? `${target} is missing character identity; provide the exact characterId from the frozen list or name for a new character.` : `${target} 缺少角色标识，现有角色请填冻结名单中的精确 characterId，新人物请填 name。`
     case 'duplicate-id':
-      return english ? `${target} conflicts with an earlier update for the same characterId; merge this character into one consistent update without mixing full currentState.keyItems and keyItemsDelta.` : `${target} 与同章前项存在冲突的重复 characterId，请合并为单条更新，不要同时混用全量 currentState.keyItems 与 keyItemsDelta。`
+      return english
+        ? `${target} conflicts with an earlier update for the same characterId; merge all state and key item changes for this character into one consistent update.`
+        : `${target} 与同章前项存在冲突的重复 characterId，请将该角色本章的所有状态与物品变化合并为唯一一条更新。`
   }
 }
 
@@ -187,8 +193,14 @@ export function buildFinalizationRepairTask(
         ? 'The evidence.text was not one contiguous, verbatim span of the frozen chapter that occurs exactly once, or its start/end did not match. Copy a single contiguous span verbatim; never join sentences across paragraphs or blank lines, and do not alter punctuation or whitespace. Quote only one sentence; do not rewrite recentEvents to fit a quote: it must still state the latest state of this character at the end of the chapter (when later prose corrects, withdraws, or postpones an earlier plan, follow the last correction), and the evidence must be the one sentence that directly supports that latest state; if that sentence appears more than once, extend it with adjacent text into a longer contiguous span that is unique, and omit start/end so the program calculates them.'
         : '上一份回答的 evidence.text 不是冻结正文中单一连续、只出现一次的逐字片段，或 start/end 与正文不符。只能逐字复制一段连续原文；不得跨段落或空行拼接多句，不得删改标点或空白。请只引用一句；不要为了迁就引用而改写 recentEvents：它仍须写本章结束时该角色的最新状态（正文后文更正、撤回或推迟前文安排时，以最后的更正为准），evidence 选直接支持这一最新状态的那一句；若该句在正文中不唯一，扩展为包含相邻文字的更长连续片段。省略 start/end，由程序计算。')
     }
-    for (const item of rejected.slice(0, 10)) parts.push(describeRejectedIssue(item, english))
-    if (rejected.some(item => item.updateIndex >= 0)) {
+    const maxListedRejections = 25
+    for (const item of rejected.slice(0, maxListedRejections)) parts.push(describeRejectedIssue(item, english))
+    const omittedCount = Math.max(0, rejected.length - maxListedRejections)
+    if (omittedCount > 0) {
+      parts.push(english
+        ? `(${omittedCount} additional invalid update entries were omitted; validate and fix every remaining invalid entry in the response as well, while keeping the valid character updates.)`
+        : `（另有 ${omittedCount} 条未展开的问题项，请一并逐条核对并修正其余所有不合规条目，同时保留已通过校验的角色更新。）`)
+    } else if (rejected.some(item => item.updateIndex >= 0)) {
       parts.push(english
         ? 'Keep the other valid character updates from the preceding response and fix only the listed issues.'
         : '请保留本轮已通过校验的其余角色更新，仅修正上述问题项。')

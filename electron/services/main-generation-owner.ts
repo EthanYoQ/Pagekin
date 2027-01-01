@@ -54,7 +54,7 @@ import type { ApproveCharacterProposalRequest, ResolveFinalizedCharacterGroupReq
 import { canStartEditorInline, type EditorInlineInput, type EditorInlineRecovery, type EditorInlineGenerationChannels } from '../../src/shared/editor-inline-generation'
 import { validateEditorInlineInput, readEditorInlineContext, readEditorInlineTask } from './editor-inline-generation'
 import type { FinalizationGenerationChannels, FinalizationGenerationSlot, FinalizationGenerationRecovery } from '../../src/shared/finalization-generation'
-import { FinalizationGeneration, characterContractFailure, characterContractFailureSignature } from './finalization-generation'
+import { FinalizationGeneration, characterContractFailure } from './finalization-generation'
 import { buildFinalizationRepairTask, finalizationGenerationTask, finalizationSlotKey, readFinalizationGenerationContext } from './finalization-generation-source'
 import { proveFinalizedCharacterGeneration } from './finalized-character-generation-proof'
 import type { GraphGenerationChannels, GraphGenerationInput, GraphGenerationRecovery } from '../../src/shared/graph-generation'
@@ -1822,7 +1822,7 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         return execute({ handle: handleOf(run), invocationNonce, task: task() }, false, false, true)
       }
       const generateWithRepairs = async (nonceOf: (ordinal: number) => string, first: () => Promise<MainGenerationExecuteReceipt>) => {
-        let invalidText: string | undefined, failure: Error | undefined, previousSignature: string | undefined
+        let invalidText: string | undefined, failure: Error | undefined
         for (let ordinal = 0; ordinal < 3; ordinal++) {
           const invocationNonce = nonceOf(ordinal)
           const prior = runAttempts(run.runId).find(attempt => attempt.invocationNonce === invocationNonce)
@@ -1835,7 +1835,9 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
             result = await execute({ handle: current.handle, invocationNonce, task: repairTask(invalidText, invocationNonce.slice('finalization:'.length), failure) }, false, false, true)
           }
           run = repository.get(run.runId)
-          if (context.slot.stepKey !== 'character_cards' || result.outcome.status !== 'completed' || ordinal === 2
+          if (context.slot.stepKey === 'character_cards' && ordinal < 2
+            && runAttempts(run.runId).some(attempt => attempt.invocationNonce === nonceOf(ordinal + 1))) continue
+          if (context.slot.stepKey !== 'character_cards' || result.outcome.status !== 'completed' || ordinal >= 1
             || repository.budget(run.rootActionId).root.status === 'cancelled') return result
           const reference = result.outcome.receipt.visibleArtifact
           const candidate = (result.run.candidates ?? result.run.artifacts).find(item => item.artifactId === reference.artifactId)
@@ -1843,10 +1845,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           if (textHash(candidate.text) !== candidate.textHash) throw new Error('GENERATION_FINALIZATION_ARTIFACT_INVALID')
           failure = failureOf(result.outcome.content)
           if (!failure) return result
-          const signature = characterContractFailureSignature(failure)
-          const hasStoredNext = runAttempts(run.runId).some(attempt => attempt.invocationNonce === nonceOf(ordinal + 1))
-          if (!hasStoredNext && (ordinal >= 1 || (previousSignature !== undefined && signature === previousSignature))) return result
-          previousSignature = signature
           invalidText = result.outcome.content
         }
         throw new Error('GENERATION_FINALIZATION_ATTEMPT_CONFLICT')

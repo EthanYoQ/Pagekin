@@ -75,7 +75,7 @@ it('批量自动定稿停在后处理：这一批结束时重读，写出哪一�
 
   backend.state.postProcess = failedWith('FINALIZED_CHARACTER_UPDATES_INVALID')
   await act(async () => useWorkflowStore.setState({ history: [{ id: '批量', status: 'failed' } as unknown as WorkflowRun] }))
-  await expect.element(page.getByText('定稿已保存，返回内容格式不完整，未更新角色。请重试或换模型。')).toBeVisible()
+  await expect.element(page.getByText('定稿已保存，返回格式不完整。请重试或换「定稿后处理」模型。')).toBeVisible()
   await expect.element(page.getByRole('button', { name: '重试失败步骤' })).toBeVisible()
 })
 

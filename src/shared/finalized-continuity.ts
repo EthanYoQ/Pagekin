@@ -8,6 +8,7 @@ import {
 import { KEY_ITEM_NAME_RULE } from './key-item-name-rule'
 import { tryNormalizeCharacterRole, type CharacterRole } from './character-role'
 import { decideDerivedPatch, type CharacterFieldSnapshot, type DerivedSourceOrder } from './character-identity'
+import { stripDraftThinkingTags } from './draft-visible-text'
 import { isFinalizedSourceIdentity, type ProjectEpoch } from './source-ref'
 import type { WritingLanguage } from './writing-language'
 
@@ -342,11 +343,27 @@ const MULTI_CHAR_PUNCT: ReadonlyArray<readonly [string, string]> = [
 const OUTER_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['"', '"'], ["'", "'"], ['“', '”'], ['‘', '’'], ['「', '」'], ['『', '』'],
 ]
-const PARAGRAPH_BREAK_STICKY = /\r?\n(?:[ \t\u3000]*\r?\n)+/uy
+const PARAGRAPH_BREAK_STICKY = /[ \t\u3000]*\r?\n(?:[ \t\u3000]*\r?\n)+[ \t\u3000]*/uy
 const PARAGRAPH_BREAK_ANYWHERE = /\r?\n[ \t\u3000]*\r?\n/u
-const INLINE_WS_STICKY = /[ \t\u3000\r\n]+/uy
+const INLINE_WS_STICKY = /(?:[ \t\u3000]+|\r?\n)/uy
 const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const ASCII_WORD = /^[A-Za-z0-9]$/u
+const LATIN_WORD_EDGE_START = /^[\p{Script=Latin}0-9_]/u
+const LATIN_WORD_EDGE_END = /[\p{Script=Latin}0-9_]$/u
+const HAS_LATIN_OR_DIGIT = /[\p{Script=Latin}0-9]/u
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+}
+
+function buildNameMatcher(name: string): (paragraphText: string) => boolean {
+  if (!HAS_LATIN_OR_DIGIT.test(name)) return paragraphText => paragraphText.includes(name)
+  const escaped = escapeRegExp(name.toLocaleLowerCase('en-US'))
+  const left = LATIN_WORD_EDGE_START.test(name) ? '(?<![\\p{Script=Latin}0-9_])' : ''
+  const right = LATIN_WORD_EDGE_END.test(name) ? '(?![\\p{Script=Latin}0-9_])' : ''
+  const pattern = new RegExp(`${left}${escaped}${right}`, 'u')
+  return paragraphText => pattern.test(paragraphText.toLocaleLowerCase('en-US'))
+}
 
 interface NormalizedEvidenceMap { text: string; starts: number[]; ends: number[] }
 interface ContentParagraph { start: number; end: number; text: string }
@@ -446,6 +463,7 @@ function disambiguateSpans(
     ? [...quote.replace(/[^\p{L}\p{N}]/gu, '')].length >= 8
     : (quote.match(/[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)*/gu) ?? []).length >= 3
   if (!names.length || !paragraphs.length || !longEnough) return undefined
+  const matchers = names.map(buildNameMatcher)
   const hits = spans.filter(span => {
     let first = -1, last = -1
     for (let i = 0; i < paragraphs.length; i += 1) {
@@ -456,12 +474,12 @@ function disambiguateSpans(
     }
     if (first < 0) return false
     return paragraphs.slice(Math.max(0, first - 1), Math.min(paragraphs.length, last + 2)).some(p =>
-      names.some(name => p.text.includes(name) || (/^[A-Za-z0-9 .'-]+$/u.test(name) && p.text.toLocaleLowerCase('en-US').includes(name.toLocaleLowerCase('en-US')))))
+      matchers.some(matches => matches(p.text)))
   })
   return hits.length === 1 ? hits[0] : undefined
 }
 
-type EvidenceFailure = 'no-exact-match' | 'multiple-exact-matches' | 'offset-mismatch'
+type EvidenceFailure = 'missing' | 'no-exact-match' | 'multiple-exact-matches' | 'offset-mismatch'
 function locateEvidence(
   evidence: Record<string, unknown>, content: string,
   options: { cache?: EvidenceLocatorCache; characterNames?: readonly string[] } = {},
@@ -471,7 +489,7 @@ function locateEvidence(
     && start >= 0 && end > start && end <= content.length && typeof text === 'string' && text.length > 0 && content.slice(start, end) === text) {
     return { start, end, text }
   }
-  if (typeof text !== 'string' || !text.trim()) return 'offset-mismatch'
+  if (typeof text !== 'string' || !text.trim()) return 'missing'
   const hasOffsets = (Object.hasOwn(evidence, 'start') && start != null) || (Object.hasOwn(evidence, 'end') && end != null)
   const names = (options.characterNames ?? []).map(n => n.trim()).filter(Boolean)
   const paragraphs = () => options.cache ? (options.cache.paragraphs ??= splitContentParagraphs(content)) : splitContentParagraphs(content)
@@ -496,8 +514,12 @@ function locateEvidence(
   return hasOffsets ? 'offset-mismatch' : 'no-exact-match'
 }
 
-const EVIDENCE_FAILURE_CODE = { 'no-exact-match': 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE', 'multiple-exact-matches': 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
-  'offset-mismatch': 'FINALIZED_CHARACTER_EVIDENCE_INVALID' } as const
+const EVIDENCE_FAILURE_CODE = {
+  missing: 'FINALIZED_CHARACTER_EVIDENCE_INVALID',
+  'no-exact-match': 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
+  'multiple-exact-matches': 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
+  'offset-mismatch': 'FINALIZED_CHARACTER_EVIDENCE_INVALID',
+} as const
 
 function stripTrailingCommas(jsonText: string): string {
   let out = '', inString = false, escaped = false
@@ -553,27 +575,85 @@ function tryParseJsonLoose(text: string): { ok: true; value: unknown } | { ok: f
 const normalizeEmptyEnvelope = (value: unknown): unknown =>
   (Array.isArray(value) && value.length === 0) || (record(value) && Object.keys(value).length === 0) ? { updates: [] } : value
 
-function extractFinalizedCharacterEnvelope(content: string): unknown {
-  const stripped = content.replace(/<think>[\s\S]*?<\/think>/giu, '').trim()
-  const unfenced = stripped.replace(/^```(?:json)?\s*\n?/iu, '').replace(/\n?```\s*$/u, '').trim()
-  const direct = tryParseJsonLoose(unfenced)
-  if (direct.ok) return normalizeEmptyEnvelope(direct.value)
-  for (const fence of stripped.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/giu)) {
-    const parsed = fence[1]?.trim() ? tryParseJsonLoose(fence[1].trim()) : undefined
-    if (parsed?.ok) return normalizeEmptyEnvelope(parsed.value)
+function stripOuterThinking(text: string): string {
+  let current = text.trim()
+  for (;;) {
+    const leading = /^\s*<think>[\s\S]*?<\/think>\s*/iu.exec(current)
+    if (leading) { current = current.slice(leading[0].length); continue }
+    if (/^\s*<think>/iu.test(current)) return ''
+    const closeMatch = /<\/think>/iu.exec(current)
+    const openIndex = current.search(/<think>/iu)
+    if (closeMatch && (openIndex === -1 || closeMatch.index < openIndex)) {
+      const suffix = current.slice(closeMatch.index + closeMatch[0].length).trim()
+      if (/[{[]/u.test(suffix)) { current = suffix; continue }
+    }
+    break
   }
+  for (;;) {
+    const trailing = /\s*<think>[\s\S]*?<\/think>\s*$/iu.exec(current)
+    if (!trailing) break
+    current = current.slice(0, trailing.index)
+  }
+  return current.trim()
+}
+
+function extractEnvelopeCandidates(source: string): { ok: true; value: unknown } | { ok: false; error: unknown } {
+  const direct = tryParseJsonLoose(source)
+  if (direct.ok) return { ok: true, value: normalizeEmptyEnvelope(direct.value) }
+  const fencedCandidates: unknown[] = []
+  for (const fence of source.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/giu)) {
+    const body = fence[1]?.trim()
+    if (!body) continue
+    const parsed = tryParseJsonLoose(body)
+    if (parsed.ok) fencedCandidates.push(parsed.value)
+  }
+  if (fencedCandidates.length === 1) return { ok: true, value: normalizeEmptyEnvelope(fencedCandidates[0]) }
+  if (fencedCandidates.length > 1) return { ok: false, error: direct.error }
   const found: unknown[] = []
-  for (let from = 0; from < stripped.length;) {
-    const o = stripped.indexOf('{', from), a = stripped.indexOf('[', from)
+  let sawUnclosedBracket = false
+  for (let from = 0; from < source.length;) {
+    const o = source.indexOf('{', from), a = source.indexOf('[', from)
     const start = a === -1 ? o : o === -1 ? a : Math.min(o, a)
     if (start === -1) break
-    const end = findBalancedJsonEnd(stripped, start)
-    if (end === undefined) throw direct.error
-    const parsed = tryParseJsonLoose(stripped.slice(start, end + 1))
-    if (parsed.ok) found.push(parsed.value)
-    from = end + 1
+    const end = findBalancedJsonEnd(source, start)
+    if (end === undefined) {
+      if (source[start] === '{') return { ok: false, error: direct.error }
+      sawUnclosedBracket = true
+      from = start + 1
+      continue
+    }
+    const parsed = tryParseJsonLoose(source.slice(start, end + 1))
+    if (parsed.ok) { found.push(parsed.value); from = end + 1 }
+    else from = source[start] === '{' ? end + 1 : start + 1
   }
-  if (found.length === 1) return normalizeEmptyEnvelope(found[0])
+  const objects = found.filter(record)
+  if (sawUnclosedBracket) {
+    if (objects.length === 1 && Array.isArray(objects[0]!.updates)) return { ok: true, value: objects[0] }
+    return { ok: false, error: direct.error }
+  }
+  if (found.length === 1) return { ok: true, value: normalizeEmptyEnvelope(found[0]) }
+  if (objects.length === 1) {
+    const only = objects[0]!
+    if (Array.isArray(only.updates)) return { ok: true, value: only }
+    if (Object.keys(only).length === 0 && found.every(item => item === only || (Array.isArray(item) && item.length > 0))) {
+      return { ok: true, value: normalizeEmptyEnvelope(only) }
+    }
+  }
+  return { ok: false, error: direct.error }
+}
+
+function extractFinalizedCharacterEnvelope(content: string): unknown {
+  const trimmed = content.trim()
+  const direct = tryParseJsonLoose(trimmed)
+  if (direct.ok) return normalizeEmptyEnvelope(direct.value)
+  const outer = stripOuterThinking(trimmed)
+  const extracted = extractEnvelopeCandidates(outer)
+  if (extracted.ok) return extracted.value
+  const fallback = stripDraftThinkingTags(trimmed)
+  if (fallback !== outer) {
+    const retry = extractEnvelopeCandidates(fallback)
+    if (retry.ok) return retry.value
+  }
   throw direct.error
 }
 
@@ -615,24 +695,52 @@ function mergeRecentEvents(previous: string, incoming: string): string {
   if (!a) return incoming
   if (!b || a.includes(b)) return previous
   if (a === b || b.includes(a)) return incoming
-  const left = a.replace(/[；;]+$/u, '')
+  const left = a.replace(/[；;。.]+$/u, '')
   return `${left}${CJK_SCRIPT.test(left) || CJK_SCRIPT.test(b) ? '；' : '; '}${b}`
 }
 
-function mergeSameChapterUpdates(existing: FinalizedCharacterStateUpdate, incoming: FinalizedCharacterStateUpdate): FinalizedCharacterStateUpdate | null {
-  const eFull = Object.hasOwn(existing.currentState, 'keyItems'), iFull = Object.hasOwn(incoming.currentState, 'keyItems')
-  const eDelta = Boolean(existing.keyItemsDelta?.length), iDelta = Boolean(incoming.keyItemsDelta?.length)
-  if ((eFull && iDelta) || (eDelta && iFull)) return null
-  const combinedDelta = eDelta || iDelta ? [...(existing.keyItemsDelta ?? []), ...(incoming.keyItemsDelta ?? [])] : undefined
-  if (combinedDelta && combinedDelta.length > 200) return null
-  const mergedState: FinalizedCharacterStateValues = { ...existing.currentState }
-  for (const field of CHARACTER_STATE_TEXT_FIELDS) {
-    if (!Object.hasOwn(incoming.currentState, field)) continue
-    mergedState[field] = field === 'recentEvents' && existing.currentState.recentEvents !== undefined
-      ? mergeRecentEvents(existing.currentState.recentEvents, incoming.currentState.recentEvents!)
-      : incoming.currentState[field]!
+function mergePairSameChapterUpdates(
+  earlier: FinalizedCharacterStateUpdate,
+  later: FinalizedCharacterStateUpdate,
+  overlapsEarlier: boolean,
+): FinalizedCharacterStateUpdate | null {
+  const earlierHasItems = Object.hasOwn(earlier.currentState, 'keyItems') || Boolean(earlier.keyItemsDelta?.length)
+  const laterHasItems = Object.hasOwn(later.currentState, 'keyItems') || Boolean(later.keyItemsDelta?.length)
+  if (earlierHasItems && laterHasItems) return null
+  if (overlapsEarlier) {
+    for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+      if (field === 'recentEvents') continue
+      const a = earlier.currentState[field]?.trim(), b = later.currentState[field]?.trim()
+      if (a && b && a !== b) return null
+    }
   }
-  return { characterId: existing.characterId, currentState: mergedState, ...(combinedDelta?.length ? { keyItemsDelta: combinedDelta } : {}), evidence: incoming.evidence }
+  const mergedState: FinalizedCharacterStateValues = { ...earlier.currentState }
+  for (const field of CHARACTER_STATE_TEXT_FIELDS) {
+    if (!Object.hasOwn(later.currentState, field)) continue
+    const laterValue = later.currentState[field]!, earlierValue = earlier.currentState[field]
+    if (field === 'recentEvents' && earlierValue !== undefined) {
+      mergedState.recentEvents = mergeRecentEvents(earlierValue, laterValue)
+      continue
+    }
+    if (!laterValue.trim() && earlierValue?.trim()) continue
+    mergedState[field] = laterValue
+  }
+  const keyItemsDelta = earlier.keyItemsDelta?.length ? earlier.keyItemsDelta : later.keyItemsDelta
+  return { characterId: earlier.characterId, currentState: mergedState, ...(keyItemsDelta?.length ? { keyItemsDelta } : {}), evidence: later.evidence }
+}
+
+function mergeSameChapterGroup(entries: readonly FinalizedCharacterStateUpdate[]): FinalizedCharacterStateUpdate | null {
+  const ordered = [...entries].sort((left, right) => left.evidence.start - right.evidence.start || left.evidence.end - right.evidence.end)
+  let acc = ordered[0]!
+  let maxEnd = acc.evidence.end
+  for (let i = 1; i < ordered.length; i += 1) {
+    const incoming = ordered[i]!
+    const next = mergePairSameChapterUpdates(acc, incoming, incoming.evidence.start < maxEnd)
+    if (!next) return null
+    acc = next
+    if (incoming.evidence.end > maxEnd) maxEnd = incoming.evidence.end
+  }
+  return acc
 }
 
 function parseRelationChanges(input: unknown, context: FinalizedCharacterContext, cache: EvidenceLocatorCache): FinalizedRelationChange[] {
@@ -669,7 +777,7 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
   }
   const cache: EvidenceLocatorCache = {}
   const result: FinalizedCharacterStateParseResult = { updates: [], unresolved: [], relations: parseRelationChanges(parsed.relations, context, cache), rejected: [] }
-  const updateIndexByCharacterId = new Map<string, number>()
+  const updatesByCharacterId = new Map<string, { slot: number; entries: FinalizedCharacterStateUpdate[] }>()
 
   for (const [index, input] of parsed.updates.entries()) {
     const pushRejected = (
@@ -681,7 +789,8 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
     const characterId = readAliasedString(input, 'characterId', ['character_id', 'id'])
     const originalText = readAliasedString(input, 'name', ['characterName', 'character_name'])
     const character = context.identityStatus === 'bound' ? context.characters.find(item => item.characterId === characterId) : undefined
-    const resolvedName = originalText.trim() || character?.displayNameSnapshot || undefined
+    const sharedLabel = Boolean(character && context.characters.filter(item => item.displayNameSnapshot === character.displayNameSnapshot).length > 1)
+    const resolvedName = (character && !sharedLabel ? character.displayNameSnapshot : originalText.trim() || character?.displayNameSnapshot) || undefined
     const idMeta = { ...(characterId ? { characterId } : {}), ...(resolvedName ? { characterName: resolvedName } : {}) }
 
     const rawState = extractRawCurrentState(input)
@@ -725,11 +834,16 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
 
     const rawEvidence = normalizeEvidenceObject(input)
     if (!rawEvidence) { pushRejected('FINALIZED_CHARACTER_EVIDENCE_MISSING', 'evidence-missing', { ...idMeta, field: 'evidence', detail: 'missing evidence' }); continue }
-    const characterNames = [...(character ? [character.displayNameSnapshot, ...character.aliases] : []), ...(originalText.trim() ? [originalText.trim()] : [])]
+    const characterNames = character && !sharedLabel
+      ? [character.displayNameSnapshot, ...character.aliases]
+      : originalText.trim() ? [originalText.trim()] : []
     const exactEvidence = locateEvidence(rawEvidence, context.content, { cache, characterNames })
-    if (typeof exactEvidence === 'string') { pushRejected(EVIDENCE_FAILURE_CODE[exactEvidence], exactEvidence, { ...idMeta, field: 'evidence.text', detail: exactEvidence }); continue }
+    if (typeof exactEvidence === 'string') {
+      const reasonKind: FinalizedCharacterRejectionReasonKind = exactEvidence === 'missing' ? 'evidence-missing' : exactEvidence
+      pushRejected(EVIDENCE_FAILURE_CODE[exactEvidence], reasonKind, { ...idMeta, field: 'evidence.text', detail: exactEvidence })
+      continue
+    }
 
-    const sharedLabel = character && context.characters.filter(item => item.displayNameSnapshot === character.displayNameSnapshot).length > 1
     if (!character || sharedLabel) {
       if (!originalText.trim() && !characterId) { pushRejected('FINALIZED_CHARACTER_IDENTITY_REQUIRED', 'identity-required', { field: 'characterId', detail: 'both characterId and name are empty' }); continue }
       const newCharacterProfile = character ? undefined : parseNewCharacterProfile(input.newCharacterProfile)
@@ -741,14 +855,15 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(content: str
       continue
     }
     const nextUpdate: FinalizedCharacterStateUpdate = { characterId, currentState, ...(keyItemsDelta ? { keyItemsDelta } : {}), evidence: exactEvidence }
-    const existingIndex = updateIndexByCharacterId.get(characterId)
-    if (existingIndex !== undefined) {
-      const merged = mergeSameChapterUpdates(result.updates[existingIndex]!, nextUpdate)
+    const existing = updatesByCharacterId.get(characterId)
+    if (existing) {
+      const merged = mergeSameChapterGroup([...existing.entries, nextUpdate])
       if (!merged) { pushRejected('FINALIZED_CHARACTER_DUPLICATE_ID', 'duplicate-id', { ...idMeta, field: 'characterId', detail: 'conflicting duplicate update' }); continue }
-      result.updates[existingIndex] = merged
+      existing.entries.push(nextUpdate)
+      result.updates[existing.slot] = merged
       continue
     }
-    updateIndexByCharacterId.set(characterId, result.updates.length)
+    updatesByCharacterId.set(characterId, { slot: result.updates.length, entries: [nextUpdate] })
     result.updates.push(nextUpdate)
   }
   return result

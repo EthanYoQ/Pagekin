@@ -46,12 +46,16 @@ export interface LostKeyItemRecord {
   quote?: string
 }
 
-const KEY_ITEM_OP_ALIASES: Readonly<Record<string, KeyItemDeltaOp>> = {
-  acquire: 'acquire', add: 'acquire', gain: 'acquire',
-  consume: 'consume', use: 'consume',
-  update: 'update',
-  remove: 'remove', lose: 'remove', drop: 'remove',
-}
+const KEY_ITEM_OP_ALIASES: ReadonlyMap<string, KeyItemDeltaOp> = new Map<string, KeyItemDeltaOp>([
+  ['acquire', 'acquire'],
+  ['add', 'acquire'],
+  ['gain', 'acquire'],
+  ['consume', 'consume'],
+  ['update', 'update'],
+  ['remove', 'remove'],
+  ['lose', 'remove'],
+  ['drop', 'remove'],
+])
 const EMPTY_PLACEHOLDERS = new Set(['无', '暂无', '空', 'none', 'n/a', 'null', '-', '—', '无。', '暂无。'])
 const CJK_PATTERN = /[\u3400-\u9fff]/u
 const ASCII_TERM_PATTERN = /^[A-Za-z0-9 _'-]+$/u
@@ -317,7 +321,7 @@ export function parseKeyItemsDelta(raw: unknown, updateIndex?: number): Characte
   const deltas: CharacterKeyItemDelta[] = []
   for (const [itemIndex, entry] of raw.entries()) {
     if (!isRecord(entry)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}]`, 'entry must be an object')
-    const op = typeof entry.op === 'string' ? KEY_ITEM_OP_ALIASES[entry.op.trim().toLowerCase()] : undefined
+    const op = typeof entry.op === 'string' ? KEY_ITEM_OP_ALIASES.get(entry.op.trim().toLowerCase()) : undefined
     if (!op) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'unsupported op')
     if (typeof entry.item !== 'string') failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].item`, 'item must be a string')
     const item = entry.item.trim()

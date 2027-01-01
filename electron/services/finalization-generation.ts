@@ -13,7 +13,6 @@ import type {
 import { FINALIZATION_CONTENT_FILTERED, POST_PROCESS_INTERRUPTED } from '../../src/shared/finalization-step-error'
 import type { FinalizedCharacterArtifact } from '../../src/shared/finalized-character-generation'
 import {
-  getFinalizedCharacterRejectedUpdates,
   parseFinalizedCharacterStateResponse,
   type FinalizedCharacterContext,
   type FinalizedSourceIdentity,
@@ -57,13 +56,6 @@ export function characterContractFailure(text: string, identity: FinalizedCharac
     }
     throw error
   }
-}
-
-export function characterContractFailureSignature(error: Error): string {
-  const rejected = getFinalizedCharacterRejectedUpdates(error)
-  return rejected?.length
-    ? JSON.stringify(rejected.map(item => [item.updateIndex, item.code, item.reasonKind, item.field ?? '', item.itemIndex ?? -1, item.separator ?? '']))
-    : `${error.name}:${error.message}`
 }
 
 function legacyPostProcessStepSucceeded(

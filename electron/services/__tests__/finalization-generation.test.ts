@@ -1241,7 +1241,8 @@ it('证据反馈区分至少两次精确匹配与偏移错误，仍保留原错�
  await duplicate.owner.executeFinalizationGeneration({ handle })
  expect(lastUserMessage(duplicate.dispatch.mock.calls[1]![0])).toContain('精确匹配至少 2 次')
  const offset = await splitEvidenceRun(undefined, [joined(true), single])
- expect(lastUserMessage(offset.dispatch.mock.calls[1]![0])).toContain('updates[0].evidence.text：start/end 与精确原文片段不符')
+ expect(lastUserMessage(offset.dispatch.mock.calls[1]![0])).toContain('updates[0].evidence.text：原文中找不到逐字匹配')
+ expect(lastUserMessage(offset.dispatch.mock.calls[1]![0])).toContain('省略 start/end')
 })
 
 it('resume 等待期间失败 artifact 被丢弃后，不得按旧快照发修正请求', async () => {

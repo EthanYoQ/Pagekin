@@ -378,6 +378,10 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
       updates: [{ characterId: 'char-lin', currentState: { location: '青石镇' }, evidence: { text: content } }],
     })}`
     expect(parseFinalizedCharacterStateResponse(withCitationAndEmptyArr, ctx).updates[0]!.currentState.location).toBe('青石镇')
+
+    expect(() => parseFinalizedCharacterStateResponse('<think>未闭合思考 {"updates":[]}', ctx)).toThrow(SyntaxError)
+    expect(() => parseFinalizedCharacterStateResponse('{"updates":[{"characterId":"char-lin","currentState":{},"evidence":{"text":"x"}}]', ctx)).toThrow(SyntaxError)
+    expect(() => parseFinalizedCharacterStateResponse('{"updates":[{"characterId":"char-lin","bad":foo,"currentState":{"location":"北塔"}}]}', ctx)).toThrow(SyntaxError)
   })
 
   it('兼容缺失 currentState 的纯 keyItemsDelta、别名、数字转字符串、null/字符章号、无变化占位与 keyItemsDelta 同义词/数值串', () => {
