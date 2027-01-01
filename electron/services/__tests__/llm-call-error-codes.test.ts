@@ -283,6 +283,85 @@ describe('llm_calls.error_message 权威细分失败码落库 (#1561)', () => {
     expect(f.callRows()).toEqual([{ success: 0, errorMessage: 'GENERATION_STORAGE_FAILED' }])
   })
 
+  it('终局 flush 存储失败记为 GENERATION_STORAGE_FAILED 时仍保留已返回 token 用量供 getStats 统计', async () => {
+    const f = makeFixture({
+      dispatch: async (_request, options) => {
+        options.onVisible({ kind: 'delta', text: '正文内容' })
+        return {
+          finishReason: 'stop',
+          usage: {
+            promptTokens: 120,
+            completionTokens: 45,
+            totalTokens: 165,
+            reasoningTokens: null,
+            accounting: 'included-in-completion',
+            totalIncludesReasoning: true,
+            trusted: true,
+          },
+        }
+      },
+    })
+    const run = f.owner.begin(f.begin)
+    f.db.exec("CREATE TRIGGER fail_artifact_update BEFORE UPDATE ON generation_artifacts BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    const receipt = await f.owner.execute({ handle: run.handle, invocationNonce: 'storage-fail-usage', task })
+
+    expect(receipt.outcome.receipt.failureCode).toBe('GENERATION_STORAGE_FAILED')
+    const row = f.db.prepare(
+      'SELECT success, error_message AS errorMessage, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens FROM llm_calls',
+    ).get()
+    expect(row).toEqual({
+      success: 0,
+      errorMessage: 'GENERATION_STORAGE_FAILED',
+      promptTokens: 120,
+      completionTokens: 45,
+      totalTokens: 165,
+    })
+    expect(LLMHistoryRepository.getStats()).toMatchObject({
+      totalCalls: 1,
+      failedCalls: 1,
+      knownUsageCalls: 1,
+      totalPromptTokens: 120,
+      totalCompletionTokens: 45,
+      totalTokens: 165,
+    })
+  })
+
+  it('服务商刚返回结果时发生取消竞态，仍保留已返回 token 用量', async () => {
+    let cancelNow!: () => void
+    const f = makeFixture({
+      dispatch: async (_request, options) => {
+        options.onVisible({ kind: 'delta', text: '正文' })
+        cancelNow()
+        return {
+          finishReason: 'stop',
+          usage: {
+            promptTokens: 80,
+            completionTokens: 30,
+            totalTokens: 110,
+            reasoningTokens: null,
+            accounting: 'included-in-completion',
+            totalIncludesReasoning: true,
+            trusted: true,
+          },
+        }
+      },
+    })
+    const run = f.owner.begin(f.begin)
+    cancelNow = () => f.owner.cancel(run.handle)
+    await f.owner.execute({ handle: run.handle, invocationNonce: 'cancel-race-usage', task })
+
+    const row = f.db.prepare(
+      'SELECT success, error_message AS errorMessage, prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens FROM llm_calls',
+    ).get()
+    expect(row).toEqual({
+      success: 0,
+      errorMessage: 'GENERATION_CANCELLED',
+      promptTokens: 80,
+      completionTokens: 30,
+      totalTokens: 110,
+    })
+  })
+
   it.each([
     ['上下文超限', 400, JSON.stringify(contextLengthSamples.deepseek), 'GENERATION_CONTEXT_LENGTH_EXCEEDED'],
     ['鉴权失败 401', 401, '{"error":{"message":"invalid api key"}}', 'GENERATION_PROVIDER_AUTH_FAILED'],

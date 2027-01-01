@@ -1071,16 +1071,34 @@ describe('universal reasoning discovery', () => {
     }
   })
 
-  it.each([408, 524] as const)('classifies HTTP %i gateway/request timeout as PROBE_TIMEOUT and never caches non-reasoning', async status => {
+  it.each([408, 524] as const)('classifies HTTP %i gateway/request timeout as PROBE_TIMEOUT without extra baseline call and never caches non-reasoning', async status => {
     const onTimeoutObserved = vi.fn()
-    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { reasoning_effort?: string }
       if (body.reasoning_effort === 'low') return new Response('timeout', { status })
       return eventStream(normalEvents({ reasoningTokens: 0 }))
-    }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
     const result = await probeModelReasoning(makeModel('https://relay.example'), undefined, { onTimeoutObserved })
-    expect(onTimeoutObserved).toHaveBeenCalled()
+    expect(onTimeoutObserved).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledOnce()
     expect(result).toMatchObject({ status: 'error', error: 'PROBE_TIMEOUT' })
+  })
+
+  it('preserves terminal balance and cancellation classifications on HTTP 524', async () => {
+    const balanceFetch = vi.fn(async () => new Response('NO_FUNDS', { status: 524 }))
+    vi.stubGlobal('fetch', balanceFetch)
+    expect(await probeModelReasoning(makeModel('https://relay.example')))
+      .toMatchObject({ status: 'error', error: 'PROBE_NO_BALANCE' })
+    expect(balanceFetch).toHaveBeenCalledOnce()
+
+    const controller = new AbortController()
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      controller.abort()
+      return new Response('timeout', { status: 524 })
+    }))
+    expect(await probeModelReasoning(makeModel('https://relay.example'), controller.signal))
+      .toMatchObject({ status: 'inconclusive' })
   })
 
   it.each([
