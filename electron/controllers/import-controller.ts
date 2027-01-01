@@ -439,7 +439,7 @@ export function registerImportController(
               maxEntries: EPUB_MAX_ARCHIVE_ENTRIES,
               maxEntryBytes: Math.min(EPUB_MAX_ENTRY_BYTES, remainingBytes),
               maxExtractedBytes: Math.min(EPUB_MAX_EXTRACTED_BYTES, remainingBytes),
-            }, Boolean(authorPages))
+            }, { author: Boolean(authorPages), includeHeadings: true })
             contentBytes = reserveSourceBytes(extracted.map(chapter => chapter.content).join(''))
             const pageNumbers = purpose === 'author-manuscript'
               ? authorSourceNumbers(extracted.map(page => page.titleFromPath ? '' : page.title), 'page')
@@ -459,6 +459,7 @@ export function registerImportController(
                   sourceKind: 'epub',
                   pageNumber: index + 1,
                   titleFromPath: chapter.titleFromPath,
+                  headings: chapter.headings,
                 },
               ))
             }
