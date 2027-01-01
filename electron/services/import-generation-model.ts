@@ -163,7 +163,7 @@ function isReducedFromSingleBaseline(
     if (previousCapabilityReasoning === false && !observedThinkingTokens) return false
     const knownReasoningCapable = previousCapabilityReasoning === true
       || observedThinkingTokens
-      || (context?.hasReasoningControl ?? previousCapabilityReasoning === null)
+      || context?.hasReasoningControl === true
     if (!knownReasoningCapable) return false
     if (next.kind === 'off') return true
     if (next.kind === 'rank') return next.rank <= EFFORT_WEIGHT_RANK.low

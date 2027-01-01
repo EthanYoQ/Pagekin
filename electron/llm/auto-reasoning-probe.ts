@@ -62,6 +62,7 @@ export interface AutoReasoningProbeCoordinator extends ReasoningReadiness {
   schedule(modelId: string): { started: boolean }
   cancel(modelId: string): void
   invalidateConfig(modelId: string): void
+  rejectedDirectives(model: ModelProfile): readonly ProviderReasoningDirective[]
   cancelAll(): void
   connectionSucceeded(model: ModelProfile): void
 }
@@ -576,20 +577,28 @@ export function createAutoReasoningProbeCoordinator(
     }
   }
 
+  const matchesStoredModel = (model: ModelProfile, onError: boolean): boolean => {
+    try {
+      const stored = loadModelsForUpdate().find(item => item.id === model.id)
+      return Boolean(stored && sameConfig(stored, model))
+    } catch (error) {
+      logError(error, model)
+      return onError
+    }
+  }
+
   return {
     schedule, cancel, invalidateConfig, ensureReady, invalidateNegativeCache: invalidate,
     quarantineDirective: (id, fingerprint, directive, apiKey) => invalidate(id, fingerprint, apiKey, directive),
     rejectedDirectives: model => {
       const list = rejected.get(model.id)
       if (!list?.length) return []
-      const stored = loadModelsForUpdate().find(item => item.id === model.id)
-      return stored && sameConfig(stored, model) ? [...list] : []
+      return matchesStoredModel(model, true) ? [...list] : []
     },
     cancelAll: () => { for (const id of [...active.keys()].reverse()) cancel(id) },
     connectionSucceeded: model => {
       if (!backoff.has(model.id)) return
-      const stored = loadModelsForUpdate().find(item => item.id === model.id)
-      if (stored && sameConfig(stored, model)) backoff.delete(model.id)
+      if (matchesStoredModel(model, false)) backoff.delete(model.id)
     },
   }
 }

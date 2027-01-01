@@ -2679,6 +2679,9 @@ it('#1651 R5 P2-2 非 REASONING_REJECTED 的 supersededByCompatibilityRetry 尝�
   f.db.prepare(
     "UPDATE generation_attempts SET usage_receipt_json=json_set(usage_receipt_json,'$.result.failureCode','GENERATION_CONTEXT_LENGTH_EXCEEDED') WHERE attempt_id=?",
   ).run(supersededAttemptId)
+  f.db.prepare(
+    "UPDATE generation_attempts SET usage_receipt_json=json_remove(usage_receipt_json,'$.omittedReasoning') WHERE run_id=? AND attempt_id<>?",
+  ).run(handle123.runId, supersededAttemptId)
 
   const exhausted = rootBudget(f, handle123.rootActionId).maxActiveElapsedMs
   f.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhausted, handle123.rootActionId)

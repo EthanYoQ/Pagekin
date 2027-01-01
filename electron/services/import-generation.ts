@@ -104,10 +104,11 @@ export class ImportGeneration {
     const rejectedDirectives: ProviderReasoningDirective[] = []
     let observedRejected = false
     let observedRejectedStage: GenerationReasoningStage | undefined
+    let unreadable = false
     for (let index = attemptIds.length - 1; index >= 0; index -= 1) {
       const attemptId = attemptIds[index]!
       let receipt
-      try { receipt = this.runs.receipt(attemptId, budget) } catch { continue }
+      try { receipt = this.runs.receipt(attemptId, budget) } catch { unreadable = true; continue }
       const row = this.db.prepare(
         "SELECT json_extract(usage_receipt_json,'$.reasoning') AS reasoning, json_extract(usage_receipt_json,'$.omittedReasoning') AS omitted, json_extract(usage_receipt_json,'$.replayTask.reasoningStage') AS stage FROM generation_attempts WHERE attempt_id=?",
       ).get(attemptId) as { reasoning: string | null; omitted: string | null; stage: string | null } | undefined
@@ -121,10 +122,13 @@ export class ImportGeneration {
       }
       const parsedStage = row?.stage && REASONING_STAGES.includes(row.stage as GenerationReasoningStage)
         ? row.stage as GenerationReasoningStage : undefined
-      if (receipt.attempt.supersededByCompatibilityRetry || receipt.failureCode === REASONING_REJECTED) {
+      if (receipt.failureCode === REASONING_REJECTED) {
         observedRejected = true
         observedRejectedStage ??= parsedStage
         if (parsedReasoning) pushUniqueDirective(rejectedDirectives, parsedReasoning)
+        continue
+      }
+      if (receipt.attempt.supersededByCompatibilityRetry) {
         continue
       }
       const reasoningTokens = typeof receipt.result?.usage?.reasoningTokens === 'number' ? receipt.result.usage.reasoningTokens : null
@@ -137,7 +141,7 @@ export class ImportGeneration {
         latest = { reasoning: parsedReasoning, reasoningStage: parsedStage, reasoningTokens }
       }
     }
-    return { latest, executedDirectives, observedNullReasoning, maxReasoningTokens, rejectedDirectives, observedRejected, observedRejectedStage }
+    return { latest, executedDirectives, observedNullReasoning, maxReasoningTokens, rejectedDirectives, observedRejected, observedRejectedStage, unreadable }
   }
   private reasoningEvidenceFor(run: DurableGenerationRun) {
     const slot = this.context(run).slot
@@ -174,6 +178,7 @@ export class ImportGeneration {
       }
     }
     const direct = this.readRunAttemptReasoning(attemptIdsByRun.get(run.runId) ?? [], budget)
+    let unreadable = direct.unreadable
     mergeRejected(direct.rejectedDirectives)
     mergeExecuted(direct.executedDirectives, direct.observedNullReasoning)
     let maxReasoningTokens = direct.maxReasoningTokens
@@ -197,6 +202,7 @@ export class ImportGeneration {
       const priorAttemptIds = attemptIdsByRun.get(priorId)
       if (!priorAttemptIds?.length) continue
       const found = this.readRunAttemptReasoning(priorAttemptIds, budget)
+      if (found.unreadable) unreadable = true
       mergeRejected(found.rejectedDirectives)
       if (found.observedRejected) {
         observedRejected = true
@@ -231,6 +237,7 @@ export class ImportGeneration {
         highestEffectiveMaxOutput,
         rejectedDirectives,
         reasoningStage: resolved.reasoningStage ?? defaultStage,
+        unreadable,
       }
     }
     return {
@@ -241,6 +248,7 @@ export class ImportGeneration {
       highestEffectiveMaxOutput,
       rejectedDirectives,
       reasoningStage: rejectedStage ?? defaultStage,
+      unreadable,
     }
   }
   modelTransition(
@@ -266,7 +274,7 @@ export class ImportGeneration {
         }
       }
     }
-    return evaluateImportModelTransition({
+    const transition = evaluateImportModelTransition({
       previousRun: run,
       candidateModelId,
       allowModelSwitch,
@@ -280,6 +288,14 @@ export class ImportGeneration {
       reasoningStage: evidence.reasoningStage,
       creativeStrategy: this.creativeStrategy(),
     })
+    if (evidence.unreadable && (
+      transition.kind === 'capacity-upgraded'
+      || transition.kind === 'switched-model'
+      || transition.kind === 'switched-same-underlying-model'
+    )) {
+      throw new Error('GENERATION_LEDGER_UNREADABLE')
+    }
+    return transition
   }
   findChain(slot: ImportGenerationSlot): DurableGenerationRun[] {
     const key = importGenerationSlotKey(slot)
@@ -498,14 +514,18 @@ export class ImportGeneration {
         throw new Error('GENERATION_MODEL_MISSING')
       }
     }
-    if (splitLineage && lineage) {
-      const budget = this.runs.budget(lineage.rootActionId)
+    const assertReadableAndUnblocked = (rootActionId: string) => {
+      const budget = this.runs.budget(rootActionId)
       if (!budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))) {
         throw new Error('GENERATION_LEDGER_UNREADABLE')
       }
       if (budget.blockedCode && budget.blockedCode !== 'ROOT_BUDGET_EXHAUSTED') {
         throw new Error(budget.blockedCode)
       }
+      return budget
+    }
+    if (splitLineage && lineage) {
+      const budget = assertReadableAndUnblocked(lineage.rootActionId)
       if (unlockedByModelOrCapacity) {
         return { retryOf: existing, modelId: unlockedModelId, chapterCount: totalChapters, resetCompactSingle: true }
       }
@@ -525,6 +545,7 @@ export class ImportGeneration {
       }
     }
     if (unlockedByModelOrCapacity) {
+      if (lineage) assertReadableAndUnblocked(lineage.rootActionId)
       return { retryOf: existing, modelId: unlockedModelId, chapterCount: totalChapters, resetCompactSingle: true }
     }
     if (latestTransition.kind === 'previous-model-removed') {
