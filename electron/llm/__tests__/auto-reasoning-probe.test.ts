@@ -1619,4 +1619,125 @@ describe('first use readiness', () => {
     expect(probe).toHaveBeenCalledTimes(5)
     gate.cancelAll()
   })
+
+  it('onTimeout 已放行 wait-timeout 后，后台稍后进入 numericFallback 不再阻塞二次请求', async () => {
+    vi.useFakeTimers()
+    let setFallback!: (active: boolean) => void
+    const { gate, ready } = setup((_model, _signal, options) => {
+      options?.onRejected?.({ adapter: 'openai-reasoning-effort', reasoningEffort: 'low' })
+      setFallback = active => options?.onNumericFallbackStateChange?.(active)
+      return new Promise(() => {})
+    })
+    try {
+      const first = ready()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await first).toEqual({ kind: 'uncontrolled', reason: 'wait-timeout' })
+
+      setFallback(true)
+      const second = vi.fn()
+      void ready().then(second)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(second).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'wait-timeout' })
+    } finally {
+      gate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('首次探测等待超时后重启不再重复同步卡 60 秒，不落明文密钥，后台成功后清除标记', async () => {
+    vi.useFakeTimers()
+    let models = [modelProfile()]
+    let persistedMarkers: Record<string, unknown> = {}
+    const probedFor = resolveAutoProbeFingerprint(models[0])!
+    const secondRun = deferred<ReasoningProbeResult>()
+    const createCoordinator = (probe: NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>) =>
+      createAutoReasoningProbeCoordinator({
+        loadModelsForUpdate: () => structuredClone(models),
+        saveModels: next => { models = structuredClone(next) },
+        loadTimeoutMarkers: () => structuredClone(persistedMarkers) as never,
+        saveTimeoutMarkers: next => { persistedMarkers = structuredClone(next) },
+        probe,
+        emit: vi.fn(),
+        reportError: vi.fn(),
+      })
+
+    const firstGate = createCoordinator(() => new Promise(() => {}))
+    try {
+      const writing = firstGate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await writing).toMatchObject({ kind: 'provisional' })
+      firstGate.cancelAll()
+      expect(Object.keys(persistedMarkers)).toEqual(['m1'])
+      expect(JSON.stringify(persistedMarkers)).not.toContain(SECRET_KEY)
+      expect(JSON.stringify(persistedMarkers)).not.toContain('query-secret-987654')
+
+      const secondProbe = vi.fn(() => secondRun.promise)
+      const restartedGate = createCoordinator(secondProbe)
+      try {
+        const received = vi.fn()
+        void restartedGate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 }).then(received)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'refreshing' })
+        expect(secondProbe).toHaveBeenCalledOnce()
+
+        secondRun.resolve({
+          status: 'probed',
+          attempts: [],
+          mapping: LOW_MAPPING,
+          provenance: { source: 'probed', probedAt: new Date().toISOString(), probedFor },
+        })
+        await secondRun.promise
+        expect(Object.keys(persistedMarkers)).toEqual([])
+        expect(await restartedGate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 }))
+          .toEqual({ kind: 'verified', mapping: LOW_MAPPING })
+      } finally {
+        restartedGate.cancelAll()
+      }
+    } finally {
+      firstGate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
+
+  it('重启后若 API Key 或模型标识已变更，旧超时标记自动失效并恢复正常验证', async () => {
+    vi.useFakeTimers()
+    let models = [modelProfile()]
+    let persistedMarkers: Record<string, unknown> = {}
+    const createCoordinator = (probe: NonNullable<AutoReasoningProbeCoordinatorOptions['probe']>) =>
+      createAutoReasoningProbeCoordinator({
+        loadModelsForUpdate: () => structuredClone(models),
+        saveModels: next => { models = structuredClone(next) },
+        loadTimeoutMarkers: () => structuredClone(persistedMarkers) as never,
+        saveTimeoutMarkers: next => { persistedMarkers = structuredClone(next) },
+        probe,
+        emit: vi.fn(),
+        reportError: vi.fn(),
+      })
+
+    const firstGate = createCoordinator(async () => ({ status: 'error', attempts: [], error: 'PROBE_TIMEOUT' }))
+    try {
+      expect(await firstGate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 }))
+        .toEqual({ kind: 'uncontrolled', reason: 'retryable' })
+      firstGate.cancelAll()
+      expect(Object.keys(persistedMarkers)).toEqual(['m1'])
+
+      models = [modelProfile({ apiKey: 'sk-rotated-fresh-key-9999999999' })]
+      const pending = deferred<ReasoningProbeResult>()
+      const restartedGate = createCoordinator(() => pending.promise)
+      try {
+        const received = vi.fn()
+        void restartedGate.ensureReady(models[0], { signal: new AbortController().signal, waitMs: 60_000 }).then(received)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(received).not.toHaveBeenCalled()
+        pending.resolve({ status: 'non-reasoning', attempts: [] })
+        await pending.promise
+        expect(received).toHaveBeenCalledWith({ kind: 'uncontrolled', reason: 'non-reasoning' })
+      } finally {
+        restartedGate.cancelAll()
+      }
+    } finally {
+      firstGate.cancelAll()
+      vi.useRealTimers()
+    }
+  })
 })
