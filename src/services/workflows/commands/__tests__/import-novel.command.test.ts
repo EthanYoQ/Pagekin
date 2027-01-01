@@ -454,9 +454,9 @@ describe('InferBlueprintsPerChapterCommand', () => {
         apiKey: 'k',
         baseUrl: 'https://api.openai.com/v1',
         temperature: 0.7,
-        maxTokens: 8192,
+        maxTokens: 16_384,
         purposes: ['generation'],
-        capabilities: { contextWindowTokens: 65_536, maxOutputTokens: 8192, reasoning: false, structuredOutput: true, usage: true },
+        capabilities: { contextWindowTokens: 65_536, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
         capabilitySources: { contextWindowTokens: 'manual', maxOutputTokens: 'manual', reasoning: 'manual', structuredOutput: 'manual', usage: 'manual' },
       }],
     })

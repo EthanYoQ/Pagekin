@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const ipcMocks = vi.hoisted(() => ({ invoke: vi.fn() }))
 const characterSyncMocks = vi.hoisted(() => ({ retry: vi.fn() }))
 const skillFreezeMocks = vi.hoisted(() => ({ freeze: vi.fn(async () => Object.freeze({})) }))
-const commandMocks = vi.hoisted(() => ({ blueprintContext: undefined as WorkflowContext | undefined, styleContext: undefined as WorkflowContext | undefined }))
+const commandMocks = vi.hoisted(() => ({
+  blueprintContext: undefined as WorkflowContext | undefined,
+  styleContext: undefined as WorkflowContext | undefined,
+  blueprintExecuteHandler: undefined as ((params: { context: WorkflowContext }, commit?: (request: unknown) => Promise<unknown>) => Promise<void>) | undefined,
+}))
 vi.mock('../../ipc-client', () => ({
   ipc: { invokeWithProjectSession: ipcMocks.invoke },
 }))
@@ -21,8 +25,16 @@ vi.mock('../directory-character-sync-recovery', () => ({
 }))
 vi.mock('../commands/import-novel.command', () => ({
   InferBlueprintsPerChapterCommand: class {
+    constructor(
+      _deps?: unknown,
+      private readonly commitBlueprintRange?: (request: unknown) => Promise<unknown>,
+    ) {}
     async execute(params: { context: WorkflowContext }): Promise<void> {
       commandMocks.blueprintContext = params.context
+      if (commandMocks.blueprintExecuteHandler) {
+        await commandMocks.blueprintExecuteHandler(params, this.commitBlueprintRange)
+        return
+      }
       throw new Error('stop-after-blueprint-prompt-context')
     }
   },
@@ -42,9 +54,11 @@ import { estimateStylePromptTemplateBaseTokens } from '../../../shared/style-sam
 import {
   createImportRunChapterBatchCheckpointId,
   IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+  importBlueprintModelCapKey,
   type ImportRunEffectReceipt,
   type ImportRunSnapshot,
 } from '../../../shared/import-run'
+import { computeModelExecutionRevision } from '../../../shared/model-execution-revision'
 import type { StepCallbacks, WorkflowContext } from '../../../stores/workflow-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
@@ -88,6 +102,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   commandMocks.blueprintContext = undefined
   commandMocks.styleContext = undefined
+  commandMocks.blueprintExecuteHandler = undefined
   skillFreezeMocks.freeze.mockReset()
   skillFreezeMocks.freeze.mockResolvedValue(Object.freeze({}))
   characterSyncMocks.retry.mockResolvedValue({ operationId: 'sync-1' })
@@ -1334,9 +1349,9 @@ describe('按导入实际模块及剩余阶段推导 skillStages（#1511 P1-09�
       apiKey: 'sk-test',
       baseUrl: 'https://api.example.com/v1',
       temperature: 0.7,
-      maxTokens: 4096,
+      maxTokens: 16_384,
       purposes: ['generation'],
-      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
     }
     useLLMStore.setState({
       models: [model16k],
@@ -2032,9 +2047,9 @@ describe('按导入实际模块及剩余阶段推导 skillStages（#1511 P1-09�
       apiKey: 'sk-test',
       baseUrl: 'https://api.example.com/v1',
       temperature: 0.7,
-      maxTokens: 4096,
+      maxTokens: 16_384,
       purposes: ['generation'],
-      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
     }
     useLLMStore.setState({
       models: [model16k],
@@ -2487,5 +2502,284 @@ describe('按导入实际模块及剩余阶段推导 skillStages（#1511 P1-09�
     await expect(cycleStep.executor({} as never, context(), callbacks))
       .rejects.toThrow('stop-after-blueprint-prompt-context')
     expect(cycleVisited.filter(id => id === 'cycle-b')).toHaveLength(1)
+  })
+
+  it('consumes downscaledBlueprintBatchCaps for exact modelId:modelRevision on resume and invalidates on maxTokens upgrade or model switch', async () => {
+    const modelBase: ModelProfile = {
+      id: 'model-a',
+      name: 'Model A',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'gpt-4.1',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.openai.com/v1',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 32_768, reasoning: false, structuredOutput: true, usage: true },
+    }
+    const modelRaised: ModelProfile = {
+      ...modelBase,
+      maxTokens: 32_768,
+    }
+    const modelSwitched: ModelProfile = {
+      ...modelBase,
+      id: 'model-b',
+      name: 'Model B',
+    }
+    const baseRevision = computeModelExecutionRevision(modelBase)!
+    expect(baseRevision).toMatch(/^[a-f0-9]{64}$/u)
+    expect(computeModelExecutionRevision(modelRaised)).not.toBe(baseRevision)
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const chapters = [1, 2, 3, 4, 5, 6].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: '短正文。'.repeat(30),
+      contentFingerprint: String(number).padStart(64, '0'),
+      contentSize: 270,
+    }))
+    const snapshot = run({
+      id: 'downscaled-caps-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      totalChapters: 6,
+      manifestChapterCount: 6,
+      downscaledBlueprintBatchCaps: {
+        [importBlueprintModelCapKey(modelBase.id, baseRevision)]: 1,
+      },
+    })
+
+    const readCapturedChapters = () => commandMocks.blueprintContext?.data.chapters as Array<{ number: number }> | undefined
+
+    const runFirstBatchFor = async (activeModel: ModelProfile): Promise<number[]> => {
+      commandMocks.blueprintContext = undefined
+      useLLMStore.setState({
+        models: [activeModel],
+        defaultModelId: activeModel.id,
+        stageModelIds: { planning: activeModel.id },
+      })
+      ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+        if (channel === 'db:import-run-get') return snapshot
+        if (channel === 'db:import-run-start-resume') return { success: true, start: { run: snapshot, execution } }
+        if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+        if (channel === 'db:import-run-list-chapters') {
+          const after = args[1] as number
+          return chapters.filter(chapter => chapter.number > after)
+        }
+        if (channel === 'db:import-run-effect-receipt-get') return null
+        if (channel === 'db:import-run-fail') return { success: true, run: { ...snapshot, status: 'failed' } }
+        throw new Error(`Unexpected channel ${channel}`)
+      })
+      const step = createImportWorkflow({
+        projectPath: session.projectPath,
+        projectSession: session,
+        run: snapshot,
+        executionOwner,
+      }).steps.find(item => typeof item.name === 'object' && 'key' in item.name && item.name.key === 'import.blueprints')!
+      await expect(step.executor({} as never, context(), callbacks))
+        .rejects.toThrow('stop-after-blueprint-prompt-context')
+      return (readCapturedChapters() ?? []).map(item => item.number)
+    }
+
+    expect(await runFirstBatchFor(modelBase)).toEqual([1])
+    expect(await runFirstBatchFor(modelRaised)).toEqual([1, 2, 3])
+    expect(await runFirstBatchFor(modelSwitched)).toEqual([1, 2, 3])
+  })
+
+  it('dynamically replans remaining unstarted slots in the same page using actual lengthy Chinese blueprint summaries recorded on commit', async () => {
+    const model16k: ModelProfile = {
+      id: 'model-16k-dynamic',
+      name: 'Dynamic 16K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-16k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 16_384, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const chapter1Body = '动态重排测试正文。'.repeat(650)
+    const chapter23Body = '动态重排测试正文。'.repeat(586)
+    const chapters = [1, 2, 3].map(number => {
+      const content = number === 1 ? chapter1Body : chapter23Body
+      return {
+        number,
+        title: `第${number}章`,
+        content,
+        contentFingerprint: String(number).padStart(64, '0'),
+        contentSize: Buffer.byteLength(content, 'utf8'),
+      }
+    })
+    const heavyChineseSummary = '深海雾港钟楼旧案核心线索与人物暗线全面展开，主角在潮汐夜潜入钟楼顶层发现失踪守钟人留下的密匣与三封署名迥异的密信，随后在码头遭遇神秘黑衣人伏击并夺下铜钥匙，最终推断出港口商行与旧城议会之间隐藏二十年的走私协定。'.repeat(4)
+
+    const runWithChapter1Summary = async (ch1Summary: string): Promise<number[][]> => {
+      let runState = run({
+        id: `dynamic-summary-${ch1Summary.length}`,
+        purpose: 'reference',
+        referenceIsolated: true,
+        skipKnowledge: true,
+        skipStyle: true,
+        skipGlobal: true,
+        skipBlueprints: false,
+        stage: 'blueprints',
+        status: 'running',
+        totalChapters: 3,
+        manifestChapterCount: 3,
+      })
+      const receipts = new Map<string, ImportRunEffectReceipt>()
+      const observedBatches: number[][] = []
+
+      commandMocks.blueprintExecuteHandler = async ({ context: wfCtx }, commitBlueprintRange) => {
+        const batchChapters = wfCtx.data.chapters as Array<{ number: number; title: string }>
+        observedBatches.push(batchChapters.map(item => item.number))
+        await commitBlueprintRange!({
+          mode: 'replace-range',
+          operationId: `op-${batchChapters[0]!.number}`,
+          startChapter: batchChapters[0]!.number,
+          endChapter: batchChapters.at(-1)!.number,
+          blueprints: batchChapters.map(item => ({
+            chapterNumber: item.number,
+            title: item.title,
+            keyEvents: item.number === 1 ? ch1Summary : '短事件。',
+            characters: ['林岚'],
+          })),
+        })
+      }
+
+      ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+        if (channel === 'db:import-run-get') return runState
+        if (channel === 'db:import-run-start-resume') return { success: true, start: { run: runState, execution } }
+        if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+        if (channel === 'db:import-run-list-chapters') {
+          const after = args[1] as number
+          return chapters.filter(chapter => chapter.number > after)
+        }
+        if (channel === 'db:import-run-effect-receipt-get') {
+          const [, stage, batchId] = args as [string, string, string]
+          return receipts.get(`${stage}:${batchId}`) ?? null
+        }
+        if (channel === 'db:import-run-effect-receipt-prepare') {
+          const req = args[0] as { runId: string; stage: ImportRunSnapshot['stage']; batchId: string; effectKey: string; kind: ImportRunEffectReceipt['kind']; payload: unknown }
+          const prepared: ImportRunEffectReceipt = {
+            schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+            runId: req.runId,
+            effectNamespace: runState.effectNamespace,
+            effectKey: req.effectKey,
+            stage: req.stage,
+            batchId: req.batchId,
+            kind: req.kind,
+            payloadHash: 'a'.repeat(64),
+            state: 'prepared',
+            payload: req.payload,
+            createdAt: '2026-01-01',
+            updatedAt: '2026-01-01',
+          }
+          receipts.set(`${req.stage}:${req.batchId}`, prepared)
+          return { success: true, receipt: prepared }
+        }
+        if (channel === 'db:import-run-effect-receipt-commit') {
+          const [, stage, batchId] = args as [string, ImportRunSnapshot['stage'], string]
+          const prepared = receipts.get(`${stage}:${batchId}`)!
+          const payload = prepared.payload as { startChapter: number; endChapter: number; blueprints: Array<{ chapterNumber: number; title: string; keyEvents: string; characters: string[] }> }
+          const committed: ImportRunEffectReceipt = {
+            ...prepared,
+            state: 'committed',
+            effectReceipt: {
+              mode: 'reference-isolated',
+              startChapter: payload.startChapter,
+              endChapter: payload.endChapter,
+              blueprints: payload.blueprints,
+            },
+          }
+          receipts.set(`${stage}:${batchId}`, committed)
+          runState = {
+            ...runState,
+            completedBatches: {
+              ...runState.completedBatches,
+              [stage]: [...(runState.completedBatches[stage] ?? []), batchId],
+            },
+          }
+          return { success: true, result: { receipt: committed, run: runState, cancelApplied: false } }
+        }
+        if (channel === 'db:import-run-advance-stage') {
+          runState = { ...runState, stage: args[2] as ImportRunSnapshot['stage'] }
+          return { success: true, run: runState }
+        }
+        if (channel === 'db:import-run-fail') return { success: true, run: { ...runState, status: 'failed' } }
+        throw new Error(`Unexpected channel ${channel}`)
+      })
+
+      const step = createImportWorkflow({
+        projectPath: session.projectPath,
+        projectSession: session,
+        run: runState,
+        executionOwner,
+      }).steps.find(item => typeof item.name === 'object' && 'key' in item.name && item.name.key === 'import.blueprints')!
+
+      await step.executor({} as never, context(), callbacks)
+      expect(runState.stage).toBe('refresh')
+      return observedBatches
+    }
+
+    expect(await runWithChapter1Summary('简短事件。')).toEqual([[1], [2, 3]])
+    expect(await runWithChapter1Summary(heavyChineseSummary)).toEqual([[1], [2], [3]])
+  })
+
+  it('adapts estimateImportCost blueprintCalls to the routed model profile or explicit blueprintBatchSize', () => {
+    const qwenModel: ModelProfile = {
+      id: 'qwen-cost',
+      name: 'Qwen 3.8 27B',
+      provider: 'siliconflow',
+      protocol: 'openai',
+      modelName: 'Qwen/Qwen3.8-27B',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      reasoningOverride: 'auto',
+      purposes: ['generation'],
+    }
+    useLLMStore.setState({
+      models: [qwenModel],
+      defaultModelId: qwenModel.id,
+      stageModelIds: { planning: qwenModel.id },
+    })
+
+    const qwenEstimate = estimateImportCost(27_000, 9, {
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      writingLanguage: 'zh-CN',
+    })
+    expect(qwenEstimate.blueprintCalls).toBe(5)
+    expect(qwenEstimate.estimatedCalls).toBe(5)
+
+    const explicitCapEstimate = estimateImportCost(27_000, 9, {
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      writingLanguage: 'zh-CN',
+      blueprintBatchSize: 1,
+    })
+    expect(explicitCapEstimate.blueprintCalls).toBe(9)
+    expect(explicitCapEstimate.estimatedCalls).toBe(9)
   })
 })

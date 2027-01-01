@@ -1,7 +1,7 @@
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import {
   assertImportRunEffectReceiptMetadata,
-  IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+  importBlueprintModelCapKey,
   importStagesFor,
   isReferenceIsolatedBlueprintReceipt,
   isReferenceIsolatedEffectReceipt,
@@ -52,7 +52,7 @@ import {
 import { blueprintChapterOversizedNote } from '../../shared/finalized-blueprint-inference'
 import { routeModelId } from '../model-routing'
 import { getBuiltinPromptTemplate, resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
-import { planImportBlueprintBatches } from './blueprint-inference-task'
+import { planImportBlueprintBatches, resolveBlueprintModelBatchProfile } from './blueprint-inference-task'
 
 export interface ImportWorkflowParams {
   projectPath: string
@@ -585,12 +585,32 @@ function productionDependencies(
         true,
       ).execute({ step: {} as never, context, callbacks })
     },
-    planBlueprintBatches: (chapters, priorPlannedChapterNumbers) => {
+    resolveInitialBlueprintBatchCap: run => {
+      const planningModelId = routeModelId('import-blueprints') ?? context.generationModelId
+      const profile = resolveBlueprintModelBatchProfile(planningModelId, {
+        operation: 'import-blueprints',
+        writingLanguage: planningWritingLanguage,
+      })
+      const capKey = profile.modelId && profile.modelRevision
+        ? importBlueprintModelCapKey(profile.modelId, profile.modelRevision)
+        : null
+      const rawHistoricalCap = capKey ? run.downscaledBlueprintBatchCaps?.[capKey] : undefined
+      const historicalCap = typeof rawHistoricalCap === 'number'
+        && Number.isSafeInteger(rawHistoricalCap)
+        && rawHistoricalCap >= 1
+        ? rawHistoricalCap
+        : undefined
+      return historicalCap !== undefined
+        ? Math.min(profile.initialBatchSize, historicalCap)
+        : profile.initialBatchSize
+    },
+    planBlueprintBatches: (chapters, priorPlannedChapterNumbers, maxBatchSize, options) => {
       const planningModelId = routeModelId('import-blueprints') ?? context.generationModelId
       const planned = planImportBlueprintBatches(chapters, planningModelId, {
         configSummary: planningConfigSummary,
         savedBlueprints: savedPriorBlueprintsForPlanning(),
         maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+        ...(maxBatchSize !== undefined ? { maxBatchSize } : {}),
         ...(hasUnreadableAncestorPriorReceipts ? { reserveMissingPriorSlots: true } : {}),
         ...(priorPlannedChapterNumbers?.length ? { priorPlannedChapterNumbers } : {}),
         planningSkillContent: context.writingSkills?.planning?.content,
@@ -599,9 +619,12 @@ function productionDependencies(
         systemRole: planningTemplate?.systemRole,
         writingLanguage: planningWritingLanguage,
       })
-      if (planned.oversizedChapters.length > 0) {
+      const relevantOversized = options?.onlyFirstBatch
+        ? planned.oversizedChapters.filter(chapter => chapter.number === chapters[0]?.number)
+        : planned.oversizedChapters
+      if (relevantOversized.length > 0) {
         throw authorError(context.interfaceLocale, {
-          note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
+          note: blueprintChapterOversizedNote(relevantOversized[0]!.number),
         })
       }
       return planned.batches
@@ -931,6 +954,7 @@ export type ImportCostEstimateOptions = Pick<
 > & {
   styleSample?: StyleSampleSelectionStats
   writingLanguage?: WritingLanguage
+  blueprintBatchSize?: number
 }
 
 export interface ModularImportCostEstimate {
@@ -999,7 +1023,15 @@ export function estimateImportCost(
   const includeBlueprints = !options.skipBlueprints
   const styleTokens = includeStyle ? dynamicStyleTokens : 0
   const globalTokens = includeGlobal ? 15_000 : 0
-  const blueprintCalls = includeBlueprints ? Math.ceil(chapterCount / IMPORT_RUN_BLUEPRINT_BATCH_SIZE) : 0
+  const effectiveBlueprintBatchSize = typeof options.blueprintBatchSize === 'number'
+    && Number.isSafeInteger(options.blueprintBatchSize)
+    && options.blueprintBatchSize >= 1
+    ? options.blueprintBatchSize
+    : resolveBlueprintModelBatchProfile(undefined, {
+        operation: 'import-blueprints',
+        writingLanguage: options.writingLanguage,
+      }).initialBatchSize
+  const blueprintCalls = includeBlueprints ? Math.ceil(chapterCount / effectiveBlueprintBatchSize) : 0
   const blueprintTokens = includeBlueprints ? 4_000 * chapterCount : 0
   const estimatedCalls = (includeStyle ? 1 : 0) + (includeGlobal ? 1 : 0) + blueprintCalls
   const knowledgeWeight = options.skipKnowledge ? 0 : Math.ceil(chapterCount / 50)

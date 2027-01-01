@@ -1,9 +1,36 @@
 import type { GenerationTask } from '../generation/generation-harness'
 import type { WritingLanguage } from '../../shared/writing-language'
 import { blueprintSemanticGenerationContract } from '../../shared/blueprint-semantic-contract'
-import { planBlueprintInferenceBatches, utf8ByteLength } from '../../shared/finalized-blueprint-inference'
+import {
+  planBlueprintInferenceBatches,
+  resolveInitialBlueprintBatchSize,
+  utf8ByteLength,
+} from '../../shared/finalized-blueprint-inference'
+import { DEFAULT_CONTEXT_WINDOW_TOKENS } from '../../shared/generation-owner-contract'
 import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE } from '../../shared/import-run'
-import { resolveOperationContextWindowTokens } from '../model-routing'
+import type { ModelProfile } from '../../shared/ipc-channels'
+import { computeModelExecutionRevision } from '../../shared/model-execution-revision'
+import { contextWindowOutputCap, resolveContextWindow } from '../../shared/model-profile-draft'
+import {
+  availableGenerationModelId,
+  routeStageModel,
+  stageOfOperation,
+  type StageModelIds,
+} from '../../shared/model-stage-routing'
+import {
+  resolveModelProfileBudgetCapabilities,
+  resolveModelProfileCapabilities,
+  resolveModelProfileReasoningMapping,
+} from '../../shared/provider-presets'
+import {
+  hasPresetReasoningMapping,
+  isAutoProbeRecordFresh,
+  isMatchingAutoProbeRecord,
+} from '../../shared/reasoning-auto-probe'
+import { resolveReasoningPolicy } from '../../shared/reasoning-policy'
+import type { CreativeStrategy, GenerationReasoningStage } from '../../shared/reasoning-types'
+import { useLLMStore } from '../../stores/llm-store'
+import { useProjectStore } from '../../stores/project-store'
 import { blueprintCastGuidance, promptChapterHeading, promptLanguageText } from '../prompt-language'
 import { ImportPromptBuilder } from '../prompts/prompt-builder'
 import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
@@ -51,9 +78,126 @@ export function mergePriorBlueprints(
   return [...byChapter.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
 }
 
+export interface BlueprintModelBatchProfile {
+  readonly modelId: string | null
+  readonly modelRevision: string | null
+  readonly contextWindowTokens: number
+  readonly maxOutputTokens: number | undefined
+  readonly reasoningActive: boolean
+  readonly initialBatchSize: number
+}
+
+export interface BlueprintModelBatchProfileOptions {
+  readonly operation?: 'import-blueprints' | 'infer-finalized-blueprints'
+  readonly stage?: GenerationReasoningStage
+  readonly writingLanguage?: WritingLanguage
+  readonly creativeStrategy?: CreativeStrategy
+  readonly maxBatchSize?: number
+  readonly modelState?: {
+    readonly models: readonly ModelProfile[]
+    readonly defaultModelId: string | null
+    readonly stageModelIds: StageModelIds
+  }
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : undefined
+}
+
+function isKnownDefaultReasoningModelName(modelName: string): boolean {
+  const normalized = modelName.trim().toLowerCase()
+  if (!normalized) return false
+  const baseName = normalized.split('/').at(-1) ?? normalized
+  if (/(?:^|[-_.:])(?:instruct|non-?thinking|no-?think)(?:$|[-_.:])/u.test(baseName)) {
+    return false
+  }
+  if (/^o[134](?:$|[-_.])/u.test(baseName)) return true
+  if (/(?:^|[-_.:])(?:deepseek[-_.]?r1|r1[-_.]?distill|qwq|reasoner|thinking)(?:$|[-_.:])/u.test(baseName)) {
+    return true
+  }
+  if (/^qwen3(?:$|[-_.])/u.test(baseName)) return true
+  return false
+}
+
+function resolveBlueprintModelMaxOutputTokens(model: ModelProfile): number | undefined {
+  const verifiedBudget = resolveModelProfileBudgetCapabilities(model)
+  const verifiedCaps = resolveModelProfileCapabilities(model)
+  const caps = [
+    positiveInteger(model.maxTokens),
+    positiveInteger(model.capabilities?.maxOutputTokens),
+    positiveInteger(verifiedBudget?.maxOutputTokens),
+    positiveInteger(verifiedCaps?.maxOutputTokens),
+  ].filter((value): value is number => value !== undefined)
+  if (caps.length === 0) return undefined
+  const unconstrained = Math.min(...caps)
+  const window = resolveContextWindow(model)
+  return Math.min(unconstrained, contextWindowOutputCap(window))
+}
+
+function resolveBlueprintReasoningActive(
+  model: ModelProfile,
+  creativeStrategy?: CreativeStrategy,
+  stage: GenerationReasoningStage = 'extraction',
+): boolean {
+  const policy = resolveReasoningPolicy({ model, creativeStrategy, stage })
+  if (policy.status !== 'unsupported') {
+    return policy.effective !== 'off'
+  }
+  const autoProbe = model.reasoningAutoProbe
+  if (autoProbe && isMatchingAutoProbeRecord(model) && isAutoProbeRecordFresh(autoProbe)) {
+    if (autoProbe.status === 'non-reasoning') return false
+    if (autoProbe.status === 'uncontrollable' || autoProbe.status === 'unobservable') return true
+  }
+  if (resolveModelProfileReasoningMapping(model) !== undefined || hasPresetReasoningMapping(model)) {
+    return true
+  }
+  if (resolveModelProfileCapabilities(model)?.reasoning === true) return true
+  if (model.capabilities?.reasoning === true) return true
+  if (model.capabilities?.reasoning === false && model.capabilitySources?.reasoning === 'manual') {
+    return false
+  }
+  return isKnownDefaultReasoningModelName(model.modelName)
+}
+
+export function resolveBlueprintModelBatchProfile(
+  preferredModelId?: string | null,
+  options?: BlueprintModelBatchProfileOptions,
+): BlueprintModelBatchProfile {
+  const state = options?.modelState ?? useLLMStore.getState()
+  const operation = options?.operation ?? 'import-blueprints'
+  const stage = options?.stage ?? 'extraction'
+  const modelId = availableGenerationModelId(state.models, preferredModelId)
+    ?? routeStageModel(stageOfOperation(operation), state).modelId
+  const model = modelId ? state.models.find(candidate => candidate.id === modelId) : undefined
+  const contextWindowTokens = model ? resolveContextWindow(model).tokens : DEFAULT_CONTEXT_WINDOW_TOKENS
+  const maxOutputTokens = model ? resolveBlueprintModelMaxOutputTokens(model) : undefined
+  const creativeStrategy = options?.creativeStrategy
+    ?? useProjectStore.getState().currentProject?.novelConfig.creativeStrategy
+  const reasoningActive = model ? resolveBlueprintReasoningActive(model, creativeStrategy, stage) : false
+  const initialBatchSize = resolveInitialBlueprintBatchSize({
+    maxOutputTokens,
+    reasoningActive,
+    writingLanguage: options?.writingLanguage,
+    maxBatchSize: options?.maxBatchSize,
+  })
+  return {
+    modelId: model?.id ?? null,
+    modelRevision: model ? computeModelExecutionRevision(model) : null,
+    contextWindowTokens,
+    maxOutputTokens,
+    reasoningActive,
+    initialBatchSize,
+  }
+}
+
 export interface ImportBlueprintBatchBudgetInput extends BlueprintInferenceBudgetEstimatorInput {
   priorPlannedChapterNumbers?: readonly number[]
   contextWindowTokens?: number
+  maxBatchSize?: number
+  maxOutputTokens?: number | null
+  reasoningActive?: boolean
 }
 
 export function planImportBlueprintBatches<T extends { number: number; content: string }>(
@@ -68,11 +212,26 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
   const plannedNumbers = budget?.priorPlannedChapterNumbers?.length
     ? [...budget.priorPlannedChapterNumbers, ...chapters.map(chapter => chapter.number)]
     : chapters.map(chapter => chapter.number)
+  const modelProfile = resolveBlueprintModelBatchProfile(generationModelId, {
+    operation: 'import-blueprints',
+    writingLanguage: budget?.writingLanguage,
+  })
   const contextWindowTokens = typeof budget?.contextWindowTokens === 'number'
     && Number.isFinite(budget.contextWindowTokens)
     && budget.contextWindowTokens > 0
     ? budget.contextWindowTokens
-    : resolveOperationContextWindowTokens('import-blueprints', generationModelId)
+    : modelProfile.contextWindowTokens
+  const maxBatchSize = typeof budget?.maxBatchSize === 'number'
+    && Number.isSafeInteger(budget.maxBatchSize)
+    && budget.maxBatchSize >= 1
+    ? budget.maxBatchSize
+    : IMPORT_RUN_BLUEPRINT_BATCH_SIZE
+  const maxOutputTokens = budget && budget.maxOutputTokens !== undefined
+    ? budget.maxOutputTokens
+    : modelProfile.maxOutputTokens
+  const reasoningActive = budget?.reasoningActive !== undefined
+    ? budget.reasoningActive
+    : modelProfile.reasoningActive
   const plan = planBlueprintInferenceBatches(
     chapters.map(chapter => ({
       chapter,
@@ -81,7 +240,10 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
     })),
     {
       contextWindowTokens,
-      maxBatchSize: IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+      maxBatchSize,
+      maxOutputTokens,
+      reasoningActive,
+      writingLanguage: budget?.writingLanguage,
       ...(estimator
         ? {
             extraPromptBytesForBatch: estimator.forPlannedChapters(plannedNumbers),

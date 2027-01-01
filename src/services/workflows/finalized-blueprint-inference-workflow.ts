@@ -25,9 +25,11 @@ import {
   loadFinalizedChaptersWithoutBlueprint,
 } from '../finalized-blueprint-inference'
 import { ipc } from '../ipc-client'
-import { resolveOperationContextWindowTokens } from '../model-routing'
 import { resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
-import { createBlueprintInferenceBudgetEstimator } from './blueprint-inference-task'
+import {
+  createBlueprintInferenceBudgetEstimator,
+  resolveBlueprintModelBatchProfile,
+} from './blueprint-inference-task'
 import type { ChapterBlueprint } from './directory-workflow'
 import {
   EMPTY_PROJECT_CORE_NOTE,
@@ -167,13 +169,19 @@ export function createFinalizedBlueprintInferenceWorkflow(
           })
           const initialEstimator = createEstimator(initialConfigSummary, initialSavedBlueprints)
 
-          const contextWindowTokens = resolveOperationContextWindowTokens(
-            'infer-finalized-blueprints',
+          const initialModelProfile = resolveBlueprintModelBatchProfile(
             context.generationModelId,
+            {
+              operation: 'infer-finalized-blueprints',
+              writingLanguage,
+            },
           )
           const planned = planBlueprintInferenceBatches(initialMissing, {
-            contextWindowTokens,
+            contextWindowTokens: initialModelProfile.contextWindowTokens,
             maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+            maxOutputTokens: initialModelProfile.maxOutputTokens,
+            reasoningActive: initialModelProfile.reasoningActive,
+            writingLanguage,
             extraPromptBytesForBatch: initialEstimator.forPlannedChapters(
               initialMissing.map(chapter => chapter.chapterNumber),
             ),
@@ -235,12 +243,19 @@ export function createFinalizedBlueprintInferenceWorkflow(
               ? initialEstimator
               : createEstimator(batchConfigSummary, savedBlueprints)
 
+            const subModelProfile = resolveBlueprintModelBatchProfile(
+              context.generationModelId,
+              {
+                operation: 'infer-finalized-blueprints',
+                writingLanguage,
+              },
+            )
             const subPlan = planBlueprintInferenceBatches(remainingInBatch, {
-              contextWindowTokens: resolveOperationContextWindowTokens(
-                'infer-finalized-blueprints',
-                context.generationModelId,
-              ),
+              contextWindowTokens: subModelProfile.contextWindowTokens,
               maxBatchSize: FINALIZED_BLUEPRINT_INFERENCE_BATCH_SIZE,
+              maxOutputTokens: subModelProfile.maxOutputTokens,
+              reasoningActive: subModelProfile.reasoningActive,
+              writingLanguage,
               extraPromptBytesForBatch: subEstimator.forPlannedChapters(
                 remainingInBatch.map(chapter => chapter.chapterNumber),
               ),

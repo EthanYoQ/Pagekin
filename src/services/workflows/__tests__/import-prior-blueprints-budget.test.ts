@@ -12,6 +12,7 @@ import {
   ESTIMATED_PLANNED_PRIOR_BLUEPRINT_BYTES,
   mergePriorBlueprints,
   planImportBlueprintBatches,
+  resolveBlueprintModelBatchProfile,
 } from '../blueprint-inference-task'
 import { IMPORT_PRIOR_BLUEPRINT_WINDOW } from '../../../shared/import-generation'
 import { ImportRunOrchestrator, type ImportRunOrchestratorDependencies } from '../import-run-orchestrator'
@@ -282,7 +283,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       { number: 7, content: '章节正文内容。'.repeat(320) },
       { number: 8, content: '章节正文内容。'.repeat(320) },
     ]
-    const bare = planImportBlueprintBatches(chapters, 'model-16k')
+    const bare = planImportBlueprintBatches(chapters, 'model-16k', { maxOutputTokens: null })
     expect(bare.oversizedChapters).toEqual([])
     expect(bare.batches.map(batch => batch.map(item => item.number))).toEqual([[6, 7, 8]])
 
@@ -292,6 +293,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       keyEvents: '历史蓝图核心剧情脉络与伏笔。'.repeat(25),
     }))
     const withBudget = planImportBlueprintBatches(chapters, 'model-16k', {
+      maxOutputTokens: null,
       configSummary: '设定大纲与人物世界观。'.repeat(320),
       savedBlueprints: heavyPrior,
       planningSkillContent: '规划技巧细则。'.repeat(320),
@@ -303,6 +305,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
     expect(withBudget.batches.map(batch => batch.map(item => item.number))).toEqual([[6], [7], [8]])
 
     const overflowed = planImportBlueprintBatches(chapters, 'model-16k', {
+      maxOutputTokens: null,
       configSummary: '超大设定说明。'.repeat(2000),
       savedBlueprints: heavyPrior,
       planningSkillContent: '超大规划技能。'.repeat(500),
@@ -1694,6 +1697,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
 
     const combined = planImportBlueprintBatches([chapter1, chapter2], 'model-16k', {
       contextWindowTokens: 16_384,
+      maxOutputTokens: null,
       configSummary,
       maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
       templateContent: templateWith12ConfigPlaceholders,
@@ -1704,6 +1708,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
 
     const standaloneChapter2 = planImportBlueprintBatches([chapter2], 'model-16k', {
       contextWindowTokens: 16_384,
+      maxOutputTokens: null,
       configSummary,
       maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
       priorPlannedChapterNumbers: [1],
@@ -1717,6 +1722,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       'model-16k',
       {
         contextWindowTokens: 16_384,
+        maxOutputTokens: null,
         configSummary,
         maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
         templateContent: templateWith12ConfigPlaceholders,
@@ -1731,6 +1737,7 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       'model-16k',
       {
         contextWindowTokens: 16_384,
+        maxOutputTokens: null,
         configSummary,
         maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
         templateContent: templateWith12ConfigPlaceholders,
@@ -1802,5 +1809,471 @@ describe('#1651 PR-2 prior blueprints & budget estimator integration', () => {
       writingLanguage: 'zh-CN',
     })
     expect(tinyEstimator.forPlannedChapters([50])(50)).toBe(5 * lineBytes + 4)
+  })
+
+  it('detects reasoningActive accurately for unsupported default-reasoning models like Qwen/Qwen3.8-27B and DeepSeek-R1 without misclassifying standard models', () => {
+    const qwenOfficialAuto: ModelProfile = {
+      id: 'qwen-official-auto',
+      name: 'Qwen 3.8 27B',
+      provider: 'siliconflow',
+      protocol: 'openai',
+      modelName: 'Qwen/Qwen3.8-27B',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      reasoningOverride: 'auto',
+      purposes: ['generation'],
+    }
+    const qwenOfficialOff: ModelProfile = {
+      ...qwenOfficialAuto,
+      id: 'qwen-official-off',
+      reasoningOverride: 'off',
+    }
+    const qwenProxyAuto: ModelProfile = {
+      ...qwenOfficialAuto,
+      id: 'qwen-proxy-auto',
+      provider: 'custom',
+      baseUrl: 'https://proxy.example.com/v1',
+      maxTokens: 8_192,
+    }
+    const deepseekR1: ModelProfile = {
+      id: 'deepseek-r1',
+      name: 'DeepSeek R1',
+      provider: 'custom',
+      protocol: 'openai',
+      modelName: 'deepseek-ai/DeepSeek-R1',
+      apiKey: 'sk-test',
+      baseUrl: 'https://relay.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      purposes: ['generation'],
+    }
+    const deepseekV4Official: ModelProfile = {
+      id: 'deepseek-v4-flash',
+      name: 'DeepSeek V4 Flash',
+      provider: 'deepseek',
+      protocol: 'openai',
+      modelName: 'deepseek-v4-flash',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.deepseek.com',
+      temperature: 0.7,
+      maxTokens: 32_768,
+      reasoningOverride: 'auto',
+      purposes: ['generation'],
+    }
+    const gpt41: ModelProfile = {
+      id: 'gpt-4.1',
+      name: 'GPT 4.1',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'gpt-4.1',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.openai.com',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      purposes: ['generation'],
+    }
+    const qwen3Instruct: ModelProfile = {
+      id: 'qwen3-instruct',
+      name: 'Qwen3 Instruct',
+      provider: 'custom',
+      protocol: 'openai',
+      modelName: 'Qwen/Qwen3-235B-A22B-Instruct-2507',
+      apiKey: 'sk-test',
+      baseUrl: 'https://relay.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 16_384,
+      purposes: ['generation'],
+    }
+    const gpt4Turbo4k: ModelProfile = {
+      id: 'gpt-4-turbo-4k',
+      name: 'GPT 4 Turbo',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'gpt-4-turbo',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.openai.com',
+      temperature: 0.7,
+      maxTokens: 4_096,
+      purposes: ['generation'],
+    }
+    const grokForced: ModelProfile = {
+      id: 'grok-4.5',
+      name: 'Grok 4.5',
+      provider: 'xai',
+      protocol: 'openai',
+      modelName: 'grok-4.5',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.x.ai/v1',
+      temperature: 0.7,
+      maxTokens: 8_192,
+      reasoningOverride: 'auto',
+      purposes: ['generation'],
+    }
+
+    useLLMStore.setState({
+      models: [
+        qwenOfficialAuto,
+        qwenOfficialOff,
+        qwenProxyAuto,
+        deepseekR1,
+        deepseekV4Official,
+        gpt41,
+        qwen3Instruct,
+        gpt4Turbo4k,
+        grokForced,
+      ],
+      defaultModelId: gpt41.id,
+      stageModelIds: {},
+    })
+
+    expect(resolveBlueprintModelBatchProfile(qwenOfficialAuto.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: qwenOfficialAuto.id,
+      maxOutputTokens: 16_384,
+      reasoningActive: true,
+      initialBatchSize: 2,
+    })
+    expect(resolveBlueprintModelBatchProfile(qwenOfficialOff.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: qwenOfficialOff.id,
+      maxOutputTokens: 16_384,
+      reasoningActive: false,
+      initialBatchSize: 3,
+    })
+    expect(resolveBlueprintModelBatchProfile(qwenProxyAuto.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: qwenProxyAuto.id,
+      maxOutputTokens: 8_192,
+      reasoningActive: true,
+      initialBatchSize: 1,
+    })
+    expect(resolveBlueprintModelBatchProfile(deepseekR1.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: deepseekR1.id,
+      maxOutputTokens: 16_384,
+      reasoningActive: true,
+      initialBatchSize: 2,
+    })
+    expect(resolveBlueprintModelBatchProfile(deepseekV4Official.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: deepseekV4Official.id,
+      reasoningActive: false,
+      initialBatchSize: 3,
+    })
+    expect(resolveBlueprintModelBatchProfile(gpt41.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: gpt41.id,
+      maxOutputTokens: 16_384,
+      reasoningActive: false,
+      initialBatchSize: 3,
+    })
+    expect(resolveBlueprintModelBatchProfile(qwen3Instruct.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: qwen3Instruct.id,
+      reasoningActive: false,
+      initialBatchSize: 3,
+    })
+    expect(resolveBlueprintModelBatchProfile(gpt4Turbo4k.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: gpt4Turbo4k.id,
+      maxOutputTokens: 4_096,
+      reasoningActive: false,
+      initialBatchSize: 1,
+    })
+    expect(resolveBlueprintModelBatchProfile(grokForced.id, { writingLanguage: 'zh-CN' })).toMatchObject({
+      modelId: grokForced.id,
+      maxOutputTokens: 8_192,
+      reasoningActive: true,
+      initialBatchSize: 1,
+    })
+
+    const sixShortChapters = [1, 2, 3, 4, 5, 6].map(number => ({ number, content: '短正文。'.repeat(20) }))
+    expect(planImportBlueprintBatches(sixShortChapters, qwenOfficialAuto.id, { writingLanguage: 'zh-CN' })
+      .batches.map(b => b.map(c => c.number))).toEqual([[1, 2], [3, 4], [5, 6]])
+    expect(planImportBlueprintBatches(sixShortChapters, gpt41.id, { writingLanguage: 'zh-CN', maxBatchSize: 2 })
+      .batches.map(b => b.map(c => c.number))).toEqual([[1, 2], [3, 4], [5, 6]])
+    expect(planImportBlueprintBatches(sixShortChapters, gpt4Turbo4k.id, { writingLanguage: 'zh-CN' })
+      .batches.map(b => b.map(c => c.number))).toEqual([[1], [2], [3], [4], [5], [6]])
+  })
+
+  it('downscales a 9-chapter mainOwned run through split-blueprint-slot handoff without committing after length or repeating 3-chapter collisions', async () => {
+    const modelLarge = makeModel({
+      id: 'model-128k-adaptive',
+      name: 'Adaptive 128K',
+      maxTokens: 16_384,
+      capabilities: {
+        contextWindowTokens: 131_072,
+        maxOutputTokens: 16_384,
+        reasoning: false,
+        structuredOutput: true,
+        usage: true,
+      },
+    })
+    useLLMStore.setState({
+      models: [modelLarge],
+      defaultModelId: modelLarge.id,
+      stageModelIds: { planning: modelLarge.id },
+    })
+
+    const splitRequests: string[] = []
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        invoke: vi.fn((channel: string, ...args: unknown[]) => {
+          if (channel === 'import-generation:split-blueprint-slot') {
+            const payload = args[0] as { handle: { runId: string } }
+            splitRequests.push(payload.handle.runId)
+            return Promise.resolve({ retired: true, splitAt: 1 })
+          }
+          if (channel === 'db:blueprint-character-sync-get') {
+            return Promise.resolve({
+              operationId: 'sync-pr3b',
+              status: 'completed',
+              completionReceipt: {
+                blueprintCommitOperationId: 'op-pr3b',
+                operationId: 'sync-pr3b',
+                status: 'already-satisfied',
+              },
+            })
+          }
+          return Promise.resolve(undefined)
+        }),
+        on: vi.fn(),
+        once: vi.fn(),
+        send: vi.fn(),
+        setZoomLevel: vi.fn(),
+        setZoomFactor: vi.fn(),
+        getZoomLevel: vi.fn(),
+      },
+    })
+
+    const allChapters: ImportRunChapterSnapshot[] = Array.from({ length: 9 }, (_, index) => {
+      const number = index + 1
+      const content = `第${number}章正文内容。`.repeat(40)
+      return {
+        number,
+        title: `第${number}章`,
+        content,
+        contentFingerprint: String(number).padStart(64, '0'),
+        contentSize: Buffer.byteLength(content, 'utf8'),
+      }
+    })
+    const committedChapters = new Map<number, PriorImportBlueprintSummary>()
+    const dispatchedSlots: number[][] = []
+    const lengthSlots = new Set<string>()
+    const committedAfterLength: string[] = []
+
+    const makeEnforcingMainDeps = (slot: ImportGenerationSlot, slotChapters: ImportRunChapterSnapshot[]) => {
+      let attemptCount = 0
+      const previousFinishReasons: string[] = []
+      const priorWindow = [...committedChapters.values()]
+        .filter(item => item.chapterNumber < slotChapters[0]!.number)
+        .sort((left, right) => left.chapterNumber - right.chapterNumber)
+        .slice(-IMPORT_PRIOR_BLUEPRINT_WINDOW)
+      const frozen = makeFrozenContext(
+        slot,
+        slotChapters.map(chapter => ({ number: chapter.number, title: chapter.title, content: chapter.content })),
+        { priorBlueprints: priorWindow },
+      )
+      return {
+        createRuntime: async (_options: unknown, main?: { context: WorkflowContext }) => {
+          if (main?.context) {
+            main.context.data.importGenerationContext = frozen
+            main.context.generationModelId = modelLarge.id
+            main.context.mainGenerationRunHandle = Object.freeze({
+              projectId: SESSION.projectId,
+              epoch: SESSION.leaseId,
+              rootActionId: 'root-adaptive-9ch',
+              runId: `run-${slot.batchId}`,
+            })
+          }
+          return {
+            mainOwned: true as const,
+            close: async () => {},
+            execute: async <T>(operation: (input: { session: { complete: (task: GenerationTask) => Promise<unknown> } }) => Promise<T>) => operation({
+              session: {
+                complete: async (task: GenerationTask) => {
+                  if (previousFinishReasons.some(reason => reason !== 'stop')) {
+                    throw new Error('GENERATION_IMPORT_PREVIOUS_ATTEMPT_INCOMPLETE')
+                  }
+                  const userPrompt = task.messages.find(message => message.role === 'user')?.content ?? ''
+                  const match = /本批必须且只能完整返回以下 chapterNumber：([\d、]+)。/u.exec(userPrompt)
+                  const requested = match ? match[1]!.split('、').map(Number) : []
+                  dispatchedSlots.push(requested)
+                  const ordinal = attemptCount
+                  attemptCount += 1
+                  if (requested.length >= 2) {
+                    lengthSlots.add(slot.batchId)
+                    previousFinishReasons.push('length')
+                    return {
+                      status: 'incomplete' as const,
+                      content: '{"blueprints":[{"chapterNumber":1',
+                      finishReason: 'length' as const,
+                      receipt: makeAttemptReceipt(ordinal, '{"blueprints":[{"chapterNumber":1', 'length'),
+                    }
+                  }
+                  const content = makeBlueprintJson(requested)
+                  previousFinishReasons.push('stop')
+                  return {
+                    status: 'completed' as const,
+                    content,
+                    finishReason: 'stop' as const,
+                    receipt: makeAttemptReceipt(ordinal, content, 'stop'),
+                  }
+                },
+              },
+            }),
+          }
+        },
+      }
+    }
+
+    let runState: ImportRunSnapshot = {
+      id: 'run-adaptive-9ch',
+      purpose: 'author-manuscript',
+      authorInference: true,
+      rootRunId: 'run-adaptive-9ch',
+      effectNamespace: 'import:author-manuscript:run-adaptive-9ch',
+      sourceDisplay: [{ displayName: 'nine.txt', mediaType: 'text/plain', size: 100 }],
+      locale: 'zh-CN',
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: {},
+      resumable: true,
+      cancelRequested: false,
+      totalChapters: 9,
+      totalContentSize: 100,
+      manifestChapterCount: 9,
+      manifestContentSize: 100,
+      manifestWordCount: 100,
+      completedChapters: 0,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    }
+    const executionLease = { owner: 'importer-adaptive', epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER }
+    const receipts = new Map<string, ImportRunEffectReceipt>()
+    const receiptKey = (stage: ImportRunStage, batchId: string) => `${stage}:${batchId}`
+    const wfContext: WorkflowContext = {
+      runId: 'wf-adaptive-9ch',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      writingSkills: {},
+      generationModelId: modelLarge.id,
+      cancelled: false,
+      data: {
+        importRunPurpose: 'author-manuscript',
+        importRunExecution: { owner: 'importer-adaptive', epoch: 1 },
+      },
+    }
+
+    const deps: ImportRunOrchestratorDependencies = {
+      interfaceLocale: shown('zh-CN'),
+      getRun: async () => runState,
+      startOrResume: async () => ({ run: runState, execution: executionLease }),
+      renewExecution: async () => executionLease,
+      getEffectReceipt: async (_runId, stage, batchId) => receipts.get(receiptKey(stage, batchId)) ?? null,
+      prepareEffectReceipt: async request => {
+        if (lengthSlots.has(request.batchId)) committedAfterLength.push(request.batchId)
+        const receipt: ImportRunEffectReceipt = {
+          schemaVersion: 1,
+          runId: request.runId,
+          effectNamespace: runState.effectNamespace,
+          effectKey: request.effectKey,
+          stage: request.stage,
+          batchId: request.batchId,
+          kind: request.kind,
+          payloadHash: 'f'.repeat(64),
+          state: 'prepared',
+          payload: request.payload,
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        }
+        receipts.set(receiptKey(request.stage, request.batchId), receipt)
+        return receipt
+      },
+      commitEffectReceipt: async (_runId, stage, batchId) => {
+        const prepared = receipts.get(receiptKey(stage, batchId))!
+        const payload = prepared.payload as BlueprintRangeCommitRequest
+        const effectReceipt = {
+          operationId: payload.operationId,
+          idempotent: false,
+          startChapter: payload.startChapter,
+          endChapter: payload.endChapter,
+          snapshot: payload.blueprints,
+          characterSyncOperation: { operationId: 'sync-pr3b', status: 'already-satisfied' },
+        } as unknown as BlueprintRangeCommitReceipt
+        for (const bp of payload.blueprints) {
+          committedChapters.set(bp.chapterNumber, {
+            chapterNumber: bp.chapterNumber,
+            title: bp.title,
+            keyEvents: bp.keyEvents,
+          })
+        }
+        const committed: ImportRunEffectReceipt = { ...prepared, state: 'committed', effectReceipt }
+        receipts.set(receiptKey(stage, batchId), committed)
+        runState = {
+          ...runState,
+          completedBatches: {
+            ...runState.completedBatches,
+            [stage]: [...(runState.completedBatches[stage] ?? []), batchId],
+          },
+        }
+        return { receipt: committed, run: runState, cancelApplied: false }
+      },
+      replayCommittedEffect: async () => {},
+      listChapters: async (_runId, after) => allChapters.filter(chapter => chapter.number > after),
+      importReference: async () => {},
+      inferGlobal: async () => {},
+      analyzeStyle: async () => {},
+      planBlueprintBatches: (chapters, priorPlanned, maxBatchSize) => {
+        const planned = planImportBlueprintBatches(chapters, modelLarge.id, {
+          savedBlueprints: [...committedChapters.values()],
+          maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+          ...(priorPlanned?.length ? { priorPlannedChapterNumbers: priorPlanned } : {}),
+          ...(maxBatchSize !== undefined ? { maxBatchSize } : {}),
+          writingLanguage: 'zh-CN',
+        })
+        expect(planned.oversizedChapters).toEqual([])
+        return planned.batches
+      },
+      inferBlueprints: async (slotChapters, checkpoint, _run, commit) => {
+        const slot: ImportGenerationSlot = { runId: runState.id, stage: 'blueprints', batchId: checkpoint }
+        wfContext.data.importGenerationSlot = slot
+        wfContext.data.importBlueprintRetryMode = undefined
+        await new InferBlueprintsPerChapterCommand(
+          makeEnforcingMainDeps(slot, slotChapters) as never,
+          async request => (await commit(request)) as BlueprintRangeCommitReceipt,
+          false,
+          true,
+        ).execute({ step: {}, context: wfContext, callbacks })
+      },
+      listBlueprintChapterNumbers: async () => new Set(),
+      isAuthorDraftReplaced: async () => false,
+      refresh: async () => {},
+      completeBatch: async () => ({ cancelApplied: false, run: runState }),
+      advanceStage: async (_runId, _from, next) => {
+        runState = { ...runState, stage: next }
+        return runState
+      },
+      fail: async () => runState,
+      cancelAtBoundary: async () => runState,
+      complete: async () => runState,
+    }
+
+    await new ImportRunOrchestrator(deps).executeStage('run-adaptive-9ch', 'blueprints', 'importer-adaptive', wfContext, callbacks)
+
+    expect(splitRequests).toHaveLength(2)
+    expect(committedAfterLength).toEqual([])
+    expect(dispatchedSlots).toEqual([
+      [1, 2, 3],
+      [1],
+      [2, 3],
+      [2],
+      [3],
+      [4],
+      [5],
+      [6],
+      [7],
+      [8],
+      [9],
+    ])
+    expect([...committedChapters.keys()].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect(runState.stage).toBe('refresh')
   })
 })
