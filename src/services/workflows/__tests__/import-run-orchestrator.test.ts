@@ -1708,7 +1708,7 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
 
     await expect(
       new ImportRunOrchestrator(deps).executeStage('run-1', 'blueprints', 'pause-owner', context, trackedCallbacks),
-    ).rejects.toMatchObject({ name: 'AuthorError' })
+    ).rejects.toMatchObject({ name: 'ImportSafePauseRequestedError' })
 
     expect(inferred).toEqual([[1, 2]])
     expect(deps.cancelAtBoundary).toHaveBeenCalledTimes(1)
@@ -1785,7 +1785,7 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
 
     await expect(
       new ImportRunOrchestrator(deps).executeStage('run-1', 'blueprints', 'split-pause', context, trackedCallbacks),
-    ).rejects.toMatchObject({ name: 'AuthorError' })
+    ).rejects.toMatchObject({ name: 'ImportSafePauseRequestedError' })
 
     expect(attempted).toEqual([[1, 2, 3]])
     expect(deps.cancelAtBoundary).toHaveBeenCalledTimes(1)
@@ -1793,10 +1793,10 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     expect(context.data.pausedAtSafeBoundary).toBe(true)
     expect(activities).toEqual([
       '正在反推第 1–3 章蓝图 · 当前每批 3 章 · 剩余约 2 次调用',
-      '单次输出接近上限，已降至每批 2 章 · 剩余约 3 次调用',
+      '单次输出接近上限，已降至每批 2 章 · 剩余约 4 次调用',
       undefined,
     ])
-    expect(logs).toContain('已自动降至每批 2 章继续推演，剩余约 3 次调用')
+    expect(logs).toContain('已自动降至每批 2 章继续推演，剩余约 4 次调用')
   })
 
   it('counts pending chapters accurately across >100-chapter pages and refreshes dynamic remaining calls immediately on downscale', async () => {
@@ -1825,13 +1825,13 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
 
     expect(getRun().stage).toBe('refresh')
     expect(activities[0]).toBe('正在反推第 1–3 章蓝图 · 当前每批 3 章 · 剩余约 35 次调用')
-    expect(activities[1]).toBe('单次输出接近上限，已降至每批 2 章 · 剩余约 52 次调用')
-    expect(activities[2]).toBe('正在反推第 1 章蓝图 · 当前每批 2 章 · 剩余约 52 次调用')
+    expect(activities[1]).toBe('单次输出接近上限，已降至每批 2 章 · 剩余约 53 次调用')
+    expect(activities[2]).toBe('已降至每批 2 章 · 正在反推第 1 章蓝图 · 剩余约 53 次调用')
     expect(activities[3]).toBe('正在反推第 2–3 章蓝图 · 当前每批 2 章 · 剩余约 52 次调用')
     expect(activities[4]).toBe('正在反推第 4–5 章蓝图 · 当前每批 2 章 · 剩余约 51 次调用')
     expect(activities.at(-2)).toBe('正在反推第 103–104 章蓝图 · 当前每批 2 章 · 剩余约 1 次调用')
     expect(activities.at(-1)).toBeUndefined()
-    expect(logs).toContain('已自动降至每批 2 章继续推演，剩余约 52 次调用')
+    expect(logs).toContain('已自动降至每批 2 章继续推演，剩余约 53 次调用')
   })
 
   it.each([
@@ -1840,7 +1840,7 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
       'en-US',
       'Inferring blueprints for ch. 1–2 · 2/batch · ~2 calls left',
       'Output limit reached; downscaled to 1/batch · ~3 calls left',
-      'Inferring blueprints for ch. 1 · 1/batch · ~3 calls left',
+      'Downscaled to 1/batch · Inferring blueprints for ch. 1 · ~3 calls left',
       'Inferring blueprints for ch. 3 · 1/batch · ~1 call left',
     ],
     [
@@ -1848,7 +1848,7 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
       'ja-JP',
       '第1〜2章のブループリントを抽出中 · 現在2章/回 · 残り約2回',
       '出力上限に近づいたため1章/回へ調整 · 残り約3回',
-      '第1章のブループリントを抽出中 · 現在1章/回 · 残り約3回',
+      '1章/回に調整 · 第1章のブループリントを抽出中 · 残り約3回',
       '第3章のブループリントを抽出中 · 現在1章/回 · 残り約1回',
     ],
   ] as const)('formats dynamic remaining-call activity text in %s/%s including singular/plural and downscale refresh', async (runLocale, uiLocale, first, downscaled, singleAfter, finalCall) => {
@@ -1878,6 +1878,97 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
       finalCall,
       undefined,
     ])
+  })
+
+  it('estimates remaining calls per contiguous segment for non-contiguous pending chapters without undercounting', async () => {
+    const { deps } = harness(5, { stage: 'blueprints', locale: 'zh-CN', completedBatches: {} })
+    deps.interfaceLocale = shown('zh-CN')
+    deps.listBlueprintChapterNumbers = vi.fn(async () => new Set([2, 4]))
+    const activities: Array<string | undefined> = []
+    const trackedCallbacks: StepCallbacks = {
+      ...callbacks,
+      setActivityText: text => { activities.push(text) },
+    }
+
+    await new ImportRunOrchestrator(deps).executeStage(
+      'run-1', 'blueprints', 'sparse-remaining-calls', { cancelled: false }, trackedCallbacks,
+    )
+
+    expect(activities).toEqual([
+      '正在反推第 1 章蓝图 · 当前每批 3 章 · 剩余约 3 次调用',
+      '正在反推第 3 章蓝图 · 当前每批 3 章 · 剩余约 2 次调用',
+      '正在反推第 5 章蓝图 · 当前每批 3 章 · 剩余约 1 次调用',
+      undefined,
+    ])
+  })
+
+  it('surfaces lease error without marking pausedAtSafeBoundary when mid-batch pause cancelAtBoundary fails', async () => {
+    const { deps } = harness(6, { stage: 'blueprints', locale: 'zh-CN', completedBatches: {} })
+    deps.interfaceLocale = shown('zh-CN')
+    const context = { cancelled: false, pauseRequested: false, data: {} as Record<string, unknown> }
+    const leaseError = new Error('IMPORT_RUN_EXECUTION_STALE')
+    deps.resolveInitialBlueprintBatchCap = () => 2
+    deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      context.pauseRequested = true
+      await commit({ chapters: batch.map(item => item.number) })
+    })
+    deps.cancelAtBoundary = vi.fn(async () => { throw leaseError })
+
+    await expect(
+      new ImportRunOrchestrator(deps).executeStage('run-1', 'blueprints', 'pause-lease-fail', context, callbacks),
+    ).rejects.toBe(leaseError)
+
+    expect(context.data.pausedAtSafeBoundary).toBeUndefined()
+    expect(context.data.importBoundaryCancelled).toBeUndefined()
+  })
+
+  it('records failure against the advanced next stage and releases lease when stage-transition pause cancelAtBoundary fails', async () => {
+    const { deps, getRun } = harness(1, {
+      stage: 'global',
+      locale: 'zh-CN',
+      completedBatches: {},
+      referenceIsolated: true,
+    })
+    deps.interfaceLocale = shown('zh-CN')
+    const context = { cancelled: false, pauseRequested: false, data: {} as Record<string, unknown> }
+    deps.inferGlobal = vi.fn(async (_chapters, _stats, _run, commit) => {
+      context.pauseRequested = true
+      await commit({ global: true })
+    })
+    const boundaryFailure = new Error('IMPORT_RUN_NOT_CANCELLABLE')
+    deps.cancelAtBoundary = vi.fn(async () => { throw boundaryFailure })
+
+    await expect(
+      new ImportRunOrchestrator(deps).executeStage('run-1', 'global', 'stage-pause-fail', context, callbacks),
+    ).rejects.toBe(boundaryFailure)
+
+    expect(deps.advanceStage).toHaveBeenCalledWith('run-1', 'global', 'style', expect.anything())
+    expect(deps.fail).toHaveBeenCalledTimes(1)
+    expect(deps.fail).toHaveBeenCalledWith('run-1', 'style', expect.anything(), expect.anything())
+    expect(getRun().status).toBe('failed')
+    expect(getRun().stage).toBe('style')
+    expect(context.data.pausedAtSafeBoundary).toBeUndefined()
+    expect(context.data.importBoundaryCancelled).toBeUndefined()
+  })
+
+  it('responds to pauseRequested during the >100-chapter preflight scan loop', async () => {
+    const { deps, getRun } = harness(104, { stage: 'blueprints', locale: 'zh-CN', completedBatches: {}, referenceIsolated: true })
+    deps.interfaceLocale = shown('zh-CN')
+    const context = { cancelled: false, pauseRequested: false, data: {} as Record<string, unknown> }
+    const baseList = deps.listChapters
+    deps.listChapters = vi.fn(async (runId, after, limit) => {
+      if (after >= 100) context.pauseRequested = true
+      return baseList(runId, after, limit)
+    })
+
+    await expect(
+      new ImportRunOrchestrator(deps).executeStage('run-1', 'blueprints', 'preflight-pause', context, callbacks),
+    ).rejects.toMatchObject({ name: 'ImportSafePauseRequestedError' })
+
+    expect(deps.cancelAtBoundary).toHaveBeenCalledTimes(1)
+    expect(deps.inferBlueprints).not.toHaveBeenCalled()
+    expect(getRun().status).toBe('cancelled')
+    expect(context.data.pausedAtSafeBoundary).toBe(true)
   })
 
   it('guards the >100-chapter preflight pagination loop against cancellation and non-advancing cursors', async () => {

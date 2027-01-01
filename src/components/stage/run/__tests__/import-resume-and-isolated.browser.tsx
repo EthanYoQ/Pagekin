@@ -13,6 +13,7 @@ import { useProjectStore } from '../../../../stores/project-store'
 import { useWorkflowStore, type WorkflowRun } from '../../../../stores/workflow-store'
 import { toast } from '../../../ui/Toast'
 import { RunCard } from '../RunCard'
+import RunSheet from '../RunSheet'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1271,6 +1272,8 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       if (channel === 'db:import-run-list-resumable') return [pausedSnapshot]
       if (channel === 'db:import-run-effect-receipt-get') return null
       if (channel === 'db:import-run-list-effect-receipts') return []
+      if (channel === 'db:recovery-candidate-list') return []
+      if (channel === 'generation:list-recovery') return { planning: [], editors: [], reviews: [], drafts: [], batches: [], partial: false }
       return { success: true }
     })
     Object.defineProperty(window, 'aiNovelAPI', {
@@ -1303,7 +1306,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     }
 
     await act(async () => root.render(<RunCard run={runningImport} primary />))
-    const pauseButton = host.querySelector<HTMLButtonElement>('button[aria-label="暂停拆书任务"]')
+    const pauseButton = host.querySelector<HTMLButtonElement>('button[aria-label="暂停导入任务"]')
     expect(pauseButton).not.toBeNull()
     expect(pauseButton?.title).toBe('当前这批保存后暂停')
     expect(host.querySelector('.run-step-wait')?.textContent).toBe('正在反推第 1–2 章蓝图 · 当前每批 2 章 · 剩余约 3 次调用')
@@ -1317,14 +1320,14 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       steps: [
         {
           ...runningImport.steps[0]!,
-          activityText: '正在反推第 3 章蓝图 · 当前每批 1 章 · 剩余约 4 次调用',
+          activityText: '已降至每批 1 章 · 正在反推第 3 章蓝图 · 剩余约 4 次调用',
         },
       ],
     }
     await act(async () => root.render(<RunCard run={pausingAndDownscaled} primary />))
-    expect(host.querySelector('button[aria-label="暂停拆书任务"]')).toBeNull()
+    expect(host.querySelector('button[aria-label="暂停导入任务"]')).toBeNull()
     expect(host.querySelector('.run-card-meta')?.textContent).toContain('当前这批存好后暂停')
-    expect(host.querySelector('.run-step-wait')?.textContent).toBe('正在反推第 3 章蓝图 · 当前每批 1 章 · 剩余约 4 次调用')
+    expect(host.querySelector('.run-step-wait')?.textContent).toBe('已降至每批 1 章 · 正在反推第 3 章蓝图 · 剩余约 4 次调用')
 
     const batchPauseRun: WorkflowRun = {
       ...pausingAndDownscaled,
@@ -1343,7 +1346,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
       steps: [{ ...runningImport.steps[0]!, status: 'cancelled', activityText: undefined }],
     }
     await act(async () => root.render(<RunCard run={pausedAtCheckpoint} primary />))
-    await expect.poll(() => host.textContent?.includes('拆书已停在安全断点')).toBe(true)
+    await expect.poll(() => host.textContent?.includes('导入已停在安全断点')).toBe(true)
     expect(host.querySelector('.run-card-meta')?.textContent).toContain('已暂停')
     expect(host.querySelector('.run-step-meta')?.textContent).toBe('已暂停')
     expect(host.textContent).toContain('已完成的部分已保存，换模型或调整输出上限后可随时从断点继续。')
@@ -1351,6 +1354,7 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
 
     const ordinaryCancelled: WorkflowRun = {
       ...pausedAtCheckpoint,
+      id: 'import-ordinary-cancelled',
       pausedAtSafeBoundary: false,
     }
     await act(async () => root.render(<RunCard run={ordinaryCancelled} primary />))
@@ -1359,9 +1363,19 @@ describe('RunCard failed/cancelled import resume & reference-isolated archive', 
     expect(host.querySelector('.run-step-meta')?.textContent).toBe('已取消')
     expect(host.textContent).toContain('已完成的部分已保存，可以直接接着跑完。')
 
+    useWorkflowStore.setState({ activeRuns: [], history: [pausedAtCheckpoint, ordinaryCancelled] })
+    await act(async () => root.render(<RunSheet sheet={{ kind: 'run', tab: 'history' }} />))
+    const historyRows = [...host.querySelectorAll('.run-history-row')]
+    expect(historyRows).toHaveLength(2)
+    expect(historyRows[0]?.querySelector('.run-visually-hidden')?.textContent).toBe('已暂停，')
+    expect(historyRows[0]?.querySelector('svg.lucide-pause')).not.toBeNull()
+    expect(historyRows[1]?.querySelector('.run-visually-hidden')?.textContent).toBe('已取消，')
+    expect(historyRows[1]?.querySelector('svg.lucide-circle-minus')).not.toBeNull()
+
     await act(async () => useLocaleStore.getState().setLocale('en-US'))
     await act(async () => root.render(<RunCard run={{ ...pausedAtCheckpoint, uiLocale: 'en-US' }} primary />))
-    await expect.poll(() => host.textContent?.includes('Breakdown paused at a safe checkpoint')).toBe(true)
+    await expect.poll(() => host.textContent?.includes('Import paused at a safe checkpoint')).toBe(true)
+    expect(host.textContent).toContain('Switch models or adjust the output limit')
 
     await act(async () => useLocaleStore.getState().setLocale('ja-JP'))
     await act(async () => root.render(<RunCard run={{ ...pausedAtCheckpoint, uiLocale: 'en-US' }} primary />))

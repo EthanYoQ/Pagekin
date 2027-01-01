@@ -165,7 +165,7 @@ export const I1651_SCENARIOS = {
         await waitRegion.filter({ hasText: '正在反推第 1–2 章蓝图 · 当前每批 2 章 · 剩余约 3 次调用' }).waitFor({ state: 'visible' })
         const runningActivityText = await waitRegion.innerText()
 
-        const pauseButton = runSheet.sheet(page).getByRole('button', { name: '暂停拆书任务', exact: true })
+        const pauseButton = runSheet.sheet(page).getByRole('button', { name: '暂停导入任务', exact: true })
         await pauseButton.waitFor({ state: 'visible' })
         const runningOverflow1440 = await measureHorizontalOverflow(page, runSheet.sheet(page))
         assert.equal(runningOverflow1440, 0, `运行侧页 1440 宽不应溢出，实际 ${runningOverflow1440}px`)
@@ -190,7 +190,8 @@ export const I1651_SCENARIOS = {
 
         const pausedCard = runSheet.lastRun(page).and(page.locator('[data-state="cancelled"]'))
         await pausedCard.waitFor({ state: 'visible', timeout: 60_000 })
-        await pausedCard.getByText('拆书已停在安全断点', { exact: true }).waitFor({ state: 'visible' })
+        await pausedCard.getByText('导入已停在安全断点', { exact: true }).waitFor({ state: 'visible' })
+        await pausedCard.getByText('已完成的部分已保存，换模型或调整输出上限后可随时从断点继续。', { exact: true }).waitFor({ state: 'visible' })
         await pausedCard.getByRole('button', { name: '从断点继续', exact: true }).waitFor({ state: 'visible' })
         assert.deepEqual(await runSheet.activeTitles(page), [], '停在安全断点后不应保留活跃运行占锁')
 
@@ -229,6 +230,7 @@ export const I1651_SCENARIOS = {
           model: chat.model,
           chapters: BLUEPRINT_BATCH.exec(chat.messages.at(-1)?.content ?? '')?.[1] ?? null,
         })).filter(entry => entry.chapters !== null)
+        assert.ok(requestsBeforeSwitch.length > 0, '切模型前应至少存在一次旧模型蓝图请求')
         assert.ok(
           requestsBeforeSwitch.every(entry => entry.model === MEDIUM_CAP_MODEL.modelName),
           `切模型前请求应均发往旧模型：${JSON.stringify(requestsBeforeSwitch)}`,

@@ -29,7 +29,7 @@ import { authorError, catalogNote, errorCodeOf, importFailureRecordOf, importSto
 import { errorLocaleForRun, localize, selectCopy } from '../../i18n/core'
 import type { MessageKey } from '../../i18n/messages/en-US'
 import type { ErrorDisplayLocale } from '../../i18n/types'
-import { note, type AuthorError, type NoteParams, type WireFailure } from '../../shared/failure'
+import { note, type AuthorError, type AuthorNote, type NoteParams, type WireFailure } from '../../shared/failure'
 import { pluralEn } from '../../shared/plural-en'
 import { isWorkflowCancellation, WorkflowCancelledError } from './workflow-cancellation'
 
@@ -49,6 +49,13 @@ export function isImportBlueprintBatchSplitRequestedError(
   error: unknown,
 ): error is ImportBlueprintBatchSplitRequestedError {
   return error instanceof ImportBlueprintBatchSplitRequestedError
+}
+
+class ImportSafePauseRequestedError extends WorkflowCancelledError {
+  constructor(message: string, notice?: AuthorNote) {
+    super(message, notice)
+    this.name = 'ImportSafePauseRequestedError'
+  }
 }
 
 export interface ImportRunExecutionContext {
@@ -222,25 +229,63 @@ function stopIfCancelled(context: ImportRunExecutionContext, locale: ImportRunLo
 
 function stopIfPaused(context: ImportRunExecutionContext, locale: ImportRunLocale): void {
   if (pauseRequested(context)) {
-    markPausedAtSafeBoundary(context)
     const notice = note(
-      '拆书已停在安全断点，已完成的部分已保存。',
-      'Breakdown paused at a safe checkpoint; completed parts are saved.',
+      '导入已停在安全断点，已完成的部分已保存。',
+      'Import paused at a safe checkpoint; completed parts are saved.',
       '安全な中断箇所で一時停止しました。完了済みの部分は保存済みです。',
     )
-    throw new WorkflowCancelledError(
+    throw new ImportSafePauseRequestedError(
       localize(
         locale,
-        '拆书已停在安全断点，已完成的部分已保存。',
-        'Breakdown paused at a safe checkpoint; completed parts are saved.',
+        '导入已停在安全断点，已完成的部分已保存。',
+        'Import paused at a safe checkpoint; completed parts are saved.',
       ),
       notice,
     )
   }
 }
 
-function blueprintRemainingCalls(remainingPendingChapters: number, adaptiveMaxBatchSize: number): number {
-  return Math.max(1, Math.ceil(Math.max(1, remainingPendingChapters) / Math.max(1, adaptiveMaxBatchSize)))
+function countBlueprintRemainingCalls(
+  pendingChapterNumbers: readonly number[],
+  adaptiveMaxBatchSize: number,
+  splitBatches: ReadonlyMap<string, number>,
+  activeBatchId?: string,
+): number {
+  if (pendingChapterNumbers.length === 0) return 0
+  const cap = Math.max(1, adaptiveMaxBatchSize)
+  const cuts = blueprintSegmentCuts(splitBatches, activeBatchId)
+  const activeRange = activeBatchId
+    ? parseImportRunChapterBatchCheckpointId(activeBatchId)
+    : null
+  let calls = 0
+  let segmentStart = pendingChapterNumbers[0]!
+  let segmentPrevious = segmentStart
+  let segmentLength = 1
+  const flushSegment = () => {
+    if (
+      activeRange
+      && segmentStart === activeRange.startChapter
+      && segmentPrevious === activeRange.endChapter
+    ) {
+      calls += 1
+    } else {
+      calls += Math.ceil(segmentLength / cap)
+    }
+  }
+  for (let index = 1; index < pendingChapterNumbers.length; index += 1) {
+    const current = pendingChapterNumbers[index]!
+    if (current !== segmentPrevious + 1 || cuts.has(segmentPrevious)) {
+      flushSegment()
+      segmentStart = current
+      segmentPrevious = current
+      segmentLength = 1
+    } else {
+      segmentPrevious = current
+      segmentLength += 1
+    }
+  }
+  flushSegment()
+  return Math.max(1, calls)
 }
 
 function formatBlueprintBatchActivityText(
@@ -248,6 +293,7 @@ function formatBlueprintBatchActivityText(
   batch: readonly ImportRunChapterSnapshot[],
   adaptiveMaxBatchSize: number,
   remainingCalls: number,
+  downscaled = false,
 ): string {
   const first = batch[0]!.number
   const last = batch.at(-1)!.number
@@ -255,6 +301,14 @@ function formatBlueprintBatchActivityText(
   const zhRange = isSingle ? `第 ${first} 章` : `第 ${first}–${last} 章`
   const enRange = isSingle ? `ch. ${first}` : `ch. ${first}–${last}`
   const jaRange = isSingle ? `第${first}章` : `第${first}〜${last}章`
+  if (downscaled) {
+    return selectCopy(
+      locale,
+      `已降至每批 ${adaptiveMaxBatchSize} 章 · 正在反推${zhRange}蓝图 · 剩余约 ${remainingCalls} 次调用`,
+      `Downscaled to ${adaptiveMaxBatchSize}/batch · Inferring blueprints for ${enRange} · ~${remainingCalls} ${pluralEn(remainingCalls, 'call')} left`,
+      `${adaptiveMaxBatchSize}章/回に調整 · ${jaRange}のブループリントを抽出中 · 残り約${remainingCalls}回`,
+    )
+  }
   return selectCopy(
     locale,
     `正在反推${zhRange}蓝图 · 当前每批 ${adaptiveMaxBatchSize} 章 · 剩余约 ${remainingCalls} 次调用`,
@@ -493,26 +547,27 @@ export class ImportRunOrchestrator {
     // i18n-exempt: 步骤按阶段顺序执行，前一步不推进阶段就会抛错停下工作流，阶段只进不退，到不了这里
     if (run.stage !== requestedStage) throw new Error(`Import run is waiting at ${run.stage}, not ${requestedStage}.`)
 
+    const stageTracker: { current: ImportRunStage } = { current: requestedStage }
     try {
       switch (requestedStage) {
         case 'knowledge':
-          await this.executeKnowledge(run, execution, context, callbacks)
+          await this.executeKnowledge(run, execution, context, callbacks, stageTracker)
           return
         case 'global':
-          await this.executeGlobal(run, execution, context, callbacks)
+          await this.executeGlobal(run, execution, context, callbacks, stageTracker)
           return
         case 'style':
-          await this.executeStyle(run, execution, context, callbacks)
+          await this.executeStyle(run, execution, context, callbacks, stageTracker)
           return
         case 'blueprints':
-          await this.executeBlueprints(run, execution, context, callbacks)
+          await this.executeBlueprints(run, execution, context, callbacks, stageTracker)
           return
         case 'author-commit':
-          await this.executeAuthorCommit(run, execution, context, callbacks)
+          await this.executeAuthorCommit(run, execution, context, callbacks, stageTracker)
           return
         case 'author-publish':
         case 'author-postprocess':
-          await this.executeAuthorProjection(run, execution, context, callbacks, requestedStage)
+          await this.executeAuthorProjection(run, execution, context, callbacks, requestedStage, stageTracker)
           return
         case 'refresh':
           await this.executeRefresh(run, execution, context, callbacks)
@@ -520,7 +575,7 @@ export class ImportRunOrchestrator {
     } catch (error) {
       if (execution.lost) throw error
       const isCancelStop = cancellationRequested(context) && isWorkflowCancellation(error)
-      const isPauseStop = !isCancelStop && pauseRequested(context) && isWorkflowCancellation(error)
+      const isPauseStop = !isCancelStop && error instanceof ImportSafePauseRequestedError && pauseRequested(context)
       if (isCancelStop || isPauseStop) {
         if (isCancelStop) await context.cancellationRequest?.catch(() => undefined)
         try {
@@ -532,21 +587,33 @@ export class ImportRunOrchestrator {
           if (context.data) context.data.importBoundaryCancelled = true
         } catch (leaseError) {
           execution.lost = leaseError
+          if (isPauseStop) {
+            if (context.data) {
+              delete context.data.pausedAtSafeBoundary
+              delete context.data.importBoundaryCancelled
+            }
+            throw leaseError
+          }
           throw error
         }
         if (cancellationRequested(context)) {
           await context.cancellationRequest?.catch(() => undefined)
+          if (context.data) delete context.data.pausedAtSafeBoundary
           stopIfCancelled(context, run.locale)
         }
-        stopIfPaused(context, run.locale)
+        if (isPauseStop) {
+          markPausedAtSafeBoundary(context)
+          stopIfPaused(context, run.locale)
+        }
       } else {
-        const code = IMPORT_GENERATION_STAGES.has(requestedStage) ? errorCodeOf(error instanceof Error ? error.message : error) : undefined
+        const failedStage = stageTracker.current
+        const code = IMPORT_GENERATION_STAGES.has(failedStage) ? errorCodeOf(error instanceof Error ? error.message : error) : undefined
         const stopped = code ? importStopFailure(code, false, run.purpose) : undefined
         if (stopped) callbacks.log(localize(run.locale, `导入停止原因：${code}`, `Import stop reason: ${code}`))
         const failure = stopped ? authorError(this.dependencies.interfaceLocale, stopped) : error
         try {
           execution.current = await this.dependencies.renewExecution(runId, execution.current)
-          await this.dependencies.fail(runId, requestedStage, importFailureRecordOf(reasonOf(failure)), execution.current)
+          await this.dependencies.fail(runId, failedStage, importFailureRecordOf(reasonOf(failure)), execution.current)
         } catch (leaseError) {
           execution.lost = leaseError
           throw failure
@@ -557,30 +624,42 @@ export class ImportRunOrchestrator {
     }
   }
 
-  private async pauseAfterStageAdvance(
+  private async advanceStageAndPauseIfRequested(
     run: ImportRunSnapshot,
-    next: ImportRunStage,
+    completedStage: Exclude<ImportRunStage, 'parsing' | 'prepared' | 'completed' | 'refresh'>,
+    stageTracker: { current: ImportRunStage },
     execution: ImportRunExecutionState,
     context: ImportRunExecutionContext,
     callbacks: StepCallbacks,
-  ): Promise<boolean> {
-    if (next === 'refresh' || next === 'completed') return false
+  ): Promise<void> {
+    const next = nextStage(run, completedStage)
+    await this.dependencies.advanceStage(run.id, completedStage, next, execution.current)
+    stageTracker.current = next
+    if (next === 'refresh' || next === 'completed') return
     stopIfCancelled(context, run.locale)
-    if (!pauseRequested(context)) return false
-    execution.current = await this.dependencies.renewExecution(run.id, execution.current)
-    await this.dependencies.cancelAtBoundary(run.id, execution.current)
+    if (!pauseRequested(context)) return
+    try {
+      execution.current = await this.dependencies.renewExecution(run.id, execution.current)
+      await this.dependencies.cancelAtBoundary(run.id, execution.current)
+    } catch (pauseError) {
+      if (context.data) {
+        delete context.data.pausedAtSafeBoundary
+        delete context.data.importBoundaryCancelled
+      }
+      throw pauseError
+    }
     if (context.data) context.data.importBoundaryCancelled = true
     if (cancellationRequested(context)) {
       await context.cancellationRequest?.catch(() => undefined)
+      if (context.data) delete context.data.pausedAtSafeBoundary
       stopIfCancelled(context, run.locale)
     }
     markPausedAtSafeBoundary(context)
     callbacks.log(localize(
       run.locale,
-      '已完成当前阶段并保存进度，拆书已停在安全断点。',
-      'Current stage saved; breakdown paused at a safe checkpoint.',
+      '已完成当前阶段并保存进度，导入已停在安全断点。',
+      'Current stage saved; import paused at a safe checkpoint.',
     ))
-    return true
   }
 
   private async executeKnowledge(
@@ -588,6 +667,7 @@ export class ImportRunOrchestrator {
     execution: ImportRunExecutionState,
     context: ImportRunExecutionContext,
     callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
   ): Promise<void> {
     let run = initialRun
     let after = 0
@@ -631,9 +711,7 @@ export class ImportRunOrchestrator {
     }
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    const next = nextStage(run, 'knowledge')
-    await this.dependencies.advanceStage(run.id, 'knowledge', next, execution.current)
-    await this.pauseAfterStageAdvance(run, next, execution, context, callbacks)
+    await this.advanceStageAndPauseIfRequested(run, 'knowledge', stageTracker, execution, context, callbacks)
   }
 
   private async representativeChapters(
@@ -773,7 +851,13 @@ export class ImportRunOrchestrator {
     return { run: committed.run, execution: execution.current }
   }
 
-  private async executeGlobal(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+  private async executeGlobal(
+    run: ImportRunSnapshot,
+    execution: ImportRunExecutionState,
+    context: ImportRunExecutionContext,
+    callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
+  ) {
     if (!run.completedBatches.global?.includes('done')) {
       stopIfCancelled(context, run.locale)
       stopIfPaused(context, run.locale)
@@ -793,12 +877,16 @@ export class ImportRunOrchestrator {
     stopIfCancelled(context, run.locale)
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    const next = nextStage(run, 'global')
-    await this.dependencies.advanceStage(run.id, 'global', next, execution.current)
-    await this.pauseAfterStageAdvance(run, next, execution, context, callbacks)
+    await this.advanceStageAndPauseIfRequested(run, 'global', stageTracker, execution, context, callbacks)
   }
 
-  private async executeStyle(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+  private async executeStyle(
+    run: ImportRunSnapshot,
+    execution: ImportRunExecutionState,
+    context: ImportRunExecutionContext,
+    callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
+  ) {
     if (!run.completedBatches.style?.includes('done')) {
       stopIfCancelled(context, run.locale)
       stopIfPaused(context, run.locale)
@@ -814,9 +902,7 @@ export class ImportRunOrchestrator {
     stopIfCancelled(context, run.locale)
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    const next = nextStage(run, 'style')
-    await this.dependencies.advanceStage(run.id, 'style', next, execution.current)
-    await this.pauseAfterStageAdvance(run, next, execution, context, callbacks)
+    await this.advanceStageAndPauseIfRequested(run, 'style', stageTracker, execution, context, callbacks)
   }
 
   private async blueprintChapterFilter(): Promise<(chapter: ImportRunChapterSnapshot) => boolean> {
@@ -824,7 +910,13 @@ export class ImportRunOrchestrator {
     return chapter => !existing.has(chapter.number)
   }
 
-  private async executeBlueprints(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {
+  private async executeBlueprints(
+    run: ImportRunSnapshot,
+    execution: ImportRunExecutionState,
+    context: ImportRunExecutionContext,
+    callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
+  ) {
     const initialSplitBatches = run.splitBlueprintBatches
     const initialActiveBatch = run.activeBlueprintBatch
     const initialDownscaledCaps = run.downscaledBlueprintBatchCaps
@@ -883,7 +975,7 @@ export class ImportRunOrchestrator {
       firstPagePending = page.filter(isPending)
     }
     const displayLocale = errorLocaleForRun(run.locale, this.dependencies.interfaceLocale)
-    let totalPendingChapters = firstPagePending.length
+    let remainingPendingNumbers = firstPagePending.map(chapter => chapter.number)
     let contiguousPending = firstPagePending.length > 0
     let lastPendingNumber = firstPagePending[0]?.number ?? 0
     for (let index = 1; index < firstPagePending.length; index += 1) {
@@ -898,9 +990,10 @@ export class ImportRunOrchestrator {
       let scanPage = await this.dependencies.listChapters(run.id, scanAfter, IMPORT_CHAPTER_PAGE_SIZE)
       while (scanPage.length > 0) {
         stopIfCancelled(context, run.locale)
+        stopIfPaused(context, run.locale)
         for (const chapter of scanPage) {
           if (!isPending(chapter)) continue
-          totalPendingChapters += 1
+          remainingPendingNumbers.push(chapter.number)
           if (contiguousPending && chapter.number !== lastPendingNumber + 1) {
             contiguousPending = false
           }
@@ -953,6 +1046,7 @@ export class ImportRunOrchestrator {
         let preflightPage = await this.dependencies.listChapters(run.id, preflightAfter, IMPORT_CHAPTER_PAGE_SIZE)
         while (preflightPage.length > 0) {
           stopIfCancelled(context, run.locale)
+          stopIfPaused(context, run.locale)
           const pendingPreflight = preflightPage.filter(isPending)
           planPendingBlueprintBatches(
             pendingPreflight,
@@ -967,11 +1061,20 @@ export class ImportRunOrchestrator {
         }
       }
     }
-    let remainingPendingChapters = totalPendingChapters
+    let recentlyDownscaled = false
     try {
       while (page.length > 0) {
         let remainingInPage = page.filter(isPending)
-        remainingPendingChapters = Math.max(remainingPendingChapters, remainingInPage.length)
+        const trackedPending = new Set(remainingPendingNumbers)
+        let mergedPending = false
+        for (const chapter of remainingInPage) {
+          if (!trackedPending.has(chapter.number)) {
+            remainingPendingNumbers.push(chapter.number)
+            trackedPending.add(chapter.number)
+            mergedPending = true
+          }
+        }
+        if (mergedPending) remainingPendingNumbers.sort((left, right) => left - right)
         while (remainingInPage.length > 0) {
           stopIfCancelled(context, run.locale)
           stopIfPaused(context, run.locale)
@@ -986,12 +1089,18 @@ export class ImportRunOrchestrator {
             batch = planned[0] && planned[0].length > 0 ? planned[0] : candidate
           }
           const checkpoint = createImportRunChapterBatchCheckpointId(batch)
-          const remainingCalls = blueprintRemainingCalls(remainingPendingChapters, adaptiveMaxBatchSize)
+          const remainingCalls = countBlueprintRemainingCalls(
+            remainingPendingNumbers,
+            adaptiveMaxBatchSize,
+            splitBatches,
+            activeBatchId,
+          )
           callbacks.setActivityText?.(formatBlueprintBatchActivityText(
             displayLocale,
             batch,
             adaptiveMaxBatchSize,
             remainingCalls,
+            recentlyDownscaled,
           ))
           try {
             const result = await this.executeDurableEffect(
@@ -1005,14 +1114,15 @@ export class ImportRunOrchestrator {
             )
             run = result.run
             execution.current = result.execution
+            recentlyDownscaled = false
             if (checkpoint === activeBatchId) activeBatchId = undefined
             const committedNumbers = new Set(batch.map(item => item.number))
             remainingInPage = remainingInPage.filter(item => !committedNumbers.has(item.number))
-            remainingPendingChapters = Math.max(0, remainingPendingChapters - batch.length)
+            remainingPendingNumbers = remainingPendingNumbers.filter(number => !committedNumbers.has(number))
             visited += batch.length
             callbacks.setProgress(Math.min(99, Math.round((visited / run.totalChapters) * 100)))
             stopIfCancelled(context, run.locale)
-            if (remainingPendingChapters > 0) {
+            if (remainingPendingNumbers.length > 0) {
               stopIfPaused(context, run.locale)
             }
           } catch (error) {
@@ -1026,7 +1136,13 @@ export class ImportRunOrchestrator {
               splitBatches.set(checkpoint, error.splitAt)
               adaptiveMaxBatchSize = Math.min(adaptiveMaxBatchSize, Math.max(1, batch.length - 1))
               if (checkpoint === activeBatchId) activeBatchId = undefined
-              const nextCalls = blueprintRemainingCalls(remainingPendingChapters, adaptiveMaxBatchSize)
+              recentlyDownscaled = true
+              const nextCalls = countBlueprintRemainingCalls(
+                remainingPendingNumbers,
+                adaptiveMaxBatchSize,
+                splitBatches,
+                activeBatchId,
+              )
               callbacks.setActivityText?.(formatBlueprintDownscaleActivityText(
                 displayLocale,
                 adaptiveMaxBatchSize,
@@ -1053,9 +1169,7 @@ export class ImportRunOrchestrator {
     }
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    const next = nextStage(run, 'blueprints')
-    await this.dependencies.advanceStage(run.id, 'blueprints', next, execution.current)
-    await this.pauseAfterStageAdvance(run, next, execution, context, callbacks)
+    await this.advanceStageAndPauseIfRequested(run, 'blueprints', stageTracker, execution, context, callbacks)
   }
 
   private async executeAuthorCommit(
@@ -1063,6 +1177,7 @@ export class ImportRunOrchestrator {
     execution: ImportRunExecutionState,
     context: ImportRunExecutionContext,
     callbacks: StepCallbacks,
+    stageTracker: { current: ImportRunStage },
   ): Promise<void> {
     let run = initialRun
     if (!run.completedBatches['author-commit']?.includes('done')) {
@@ -1088,9 +1203,7 @@ export class ImportRunOrchestrator {
     stopIfCancelled(context, run.locale)
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    const next = nextStage(run, 'author-commit')
-    await this.dependencies.advanceStage(run.id, 'author-commit', next, execution.current)
-    await this.pauseAfterStageAdvance(run, next, execution, context, callbacks)
+    await this.advanceStageAndPauseIfRequested(run, 'author-commit', stageTracker, execution, context, callbacks)
   }
 
   private async executeAuthorProjection(
@@ -1099,6 +1212,7 @@ export class ImportRunOrchestrator {
     context: ImportRunExecutionContext,
     callbacks: StepCallbacks,
     stage: 'author-publish' | 'author-postprocess',
+    stageTracker: { current: ImportRunStage },
   ): Promise<void> {
     let run = initialRun
     const getReceipt = requiredDependency(
@@ -1169,9 +1283,7 @@ export class ImportRunOrchestrator {
     }
     execution.current = await this.dependencies.renewExecution(run.id, execution.current)
     stopIfCancelled(context, run.locale)
-    const next = nextStage(run, stage)
-    await this.dependencies.advanceStage(run.id, stage, next, execution.current)
-    await this.pauseAfterStageAdvance(run, next, execution, context, callbacks)
+    await this.advanceStageAndPauseIfRequested(run, stage, stageTracker, execution, context, callbacks)
   }
 
   private async executeRefresh(run: ImportRunSnapshot, execution: ImportRunExecutionState, context: ImportRunExecutionContext, callbacks: StepCallbacks) {

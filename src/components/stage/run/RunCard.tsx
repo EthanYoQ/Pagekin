@@ -13,7 +13,7 @@ import { useLLMStore } from '../../../stores/llm-store'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowReasoningStore } from '../../../stores/workflow-reasoning-store'
-import { useWorkflowStore, type WorkflowRun, type WorkflowStep } from '../../../stores/workflow-store'
+import { isPausedAtSafeBoundary, useWorkflowStore, type WorkflowRun, type WorkflowStep } from '../../../stores/workflow-store'
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { runProgress, stepWait, type StepWait } from '../../../stores/navigation/stage-progress'
 import { CharacterProposalSelectionPanel } from '../../characters/CharacterProposalSelectionPanel'
@@ -55,7 +55,7 @@ function runMeta(run: WorkflowRun, model: string | undefined, text: LocalizedTex
   const status = gap ? finalizationGapLabel(gap, text)
     : run.status === 'running' && run.pauseRequested ? pausePending
     : run.status === 'running' || run.status === 'waiting' ? percent
-      : run.type === 'novel_import' && run.status === 'cancelled' && run.pausedAtSafeBoundary
+      : isPausedAtSafeBoundary(run)
         ? text(...STATUS_TEXT.paused)
         : text(...STATUS_TEXT[run.status])
   return [started, model, status].filter(Boolean).join(' · ')
@@ -106,7 +106,7 @@ export function RunCard({ run, caption, focused, primary = false, confirmationAc
               </Button>
             )}
             {novelImport && run.status === 'running' && !run.pauseRequested && (
-              <Button variant="icon" size="sm" aria-label={text('暂停拆书任务', 'Pause breakdown', '分析を一時停止')}
+              <Button variant="icon" size="sm" aria-label={text('暂停导入任务', 'Pause import', '取り込みを一時停止')}
                 title={text('当前这批保存后暂停', 'Pause after saving the current batch', '現在のバッチ保存後に一時停止')} onClick={() => store().pauseWorkflow(run.id)}>
                 <Pause size={14} aria-hidden />
               </Button>
@@ -200,7 +200,7 @@ function RunSteps({ run, live, confirmationActive, text }: { run: WorkflowRun; l
             gap={gap}
             confirmationActive={confirmationActive}
             runStatus={run.status}
-            runPausedAtSafeBoundary={run.type === 'novel_import' && run.pausedAtSafeBoundary === true}
+            runPausedAtSafeBoundary={isPausedAtSafeBoundary(run)}
             runLocale={run.uiLocale}
             live={live && step.status === 'running'}
             reasoning={current ? reasoning : ''}
@@ -566,9 +566,9 @@ function RunCancelledImportNotice({ run, primary }: { run: WorkflowRun; primary:
   const text = (zh: string, en: string, ja: string) => localize(noticeLocale, zh, en, ja)
   const importResume = useResumeImportRun(run)
   if (!importResume.canResume) return null
-  const pausedAtCheckpoint = run.pausedAtSafeBoundary === true
+  const pausedAtCheckpoint = isPausedAtSafeBoundary(run)
   const title = pausedAtCheckpoint
-    ? text('拆书已停在安全断点', 'Breakdown paused at a safe checkpoint', '安全な中断箇所で一時停止しました')
+    ? text('导入已停在安全断点', 'Import paused at a safe checkpoint', '安全な中断箇所で一時停止しました')
     : text('导入已停在安全断点', 'Import paused at a safe checkpoint', '安全な中断箇所で停止しました')
   const description = pausedAtCheckpoint
     ? text(

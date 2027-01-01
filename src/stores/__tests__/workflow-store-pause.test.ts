@@ -348,7 +348,7 @@ describe('workflow pause at a safe step boundary', () => {
             expect(context.pauseRequested).toBe(true)
             context.data.pausedAtSafeBoundary = true
             context.data.importBoundaryCancelled = true
-            throw new WorkflowCancelledError('拆书已停在安全断点，已完成的部分已保存。')
+            throw new WorkflowCancelledError('导入已停在安全断点，已完成的部分已保存。')
           },
         },
         { name: { key: 'import.refresh' }, executor: secondStep },
@@ -507,6 +507,44 @@ describe('workflow pause at a safe step boundary', () => {
       pauseRequested: false,
     })
     expect(finished.pausedAtSafeBoundary).toBeUndefined()
+  })
+
+  it('marks novel_import as failed without pausedAtSafeBoundary when boundary pause lease release fails', async () => {
+    let releaseBatch!: () => void
+    const batchGate = new Promise<void>(resolve => { releaseBatch = resolve })
+
+    const completion = useWorkflowStore.getState().startWorkflow({
+      runId: 'import-pause-lease-error',
+      type: 'novel_import',
+      title: '拆解参考书（6 章）',
+      projectPath,
+      projectSession: frozenSession(),
+      steps: [
+        {
+          name: { key: 'import.blueprints' },
+          executor: async (_step, context) => {
+            await batchGate
+            expect(context.pauseRequested).toBe(true)
+            throw Object.assign(new Error('IMPORT_RUN_EXECUTION_STALE'), { code: 'IMPORT_RUN_EXECUTION_STALE' })
+          },
+        },
+      ],
+    })
+
+    await vi.waitFor(() => expect(useWorkflowStore.getState().activeRuns[0]?.steps[0]?.status).toBe('running'))
+    useWorkflowStore.getState().pauseWorkflow('import-pause-lease-error')
+    releaseBatch()
+    await completion
+
+    const failed = useWorkflowStore.getState().history[0]
+    expect(failed).toMatchObject({
+      id: 'import-pause-lease-error',
+      status: 'failed',
+      pauseRequested: false,
+      failure: { code: 'IMPORT_RUN_EXECUTION_STALE' },
+    })
+    expect(failed.pausedAtSafeBoundary).toBeUndefined()
+    expect(useWorkflowStore.getState().globalLogs.some(log => log.level === 'error')).toBe(true)
   })
 
   it.each([

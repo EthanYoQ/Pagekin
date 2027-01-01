@@ -142,6 +142,12 @@ export interface WorkflowRun {
   }
 }
 
+export function isPausedAtSafeBoundary(
+  run: Pick<WorkflowRun, 'type' | 'status' | 'pausedAtSafeBoundary'>,
+): boolean {
+  return run.type === 'novel_import' && run.status === 'cancelled' && run.pausedAtSafeBoundary === true
+}
+
 export type WorkflowType =
   | 'new_project_setup'
   | 'architecture_generation'
@@ -279,7 +285,7 @@ export function workflowResourceConflictMessage(locale: Locale, activeTitle: str
 }
 
 const cancelledRun = (): Failure => ({ note: note('工作流已取消', 'Workflow was cancelled.', 'ワークフローをキャンセルしました。') })
-const pausedAtSafeBoundaryRun = (): Failure => ({ note: note('拆书已停在安全断点', 'Breakdown paused at a safe checkpoint.', '安全な中断箇所で一時停止しました。') })
+const pausedAtSafeBoundaryRun = (): Failure => ({ note: note('导入已停在安全断点', 'Import paused at a safe checkpoint.', '安全な中断箇所で一時停止しました。') })
 const sessionChanged = (): Failure => ({ note: note('项目会话已切换或失效', 'The project session changed or expired.', 'プロジェクトのセッションが切り替わったか、無効になりました。') })
 
 function findResourceConflict(
