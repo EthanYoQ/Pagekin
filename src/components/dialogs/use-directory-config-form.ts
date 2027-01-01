@@ -173,7 +173,10 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
   const existingCountRef = useRef(existingCount)
   const confirmingLaunchRef = useRef(false)
   const activeProjectKey = currentProject ? `${currentProject.id}:${currentProject.sessionLease}` : ''
-  const runModel = usePlanningRunModel(isOpen, activeProjectKey)
+  const runModel = usePlanningRunModel(isOpen, activeProjectKey, {
+    shouldResetOnClose: () => !confirmingLaunchRef.current,
+  })
+  const { reset: resetRunModel } = runModel
 
   useEffect(() => {
     overwriteModeRef.current = overwriteMode
@@ -188,8 +191,9 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     return () => {
       confirmingLaunchRef.current = false
       setRangeMode('front')
+      resetRunModel()
     }
-  }, [activeProjectKey])
+  }, [activeProjectKey, resetRunModel])
 
   useEffect(() => {
     if (!isOpen || !activeProjectKey) return
@@ -521,6 +525,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       setLaunchError(null)
       if (!started) return
       setRangeMode('front')
+      resetRunModel()
       onClose()
       toast.info(text('已提交：正在生成章节蓝图...', 'Submitted: generating chapter blueprints...', '受け付けました。章のブループリントを生成しています。'))
     } catch (error) {
@@ -531,13 +536,22 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     }
   }
 
+  const progressShown = progressSessionKey === currentProject.id + ':' + currentProject.sessionLease
+  const visibleProgress = progressShown ? directoryCatalog.progress : []
+
   const continueOperation = async (operationId: string) => {
     const session = captureProjectSession(currentProject)
     if (!session || !isProjectSessionCurrent(session)) return
-    const resolvedModel = runModel.resolveForSubmit(runModel.selectedModelId)
-    if (!resolvedModel.ok) {
-      setLaunchError(translate(currentInterfaceLocale(), resolvedModel.errorKey))
-      return
+    const targetProgress = visibleProgress.find(item => item.operationId === operationId)
+    const resumesExistingRun = Boolean(targetProgress?.continuationHandle)
+    let generationModelId: string | undefined
+    if (!resumesExistingRun) {
+      const resolvedModel = runModel.resolveForSubmit(runModel.selectedModelId)
+      if (!resolvedModel.ok) {
+        setLaunchError(translate(currentInterfaceLocale(), resolvedModel.errorKey))
+        return
+      }
+      generationModelId = resolvedModel.modelId
     }
     setIsConfirming(true)
     try {
@@ -545,11 +559,12 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       const started = await onConfirm({
         mode: 'append',
         continueDirectoryOperationId: operationId,
-        ...(resolvedModel.modelId ? { generationModelId: resolvedModel.modelId } : {}),
+        ...(generationModelId ? { generationModelId } : {}),
       })
       setLaunchError(null)
       if (started) {
         setRangeMode('front')
+        resetRunModel()
         onClose()
       }
     } catch (error) { setLaunchError(displayedErrorMessage(currentInterfaceLocale(), error)) }
@@ -558,8 +573,6 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
       setIsConfirming(false)
     }
   }
-
-  const progressShown = progressSessionKey === currentProject.id + ':' + currentProject.sessionLease
 
   return {
     text, currentProject, total, appendStart, hasPriorAuthority,
@@ -571,7 +584,7 @@ export function useDirectoryConfigForm({ isOpen, onClose, existingCount, onConfi
     pendingCharacterSyncs, isRecoveryLoading, isRecovering, recoveryError,
     progressError: progressShown ? progressError : null,
     diagnostics: progressShown ? directoryCatalog.diagnostics : [],
-    progress: progressShown ? directoryCatalog.progress : [],
+    progress: visibleProgress,
     generationModels: runModel.generationModels,
     defaultModelId: runModel.defaultModelId,
     selectedModelId: runModel.selectedModelId,

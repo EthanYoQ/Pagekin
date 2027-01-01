@@ -121,7 +121,7 @@ async function definitionFor(
   }
   if (intent.workflow === 'generate_blueprint') {
     const params = intent.params ?? { mode: 'full' }
-    const directoryParams = generationModelId && !params.generationModelId
+    const directoryParams = generationModelId && !params.generationModelId?.trim()
       ? { ...params, generationModelId }
       : params
     return createDirectoryWorkflow(directoryParams, project.path, projectSession, uiLocale)
@@ -184,7 +184,7 @@ export async function launchCreativeWorkflow(
 
   const runId = randomUUID()
   options.assertActive?.()
-  const effectiveModelId = generationModelId ?? definition.generationModelId?.trim()
+  const effectiveModelId = definition.generationModelId?.trim() || generationModelId
   const completion = useWorkflowStore.getState().startWorkflow({ ...definition, runId, uiLocale,
     ...(effectiveModelId ? { generationModelId: effectiveModelId } : {}) })
   void completion.catch((error) => {

@@ -8,6 +8,7 @@ import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore, type WorkflowContext, type WorkflowDefinition, type WorkflowRun } from '../../../stores/workflow-store'
 import { shown } from '../../../i18n/__tests__/shown-locale'
 import { createArchitectureWorkflow } from '../architecture-workflow'
+import { GeneratePlotArchitectureCommand } from '../commands/architecture.command'
 import { createDirectoryWorkflow, resolveDirectoryContinuation } from '../directory-workflow'
 import { launchCreativeWorkflow } from '../creative-workflow-launcher'
 import { createWorkflowMainGenerationRuntime, type WorkflowMainGenerationSelection } from '../workflow-main-generation'
@@ -152,6 +153,119 @@ describe('架构与蓝图单次临时模型透传与中断恢复绑定（#1635�
 
     expect(captured.map(item => item.generationModelId)).toEqual(['backup-model', 'backup-model'])
     expect(useLLMStore.getState().stageModelIds).toEqual({ planning: 'planner-model' })
+  })
+
+  it('launchCreativeWorkflow 对蓝图保留 params.generationModelId 优先级，不让 options.generationModelId 反覆盖', async () => {
+    const captured: WorkflowDefinition[] = []
+    useWorkflowStore.setState({
+      startWorkflow: vi.fn(async (definition: WorkflowDefinition) => {
+        captured.push(definition)
+        useWorkflowStore.setState({
+          activeRuns: [{ id: definition.runId!, projectPath: definition.projectPath, status: 'running', steps: [] } as unknown as WorkflowRun],
+        })
+        return definition.runId!
+      }),
+    })
+
+    await launchCreativeWorkflow(
+      { workflow: 'generate_blueprint', params: { mode: 'full', startChapter: 1, count: 5, generationModelId: 'backup-model' } },
+      SESSION,
+      { generationModelId: 'planner-model' },
+    )
+    await launchCreativeWorkflow(
+      { workflow: 'generate_blueprint', params: { mode: 'full', startChapter: 1, count: 5, generationModelId: '   ' } },
+      SESSION,
+      { generationModelId: 'planner-model' },
+    )
+
+    expect(captured.map(item => item.generationModelId)).toEqual(['backup-model', 'planner-model'])
+  })
+
+  it('恢复 chapter-draft 且上下文已有 generationModelId 时不额外调用 generation:read-context', async () => {
+    const main = transport({
+      read: vi.fn(async () => VIEW),
+    })
+    const context: WorkflowContext = {
+      runId: 'wf-draft-resume',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      generationModelId: 'planner-model',
+      data: {},
+      cancelled: false,
+    }
+    const selection: WorkflowMainGenerationSelection = {
+      operation: 'chapter-draft',
+      chapterNumber: 1,
+      promptKeys: [],
+      skillStages: ['drafting'],
+      output: 'visible-text',
+      resumeHandle: HANDLE,
+    }
+    const runtime = await createWorkflowMainGenerationRuntime({ context, callbacks: CALLBACKS, selection }, main.value)
+    await runtime.close()
+
+    expect(mocks.invokeWithProjectSession).not.toHaveBeenCalledWith(SESSION, 'generation:read-context', expect.anything())
+    expect(context.generationModelId).toBe('planner-model')
+  })
+
+  it('createArchitectureWorkflow 已知临时模型和 synopsis 指导时不额外读取 continuation 上下文', async () => {
+    const executeSpy = vi.spyOn(GeneratePlotArchitectureCommand.prototype, 'execute').mockResolvedValue('ok')
+    const workflow = createArchitectureWorkflow({
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      restartFrom: HANDLE,
+      generationModelId: 'backup-model',
+      stepGuidance: { synopsis: '保持紧凑节奏' },
+    })
+    const context: WorkflowContext = {
+      runId: 'wf-arch-restart',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      generationModelId: workflow.generationModelId,
+      data: {},
+      cancelled: false,
+    }
+    await workflow.steps[0].executor({ id: 'synopsis', name: { key: 'architecture.synopsis' }, status: 'running', logs: [] }, context, CALLBACKS)
+
+    expect(executeSpy).toHaveBeenCalledOnce()
+    expect(mocks.invokeWithProjectSession).not.toHaveBeenCalledWith(SESSION, 'generation:read-context', expect.anything())
+    expect(context.generationModelId).toBe('backup-model')
+    expect((context.data.stepGuidance as Record<string, unknown>).synopsis).toBe('保持紧凑节奏')
+  })
+
+  it('createArchitectureWorkflow 缺少 synopsis 指导或临时模型时按需读取 continuation 上下文', async () => {
+    const executeSpy = vi.spyOn(GeneratePlotArchitectureCommand.prototype, 'execute').mockResolvedValue('ok')
+    mocks.invokeWithProjectSession.mockResolvedValue({
+      modelId: 'backup-model',
+      authorInputs: [{ id: 'architecture:step-guidance:synopsis', text: '旧的大纲指导' }],
+    })
+    const workflow = createArchitectureWorkflow({
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      restartFrom: HANDLE,
+    })
+    const context: WorkflowContext = {
+      runId: 'wf-arch-restart-missing',
+      projectPath: SESSION.projectPath,
+      projectSession: SESSION,
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      data: {},
+      cancelled: false,
+    }
+    await workflow.steps[0].executor({ id: 'synopsis', name: { key: 'architecture.synopsis' }, status: 'running', logs: [] }, context, CALLBACKS)
+
+    expect(executeSpy).toHaveBeenCalledOnce()
+    expect(mocks.invokeWithProjectSession).toHaveBeenCalledWith(SESSION, 'generation:read-context', { handle: HANDLE })
+    expect(context.generationModelId).toBe('backup-model')
+    expect((context.data.stepGuidance as Record<string, unknown>).synopsis).toBe('旧的大纲指导')
   })
 
   it('恢复已存在的 resumeHandle 时，即使上下文带了不同临时模型也以账本原模型为准并回写到运行记录', async () => {

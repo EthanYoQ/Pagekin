@@ -24,6 +24,7 @@ export function RunModelField({
 }: RunModelFieldProps) {
   const text = useLocaleStore(s => s.text)
   const fieldId = useId()
+  const errorId = useId()
   const selectedModel = generationModels.find(model => model.id === selectedModelId) ?? null
 
   return (
@@ -36,6 +37,7 @@ export function RunModelField({
         className="pi-input"
         value={selectedModel?.id ?? ''}
         disabled={disabled || generationModels.length === 0}
+        aria-describedby={error ? errorId : undefined}
         onChange={event => onSelect(event.target.value || null)}
       >
         <option value="" disabled>{text('请选择 AI 模型', 'Select an AI model', 'AIモデルを選択')}</option>
@@ -47,9 +49,9 @@ export function RunModelField({
       </select>
       {error && (
         <div className="flex items-center justify-between gap-2">
-          <p className="stage-dialog-error m-0 text-xs text-[var(--danger)]" role="alert">{error}</p>
+          <p id={errorId} className="stage-dialog-error m-0 text-xs text-[var(--danger)]" role="alert">{error}</p>
           {generationModels.length === 0 && (
-            <Button variant="secondary" size="sm" onClick={onOpenSettings}>
+            <Button variant="secondary" size="sm" disabled={disabled} onClick={onOpenSettings}>
               {text('去设置', 'Open settings', '設定を開く')}
             </Button>
           )}

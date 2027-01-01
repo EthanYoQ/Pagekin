@@ -108,8 +108,11 @@ export async function createWorkflowMainGenerationRuntime(request: WorkflowMainG
         if (context.mainGenerationRootHandle && context.mainGenerationRootHandle.rootActionId !== resumeHandle.rootActionId)
           throw new Error('GENERATION_WORKFLOW_ROOT_CHANGED')
         if (!importStage) {
-          const resumedModelId = (await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: resumeHandle }))?.modelId?.trim()
-          begunModelId = modelId = resumedModelId || context.generationModelId?.trim() || ''
+          const contextModelId = context.generationModelId?.trim() || ''
+          const resumedModelId = intent.operation === 'chapter-draft' && contextModelId
+            ? contextModelId
+            : (await ipc.invokeWithProjectSession(projectSession, 'generation:read-context', { handle: resumeHandle }))?.modelId?.trim()
+          begunModelId = modelId = resumedModelId || contextModelId
           if (resumedModelId) context.generationModelId = resumedModelId
         }
         view = stored.nonReplayable && !importStage ? await transport.resume(projectSession, resumeHandle).catch((error: unknown) => {

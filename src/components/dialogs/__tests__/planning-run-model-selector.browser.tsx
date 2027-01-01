@@ -16,6 +16,7 @@ import { useProjectStore } from '../../../stores/project-store'
 import { useStageStore } from '../../../stores/navigation/stage-store'
 import { useWorkflowStore, type WorkflowDefinition } from '../../../stores/workflow-store'
 import ArchitectureConfirmDialog from '../ArchitectureConfirmDialog'
+import { RunModelField } from '../RunModelField'
 import ArchitectureGenerateDialog from '../../stage/architecture/ArchitectureGenerateDialog'
 import StageArchitecture from '../../stage/architecture/StageArchitecture'
 import GenerateBlueprintsDialog from '../../stage/blueprint/GenerateBlueprintsDialog'
@@ -408,37 +409,87 @@ describe('生成故事架构与 AI 生成蓝图弹窗的单次临时换模型（
     await expect.element(page.getByLabelText(/本次模型/)).toHaveValue(PLANNER_MODEL.id)
   })
 
-  it('GenerateBlueprintsDialog 续接未完成蓝图进度时携带当前所选模型，且无可用模型时阻止启动', async () => {
+  it('GenerateBlueprintsDialog 首次续接未完成蓝图进度时携带所选模型且受模型校验保护，已有 continuationHandle 时不传模型也不被禁用', async () => {
     const handle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-bp', runId: 'run-bp' }
-    directoryProgress = [{
-      operationId: 'terminal-bp',
-      payloadHash: 'a'.repeat(64),
-      sourceHandle: handle,
-      requestedRange: { startChapter: 1, endChapter: 10 },
-      committedRange: { startChapter: 1, endChapter: 6 },
-      remainingRange: { startChapter: 7, endChapter: 10 },
-    }]
+    const continuationHandle = { projectId: SESSION.projectId, epoch: SESSION.leaseId, rootActionId: 'root-bp', runId: 'run-bp-child' }
+    directoryProgress = [
+      {
+        operationId: 'terminal-bp',
+        payloadHash: 'a'.repeat(64),
+        sourceHandle: handle,
+        requestedRange: { startChapter: 1, endChapter: 10 },
+        committedRange: { startChapter: 1, endChapter: 6 },
+        remainingRange: { startChapter: 7, endChapter: 10 },
+      },
+      {
+        operationId: 'resumed-bp',
+        payloadHash: 'b'.repeat(64),
+        sourceHandle: { ...handle, rootActionId: 'root-bp-2', runId: 'run-bp-2' },
+        continuationHandle,
+        requestedRange: { startChapter: 11, endChapter: 16 },
+        committedRange: { startChapter: 11, endChapter: 12 },
+        remainingRange: { startChapter: 13, endChapter: 16 },
+      },
+    ]
     const onConfirm = vi.fn().mockResolvedValue(true)
     await act(async () => root.render(
       <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={6} onConfirm={onConfirm} />,
     ))
     await expect.element(page.getByRole('button', { name: '继续第 7～10 章' })).toBeVisible()
+    await expect.element(page.getByRole('button', { name: '继续第 13～16 章' })).toBeVisible()
+    await expect.element(page.getByText(/按下方「本次模型」接着生成/)).toBeVisible()
+    await expect.element(page.getByText(/不受下方「本次模型」影响/)).toBeVisible()
+
     await act(async () => page.getByLabelText(/本次模型/).selectOptions(BACKUP_MODEL.id))
     await act(async () => page.getByRole('button', { name: '继续第 7～10 章' }).click())
-
-    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledOnce())
-    expect(onConfirm).toHaveBeenCalledWith({
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1))
+    expect(onConfirm).toHaveBeenNthCalledWith(1, {
       mode: 'append',
       continueDirectoryOperationId: 'terminal-bp',
       generationModelId: BACKUP_MODEL.id,
     })
+
+    await act(async () => page.getByRole('button', { name: '继续第 13～16 章' }).click())
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(2))
+    expect(onConfirm).toHaveBeenNthCalledWith(2, {
+      mode: 'append',
+      continueDirectoryOperationId: 'resumed-bp',
+    })
+    expect('generationModelId' in onConfirm.mock.calls[1][0]).toBe(false)
 
     seedModels({ models: [], defaultModelId: null, stageModelIds: {} })
     await act(async () => root.render(
       <GenerateBlueprintsDialog isOpen onClose={vi.fn()} existingCount={6} onConfirm={onConfirm} />,
     ))
     await expect.element(page.getByRole('button', { name: '开始生成' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '继续第 7～10 章' })).toBeDisabled()
+    await expect.element(page.getByRole('button', { name: '继续第 13～16 章' })).toBeEnabled()
     await expect.element(page.getByRole('alert')).toBeVisible()
+
+    await act(async () => page.getByRole('button', { name: '继续第 13～16 章' }).click())
+    await vi.waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(3))
+    expect(onConfirm).toHaveBeenNthCalledWith(3, {
+      mode: 'append',
+      continueDirectoryOperationId: 'resumed-bp',
+    })
+    expect('generationModelId' in onConfirm.mock.calls[2][0]).toBe(false)
+  })
+
+  it('RunModelField 在禁用态下同时禁用无模型时的去设置按钮', async () => {
+    const onOpenSettings = vi.fn()
+    await act(async () => root.render(
+      <RunModelField
+        generationModels={[]}
+        defaultModelId={null}
+        selectedModelId={null}
+        error="请先配置模型"
+        disabled
+        onSelect={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />,
+    ))
+    await expect.element(page.getByRole('button', { name: '去设置' })).toBeDisabled()
+    expect(onOpenSettings).not.toHaveBeenCalled()
   })
 
   it.each([

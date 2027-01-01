@@ -159,10 +159,13 @@ export function createArchitectureWorkflow(
       name: { key: 'architecture.synopsis' } as const,
       key: 'synopsis',
       executor: async (step: unknown, context: WorkflowContext, callbacks: StepCallbacks) => {
-        const continuation = params.restartFrom
+        const needsContinuation = Boolean(
+          params.restartFrom && (!context.generationModelId?.trim() || guidance.synopsis === undefined),
+        )
+        const continuation = needsContinuation && params.restartFrom
           ? await readContinuationContext(requireWorkflowProjectSession(context), params.restartFrom)
           : undefined
-        if (!context.generationModelId && continuation) {
+        if (!context.generationModelId?.trim() && continuation) {
           const inheritedModelId = continuationModelId(continuation)
           if (inheritedModelId) context.generationModelId = inheritedModelId
         }

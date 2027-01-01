@@ -28,8 +28,13 @@ export async function readContinuationContext(
   }
 }
 
+function readPreservedContinuationModelId(context: ContinuationContext): string | undefined {
+  return context.continued ? context.modelId : undefined
+}
+
 export function continuationModelId(context: ContinuationContext): string | undefined {
   if (!context.modelId) return undefined
-  if (context.continued) return context.modelId
-  return availableGenerationModelId(useLLMStore.getState().models, context.modelId) ?? undefined
+  return readPreservedContinuationModelId(context)
+    ?? availableGenerationModelId(useLLMStore.getState().models, context.modelId)
+    ?? undefined
 }
