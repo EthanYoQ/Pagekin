@@ -1,6 +1,11 @@
 import type { ModelProfile } from '../../src/shared/ipc-channels'
 import { isGenerationModel } from '../../src/shared/model-stage-routing'
-import { resolveModelProfileReasoningMapping } from '../../src/shared/provider-presets'
+import {
+  isMatchingProbedMapping,
+  resolveModelProfileReasoningMapping,
+  resolveModelProfileReasoningSource,
+} from '../../src/shared/provider-presets'
+import { isAutoProbeRecordFresh, isMatchingAutoProbeRecord } from '../../src/shared/reasoning-auto-probe'
 import { resolveReasoningPolicy, sameProviderDirective } from '../../src/shared/reasoning-policy'
 import {
   effectiveReasoningAdapter,
@@ -21,6 +26,7 @@ export type ImportModelTransition =
   | { kind: 'previous-model-removed' }
   | { kind: 'switched-model'; previousModelId: string; nextModelId: string }
   | { kind: 'capacity-upgraded'; modelId: string; reason: 'max-output-increased' | 'reasoning-reduced' }
+  | { kind: 'identity-changed-disallowed'; modelId: string }
 
 export interface ReasoningReductionContext {
   mapping?: VerifiedReasoningMapping
@@ -28,6 +34,7 @@ export interface ReasoningReductionContext {
   previousReasoningTokens?: number | null
   hasReasoningControl?: boolean
   previousReasoningObserved?: boolean
+  rejectedDirectives?: readonly ProviderReasoningDirective[]
 }
 
 type ReasoningWeight =
@@ -143,6 +150,7 @@ export function isReasoningBudgetReduced(
   context?: ReasoningReductionContext,
 ): boolean {
   if (!current) return false
+  if (context?.rejectedDirectives?.some(directive => sameProviderDirective(directive, current))) return false
   if (previous && sameProviderDirective(previous, current)) return false
   const prev = previous
     ? reasoningDirectiveWeight(previous, { mapping: context?.mapping, bound: 'min' })
@@ -218,14 +226,34 @@ function tryResolveCurrentReasoning(
   }
 }
 
-function hasUnderlyingModelIdentityChanged(
+const PROBED_FRESH_MS = 30 * 86_400_000
+
+function hasFreshReasoningAutoProbe(model: ModelProfile): boolean {
+  return isMatchingAutoProbeRecord(model)
+    && model.reasoningAutoProbe?.status === 'probed'
+    && isAutoProbeRecordFresh(model.reasoningAutoProbe)
+}
+
+function hasFreshLegacyProbedMapping(model: ModelProfile): boolean {
+  if (!isMatchingProbedMapping(model) || model.reasoningMappingProvenance?.source !== 'probed') {
+    return false
+  }
+  const age = Date.now() - Date.parse(model.reasoningMappingProvenance.probedAt)
+  return age >= 0 && age < PROBED_FRESH_MS
+}
+
+export function hasFreshProbedReasoning(model: ModelProfile): boolean {
+  return hasFreshReasoningAutoProbe(model) || hasFreshLegacyProbedMapping(model)
+}
+
+export function hasUnderlyingModelIdentityChanged(
   previousReceipt: SafeGenerationModelReceipt,
   currentReceipt: SafeGenerationModelReceipt,
 ): boolean {
   return currentReceipt.provider !== previousReceipt.provider
     || currentReceipt.protocol !== previousReceipt.protocol
     || currentReceipt.endpointFingerprint !== previousReceipt.endpointFingerprint
-    || recordedModelName(currentReceipt.modelName) !== previousReceipt.modelName
+    || recordedModelName(currentReceipt.modelName) !== recordedModelName(previousReceipt.modelName)
     || (typeof previousReceipt.capabilityEvidence.subjectFingerprint === 'string'
       && previousReceipt.capabilityEvidence.subjectFingerprint !== currentReceipt.capabilityEvidence.subjectFingerprint)
 }
@@ -238,51 +266,64 @@ function evaluateSameModelUpgrade(
   previousReasoning: ProviderReasoningDirective | null,
   previousReasoningTokens: number | null,
   previousReasoningObserved: boolean,
+  rejectedDirectives: readonly ProviderReasoningDirective[],
   reasoningStage: GenerationReasoningStage,
   creativeStrategy: CreativeStrategy | undefined,
+  sameModelId = true,
 ): ImportModelTransition {
-  if (currentReceipt.modelRevision === previousReceipt.modelRevision) {
-    return { kind: 'unchanged' }
-  }
   const limits = resolveGenerationCapabilityConstraints(currentModel)
   if (limits.userMaxOutputTokens === null) {
     return { kind: 'unchanged' }
   }
-  const previousPolicy = readMainGenerationPolicy(previousRun.binding.sourceManifest.policy)
-  const modelOutputCap = limits.modelMaxOutputTokens ?? Infinity
-  const previousMaxOutput = Math.min(
-    previousReceipt.capabilityEvidence.maxOutputTokens,
-    previousPolicy.budget.maxOutputPerRequest,
-    modelOutputCap,
-  )
-  const currentPolicyCap = Math.min(
-    limits.userMaxOutputTokens,
-    limits.modelMaxOutputTokens ?? limits.userMaxOutputTokens,
-  )
-  const currentMaxOutput = Math.min(
-    currentReceipt.capabilityEvidence.maxOutputTokens,
-    currentPolicyCap,
-  )
-  if (currentMaxOutput > previousMaxOutput) {
-    return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'max-output-increased' }
-  }
-  if (currentMaxOutput === previousMaxOutput) {
-    const mapping = resolveModelProfileReasoningMapping(currentModel)
-    const currentReasoning = tryResolveCurrentReasoning(currentModel, creativeStrategy, reasoningStage)
-    if (isReasoningBudgetReduced(
-      previousReasoning,
-      previousReceipt.capabilityEvidence.reasoning,
-      currentReasoning?.directive,
-      {
-        mapping,
-        currentEffective: currentReasoning?.effective ?? null,
-        previousReasoningTokens,
-        hasReasoningControl: Boolean(mapping),
-        previousReasoningObserved,
-      },
-    )) {
-      return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'reasoning-reduced' }
+  const sameRevision = sameModelId && currentReceipt.modelRevision === previousReceipt.modelRevision
+  if (!sameRevision) {
+    const previousPolicy = readMainGenerationPolicy(previousRun.binding.sourceManifest.policy)
+    const modelOutputCap = limits.modelMaxOutputTokens ?? Infinity
+    const previousMaxOutput = Math.min(
+      previousReceipt.capabilityEvidence.maxOutputTokens,
+      previousPolicy.budget.maxOutputPerRequest,
+      modelOutputCap,
+    )
+    const currentPolicyCap = Math.min(
+      limits.userMaxOutputTokens,
+      limits.modelMaxOutputTokens ?? limits.userMaxOutputTokens,
+    )
+    const currentMaxOutput = Math.min(
+      currentReceipt.capabilityEvidence.maxOutputTokens,
+      currentPolicyCap,
+    )
+    if (currentMaxOutput > previousMaxOutput) {
+      return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'max-output-increased' }
     }
+    if (currentMaxOutput < previousMaxOutput) {
+      return { kind: 'unchanged' }
+    }
+  }
+  const mappingSource = resolveModelProfileReasoningSource(currentModel)
+  if (mappingSource === 'probed' && !hasFreshProbedReasoning(currentModel)) {
+    return { kind: 'unchanged' }
+  }
+  if (sameRevision
+    && previousReasoning === null
+    && !(mappingSource === 'probed' && hasFreshReasoningAutoProbe(currentModel))) {
+    return { kind: 'unchanged' }
+  }
+  const mapping = resolveModelProfileReasoningMapping(currentModel)
+  const currentReasoning = tryResolveCurrentReasoning(currentModel, creativeStrategy, reasoningStage)
+  if (isReasoningBudgetReduced(
+    previousReasoning,
+    previousReceipt.capabilityEvidence.reasoning,
+    currentReasoning?.directive,
+    {
+      mapping,
+      currentEffective: currentReasoning?.effective ?? null,
+      previousReasoningTokens,
+      hasReasoningControl: Boolean(mapping),
+      previousReasoningObserved,
+      rejectedDirectives,
+    },
+  )) {
+    return { kind: 'capacity-upgraded', modelId: previousReceipt.modelId, reason: 'reasoning-reduced' }
   }
   return { kind: 'unchanged' }
 }
@@ -295,14 +336,42 @@ export function evaluateImportModelTransition(input: {
   previousReasoning: ProviderReasoningDirective | null
   previousReasoningTokens?: number | null
   previousReasoningObserved?: boolean
+  rejectedReasoningDirectives?: readonly ProviderReasoningDirective[]
   reasoningStage: GenerationReasoningStage
   creativeStrategy?: CreativeStrategy
 }): ImportModelTransition {
   const previousReceipt = input.previousRun.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt
   const previousModel = input.loadModel(previousReceipt.modelId)
-  if (!previousModel) return { kind: 'previous-model-removed' }
-
   const candidateId = input.candidateModelId?.trim() || previousReceipt.modelId
+  const rejectedDirectives = input.rejectedReasoningDirectives ?? []
+  if (!previousModel) {
+    if (input.allowModelSwitch && candidateId !== previousReceipt.modelId) {
+      const nextModel = input.loadModel(candidateId)
+      const nextReceipt = nextModel && nextModel.id === candidateId && isGenerationModel(nextModel)
+        ? trySafeModelReceipt(nextModel)
+        : null
+      if (nextModel && nextReceipt) {
+        if (hasUnderlyingModelIdentityChanged(previousReceipt, nextReceipt)
+          || evaluateSameModelUpgrade(
+            input.previousRun,
+            previousReceipt,
+            nextModel,
+            nextReceipt,
+            input.previousReasoning,
+            input.previousReasoningTokens ?? null,
+            input.previousReasoningObserved ?? true,
+            rejectedDirectives,
+            input.reasoningStage,
+            input.creativeStrategy,
+            false,
+          ).kind === 'capacity-upgraded') {
+          return { kind: 'switched-model', previousModelId: previousReceipt.modelId, nextModelId: candidateId }
+        }
+      }
+    }
+    return { kind: 'previous-model-removed' }
+  }
+
   if (candidateId !== previousReceipt.modelId && input.allowModelSwitch) {
     const nextModel = input.loadModel(candidateId)
     if (nextModel && nextModel.id === candidateId && isGenerationModel(nextModel) && trySafeModelReceipt(nextModel)) {
@@ -318,7 +387,7 @@ export function evaluateImportModelTransition(input: {
   if (hasUnderlyingModelIdentityChanged(previousReceipt, currentReceipt)) {
     return input.allowModelSwitch
       ? { kind: 'switched-model', previousModelId: previousReceipt.modelId, nextModelId: previousReceipt.modelId }
-      : { kind: 'unchanged' }
+      : { kind: 'identity-changed-disallowed', modelId: previousReceipt.modelId }
   }
 
   return evaluateSameModelUpgrade(
@@ -329,7 +398,9 @@ export function evaluateImportModelTransition(input: {
     input.previousReasoning,
     input.previousReasoningTokens ?? null,
     input.previousReasoningObserved ?? true,
+    rejectedDirectives,
     input.reasoningStage,
     input.creativeStrategy,
+    true,
   )
 }

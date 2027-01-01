@@ -3,13 +3,17 @@ import { isDeepStrictEqual } from 'node:util'
 import type { BeginGenerationRequest } from '../../src/shared/generation-owner-contract'
 import type { ImportGenerationContext, ImportGenerationSlot } from '../../src/shared/import-generation'
 import type { ModelProfile } from '../../src/shared/ipc-channels'
+import { isGenerationModel } from '../../src/shared/model-stage-routing'
+import { sameProviderDirective } from '../../src/shared/reasoning-policy'
 import { REASONING_STAGES, type CreativeStrategy, type GenerationReasoningStage, type ProviderReasoningDirective } from '../../src/shared/reasoning-types'
 import { GenerationRunRepository, type DurableGenerationRun, type GenerationBudgetReceipt } from '../repositories/generation-run-repository'
 import { clickOfRootKey, runIndexOf, type GenerationClick } from '../repositories/generation-run-index'
 import { ImportRunRepository } from '../repositories/import-run-repository'
 import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
+import { recordedModelName, type SafeGenerationModelReceipt } from './generation-source-binding'
+import { REASONING_REJECTED } from './generation-run-service'
 import { captureImportGenerationContext, importGenerationSlotKey, importSlotClick, IMPORT_STAGE_OPERATION } from './import-generation-source'
-import { evaluateImportModelTransition, type ImportModelTransition } from './import-generation-model'
+import { evaluateImportModelTransition, hasUnderlyingModelIdentityChanged, type ImportModelTransition } from './import-generation-model'
 import { rootBudgetExhausted } from '../../src/shared/generation-contract'
 import { IMPORT_CARD_RECOVERY_PURPOSE } from '../../src/services/workflows/commands/import-inference-contract'
 
@@ -26,8 +30,19 @@ function anotherImport(root: GenerationClick | undefined, importRunId: string): 
     && root.uiActionNonce.slice('import:'.length).split(':')[0] !== importGenerationSlotKey({ runId: importRunId, stage, batchId: 'done' })
 }
 
+function pushUniqueDirective(target: ProviderReasoningDirective[], directive: ProviderReasoningDirective): void {
+  if (!target.some(existing => sameProviderDirective(existing, directive))) {
+    target.push(directive)
+  }
+}
+
+function omittedReasoningKey(rootActionId: string, receipt: SafeGenerationModelReceipt): string {
+  return JSON.stringify([rootActionId, receipt.modelId, receipt.provider, receipt.protocol, receipt.endpointFingerprint, recordedModelName(receipt.modelName)])
+}
+
 export class ImportGeneration {
   private readonly runExecutionEpochs = new Map<string, number>()
+  private readonly omittedReasoningByRoot = new Map<string, ProviderReasoningDirective[]>()
 
   constructor(
     private readonly db: Database.Database,
@@ -37,9 +52,20 @@ export class ImportGeneration {
     private readonly modelRemoved: (run: DurableGenerationRun) => boolean = () => false,
     private readonly loadModel?: (id: string) => ModelProfile | null,
     private readonly currentProjectEpoch?: string,
+    private readonly rejectedDirectivesForModel?: (model: ModelProfile) => readonly ProviderReasoningDirective[],
   ) {}
   recordRunExecutionEpoch(runId: string, epoch: number): void {
     if (!this.runExecutionEpochs.has(runId)) this.runExecutionEpochs.set(runId, epoch)
+  }
+  recordOmittedReasoning(rootActionId: string, receipt: SafeGenerationModelReceipt, directive: ProviderReasoningDirective): void {
+    const key = omittedReasoningKey(rootActionId, receipt)
+    const list = this.omittedReasoningByRoot.get(key) ?? []
+    pushUniqueDirective(list, directive)
+    this.omittedReasoningByRoot.set(key, list)
+  }
+  defaultReasoningStage(run: DurableGenerationRun): GenerationReasoningStage {
+    const slot = this.context(run).slot
+    return slot.stage === 'blueprints' ? 'extraction' : slot.stage === 'style' ? 'review' : 'planning'
   }
   private isNewExecution(run: DurableGenerationRun, execution: ImportRunExecutionAuthority): boolean {
     if (this.currentProjectEpoch !== undefined && run.binding.epoch !== this.currentProjectEpoch) return true
@@ -49,19 +75,27 @@ export class ImportGeneration {
   private creativeStrategy(): CreativeStrategy | undefined {
     return this.db.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
   }
-  private readAttemptReasoning(run: DurableGenerationRun): {
-    reasoning: ProviderReasoningDirective | null
-    reasoningStage?: GenerationReasoningStage
-    reasoningTokens: number | null
-  } | null {
+  private readRunAttemptReasoning(run: DurableGenerationRun): {
+    latest: {
+      reasoning: ProviderReasoningDirective | null
+      reasoningStage?: GenerationReasoningStage
+      reasoningTokens: number | null
+    } | null
+    rejectedDirectives: ProviderReasoningDirective[]
+  } {
     const budget = this.runs.budget(run.rootActionId)
     const attemptIds = this.attemptIds(run)
+    let latest: {
+      reasoning: ProviderReasoningDirective | null
+      reasoningStage?: GenerationReasoningStage
+      reasoningTokens: number | null
+    } | null = null
+    const rejectedDirectives: ProviderReasoningDirective[] = []
     for (let index = attemptIds.length - 1; index >= 0; index -= 1) {
       const attemptId = attemptIds[index]!
       let receipt
       try {
         receipt = this.runs.receipt(attemptId, budget)
-        if (receipt.attempt.supersededByCompatibilityRetry) continue
       } catch {
         continue
       }
@@ -76,87 +110,90 @@ export class ImportGeneration {
           parsedReasoning = null
         }
       }
+      if ((receipt.attempt.supersededByCompatibilityRetry || receipt.failureCode === REASONING_REJECTED) && parsedReasoning) {
+        pushUniqueDirective(rejectedDirectives, parsedReasoning)
+      }
+      if (receipt.attempt.supersededByCompatibilityRetry || latest !== null) continue
       const parsedStage = row?.stage && REASONING_STAGES.includes(row.stage as GenerationReasoningStage)
         ? row.stage as GenerationReasoningStage
         : undefined
       const reasoningTokens = typeof receipt.result?.usage?.reasoningTokens === 'number'
         ? receipt.result.usage.reasoningTokens
         : null
-      return { reasoning: parsedReasoning, reasoningStage: parsedStage, reasoningTokens }
+      latest = { reasoning: parsedReasoning, reasoningStage: parsedStage, reasoningTokens }
     }
-    return null
+    return { latest, rejectedDirectives }
   }
   private reasoningEvidenceFor(run: DurableGenerationRun): {
     previousReasoning: ProviderReasoningDirective | null
     previousReasoningTokens: number | null
     previousReasoningObserved: boolean
+    rejectedDirectives: ProviderReasoningDirective[]
     reasoningStage: GenerationReasoningStage
   } {
     const slot = this.context(run).slot
-    const defaultStage: GenerationReasoningStage = slot.stage === 'blueprints'
-      ? 'extraction'
-      : slot.stage === 'style'
-        ? 'review'
-        : 'planning'
-    const direct = this.readAttemptReasoning(run)
-    if (direct) {
-      return {
-        previousReasoning: direct.reasoning,
-        previousReasoningTokens: direct.reasoningTokens,
-        previousReasoningObserved: true,
-        reasoningStage: direct.reasoningStage ?? defaultStage,
-      }
+    const defaultStage = this.defaultReasoningStage(run)
+    const targetReceipt = run.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt | undefined
+    const sameRootAndUnderlyingModel = (prior: DurableGenerationRun): boolean => {
+      if (prior.rootActionId !== run.rootActionId) return false
+      const priorReceipt = prior.binding.sourceManifest.modelReceipt as SafeGenerationModelReceipt | undefined
+      return Boolean(
+        targetReceipt
+        && priorReceipt
+        && priorReceipt.modelId === targetReceipt.modelId
+        && !hasUnderlyingModelIdentityChanged(priorReceipt, targetReceipt),
+      )
     }
-    const targetReceipt = run.binding.sourceManifest.modelReceipt as { modelId?: string; modelRevision?: string } | undefined
-    const sameModelRevision = (prior: DurableGenerationRun): boolean => {
-      const priorReceipt = prior.binding.sourceManifest.modelReceipt as { modelId?: string; modelRevision?: string } | undefined
-      return priorReceipt?.modelId === targetReceipt?.modelId
-        && priorReceipt?.modelRevision === targetReceipt?.modelRevision
+    const rejectedDirectives: ProviderReasoningDirective[] = []
+    const mergeRejected = (directives: readonly ProviderReasoningDirective[]) => {
+      for (const directive of directives) pushUniqueDirective(rejectedDirectives, directive)
     }
-    const checked = new Set<string>([run.runId])
-    const chain = this.findChain(slot)
-    for (let index = chain.length - 1; index >= 0; index -= 1) {
-      const prior = chain[index]!
-      if (checked.has(prior.runId)) continue
-      checked.add(prior.runId)
-      if (!sameModelRevision(prior)) continue
-      const found = this.readAttemptReasoning(prior)
-      if (found) {
-        return {
-          previousReasoning: found.reasoning,
-          previousReasoningTokens: found.reasoningTokens,
-          previousReasoningObserved: true,
-          reasoningStage: found.reasoningStage ?? defaultStage,
-        }
-      }
+    if (targetReceipt) {
+      const omitted = this.omittedReasoningByRoot.get(omittedReasoningKey(run.rootActionId, targetReceipt))
+      if (omitted) mergeRejected(omitted)
     }
+    const direct = this.readRunAttemptReasoning(run)
+    mergeRejected(direct.rejectedDirectives)
+    let active = direct.latest
+    let stageFallback: typeof active = null
+    const slotKey = importGenerationSlotKey(slot)
     const rootRunIds = this.db.prepare('SELECT run_id FROM generation_runs WHERE root_action_id=? ORDER BY rowid')
       .pluck().all(run.rootActionId) as string[]
     for (let index = rootRunIds.length - 1; index >= 0; index -= 1) {
       const priorId = rootRunIds[index]!
-      if (checked.has(priorId)) continue
-      checked.add(priorId)
+      if (priorId === run.runId) continue
       const prior = this.runs.get(priorId)
+      if (!sameRootAndUnderlyingModel(prior)) continue
+      const found = this.readRunAttemptReasoning(prior)
+      mergeRejected(found.rejectedDirectives)
+      if (active || !found.latest) continue
+      if (prior.binding.sourceManifest.importSlotKey === slotKey) {
+        active = found.latest
+        continue
+      }
+      if (stageFallback) continue
       if (!IMPORT_OPERATIONS.has(String(prior.binding.sourceManifest.operation))
         || !prior.binding.sourceManifest.importSlot
-        || typeof prior.binding.sourceManifest.importSlotKey !== 'string'
-        || !sameModelRevision(prior)) continue
+        || typeof prior.binding.sourceManifest.importSlotKey !== 'string') continue
       const priorSlot = this.context(prior).slot
       if (priorSlot.runId !== slot.runId || priorSlot.stage !== slot.stage) continue
-      const found = this.readAttemptReasoning(prior)
-      if (found) {
-        return {
-          previousReasoning: found.reasoning,
-          previousReasoningTokens: found.reasoningTokens,
-          previousReasoningObserved: true,
-          reasoningStage: found.reasoningStage ?? defaultStage,
-        }
+      stageFallback = found.latest
+    }
+    const resolved = active ?? stageFallback
+    if (resolved) {
+      return {
+        previousReasoning: resolved.reasoning,
+        previousReasoningTokens: resolved.reasoningTokens,
+        previousReasoningObserved: true,
+        rejectedDirectives,
+        reasoningStage: resolved.reasoningStage ?? defaultStage,
       }
     }
     return {
       previousReasoning: null,
       previousReasoningTokens: null,
       previousReasoningObserved: false,
+      rejectedDirectives,
       reasoningStage: defaultStage,
     }
   }
@@ -169,6 +206,17 @@ export class ImportGeneration {
       return this.modelRemoved(run) ? { kind: 'previous-model-removed' } : { kind: 'unchanged' }
     }
     const evidence = this.reasoningEvidenceFor(run)
+    const rejectedReasoningDirectives = [...evidence.rejectedDirectives]
+    if (this.rejectedDirectivesForModel) {
+      const previousModelId = (run.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId
+      const targetModel = (previousModelId ? this.loadModel(previousModelId) : null)
+        ?? (candidateModelId ? this.loadModel(candidateModelId) : null)
+      if (targetModel) {
+        for (const directive of this.rejectedDirectivesForModel(targetModel)) {
+          pushUniqueDirective(rejectedReasoningDirectives, directive)
+        }
+      }
+    }
     return evaluateImportModelTransition({
       previousRun: run,
       candidateModelId,
@@ -177,6 +225,7 @@ export class ImportGeneration {
       previousReasoning: evidence.previousReasoning,
       previousReasoningTokens: evidence.previousReasoningTokens,
       previousReasoningObserved: evidence.previousReasoningObserved,
+      rejectedReasoningDirectives,
       reasoningStage: evidence.reasoningStage,
       creativeStrategy: this.creativeStrategy(),
     })
@@ -371,6 +420,9 @@ export class ImportGeneration {
       || existing !== undefined
     )
     const latestTransition = latest ? this.modelTransition(latest, selection.modelId, allowModelSwitch) : { kind: 'unchanged' as const }
+    if (latestTransition.kind === 'identity-changed-disallowed') {
+      throw new Error('GENERATION_IMPORT_MODEL_CHANGED')
+    }
     const existingTransition = existing
       ? (existing.runId === latest?.runId ? latestTransition : this.modelTransition(existing, selection.modelId, true))
       : { kind: 'unchanged' as const }
@@ -381,6 +433,13 @@ export class ImportGeneration {
         ? latestTransition.modelId
         : undefined
     const resetCompactSingle = existingTransition.kind !== 'unchanged' || latestTransition.kind !== 'unchanged'
+    const assertReplacementGenerationModel = () => {
+      if (!this.loadModel) return
+      const candidate = this.loadModel(selection.modelId)
+      if (candidate && (candidate.id !== selection.modelId || !isGenerationModel(candidate))) {
+        throw new Error('GENERATION_MODEL_MISSING')
+      }
+    }
     if (splitLineage && lineage) {
       const budget = this.runs.budget(lineage.rootActionId)
       if (!budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))) {
@@ -397,6 +456,7 @@ export class ImportGeneration {
         throw new Error(budget.blockedCode ?? 'ROOT_BUDGET_EXHAUSTED')
       }
       if (latestTransition.kind === 'previous-model-removed') {
+        assertReplacementGenerationModel()
         return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
       }
       return {
@@ -406,8 +466,12 @@ export class ImportGeneration {
         ...(resetCompactSingle ? { resetCompactSingle: true } : {}),
       }
     }
-    if (unlockedByModelOrCapacity || latestTransition.kind === 'previous-model-removed') {
+    if (unlockedByModelOrCapacity) {
       return { retryOf: existing, modelId: unlockedModelId, chapterCount: totalChapters, resetCompactSingle: true }
+    }
+    if (latestTransition.kind === 'previous-model-removed') {
+      assertReplacementGenerationModel()
+      return { retryOf: existing, chapterCount: totalChapters, resetCompactSingle: true }
     }
     const parentRootActionId = selection.parentRootActionId
       ?? (lineage && this.rootCanDispatch(lineage.rootActionId) ? lineage.rootActionId : undefined)

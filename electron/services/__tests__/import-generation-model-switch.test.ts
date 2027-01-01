@@ -1468,6 +1468,46 @@ it('#1651 R2 P1-2 + CodeRabbit modelRevision 未变时仍判定思考降档：�
   await owner1.executeImportGeneration({ execution: exec2, handle: unlocked1.handle, ordinal: 0, task: blueprintTask })
   expect(providerCalls(f1)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
 
+  const fQwen = importGenerationFixture(cleanup, 1)
+  const qwenAuto: ModelProfile = {
+    ...model,
+    id: 'sf-qwen38-autoprobe',
+    name: '硅基 Qwen3.8 自动探测',
+    provider: 'siliconflow',
+    protocol: 'openai',
+    modelName: 'Qwen/Qwen3.8-27B',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    maxTokens: 16_384,
+    reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const ownerQwen = fQwen.openOwner('epoch-r2-p1-2-qwen', only(qwenAuto))
+  const qExec1 = ImportRunRepository.startOrResume(RUN, 'qwen首次未控').execution
+  fQwen.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const qSlot = blueprintSlot(RUN, fQwen.chapters)
+  fQwen.current.dispatch = lengthTruncated
+  const qFirst = beginImport(ownerQwen, qSlot, qExec1, qwenAuto.id)
+  await ownerQwen.executeImportGeneration({ execution: qExec1, handle: qFirst.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, qExec1)
+  qwenAuto.reasoningAutoProbe = {
+    version: 2,
+    status: 'probed',
+    mapping: {
+      adapter: 'openai-thinking-budget',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 0, low: 1024 },
+    },
+    probedFor: resolveAutoProbeFingerprint(qwenAuto)!,
+    probedAt: new Date().toISOString(),
+  }
+  fQwen.spy.mockClear()
+  fQwen.current.dispatch = stop
+  const qExec2 = ImportRunRepository.startOrResume(RUN, 'qwen自动探测落盘续跑').execution
+  const qUnlocked = beginImport(ownerQwen, qSlot, qExec2, qwenAuto.id)
+  expect(qUnlocked.handle.rootActionId).not.toBe(qFirst.handle.rootActionId)
+  await ownerQwen.executeImportGeneration({ execution: qExec2, handle: qUnlocked.handle, ordinal: 0, task: blueprintTask })
+  expect(providerCalls(fQwen)[0]!.plan.options.reasoning).toEqual({ adapter: 'openai-thinking-budget', thinkingBudget: 0 })
+
   const f2 = importGenerationFixture(cleanup, 1)
   const strategyModel: ModelProfile = {
     ...model,
@@ -1636,6 +1676,51 @@ it('#1651 R2 P1-3 REASONING_REJECTED 兼容性重试与 ensureReady 临时未控
   const gExec2 = ImportRunRepository.startOrResume(RUN, '预隔离后改温度').execution
   expect(() => beginImport(owner2, blueprintSlot(RUN, f2.chapters.slice(0, 1)), gExec2, models2[0]!.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
 
+  const fTimeout = importGenerationFixture(cleanup, 3, lengthTruncated, {
+    ensureReady: vi.fn(async () => ({ kind: 'uncontrolled' as const, reason: 'wait-timeout' })),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const timeoutBase: ModelProfile = {
+    ...model,
+    id: 'relay-timeout-probed',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'qwen3-timeout',
+    baseUrl: 'https://relay.invalid/v1',
+    maxTokens: 4096,
+    temperature: 0.7,
+    reasoningOverride: 'auto',
+    capabilities: undefined,
+  }
+  const timeoutModel: ModelProfile = {
+    ...timeoutBase,
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low'],
+      providerValues: { off: 'off', low: 'low' },
+    },
+    reasoningMappingProvenance: {
+      source: 'probed',
+      probedFor: resolveAutoProbeFingerprint(timeoutBase)!,
+      probedAt: new Date().toISOString(),
+    },
+  }
+  const ownerTimeout = fTimeout.openOwner('epoch-r2-p1-3-timeout', only(timeoutModel))
+  const tExec1 = ImportRunRepository.startOrResume(RUN, '超时未控执行器').execution
+  fTimeout.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const tSlot = blueprintSlot(RUN, fTimeout.chapters)
+  const tHandle = beginImport(ownerTimeout, tSlot, tExec1, timeoutModel.id).handle
+  await ownerTimeout.executeImportGeneration({ execution: tExec1, handle: tHandle, ordinal: 0, task: blueprintTask })
+  expect(ownerTimeout.splitImportBlueprintSlot({ handle: tHandle, execution: tExec1 })).toEqual({ retired: true, splitAt: 1 })
+  const exhaustedTimeout = rootBudget(fTimeout, tHandle.rootActionId).maxActiveElapsedMs
+  fTimeout.db.prepare('UPDATE generation_roots SET active_elapsed_ms=? WHERE root_action_id=?').run(exhaustedTimeout, tHandle.rootActionId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'ROOT_BUDGET_EXHAUSTED' }, tExec1)
+
+  timeoutModel.temperature = 0.4
+  const tExec2 = ImportRunRepository.startOrResume(RUN, '超时未控后改温度').execution
+  expect(() => beginImport(ownerTimeout, blueprintSlot(RUN, fTimeout.chapters.slice(0, 1)), tExec2, timeoutModel.id)).toThrow('ROOT_BUDGET_EXHAUSTED')
+
   const f3 = importGenerationFixture(cleanup, 1)
   const staleModel: ModelProfile = {
     ...model,
@@ -1737,8 +1822,9 @@ it('#1651 R2 Codex P2 reasoningEvidenceFor 严格限同 rootActionId，不跨根
   ImportRunRepository.fail(RUN, 'blueprints', { code: 'IMPORT_RUN_FAILED' }, execA2)
 
   modelA.reasoningOverride = 'low'
-  expect(readWithPreferred(owner1, slot1, { preferredModelId: modelA.id })?.view.handle.runId)
-    .toBe(runA2Empty.handle.runId)
+  const execA3 = ImportRunRepository.startOrResume(RUN, '模型A空根降思考不得跨根重置预算').execution
+  const retriedA2 = beginImport(owner1, slot1, execA3, modelA.id)
+  expect(retriedA2.handle.rootActionId).toBe(runA2Empty.handle.rootActionId)
 }, 60_000)
 
 it('#1651 R2 产品 P2-4 同根按底层模型身份回溯尝试证据，支持先虚调 maxTokens 再关思考的两步排障', async () => {

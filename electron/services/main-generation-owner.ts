@@ -1,6 +1,9 @@
 import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import { resolveAutoProbeFingerprint } from '../../src/shared/reasoning-auto-probe'
+import { resolveModelProfileReasoningSource } from '../../src/shared/provider-presets'
 import { applyLearnedReasoning, readinessWaitMs, type ReasoningReadiness, type ReadinessResult } from '../llm/auto-reasoning-probe'
+import { resolveGenerationParameters } from '../llm/generation-parameter-policy'
+import { hasFreshProbedReasoning } from './import-generation-model'
 import type Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -906,7 +909,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           graphs.assertMutable(run)
           legacyRosters.assertMutable(run)
         }
-        const model = resolution ? applyLearnedReasoning({ ...snapshot, reasoningAutoProbe: latest?.reasoningAutoProbe }, resolution) : snapshot
+        const preReadinessModel = resolution ? { ...snapshot, reasoningAutoProbe: latest?.reasoningAutoProbe } : snapshot
+        const model = resolution ? applyLearnedReasoning(preReadinessModel, resolution) : snapshot
         const creativeStrategy = deps.database.prepare("SELECT creative_strategy FROM project_core WHERE id='main'").pluck().get() as CreativeStrategy | undefined
         const plan = buildMainGenerationPlan(model, modelReceipt(run.binding), task, repository.budget(run.rootActionId), creativeStrategy)
         assertCurrent()
@@ -920,6 +924,22 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
           ...(plan.budgetDecision ? { budgetDecision: plan.budgetDecision } : {}),
           ...(run.binding.sourceManifest.importSlot || materialDecision?.shortOutlinePromptHash || repository.readPlotOutline(run.runId) ? { replayTask: task } : {}),
           ...(reconciliationInjected ? { reconciliationInjected } : {}) })
+        if (run.binding.sourceManifest.importSlot
+          && resolution?.kind === 'uncontrolled'
+          && !plan.options.reasoning
+          && (resolution.reason === 'quarantined'
+            || resolveModelProfileReasoningSource(preReadinessModel) !== 'probed'
+            || hasFreshProbedReasoning(preReadinessModel))) {
+          const stages = task.reasoningStage
+            ? [task.reasoningStage]
+            : [imports.defaultReasoningStage(run), task.output === 'visible-text' ? 'drafting' as const : 'planning' as const]
+          for (const reasoningStage of stages) {
+            try {
+              const omitted = resolveGenerationParameters(preReadinessModel, { creativeStrategy, reasoningStage }).reasoning
+              if (omitted) imports.recordOmittedReasoning(run.rootActionId, modelReceipt(run.binding), omitted)
+            } catch { void 0 }
+          }
+        }
         if (receipt.failureCode === REASONING_REJECTED && !compatibilityRetryOf && gate && plan.options.reasoning && !receipt.artifact?.text.trim()) {
           assertCurrent()
           const fingerprint = resolveAutoProbeFingerprint(model)
@@ -1319,7 +1339,16 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       if (!matches) throw new Error('CHARACTER_PROPOSAL_SOURCE_CHANGED')
     }, version)
   }, deps.transferOrigin)
-  const imports = new ImportGeneration(deps.database, repository, deps.projectId, finishedResultCurrent, modelRemoved, deps.loadModel, deps.epoch)
+  const imports = new ImportGeneration(
+    deps.database,
+    repository,
+    deps.projectId,
+    finishedResultCurrent,
+    modelRemoved,
+    deps.loadModel,
+    deps.epoch,
+    target => deps.reasoningReadiness?.rejectedDirectives?.(target) ?? [],
+  )
   const legacyRosters = new LegacyRosterGeneration(deps.database, repository, deps.projectId, characters)
   const graphs = new GraphGeneration(deps.database, repository, deps.projectId)
   const finalizations = new FinalizationGeneration(deps.database, repository, deps.projectId, characters, deps.transferOrigin)

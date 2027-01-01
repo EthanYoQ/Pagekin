@@ -55,6 +55,7 @@ export interface ReasoningReadiness {
   ensureReady(model: ModelProfile, options: { signal: AbortSignal; waitMs: number }): Promise<ReadinessResult>
   quarantineDirective(modelId: string, fingerprint: ReasoningMappingFingerprint, directive: ProviderReasoningDirective, apiKey: string): void
   invalidateNegativeCache(modelId: string, fingerprint: ReasoningMappingFingerprint, apiKey: string): void
+  rejectedDirectives?(model: ModelProfile): readonly ProviderReasoningDirective[]
 }
 
 export interface AutoReasoningProbeCoordinator extends ReasoningReadiness {
@@ -578,6 +579,12 @@ export function createAutoReasoningProbeCoordinator(
   return {
     schedule, cancel, invalidateConfig, ensureReady, invalidateNegativeCache: invalidate,
     quarantineDirective: (id, fingerprint, directive, apiKey) => invalidate(id, fingerprint, apiKey, directive),
+    rejectedDirectives: model => {
+      const list = rejected.get(model.id)
+      if (!list?.length) return []
+      const stored = loadModelsForUpdate().find(item => item.id === model.id)
+      return stored && sameConfig(stored, model) ? [...list] : []
+    },
     cancelAll: () => { for (const id of [...active.keys()].reverse()) cancel(id) },
     connectionSucceeded: model => {
       if (!backoff.has(model.id)) return
