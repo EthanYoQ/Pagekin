@@ -24,7 +24,7 @@ import { candidateRunIds, runIndexOf } from '../repositories/generation-run-inde
 import { isLedgerUnreadable } from '../repositories/generation-ledger-admission'
 import { getCurrentProjectPath } from '../database'
 import { ModelExecutionLeaseRegistry, createModelExecutionLeaseReceipt } from './model-execution-lease'
-import { createGenerationRunService, GENERATION_STOPPED, REASONING_REJECTED, type GenerationRunServiceDependencies } from './generation-run-service'
+import { createGenerationRunService, REASONING_REJECTED, type GenerationAttemptSettledEvent, type GenerationRunServiceDependencies } from './generation-run-service'
 import { LLMHistoryRepository } from '../repositories/llm-repository'
 import { REVIEW_REVISION_OPERATIONS } from './review-revision-context'
 import { decodeCharacterIdentityManifest } from '../../src/shared/character-proposal-parser'
@@ -127,6 +127,31 @@ const PROVIDER_FAILURE_GENERATION_CODES: Readonly<Record<ProviderFailureCode, Ge
   LLM_AUTH_FAILED: 'GENERATION_PROVIDER_AUTH_FAILED',
   LLM_NO_BALANCE: 'GENERATION_PROVIDER_NO_BALANCE',
   LLM_REQUEST_FAILED: 'GENERATION_PROVIDER_FAILED',
+}
+
+const SAFE_CALL_FAILURE_CODES: ReadonlySet<string> = new Set([
+  ...GENERATION_FAILURE_CODES,
+  REASONING_REJECTED,
+  'GENERATION_STREAM_INVALID',
+  'GENERATION_PROJECT_CLOSED',
+  'GENERATION_CANCELLED',
+])
+
+function resolveCallErrorMessage(event: Pick<GenerationAttemptSettledEvent, 'finishReason' | 'failureCode' | 'diagnostics'>): string | undefined {
+  const { failureCode, finishReason, diagnostics } = event
+  if (!failureCode) {
+    return finishReason === 'stop' ? undefined : `finish:${finishReason ?? 'unknown'}`
+  }
+  if (failureCode === 'GENERATION_PROVIDER_FAILED') {
+    if (diagnostics?.errorCode === 'STREAM_INVALID') return 'GENERATION_STREAM_INVALID'
+    if (diagnostics?.errorCode === 'PROVIDER_STREAM_ERROR') return 'LLM_STREAM_PROVIDER_ERROR'
+    const status = diagnostics?.httpStatus
+    if (typeof status === 'number' && Number.isSafeInteger(status) && status >= 400 && status <= 599) {
+      return `HTTP_${status}`
+    }
+    return 'GENERATION_PROVIDER_FAILED'
+  }
+  return SAFE_CALL_FAILURE_CODES.has(failureCode) ? failureCode : 'GENERATION_PROVIDER_FAILED'
 }
 
 export function providerStreamFailureCode(error: string): GenerationFailureCode {
@@ -419,23 +444,8 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (budget && [DRAFT_SHORT_OUTLINE_PURPOSE, 'chapter-draft'].includes(task.purpose)
       && tightenMaterialBudget(budget, windowTokens).inputTokens < budget.inputTokens) learnedWindows.set(runId, windowTokens)
   }
-  const unrecordedCalls = new Set<() => void>()
   const recordedDispatch: GenerationRunServiceDependencies['dispatch'] = async (request, options) => {
-    const { model, task } = request as ProviderRequest, startedAt = Date.now()
-    const record = (success: boolean, usage: Awaited<ReturnType<typeof providerDispatch>>['usage'], errorMessage?: string) => {
-      if (!unrecordedCalls.delete(recordCancelled)) return
-      const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-      const completion = usage === null ? null : count(usage.completionTokens)
-      const reasoning = usage?.accounting !== 'separately-billed' || usage.reasoningTokens === null ? 0 : count(usage.reasoningTokens)
-      const completionTokens = completion === null || reasoning === null ? null : completion + reasoning
-      try {
-        LLMHistoryRepository.logCall({ modelId: model.id, modelName: model.name || recordedModelName(model.modelName), purpose: task.purpose,
-          promptTokens: usage?.promptTokens ?? null, completionTokens, totalTokens: usage?.totalTokens ?? null,
-          durationMs: Math.max(0, Date.now() - startedAt), success, errorMessage }, deps.database)
-      } catch (error) { console.warn('[AI Novel Writer] LLM call statistics were not recorded.', error) }
-    }
-    const recordCancelled = () => record(false, null, 'cancelled')
-    unrecordedCalls.add(recordCancelled)
+    const { model } = request as ProviderRequest
     try {
       let observed = false
       const observe = () => {
@@ -449,16 +459,45 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         options.onReasoning?.(text)
       } })
       if (result.usage?.reasoningTokens) observe()
-      record(result.finishReason === 'stop', result.usage, result.finishReason === 'stop' ? undefined : `finish:${result.finishReason ?? 'unknown'}`)
       return result
     } catch (error) {
       if (error instanceof ProviderContextLengthError) learnContextWindow(request as ProviderRequest, error.windowTokens)
-      if (options.signal.reason === GENERATION_STOPPED) recordCancelled()
-      else record(false, null, error instanceof Error ? error.message : String(error))
       throw error
     }
   }
-  const service = createGenerationRunService({ repository, dispatch: recordedDispatch,
+  const recordSettledCall = (event: GenerationAttemptSettledEvent) => {
+    const { model, task } = event.providerRequest as ProviderRequest
+    const usage = event.usage
+    const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+    const completion = usage === null ? null : count(usage.completionTokens)
+    const reasoning = usage?.accounting !== 'separately-billed' || usage.reasoningTokens === null ? 0 : count(usage.reasoningTokens)
+    const completionTokens = completion === null || reasoning === null ? null : completion + reasoning
+    const errorMessage = resolveCallErrorMessage(event)
+    const success = errorMessage === undefined
+    if (!success) {
+      const httpStatus = event.diagnostics?.httpStatus
+      console.warn(
+        '[AI Novel Writer] LLM call did not complete.',
+        httpStatus !== undefined
+          ? { purpose: task.purpose, code: errorMessage, httpStatus }
+          : { purpose: task.purpose, code: errorMessage },
+      )
+    }
+    try {
+      LLMHistoryRepository.logCall({
+        modelId: model.id,
+        modelName: model.name || recordedModelName(model.modelName),
+        purpose: task.purpose,
+        promptTokens: usage?.promptTokens ?? null,
+        completionTokens,
+        totalTokens: usage?.totalTokens ?? null,
+        durationMs: Math.max(0, event.endedAt - event.startedAt),
+        success,
+        errorMessage,
+      }, deps.database)
+    } catch (error) { console.warn('[AI Novel Writer] LLM call statistics were not recorded.', error) }
+  }
+  const service = createGenerationRunService({ repository, dispatch: recordedDispatch, onAttemptSettled: recordSettledCall,
     onReasoning: event => deps.onReasoning?.({ projectId: deps.projectId, epoch: deps.epoch, ...event }),
     validateRecovery: async (previous, next) => {
       assertCurrent()
@@ -2249,7 +2288,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       finalizedCharacters.close()
       reviewRevisions.close()
       if (closed) return
-      for (const recordCancelled of [...unrecordedCalls]) recordCancelled()
       service.suspendForProjectClose()
       closed = true
       for (const leaseId of runLeases.values()) deps.leases.close(leaseId)

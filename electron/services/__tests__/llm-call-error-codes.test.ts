@@ -87,7 +87,7 @@ function makeFixture(options: {
   }
   const leases = new ModelExecutionLeaseRegistry({ loadModel: id => (id === model.id ? model : null) })
   const buildBinding = (
-    selection: { operation: string; uiActionNonce: string },
+    selection: { operation: string },
     modelReceipt: unknown,
     policy: unknown,
   ): RunBinding => {
@@ -95,9 +95,6 @@ function makeFixture(options: {
     return {
       projectId: 'proj-1561',
       epoch: 'epoch-1',
-      operation: selection.operation,
-      uiActionNonce: selection.uiActionNonce,
-      frozenInputHash: hash,
       contextSnapshotId: 'ctx-1561',
       fingerprint: {
         chapterBriefHash: hash,
@@ -139,7 +136,10 @@ function makeFixture(options: {
     operation: 'chapter-draft' as const,
     uiActionNonce: 'click-1',
     modelId: model.id,
+    selectedDraftIds: [],
+    selectedFinalizedDraftIds: [],
     promptKeys: ['chapter-draft'],
+    skillStages: [],
     output: 'visible-text' as const,
   }
   const callRows = () => db.prepare('SELECT success, error_message AS errorMessage FROM llm_calls ORDER BY id').all() as Array<{
