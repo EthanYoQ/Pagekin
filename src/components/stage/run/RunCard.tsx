@@ -17,6 +17,7 @@ import { useWorkflowStore, type WorkflowRun, type WorkflowStep } from '../../../
 import { navigate } from '../../../stores/navigation/navigation-intents'
 import { runProgress, stepWait, type StepWait } from '../../../stores/navigation/stage-progress'
 import { CharacterProposalSelectionPanel } from '../../characters/CharacterProposalSelectionPanel'
+import { pendingMaterialGroups } from '../../../services/character-proposal-choices'
 import { materialCharacterGroups, materialGroupsComplete } from '../../../shared/material-character-groups'
 import { finalizationGapReasons } from '../../run/finalization-gap-reasons'
 import { isCurrentSessionRun, openArchitectureFor, openNovelConfigurationFor, runFailure, useResumePlotOutline } from '../../run/run-failure'
@@ -136,7 +137,9 @@ export function RunDetails({ run, primary = true, confirmationActive = true }: {
 
 function RunConfirmation({ confirmation, primary, text }: { confirmation: WorkflowConfirmation; primary: boolean; text: LocalizedText }) {
   const { proposal, blocked, ready, nextStepName } = confirmation
-  const groupsReady = !proposal || materialGroupsComplete(materialCharacterGroups(proposal.batch), proposal.choices.materialGroups)
+  const groups = proposal ? materialCharacterGroups(proposal.batch) : []
+  const pendingGroupCount = proposal ? pendingMaterialGroups(proposal.batch, proposal.choices, groups).length : 0
+  const groupsReady = !proposal || materialGroupsComplete(groups, proposal.choices.materialGroups)
   const interfaceLocale = useLocaleStore(activeInterfaceLocale)
   return (
     <section className="run-confirm" aria-label={text('需要你确认', 'Needs your confirmation', '確認が必要です')}>
@@ -149,9 +152,17 @@ function RunConfirmation({ confirmation, primary, text }: { confirmation: Workfl
           </div>
         </>
       )}
-      {(blocked || !groupsReady) && <p className="run-note" role="status">{blocked || text(
-        '请先核对上方的同名角色，选择合并或分别保留。', 'Review the matching names above and choose whether to merge or keep them separate.',
-        '上の同名の人物を確認し、まとめるか別々に残すかを選択してください。',
+      {(blocked || !groupsReady) && <p className="run-note" role="status">{blocked || (
+        groups.length >= 2 && pendingGroupCount > 0
+          ? text(
+              `还有 ${pendingGroupCount} 组同名角色待决定，可逐组选择或使用上方快捷处理`,
+              `${pendingGroupCount} same-name ${pluralEn(pendingGroupCount, 'group')} still pending. Choose per group or use the quick actions above.`,
+              `未決定の同名グループが残り${pendingGroupCount}組あります。個別に選ぶか上の一括操作を使ってください`,
+            )
+          : text(
+              '请先核对上方的同名角色，选择合并或分别保留。', 'Review the matching names above and choose whether to merge or keep them separate.',
+              '上の同名の人物を確認し、まとめるか別々に残すかを選択してください。',
+            )
       )}</p>}
       <p className="run-confirm-next">{text('下一步：', 'Next: ', '次のステップ：')}{runStepName(interfaceLocale, nextStepName)}</p>
       <Button variant={primary ? 'primary' : 'secondary'} className="run-confirm-button" disabled={!ready || !groupsReady} onClick={confirmation.confirm}>

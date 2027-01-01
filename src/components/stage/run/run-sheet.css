@@ -516,11 +516,16 @@ button.run-step-row:hover {
   max-height: 320px;
   overflow: auto;
   padding: 2px;
+  min-width: 0;
   font-size: 12.5px;
   color: var(--ink-2);
+  overflow-wrap: anywhere;
 }
 
 .run-proposals select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 30px;
   margin-top: 4px;
   border-radius: var(--radius);

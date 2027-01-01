@@ -1,3 +1,4 @@
+import { TriangleAlert } from 'lucide-react'
 import type { LocalizedText } from '../../i18n/core'
 import {
   characterProposalItemDecisionStatus,
@@ -8,13 +9,30 @@ import {
 import { extractProposalAliases, extractProposalStatePreview, type ProposalStatePreview } from '../../shared/character-proposal-state'
 import { CHARACTER_STATE_TEXT_FIELDS } from '../../shared/character-roster'
 import { CHARACTER_ROLES, getCharacterRoleLabels } from '../../shared/character-role'
-import { adoptedRelationships, chooseMaterialGroup, chooseRelationship, type CharacterProposalChoices } from '../../services/character-proposal-choices'
+import {
+  adoptedRelationships,
+  chooseMaterialGroup,
+  choosePendingMaterialGroups,
+  chooseRelationship,
+  summarizeMaterialGroups,
+  type CharacterProposalChoices,
+  type MaterialGroupBatchSummary,
+} from '../../services/character-proposal-choices'
 import { materialApprovalView, materialCharacterGroups, type MaterialCharacterGroup } from '../../shared/material-character-groups'
 import { pluralEn } from '../../shared/plural-en'
 import { proposalRelations, sameRelationship } from '../../shared/character-proposal-preview'
 import { useLocaleStore } from '../../stores/locale-store'
+import { Button } from '../ui/Button'
 import { NativeSelect } from '../ui/NativeSelect'
+import {
+  formatDifferingFieldsLabel,
+  formatExistingMatchClue,
+  groupDifferingFields,
+  groupExistingMatches,
+  identityShortId,
+} from './material-group-clues'
 import { STATE_FIELD_LABELS } from './use-pending-state-candidates'
+import './character-proposal-selection.css'
 
 const editableFields = [
   ['name', '姓名', 'Name', '名前'], ['gender', '性别', 'Gender', '性別'], ['age', '年龄', 'Age', '年齢'],
@@ -155,6 +173,156 @@ function ProposalStatePreviewCard({ sourceKind, sourceChapter, preview, text }: 
   )
 }
 
+function batchToolbarHeading(summary: MaterialGroupBatchSummary, text: LocalizedText): string {
+  if (summary.pendingCount === 0) {
+    return text(
+      `同名角色共 ${summary.total} 组 · 已全部选择`,
+      `${summary.total} same-name ${pluralEn(summary.total, 'group')} · All chosen`,
+      `同名の人物 ${summary.total}組・すべて選択済み`,
+    )
+  }
+  if (summary.decidedCount > 0) {
+    return text(
+      `同名角色共 ${summary.total} 组 · 已选 ${summary.decidedCount} 组，待决定 ${summary.pendingCount} 组`,
+      `${summary.total} same-name ${pluralEn(summary.total, 'group')} · ${summary.decidedCount} chosen, ${summary.pendingCount} pending`,
+      `同名の人物 ${summary.total}組・選択済み ${summary.decidedCount}組、未決定 ${summary.pendingCount}組`,
+    )
+  }
+  return text(
+    `同名角色共 ${summary.total} 组 · 待决定 ${summary.pendingCount} 组`,
+    `${summary.total} same-name ${pluralEn(summary.total, 'group')} · ${summary.pendingCount} pending`,
+    `同名の人物 ${summary.total}組・未決定 ${summary.pendingCount}組`,
+  )
+}
+
+function batchToolbarClue(summary: MaterialGroupBatchSummary, text: LocalizedText): string | undefined {
+  if (summary.pendingCount === 0) {
+    return text(
+      '可随时在下方逐组调整合并或分别保留',
+      'You can still adjust any group below before confirming.',
+      '確定前に下の各組からいつでも変更できます',
+    )
+  }
+  const {
+    pendingWithConfirmedMatchCount: confirmed,
+    pendingWithPossibleMatchCount: possible,
+    pendingWithDiffCount: diff,
+  } = summary
+  if (confirmed > 0 && possible > 0) {
+    return diff > 0
+      ? text(
+          `待决定组中 ${confirmed} 组匹配已有角色、${possible} 组可能匹配已有角色、${diff} 组有内容差异，建议重点核对`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters, ${possible} may match existing characters, and ${diff} ${pluralEn(diff, 'has', 'have')} differing details. Review carefully.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件、候補がある組が${possible}件、内容に差分がある組が${diff}件あります。重点的に確認してください`,
+        )
+      : text(
+          `待决定组中 ${confirmed} 组匹配已有角色、${possible} 组可能匹配已有角色，建议先核对再合并`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters and ${possible} may match existing characters. Review before merging.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件、候補がある組が${possible}件あります。統合前に確認してください`,
+        )
+  }
+  if (confirmed > 0) {
+    return diff > 0
+      ? text(
+          `待决定组中 ${confirmed} 组匹配已有角色、${diff} 组有内容差异，建议重点核对`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters and ${diff} ${pluralEn(diff, 'has', 'have')} differing details. Review carefully.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件、内容に差分がある組が${diff}件あります。重点的に確認してください`,
+        )
+      : text(
+          `待决定组中 ${confirmed} 组匹配已有角色，建议先核对再合并`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters. Review before merging.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件あります。統合前に確認してください`,
+        )
+  }
+  if (possible > 0) {
+    return diff > 0
+      ? text(
+          `待决定组中 ${possible} 组可能匹配已有角色、${diff} 组有内容差异，建议重点核对`,
+          `${possible} pending ${pluralEn(possible, 'group')} may match existing characters and ${diff} ${pluralEn(diff, 'has', 'have')} differing details. Review carefully.`,
+          `未決定のうち既存の人物候補がある組が${possible}件、内容に差分がある組が${diff}件あります。重点的に確認してください`,
+        )
+      : text(
+          `待决定组中 ${possible} 组可能匹配已有角色，建议先核对再合并`,
+          `${possible} pending ${pluralEn(possible, 'group')} may match existing characters. Review before merging.`,
+          `未決定のうち既存の人物候補がある組が${possible}件あります。統合前に確認してください`,
+        )
+  }
+  if (diff > 0) {
+    return text(
+      `${diff} 组有内容差异；合并保留各段不同内容（定位沿用第一条），可在下方核对编辑`,
+      `${diff} ${pluralEn(diff, 'group')} ${pluralEn(diff, 'has', 'have')} differing details. Merging keeps distinct details (the first role is used) for editing below.`,
+      `${diff}組に内容の差分があります。統合すると各箇所の異なる記述を残し（役割は最初のものを使用）、下で編集できます`,
+    )
+  }
+  return undefined
+}
+
+function MaterialGroupBatchToolbar({
+  summary,
+  disabled,
+  text,
+  onBatchChoose,
+}: {
+  summary: MaterialGroupBatchSummary
+  disabled: boolean
+  text: LocalizedText
+  onBatchChoose(mode: 'merge' | 'separate'): void
+}) {
+  const heading = batchToolbarHeading(summary, text)
+  const clueText = batchToolbarClue(summary, text)
+
+  return (
+    <div
+      className="proposal-group-toolbar"
+      role="region"
+      aria-label={text('同名角色批量处理', 'Batch actions for same-name groups', '同名候補の一括処理')}
+    >
+      <p className="proposal-group-toolbar-head">{heading}</p>
+      {clueText && (
+        <p className="proposal-group-toolbar-clue">
+          {summary.pendingCount > 0 && summary.pendingWithMatchCount > 0 && (
+            <TriangleAlert size={13} className="proposal-group-clue-icon" aria-hidden />
+          )}
+          <span>{clueText}</span>
+        </p>
+      )}
+      {summary.pendingCount > 0 && (
+        <div className="proposal-group-toolbar-actions">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={disabled}
+            onClick={() => onBatchChoose('merge')}
+          >
+            {summary.decidedCount > 0
+              ? text('其余全部合并', 'Merge remaining', '残りをすべて統合')
+              : text('全部合并', 'Merge all', 'すべて統合')}
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={disabled}
+            onClick={() => onBatchChoose('separate')}
+          >
+            {summary.decidedCount > 0
+              ? text('其余全部保留', 'Keep remaining separate', '残りをすべて別々に残す')
+              : text('全部保留', 'Keep all separate', 'すべて別々に残す')}
+          </Button>
+        </div>
+      )}
+      {summary.pendingCount > 0 && summary.decidedCount > 0 && (
+        <p className="proposal-group-toolbar-note">
+          {text(
+            '仅作用于未决分组，不改动已手选内容或取消的关系',
+            'Applies to pending groups only. Manual choices and unchecked relationships stay unchanged.',
+            '未決定の組のみに適用されます。選択済みの内容や外した関係は維持されます',
+          )}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter, onChange, disabled = false }: {
   batch: CharacterProposalBatch
   choices: CharacterProposalChoices
@@ -209,8 +377,18 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
     itemProvenanceLabels.set(item.selectionKey, materialEntryLabel(item.sourceId, true, undefined, text))
   }
   const relations = proposalRelations(view, identities, choices.selections)
-  return <section className="space-y-3" aria-label={text('批量选择角色采用方式', 'Choose character adoption in one batch', 'キャラクター候補の採用方法を一括で選択')}>
+  const groupSummary = summarizeMaterialGroups(groups, choices.materialGroups)
+  const showBatchToolbar = batch.status === 'pending-approval' && groups.length >= 2
+  return <section className="proposal-selection-panel" aria-label={text('批量选择角色采用方式', 'Choose character adoption in one batch', 'キャラクター候補の採用方法を一括で選択')}>
     <p className="text-xs text-[var(--ink-2)]">{text('同名或共享别名不会自动合并。可选择对应角色、新建或暂不采用；最后一次确认统一保存。', 'Matching names or shared aliases are not merged automatically. Choose a character, create one, or keep unresolved, then confirm the batch once.', '名前や別名が一致しても、自動では統合されません。既存の人物に紐づける、新規作成する、または採用を保留できます。最後にまとめて確定すると保存されます。')}</p>
+    {showBatchToolbar && (
+      <MaterialGroupBatchToolbar
+        summary={groupSummary}
+        disabled={disabled}
+        text={text}
+        onBatchChoose={mode => onChange(choosePendingMaterialGroups(batch, choices, mode))}
+      />
+    )}
     {view.items.map(item => {
       const group = groups.find(value => value.selectionKey === item.selectionKey)
       if (!group && pending.has(item.selectionKey)) return null
@@ -241,6 +419,8 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
       const matchedNames = (editable || batch.source.kind === 'finalized-generation' || batch.source.kind === 'import') && candidateIds.length > 0
         ? identities.filter(identity => candidateIds.includes(identity.characterId)).map(identity => identity.name)
         : []
+      const showPreselectedMergeClue = Boolean(group && group.identical && !group.hasMatch && mode === 'merge')
+      const showGroupClues = Boolean(group && (group.hasMatch || !group.identical || showPreselectedMergeClue))
       return <div className="block space-y-2" key={item.selectionKey}>
         {group && <div className="space-y-1 text-xs">
           <p className="font-medium text-[var(--ink)]">{groupDocumentId
@@ -254,6 +434,24 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
                 `${group.items.length} ${pluralEn(group.items.length, 'candidate')} named “${groupName}” in one document`,
                 `同じ資料に「${groupName}」の候補が${group.items.length}件あります`,
               )}</p>
+          {showGroupClues && <div className="proposal-group-clues">
+            {group.hasMatch && (
+              <p className="proposal-group-clue" data-kind="match">
+                <TriangleAlert size={13} className="proposal-group-clue-icon" aria-hidden />
+                <span>{formatExistingMatchClue(groupExistingMatches(group, identities), text, identities)}</span>
+              </p>
+            )}
+            {!group.identical && (
+              <p className="proposal-group-clue" data-kind="diff">
+                {formatDifferingFieldsLabel(groupDifferingFields(group), text)}
+              </p>
+            )}
+            {showPreselectedMergeClue && (
+              <p className="proposal-group-clue" data-kind="identical">
+                {text('内容一致，已建议合并', 'Identical details; merge preselected', '内容が一致するため統合を推奨')}
+              </p>
+            )}
+          </div>}
           <details open={!mode}>
             <summary className="cursor-pointer font-medium text-[var(--ink-2)]">{hasSamePassageDuplicates
               ? text('核对各条候选', 'Compare candidates', '各候補の内容を確認')
@@ -341,7 +539,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
           }}>
           <option value="keep-unresolved">{text('暂不采用，保留候选', 'Keep unresolved', '採用を保留')}</option>
           <option value="create">{text('新建独立角色', 'Create a separate character', '新しい人物として追加')}</option>
-          {identities.map(identity => <option key={identity.characterId} value={`map:${identity.characterId}`}>{identity.name} · {roleLabel(identity.role) ?? ''} · {identity.characterId.slice(-8)}</option>)}
+          {identities.map(identity => <option key={identity.characterId} value={`map:${identity.characterId}`}>{identity.name} · {roleLabel(identity.role) ?? ''} · {identityShortId(identity.characterId)}</option>)}
         </NativeSelect>
         {editable && choice?.action !== 'keep-unresolved' && <details className="text-xs" onClick={event => event.stopPropagation()}>
           <summary className="cursor-pointer">{text('编辑导入候选', 'Edit imported candidate', '取り込んだ候補を編集')}</summary>
@@ -369,13 +567,15 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
     })}
     {relations.filter(relation => !pending.has(relation.sourceSelectionKey)).map(({ edge, ...relation }, index) => {
       const sourceLabel = itemProvenanceLabels.get(relation.sourceSelectionKey)
-      return <label className="flex gap-2 text-xs" key={`${relation.sourceSelectionKey}:${edge?.targetSelectionKey ?? edge?.targetCharacterId}:${index}`}>
-        <input type="checkbox" disabled={disabled || batch.status !== 'pending-approval' || !relation.adoptable}
+      return <label className="flex items-start gap-2 text-xs min-w-0" key={`${relation.sourceSelectionKey}:${edge?.targetSelectionKey ?? edge?.targetCharacterId}:${index}`}>
+        <input className="mt-0.5 shrink-0" type="checkbox" disabled={disabled || batch.status !== 'pending-approval' || !relation.adoptable}
           checked={!!edge && choices.relationships.some(value => sameRelationship(value, edge))}
           onChange={event => onChange(chooseRelationship(batch, choices, { ...relation, edge }, event.target.checked))} />
-        {batch.items.find(item => item.selectionKey === relation.sourceSelectionKey)?.fields.name} → {batch.items.find(item => item.selectionKey === edge?.targetSelectionKey)?.fields.name ?? relation.targetName}：{relation.relation}
-        {sourceLabel ? ` · ${sourceLabel}` : ''}
-        {!edge && text('（关系对象未确定，暂不采用）', ' (The other character is unresolved; relationship not adopted)', '（相手が未確定のため、関係は保留）')}
+        <span className="min-w-0">
+          {batch.items.find(item => item.selectionKey === relation.sourceSelectionKey)?.fields.name} → {batch.items.find(item => item.selectionKey === edge?.targetSelectionKey)?.fields.name ?? relation.targetName}：{relation.relation}
+          {sourceLabel ? ` · ${sourceLabel}` : ''}
+          {!edge && text('（关系对象未确定，暂不采用）', ' (The other character is unresolved; relationship not adopted)', '（相手が未確定のため、関係は保留）')}
+        </span>
       </label>
     })}
   </section>
