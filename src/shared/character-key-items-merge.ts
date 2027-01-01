@@ -304,9 +304,7 @@ function parseDeltaScaled(raw: unknown): bigint | undefined | null {
   if (raw === undefined || raw === null) return undefined
   if (typeof raw === 'number') return toScaledQuantity(raw)
   if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  if (!trimmed) return undefined
-  return parseDecimalStringToScaled(trimmed)
+  return parseDecimalStringToScaled(raw)
 }
 
 function splitAnnotatedUnit(canonical: string): { unit: string; note: string } | null {
