@@ -720,4 +720,57 @@ describe('EPUB chapter extraction', () => {
       { title: '第1章 碑裂', content: '第一章正文。' },
     ])
   })
+
+  it('keeps head-title opening prose ahead of later numbered headings, quoted disclaimer prose in cover, and separator-prefixed English Chapter titles', async () => {
+    const leadingProseBeforeLaterHeading = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 5 Arrival</title></head><body><p>Rain fell.</p><h2>Chapter 6 Departure</h2><p>Sun rose.</p></body></html>',
+    })
+    const leadingProseBeforeLaterH1 = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 5</title></head><body><p>Rain fell.</p><h1>Chapter 6 Departure</h1><p>Sun rose.</p></body></html>',
+    })
+    const quotedDisclaimerCover = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="cover"/><itemref idref="ch2"/></spine></package>`,
+      'cover.xhtml': '<html><head><title>旧书</title></head><body><h1>旧书</h1><p>他读到“如有雷同，纯属巧合”时忽然停下了脚步，因为这书里写的每一件事情都和他昨天的经历一模一样。</p></body></html>',
+      'ch2.xhtml': '<html><head><title>第2章 潮生</title></head><body><h1>第2章 潮生</h1><p>第二章正文。</p></body></html>',
+    })
+    const standaloneDisclaimerCopyright = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="2.0"><manifest>
+        <item id="cp" href="copyright.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="cp"/><itemref idref="ch1"/></spine></package>`,
+      'copyright.xhtml': '<html><head><title>版权页</title></head><body><p>本故事纯属虚构，如有雷同，纯属巧合。</p></body></html>',
+      'ch1.xhtml': '<html><head><title>第1章 碑裂</title></head><body><h1>碑裂</h1><p>第一章正文。</p></body></html>',
+    })
+    const separatorPrefixedEnChapter = simpleBook({
+      'chapter.xhtml': '<html><head><title>《海》_Chapter 5 Arrival</title></head><body><h1>Arrival</h1><p>Rain fell.</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(leadingProseBeforeLaterHeading, {}, { includeHeadings: true })).resolves.toEqual([
+      {
+        title: 'Chapter 5 Arrival',
+        content: 'Chapter 5 Arrival\n\nRain fell.\n\nChapter 6 Departure\n\nSun rose.',
+        headings: [
+          { title: 'Chapter 5 Arrival', level: 1, offset: 0 },
+          { title: 'Chapter 6 Departure', level: 2, offset: 31 },
+        ],
+      },
+    ])
+    await expect(extractEpubChapters(leadingProseBeforeLaterH1)).resolves.toEqual([
+      { title: 'Chapter 5', content: 'Chapter 5\n\nRain fell.\n\nChapter 6 Departure\n\nSun rose.' },
+    ])
+    const quotedCoverResult = await extractEpubChapters(quotedDisclaimerCover)
+    expect(quotedCoverResult).toHaveLength(2)
+    expect(quotedCoverResult[0]?.content).toContain('他读到“如有雷同，纯属巧合”时忽然停下了脚步')
+    await expect(extractEpubChapters(standaloneDisclaimerCopyright)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第一章正文。' },
+    ])
+    await expect(extractEpubChapters(separatorPrefixedEnChapter)).resolves.toEqual([
+      { title: 'Chapter 5 Arrival', content: 'Rain fell.' },
+    ])
+  })
 })

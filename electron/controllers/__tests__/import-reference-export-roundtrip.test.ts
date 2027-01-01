@@ -302,6 +302,40 @@ describe('拆解参考书无损导入书童自身导出 TXT', () => {
       { number: 1, title: '开头', content: '正文一。' },
       { number: 2, title: '暗潮', content: '他低声问了一句。\n第 3 章在哪？\n\n无人回应。' },
     ])
+
+    const partialExportNumberedBookTxt = '第1章 书名\n============\n\n第5章 五\n\n正文。'
+    expect(splitReferenceText(partialExportNumberedBookTxt, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 5, title: '五', content: '正文。' },
+    ])
+
+    const realCh1WithBannerSizedEqualsAndBody = '第1章 书名\n============\n\n第一章真实正文。\n\n第5章 五\n\n正文。'
+    expect(splitReferenceText(realCh1WithBannerSizedEqualsAndBody, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '书名', content: '============\n\n第一章真实正文。' },
+      { number: 5, title: '五', content: '正文。' },
+    ])
+
+    const mixedMdWithPlainWeakChapter = '# Chapter 1 Start\n\nBody.\n\nChapter 2 Where?\n\nBody.\n\n# Chapter 3 End\n\nBody.'
+    expect(splitReferenceText(mixedMdWithPlainWeakChapter, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Start', content: 'Body.' },
+      { number: 2, title: 'Where?', content: 'Body.' },
+      { number: 3, title: 'End', content: 'Body.' },
+    ])
+
+    const mixedMdWithTrailingPlainWeakChapter = '# Chapter 1 Start\n\nBody.\n\nChapter 2 Where?\n\nBody.'
+    expect(splitReferenceText(mixedMdWithTrailingPlainWeakChapter, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Start', content: 'Body.' },
+      { number: 2, title: 'Where?', content: 'Body.' },
+    ])
+
+    const mdInlineAndJumpQuestionsNotSplit = [
+      '# Chapter 1 Start', '', 'Body.', 'Chapter 2 Where?', 'He asked.', '',
+      'Chapter 5 Why?', '', 'She wondered.', '',
+      '# Chapter 3 End', '', 'Body.',
+    ].join('\n')
+    expect(splitReferenceText(mdInlineAndJumpQuestionsNotSplit, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: 'Start', content: 'Body.\nChapter 2 Where?\nHe asked.\n\nChapter 5 Why?\n\nShe wondered.' },
+      { number: 3, title: 'End', content: 'Body.' },
+    ])
   })
 })
 
@@ -1225,6 +1259,33 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
     expect(persistedReferenceChapters('epub-paragraph-q-no-split').map(ch => ({ title: ch.title, content: ch.content }))).toEqual([
       { title: 'One', content: 'First body.\n\nChapter 2 Where?\n\nShe wondered aloud.' },
       { title: '开头', content: '正文一。\n\n第2章 到底在哪里？\n\n她低头翻看。' },
+    ])
+
+    const headProseBeforeLaterHeadingEpub = buildStandardEpub(
+      {
+        'ch5.xhtml': '<html><head><title>Chapter 5 Arrival</title></head><body><p>Rain fell.</p><h2>Chapter 6 Departure</h2><p>Sun rose.</p></body></html>',
+      },
+      ['ch5.xhtml'],
+    )
+    choose('首章正文在后章标题前.epub', headProseBeforeLaterHeadingEpub)
+    expect((await selectReference('epub-head-prose-before-later'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-head-prose-before-later').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 5, title: 'Arrival', content: 'Rain fell.' },
+      { src: 6, title: 'Departure', content: 'Sun rose.' },
+    ])
+
+    const separatorEnTitleAndQuotedCoverEpub = buildStandardEpub(
+      {
+        'cover.xhtml': '<html><head><title>旧书</title></head><body><h1>旧书</h1><p>他读到“如有雷同，纯属巧合”时忽然停下了脚步，因为这书里写的每一件事情都和他昨天的经历一模一样。</p></body></html>',
+        'ch5.xhtml': '<html><head><title>《海》_Chapter 5 Arrival</title></head><body><h1>Arrival</h1><p>Rain fell.</p></body></html>',
+      },
+      ['cover.xhtml', 'ch5.xhtml'],
+    )
+    choose('分隔符英文标题与引语扉页.epub', separatorEnTitleAndQuotedCoverEpub)
+    expect((await selectReference('epub-sep-en-quoted-cover'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-sep-en-quoted-cover').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: '旧书', content: '旧书\n\n他读到“如有雷同，纯属巧合”时忽然停下了脚步，因为这书里写的每一件事情都和他昨天的经历一模一样。' },
+      { src: 5, title: 'Arrival', content: 'Rain fell.' },
     ])
   })
 

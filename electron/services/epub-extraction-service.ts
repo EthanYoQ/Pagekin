@@ -189,6 +189,7 @@ const BODY_MATTER_EPUB_TYPES = new Set([
 const FRONT_MATTER_STEM = /^(?:0+[-_.\s]*)?(?:title[-_]?page|half[-_]?title(?:[-_]?page)?|cover(?:[-_]?page)?|copyright(?:[-_]?page)?|colophon|imprint(?:[-_]?page)?)$/iu
 const FRONT_MATTER_TOC_STEM = /^(?:0+[-_.\s]*)?(?:toc|table[-_]?of[-_]?contents|contents|nav(?:igation)?)$/iu
 const FRONT_MATTER_BOILERPLATE_LINE = /(?:©|\(c\)|\bcopyright\s+(?:©|\(c\)|by\b|\d{4})|\ball rights reserved\b|\b(?:isbn|issn|lccn)\s*(?:-?(?:10|13))?\s*[:：#]?\s*[\dXx\-–—\s]{6,}|\bwork of fiction\b|\bany resemblance to actual\b|\bproduct of the author['’]s imagination\b|\bused fictitiously\b|\bno part of this (?:book|publication|work)\b|\b(?:without the (?:prior )?|prior )written permission\b|\ball characters appearing\b|\blibrary of congress\b|\bcataloging-in-publication\b|\b(?:lcsh|ddc|bisac)\s*[:：]|版权所有|著作权所有|翻印必究|侵权必究|违者必究|保留所有权利|虚构作品|如有雷同|图书在版编目|未经(?:(?:本书|本作品)?(?:作者|出版社|出版者|出版方|版权方|版权人|著作权人|权利人|本公司|本站|发行方)(?:[或及与和、/](?:作者|出版社|出版者|出版方|版权方|版权人|著作权人|权利人|本公司|本站|发行方))*的?)?(?:书面)?(?:许可|同意|授权)[^。！？!?\n]{0,20}(?:不得|禁止|严禁)[^。！？!?\n]{0,24}(?:转载|复制|翻印|传播|摘编|刊载|发行|影印|扫描|录制|改编|商业使用|用于商业|使用本书|使用本作品))/iu
+const QUOTED_SPAN = /“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"]*"/gu
 const FRONT_MATTER_LABEL_LINE = /^(?:(?:copyright(?:\s+(?:notice|page))?|published\s+by|printed\s+in|(?:this\s+edition\s+)?first\s+(?:edition|printing|published)(?:$|\s*[:：,\-—–(]|\s+(?:in|by|of|\d{4})\b)|e-?book\s+edition|edited\s+by|typeset(?:ting)?(?:\s+(?:by|in)\b|\s*[:：]|$)|(?:cover|interior|jacket)\s+design(?:\s*(?:by\b|[:：])|$)|(?:isbn|issn|lccn|cip)\s*[:：]?|names\s*:|title\s*:|description\s*:|identifiers\s*:|subjects\s*:|classification\s*:|by\s+[\p{L}\s.'-]{1,40}$|(?:\d+\s+){4,}\d+$)|(?:[^。！？!?\n]{1,20}[·•]\s*)?(?:书名|作者|著|译者|编著|书号|出版社|出版发行|出版时间|出版日期|版次|印次|字数|定价|开本|印张|电子书制作|数字版(?:制作|发行)?|策划编辑|特约编辑|文字编辑|美术编辑|责任编辑|装帧(?:设计)?|封面设计|版权(?:信息|页|声明)?|著作权)(?:\s*[：:]|\s+[^，。！？!?\n]{1,30}$|$)|[\p{L}\p{N}\s·（）()-]{1,20}出版社(?:出版(?:发行)?)?$)/iu
 const SHORT_METADATA_KV_LINE = /^[\p{L}\p{N}\s·/-]{1,20}[：:]\s*[^。！？!?\n]{1,40}$/u
 const TOC_SCAFFOLD_LINE = /^(?:[-–—·•*]+|\d+[.)、．.]?|[ivxlcdm]+[.)]|[(（]\d+[)）]|目\s*录|contents|table\s+of\s+contents|共\s*\d+\s*章|total\s+\d+\s+chapters?|(?:第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[卷部篇集册辑]|卷\s*[0-9０-９零〇一二两三四五六七八九十百千万]+|[上中下]卷|[前后外]篇|番外篇?|正文卷?|(?:volume|vol\.?|book|part|act|section)\s*[0-9ivxlcdm]+)(?:$|[\s:：·—–\-－][^。！？!?\n]{0,30}))$/iu
@@ -433,10 +434,11 @@ function extractNumberedTitleSegment(label: string): {
   hasSubtitle: boolean
   rawAfterMarker: string
 } | undefined {
-  const marker = findChapterMarker(label)
+  const searchable = label.replace(/[-—–－_·:：/|｜【】[\]《》〈〉（）()](?=chapter\s)/giu, ' ')
+  const marker = findChapterMarker(searchable)
   if (!marker || label[marker.end] === '的') return undefined
   if (!Number.isSafeInteger(marker.number) || marker.number < 1) return undefined
-  if (marker.index > 0 && !/[\s\-—–_·:：/|｜【】[\]《》〈〉（）()]$/u.test(label.slice(0, marker.index))) {
+  if (marker.index > 0 && !/[\s\-—–－_·:：/|｜【】[\]《》〈〉（）()]$/u.test(label.slice(0, marker.index))) {
     return undefined
   }
   const markerText = label.slice(marker.index, marker.end).trim()
@@ -478,8 +480,21 @@ function bodyLinesExcludingHeadings(
 }
 
 function isFrontMatterMetaLine(line: string): boolean {
-  return FRONT_MATTER_BOILERPLATE_LINE.test(line)
-    || (FRONT_MATTER_LABEL_LINE.test(line) && countDraftUnits(line) <= 30)
+  let nonMetaUnits = 0
+  const unquoted = line.replace(QUOTED_SPAN, (quoted) => {
+    if (!FRONT_MATTER_BOILERPLATE_LINE.test(quoted)) nonMetaUnits += countDraftUnits(quoted)
+    return ''
+  })
+  if (FRONT_MATTER_BOILERPLATE_LINE.test(unquoted)) {
+    for (const sentence of unquoted.split(/(?<=[。！？!?])|(?<=[.!?])\s+/u)) {
+      const trimmed = sentence.trim()
+      if (trimmed && !FRONT_MATTER_BOILERPLATE_LINE.test(trimmed) && !FRONT_MATTER_LABEL_LINE.test(trimmed) && !SHORT_METADATA_KV_LINE.test(trimmed)) {
+        nonMetaUnits += countDraftUnits(trimmed)
+      }
+    }
+    return nonMetaUnits < 20
+  }
+  return FRONT_MATTER_LABEL_LINE.test(line) && countDraftUnits(line) <= 30
 }
 
 function hasSubstantiveProse(
@@ -636,14 +651,16 @@ function resolveChapterTitleAndContent(
   if (author || !docTitle) {
     return { title: firstHeading || docTitle, content: body, headings: [...bodyHeadings] }
   }
-  if (firstHeading && extractNumberedTitleSegment(firstHeading)) {
+  const docNumbered = extractNumberedTitleSegment(docTitle)
+  const firstHeadingNumbered = firstHeading ? extractNumberedTitleSegment(firstHeading) : undefined
+  const firstHeadingAtStart = Boolean(bodyHeadings[0]) && body.slice(0, bodyHeadings[0]!.offset).trim() === ''
+  if (firstHeadingNumbered && (firstHeadingAtStart || !docNumbered || firstHeadingNumbered.number === docNumbered.number)) {
     return { title: firstHeading, content: body, headings: [...bodyHeadings] }
   }
-  const docNumbered = extractNumberedTitleSegment(docTitle)
   if (!docNumbered) {
     return { title: firstHeading || docTitle, content: body, headings: [...bodyHeadings] }
   }
-  if (!firstHeadingObj || firstHeadingObj.level > 1) {
+  if (!firstHeadingObj || firstHeadingObj.level > 1 || !firstHeadingAtStart) {
     const resolvedTitle = docNumbered.segment
     const hasMore = remainingHasChapterWithBody(body, new Set(bodyHeadings.map(heading => heading.offset)), docNumbered.number)
     return {

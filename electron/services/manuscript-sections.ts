@@ -683,12 +683,7 @@ function stripPagekinExportFrontMatter(
       && firstLineHeading.number !== undefined
       && !/^={2,}$/u.test(secondLine)
     const allowedHeader = headerHeading === undefined
-      || (
-        equals.length === bookTitle.length * 2
-        && headerHeading.number !== undefined
-        && firstLineHeading?.number !== undefined
-        && firstLineHeading.number <= headerHeading.number
-      )
+      || (equals.length === bookTitle.length * 2 && secondLine === '')
     if (bookTitle && !/^=+$/u.test(bookTitle) && validChapterAfter && allowedHeader) {
       return { content: afterBanner, matchedMergedMdExport: false }
     }
@@ -805,7 +800,6 @@ function splitReferenceStream(
       markdownCount++
       if (hasBlankPadding(heading)) markdownUsesBlankLines = true
     } else if (heading.weak) {
-      if (markdownCount > 0) continue
       if (
         epubOwnedWeakHeading
         && (heading.offset !== 0 || heading.number !== epubOwnedWeakHeading.number || heading.title !== epubOwnedWeakHeading.title)
@@ -823,7 +817,16 @@ function splitReferenceStream(
       const blankBefore = hasBlankLineBefore(normalized, heading.offset)
       const blankAfter = hasBlankLineAfter(normalized, heading.bodyOffset)
       const chained = current?.number !== undefined && heading.number === current.number + 1 && nextHeading?.number === heading.number + 1
-      if (
+      if (markdownCount > 0) {
+        const nextValid = chained && nextHeading !== undefined
+          && (!nextHeading.weak || (blankAfter && (!markdownUsesBlankLines || hasBlankLineBefore(normalized, nextHeading.offset))))
+        if (
+          current?.number === undefined
+          || heading.number !== current.number + 1
+          || (!nextValid && (nextHeading || !blankBefore || !blankAfter))
+          || (markdownUsesBlankLines && !blankBefore)
+        ) continue
+      } else if (
         !chained
         && ((plainUsesBlankBefore && !blankBefore) || (plainUsesBlankAfter && !blankBefore && !blankAfter))
       ) continue
