@@ -83,7 +83,7 @@ import type {
 import type { AuthorManuscriptImportPreview } from '../../src/shared/author-manuscript-import'
 import { getCurrentProjectPath, getProjectDb } from '../database'
 import { readPortableRuntimeFreeze } from '../services/portable-runtime-freeze'
-import { GenerationRunRepository } from './generation-run-repository'
+import { GenerationRunRepository, type ImportBlueprintLedgerState } from './generation-run-repository'
 import { runIndexOf } from './generation-run-index'
 import { importSlotClick } from '../services/import-generation-source'
 import type { ImportGenerationSlot } from '../../src/shared/import-generation'
@@ -787,10 +787,10 @@ function blueprintLedgerState(
   row: ImportRunRow,
   completedBlueprintBatches: readonly string[],
   preparedBlueprints: readonly string[],
-): { splitBatches: Record<string, number>; activeBatch?: string } {
+): ImportBlueprintLedgerState {
   const hasRuns = db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_runs'").get()
   const hasRoots = db().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_roots'").get()
-  if (!hasRuns || !hasRoots) return { splitBatches: {} }
+  if (!hasRuns || !hasRoots) return { splitBatches: {}, downscaledBatchCaps: {} }
   return new GenerationRunRepository(() => db()).importBlueprintLedgerState(
     row.id,
     completedBlueprintBatches,
@@ -831,6 +831,9 @@ function rowToSnapshot(row: ImportRunRow, options?: { includeBlueprintLedger?: b
     completedBatches: completed,
     ...(preparedBlueprints.length > 0 ? { preparedBlueprintBatches: preparedBlueprints } : {}),
     ...(ledgerState && Object.keys(ledgerState.splitBatches).length > 0 ? { splitBlueprintBatches: ledgerState.splitBatches } : {}),
+    ...(ledgerState && Object.keys(ledgerState.downscaledBatchCaps).length > 0
+      ? { downscaledBlueprintBatchCaps: ledgerState.downscaledBatchCaps }
+      : {}),
     ...(ledgerState?.activeBatch ? { activeBlueprintBatch: ledgerState.activeBatch } : {}),
     ...(lastFailure ? { lastFailure } : {}),
     resumable: row.resumable === 1,
