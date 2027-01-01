@@ -63,9 +63,9 @@ const MAX_SCALED_QUANTITY = BigInt(MAX_SAFE_QUANTITY) * QUANTITY_SCALE
 const DECIMAL_NUMBER_PATTERN = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/u
 const GROUPED_DECIMAL_PATTERN = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u
 const MAX_UNIT_LENGTH = 48
-const UNIT_START_SOURCE = '[^\\d\\s.,+、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]'
-const UNIT_REST_SOURCE = '[^\\d\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]*'
-const UNIT_SEGMENT_SOURCE = '[^\\d\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]+'
+const UNIT_START_SOURCE = '[^\\p{Nd}\\s.,+、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]'
+const UNIT_REST_SOURCE = '[^\\p{Nd}\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]*'
+const UNIT_SEGMENT_SOURCE = '[^\\p{Nd}\\s、，,;；：:—\\-()（）【】\\[\\]\\r\\n"]+'
 const UNIT_PATTERN_SOURCE = `${UNIT_START_SOURCE}${UNIT_REST_SOURCE}(?:\\s+${UNIT_SEGMENT_SOURCE})*`
 const VALID_UNIT_PATTERN = new RegExp(`^${UNIT_PATTERN_SOURCE}$`, 'u')
 const QUANTITY_DETAIL_PATTERN = new RegExp(
@@ -308,36 +308,26 @@ function parseDeltaScaled(raw: unknown): bigint | undefined | null {
 }
 
 const ALLOWED_KEY_ITEM_DELTA_KEYS = new Set(['op', 'item', 'detail', 'quantity', 'delta', 'unit'])
+const UNICODE_DIGIT_PATTERN = /\p{Nd}/u
 const isPopulatedUnknown = (value: unknown): boolean => value != null && (typeof value !== 'string' || value.trim() !== '')
 
 function isNumericDetail(value: string): boolean {
   const normalized = value.replace(/[０-９＋－．，]/gu, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
   const target = extractSingleBalancedParenGroup(normalized) || normalized
-  return DECIMAL_NUMBER_PATTERN.test(target)
-    || GROUPED_DECIMAL_PATTERN.test(target)
-    || parseQuantityDetailScaled(target) !== null
-    || (/^[+-]\d/u.test(target) && parseQuantityDetailScaled(target.slice(1)) !== null)
+  return DECIMAL_NUMBER_PATTERN.test(target) || GROUPED_DECIMAL_PATTERN.test(target)
+    || parseQuantityDetailScaled(target) !== null || (/^[+-]\d/u.test(target) && parseQuantityDetailScaled(target.slice(1)) !== null)
 }
 
-function splitAnnotatedUnit(canonical: string): { unit: string; note: string; numericNote: boolean } | null {
+function splitAnnotatedUnit(canonical: string): { unit: string; note: string } | null {
   const split = splitTrailingDetail(canonical)
-  if (!split) return null
-  const mainUnit = canonicalizeUnit(split.item)
-  if (!mainUnit || !isValidUnit(mainUnit)) return null
-  const rawNote = sanitizeDetail(split.detail)
-  if (!rawNote) return null
-  const numericNote = isNumericDetail(rawNote)
-  const note = numericNote
-    ? (CJK_PATTERN.test(rawNote) ? `（${rawNote}）` : `(${rawNote})`)
-    : rawNote
-  return { unit: mainUnit, note, numericNote }
+  const mainUnit = split ? canonicalizeUnit(split.item) : undefined
+  const rawNote = split && mainUnit && isValidUnit(mainUnit) ? sanitizeDetail(split.detail) : undefined
+  if (!mainUnit || !rawNote) return null
+  return { unit: mainUnit, note: isNumericDetail(rawNote) ? (CJK_PATTERN.test(rawNote) ? `（${rawNote}）` : `(${rawNote})`) : rawNote }
 }
 
-function mergeDegradedUnit(detail: string | undefined, unit: string): string {
-  if (!detail) return unit
-  if (detail.includes(unit)) return detail
-  return `${detail}${CJK_PATTERN.test(detail) || CJK_PATTERN.test(unit) ? '；' : '; '}${unit}`
-}
+const mergeDegradedUnit = (detail: string | undefined, unit: string): string =>
+  !detail ? unit : detail.includes(unit) ? detail : `${detail}${CJK_PATTERN.test(detail) || CJK_PATTERN.test(unit) ? '；' : '; '}${unit}`
 
 export function parseKeyItemsDelta(
   raw: unknown,
@@ -385,7 +375,7 @@ export function parseKeyItemsDelta(
       } else if (typeof entry.detail === 'string') {
         const trimmed = entry.detail.trim()
         if (trimmed) {
-          if (rejectAmbiguousNumericLoss && isNumericDetail(trimmed)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
+          if (rejectAmbiguousNumericLoss && UNICODE_DIGIT_PATTERN.test(trimmed)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
           detail = trimmed
         }
       } else {
@@ -402,14 +392,13 @@ export function parseKeyItemsDelta(
         } else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
           const annotated = splitAnnotatedUnit(canonical)
           if (annotated) {
-            if (rejectAmbiguousNumericLoss && annotated.numericNote) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
+            if (rejectAmbiguousNumericLoss && UNICODE_DIGIT_PATTERN.test(annotated.note)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
             unit = annotated.unit
             detail = mergeDegradedUnit(detail, annotated.note)
           } else if (!hasNumericAmount) {
             const degraded = sanitizeDetail(canonical)
-            if (!degraded || isNumericDetail(degraded)) {
-              failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit cannot be safely downgraded')
-            }
+            if (rejectAmbiguousNumericLoss && degraded && UNICODE_DIGIT_PATTERN.test(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
+            if (!degraded || isNumericDetail(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit cannot be safely downgraded')
             detail = mergeDegradedUnit(detail, degraded)
           } else {
             failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit for numeric quantity or delta')

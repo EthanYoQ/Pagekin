@@ -1708,6 +1708,84 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(quotedNormal.updates[0]!.currentState.keyItems).toBe('"Washington, D.C. map", hat')
     expect(applyKeyItemsDelta(quotedNormal.updates[0]!.currentState.keyItems!, [{ op: 'remove', item: 'Washington, D.C. map' }])).toBe('hat')
   })
+
+  it('围栏 JSON 提取尊重 JSON 字符串内部字面量三反引号并兼容历史封存重放与竞争信封拦截', () => {
+    const content = 'Alice saw ``` there.'
+    const ctx = makeContext(content)
+    const rawJson = JSON.stringify({
+      updates: [{
+        characterId: 'char-lin',
+        currentState: { location: 'home', recentEvents: 'saw ``` and "```"' },
+        evidence: { start: 0, end: content.length, text: content },
+      }],
+    })
+
+    expect(parseFinalizedCharacterStateResponse(rawJson, ctx).updates[0]!.evidence.text).toBe(content)
+
+    const fencedJson = `\`\`\`json\n${rawJson}\n\`\`\``
+    const fencedBare = `\`\`\`\n${rawJson}\n\`\`\``
+    const fencedFourTicks = `\`\`\`\`json\n${rawJson}\n\`\`\`\``
+    const fencedTrailingComma = [
+      '```json',
+      '{',
+      '  "updates": [',
+      '    {',
+      '      "characterId": "char-lin",',
+      '      "currentState": { "location": "home", },',
+      `      "evidence": { "text": ${JSON.stringify(content)}, },`,
+      '    },',
+      '  ],',
+      '}',
+      '```',
+    ].join('\n')
+
+    for (const payload of [fencedJson, fencedBare, fencedFourTicks, fencedTrailingComma]) {
+      const parsed = parseFinalizedCharacterStateResponse(payload, ctx)
+      expect(parsed.updates, payload).toHaveLength(1)
+      expect(parsed.updates[0]!.evidence, payload).toEqual({ start: 0, end: content.length, text: content })
+    }
+
+    const legacyReplayed = parseFinalizedCharacterStateResponse(fencedJson, ctx, { legacySealedReplay: true })
+    expect(legacyReplayed.updates).toHaveLength(1)
+    expect(legacyReplayed.updates[0]!.evidence).toEqual({ start: 0, end: content.length, text: content })
+
+    const thinkContent = 'Alice saw ``` and <think>note</think> there.'
+    const thinkCtx = makeContext(thinkContent)
+    const fencedWithThink = [
+      '<think>outer plan</think>',
+      '```json',
+      JSON.stringify({
+        updates: [{
+          characterId: 'char-lin',
+          currentState: { recentEvents: 'saw ``` and <think>note</think>' },
+          evidence: { text: thinkContent },
+        }],
+      }),
+      '```',
+      '<think>trailing note</think>',
+    ].join('\n')
+    const parsedWithThink = parseFinalizedCharacterStateResponse(fencedWithThink, thinkCtx)
+    expect(parsedWithThink.updates[0]!.currentState.recentEvents).toBe('saw ``` and <think>note</think>')
+    expect(parsedWithThink.updates[0]!.evidence.text).toBe(thinkContent)
+
+    const unfencedContent = 'Alice saw ``` {"a":1} ``` there.'
+    const unfencedCtx = makeContext(unfencedContent)
+    const unfencedWithPrefix = `以下是结果：\n${JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: 'home' }, evidence: { text: unfencedContent } }],
+    })}`
+    expect(parseFinalizedCharacterStateResponse(unfencedWithPrefix, unfencedCtx).updates[0]!.evidence.text).toBe(unfencedContent)
+
+    const proseBraceWrappedFence = `说明：{开始\n${fencedJson}\n说明：结束}`
+    expect(parseFinalizedCharacterStateResponse(proseBraceWrappedFence, ctx).updates[0]!.evidence.text).toBe(content)
+
+    const competingTwoFences = `${fencedJson}\n\`\`\`json\n{"updates":[]}\n\`\`\``
+    const competingOutside = `${fencedJson}\n{"updates":[]}`
+    const brokenInnerQuoteFence = '```json\n{"updates":[{"characterId":"char-lin","currentState":{"recentEvents":"say "hi""},"evidence":{"text":"Alice saw ``` there."}}]}\n```'
+    const twoObjectsOneFence = `\`\`\`json\n${rawJson}\n{"updates":[]}\n\`\`\``
+    for (const bad of [competingTwoFences, competingOutside, brokenInnerQuoteFence, twoObjectsOneFence]) {
+      expect(() => parseFinalizedCharacterStateResponse(bad, ctx), bad).toThrow(SyntaxError)
+    }
+  })
 })
 
 describe('#1642 目标 3：7 类校验错误人话拆分、细分诊断与 MANUAL_ONLY_RETRY_CODES', () => {

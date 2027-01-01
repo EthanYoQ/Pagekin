@@ -734,6 +734,8 @@ describe('character-key-items-merge', () => {
     }
     for (const unit of ['(2)', '（2颗）']) {
       expect(() => parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit }], 0))
+        .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].unit', detail: 'consume numeric detail requires explicit quantity or delta' }))
+      expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '回春丹', unit }], 0))
         .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].unit', detail: 'invalid unit cannot be safely downgraded' }))
     }
     expect(parseKeyItemsDelta([{ op: 'consume', item: '回春丹', unit: '（上品）' }], 0))
@@ -802,6 +804,8 @@ describe('character-key-items-merge', () => {
         .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].detail', detail: 'consume numeric detail requires explicit quantity or delta' }))
     }
     expect(() => parseKeyItemsDelta([{ op: 'consume', item: 'coins', unit: '（２）' }], 0))
+      .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].unit', detail: 'consume numeric detail requires explicit quantity or delta' }))
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: 'coins', unit: '（２）' }], 0))
       .toThrow(expect.objectContaining({ field: 'keyItemsDelta[0].unit', detail: 'invalid unit cannot be safely downgraded' }))
 
     expect(parseKeyItemsDelta([{ op: 'remove', item: 'coins', detail: '2' }], 0, { legacySealedReplay: true }))
@@ -820,5 +824,65 @@ describe('character-key-items-merge', () => {
       .toEqual([{ op: 'remove', item: 'coins', detail: '遗失于北塔' }])
     expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', unit: '枚（旧铸）' }], 0))
       .toEqual([{ op: 'remove', item: 'coins', unit: '枚', detail: '旧铸' }])
+  })
+
+  it('VALID_UNIT_PATTERN 拦截所有 Unicode 数字 unit 且损耗操作统一按 /\\p{Nd}/u 拒收含数字部分损耗描述', () => {
+    for (const [entry, expectedField, expectedDetail] of [
+      [{ op: 'drop', item: 'coins', unit: '２枚' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'remove', item: 'coins', unit: '２枚' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'lose', item: 'coins', unit: '枚２' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', unit: '٢枚' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', unit: '约2枚' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', unit: '2 of 10' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', unit: '2/10' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', unit: '枚（2/10）' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', unit: '枚（约2枚）' }, 'keyItemsDelta[0].unit', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', detail: '2 of 10' }, 'keyItemsDelta[0].detail', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'lose', item: 'coins', detail: '2/10' }, 'keyItemsDelta[0].detail', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'remove', item: 'coins', detail: '约2颗' }, 'keyItemsDelta[0].detail', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'remove', item: 'coins', detail: 'lost 2 coins' }, 'keyItemsDelta[0].detail', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: 'coins', detail: '２／１０' }, 'keyItemsDelta[0].detail', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'consume', item: 'coins', unit: '２枚' }, 'keyItemsDelta[0].unit', 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'consume', item: 'coins', unit: '约2枚' }, 'keyItemsDelta[0].unit', 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'consume', item: 'coins', unit: '枚（2/10）' }, 'keyItemsDelta[0].unit', 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'consume', item: 'coins', detail: '2 of 10' }, 'keyItemsDelta[0].detail', 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'consume', item: 'coins', detail: '2/10' }, 'keyItemsDelta[0].detail', 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'consume', item: 'coins', detail: '约2颗' }, 'keyItemsDelta[0].detail', 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'consume', item: 'coins', detail: 'lost 2 coins' }, 'keyItemsDelta[0].detail', 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'acquire', item: 'coins', quantity: 5, unit: '２枚' }, 'keyItemsDelta[0].unit', 'invalid unit for numeric quantity or delta'],
+      [{ op: 'acquire', item: 'coins', unit: '２枚' }, 'keyItemsDelta[0].unit', 'invalid unit cannot be safely downgraded'],
+    ] as const) {
+      let caught: unknown
+      try {
+        parseKeyItemsDelta([entry], 0)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, JSON.stringify(entry)).toBeInstanceOf(FinalizedKeyItemFieldError)
+      expect(caught, JSON.stringify(entry)).toMatchObject({
+        updateIndex: 0,
+        itemIndex: 0,
+        field: expectedField,
+        detail: expectedDetail,
+      })
+    }
+
+    expect(applyKeyItemsDelta('coins (10), key', [{ op: 'remove', item: 'coins', unit: '２枚' }]))
+      .toBe('coins (10), key')
+
+    expect(parseKeyItemsDelta([{ op: 'consume', item: 'coins', delta: -2, detail: '2 of 10' }], 0))
+      .toEqual([{ op: 'consume', item: 'coins', delta: -2, detail: '2 of 10' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: 'coins', delta: -2, unit: '枚（2/10）' }], 0))
+      .toEqual([{ op: 'consume', item: 'coins', delta: -2, unit: '枚', detail: '2/10' }])
+    expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', detail: '2 of 10' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '2 of 10' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', detail: '2/10' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '2/10' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: 'coins', detail: '约2颗' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'consume', item: 'coins', detail: '约2颗' }])
+    expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', unit: '枚（2/10）' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', unit: '枚', detail: '2/10' }])
+    expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', detail: 'lost in tower' }], 0))
+      .toEqual([{ op: 'remove', item: 'coins', detail: 'lost in tower' }])
   })
 })

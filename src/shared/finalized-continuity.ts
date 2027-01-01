@@ -355,9 +355,7 @@ const LATIN_WORD_EDGE_START = /^[\p{Script=Latin}0-9_]/u
 const LATIN_WORD_EDGE_END = /[\p{Script=Latin}0-9_]$/u
 const HAS_LATIN_OR_DIGIT = /[\p{Script=Latin}0-9]/u
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-}
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 
 function buildNameMatcher(name: string): (paragraphText: string) => boolean {
   if (!HAS_LATIN_OR_DIGIT.test(name)) return paragraphText => paragraphText.includes(name)
@@ -601,6 +599,33 @@ function tryParseJsonLoose(text: string): { ok: true; value: unknown } | { ok: f
 const normalizeEmptyEnvelope = (value: unknown): unknown =>
   Array.isArray(value) && value.length === 0 ? { updates: [] } : value
 
+const CODE_FENCE_OPEN_STICKY = /(`{3,})(?:json(?![a-z0-9_-]))?\s*/iuy
+
+function findCodeFenceBlock(
+  source: string, openStart: number, budget: ScanWorkBudget,
+): { body: string; start: number; end: number } | undefined {
+  CODE_FENCE_OPEN_STICKY.lastIndex = openStart
+  const open = CODE_FENCE_OPEN_STICKY.exec(source)
+  if (!open) return undefined
+  const marker = open[1]!
+  const bodyStart = openStart + open[0].length
+  let searchFrom = bodyStart
+  const first = source[bodyStart]
+  if (first === '{' || first === '[') {
+    const jsonEnd = findBalancedJsonEnd(source, bodyStart, budget)
+    if (budget.exceeded) return undefined
+    if (jsonEnd !== undefined) {
+      let pos = jsonEnd + 1
+      while (pos < source.length && /\s/u.test(source[pos]!)) pos += 1
+      if (source.startsWith(marker, pos)) return { body: source.slice(bodyStart, jsonEnd + 1), start: openStart, end: pos + marker.length }
+      searchFrom = pos
+    }
+  }
+  const close = source.indexOf(marker, searchFrom)
+  if (close === -1) return undefined
+  return { body: source.slice(bodyStart, close).trim(), start: openStart, end: close + marker.length }
+}
+
 const THINK_LEADING_STICKY = /\s*<think>[\s\S]*?<\/think>\s*/iuy
 const THINK_OPEN_LEADING_STICKY = /\s*<think>/iuy
 const THINK_OPEN_STICKY = /<think>/iuy
@@ -634,9 +659,10 @@ function stripOuterThinking(text: string, budget: ScanWorkBudget): string | unde
   let out = ''
   for (let i = 0; i < current.length;) {
     if (current.startsWith('```', i)) {
-      const fenceEnd = current.indexOf('```', i + 3)
-      if (fenceEnd === -1) { out += current.slice(i); break }
-      out += current.slice(i, fenceEnd + 3); i = fenceEnd + 3; continue
+      const fence = findCodeFenceBlock(current, i, budget)
+      if (budget.exceeded) return undefined
+      if (!fence) { out += current.slice(i); break }
+      out += current.slice(i, fence.end); i = fence.end; continue
     }
     const ch = current[i]!
     if (ch === '{' || ch === '[') {
@@ -717,14 +743,36 @@ function extractEnvelopeCandidates(
   const direct = directFailure ?? tryParseJsonLoose(source)
   if (direct.ok) return { ok: true, value: normalizeEmptyEnvelope(direct.value) }
   const fencedCandidates: Array<{ value: unknown; start: number; end: number }> = []
-  for (const fence of source.matchAll(/```(?:json)?\s*\n?([\s\S]*?)```/giu)) {
-    const body = fence[1]?.trim()
-    if (!body) continue
-    const parsed = tryParseJsonLoose(body)
-    if (parsed.ok) fencedCandidates.push({ value: parsed.value, start: fence.index, end: fence.index + fence[0].length })
-    else if (JSON_CONTAINER_CHAR.test(body)) return { ok: false, error: direct.error }
+  for (let pos = 0; pos < source.length;) {
+    const open = source.indexOf('```', pos)
+    if (open === -1) break
+    let skipped = false
+    for (let bracePos = pos; bracePos < open;) {
+      const brace = source.indexOf('{', bracePos)
+      if (brace === -1 || brace > open) break
+      const end = findBalancedJsonEnd(source, brace, budget)
+      if (budget.exceeded) return { ok: false, error: direct.error }
+      if (end === undefined) { bracePos = brace + 1; continue }
+      if (end > open) {
+        if (!chargeScanBudget(budget, end - brace + 1)) return { ok: false, error: direct.error }
+        if (tryParseJsonLoose(source.slice(brace, end + 1)).ok) { pos = end + 1; skipped = true; break }
+        bracePos = brace + 1; continue
+      }
+      bracePos = end + 1
+    }
+    if (skipped) continue
+    const fence = findCodeFenceBlock(source, open, budget)
+    if (budget.exceeded) return { ok: false, error: direct.error }
+    if (!fence) break
+    pos = fence.end
+    if (!fence.body) continue
+    if (!chargeScanBudget(budget, fence.body.length + 1)) return { ok: false, error: direct.error }
+    const parsed = tryParseJsonLoose(fence.body)
+    if (parsed.ok) {
+      fencedCandidates.push({ value: parsed.value, start: fence.start, end: fence.end })
+      if (fencedCandidates.length > 1) return { ok: false, error: direct.error }
+    } else if (JSON_CONTAINER_CHAR.test(fence.body)) return { ok: false, error: direct.error }
   }
-  if (fencedCandidates.length > 1) return { ok: false, error: direct.error }
   if (fencedCandidates.length === 1) {
     const onlyFence = fencedCandidates[0]!
     const outsideScan = scanLooseJsonValues(`${source.slice(0, onlyFence.start)}\n${source.slice(onlyFence.end)}`, budget)
@@ -863,13 +911,8 @@ function extractNormalizedCurrentState(input: Record<string, unknown>, legacySea
 const isMatchingChapter = (value: unknown, expected: number): boolean =>
   value === expected || (typeof value === 'string' && value.trim() === String(expected))
 
-function splitRecentEventClauses(value: string): string[] {
-  return value.split(/[；;。]+/u).map(part => part.trim()).filter(Boolean)
-}
-
-function normalizeRecentEventClause(clause: string): string {
-  return clause.replace(/[.]+$/u, '').replace(/\s+/gu, ' ').trim()
-}
+const splitRecentEventClauses = (value: string): string[] => value.split(/[；;。]+/u).map(part => part.trim()).filter(Boolean)
+const normalizeRecentEventClause = (clause: string): string => clause.replace(/[.]+$/u, '').replace(/\s+/gu, ' ').trim()
 
 function mergeRecentEvents(previous: string, incoming: string): string {
   const a = previous.trim(), b = incoming.trim()
@@ -903,47 +946,31 @@ type SameChapterMergeResult =
 
 function mergeSameChapterGroup(entries: readonly CollectedCharacterUpdate[]): SameChapterMergeResult {
   if (entries.length === 1) return { ok: true, update: entries[0]!.update }
-  const ordered = [...entries].sort(
-    (left, right) => left.update.evidence.start - right.update.evidence.start
-      || left.update.evidence.end - right.update.evidence.end,
-  )
+  const ordered = [...entries].sort((a, b) => a.update.evidence.start - b.update.evidence.start || a.update.evidence.end - b.update.evidence.end)
   const activeByField: Partial<Record<CharacterStateTextField, { end: number; value: string; entry: CollectedCharacterUpdate }>> = {}
   let firstItemEntry: CollectedCharacterUpdate | undefined
   const mergedState: FinalizedCharacterStateValues = {}
   let keyItemsDelta: CharacterKeyItemDelta[] | undefined
-
   for (const item of ordered) {
     const { update } = item
-    const hasItems = Object.hasOwn(update.currentState, 'keyItems') || Boolean(update.keyItemsDelta?.length)
-    if (hasItems) {
-      if (firstItemEntry) {
-        return { ok: false, conflictEntry: firstItemEntry.updateIndex > item.updateIndex ? firstItemEntry : item }
-      }
+    if (Object.hasOwn(update.currentState, 'keyItems') || Boolean(update.keyItemsDelta?.length)) {
+      if (firstItemEntry) return { ok: false, conflictEntry: firstItemEntry.updateIndex > item.updateIndex ? firstItemEntry : item }
       firstItemEntry = item
     }
     for (const field of CHARACTER_STATE_TEXT_FIELDS) {
       if (!Object.hasOwn(update.currentState, field)) continue
       const rawValue = update.currentState[field]!
       if (field === 'recentEvents') {
-        mergedState.recentEvents = mergedState.recentEvents !== undefined
-          ? mergeRecentEvents(mergedState.recentEvents, rawValue)
-          : rawValue
+        mergedState.recentEvents = mergedState.recentEvents !== undefined ? mergeRecentEvents(mergedState.recentEvents, rawValue) : rawValue
         continue
       }
       const trimmed = rawValue.trim()
       if (trimmed) {
         const active = activeByField[field]
         if (active && update.evidence.start < active.end) {
-          if (trimmed !== active.value) {
-            return { ok: false, conflictEntry: active.entry.updateIndex > item.updateIndex ? active.entry : item }
-          }
-          if (update.evidence.end > active.end) {
-            active.end = update.evidence.end
-            active.entry = item
-          }
-        } else {
-          activeByField[field] = { end: update.evidence.end, value: trimmed, entry: item }
-        }
+          if (trimmed !== active.value) return { ok: false, conflictEntry: active.entry.updateIndex > item.updateIndex ? active.entry : item }
+          if (update.evidence.end > active.end) { active.end = update.evidence.end; active.entry = item }
+        } else activeByField[field] = { end: update.evidence.end, value: trimmed, entry: item }
       }
       if (!trimmed && mergedState[field]?.trim()) continue
       mergedState[field] = rawValue
@@ -951,15 +978,7 @@ function mergeSameChapterGroup(entries: readonly CollectedCharacterUpdate[]): Sa
     if (update.keyItemsDelta?.length) keyItemsDelta = update.keyItemsDelta
   }
   const last = ordered[ordered.length - 1]!
-  return {
-    ok: true,
-    update: {
-      characterId: last.update.characterId,
-      currentState: mergedState,
-      ...(keyItemsDelta?.length ? { keyItemsDelta } : {}),
-      evidence: last.update.evidence,
-    },
-  }
+  return { ok: true, update: { characterId: last.update.characterId, currentState: mergedState, ...(keyItemsDelta?.length ? { keyItemsDelta } : {}), evidence: last.update.evidence } }
 }
 
 function parseRelationChanges(input: unknown, context: FinalizedCharacterContext, cache: EvidenceLocatorCache, legacySealedReplay: boolean): FinalizedRelationChange[] {
@@ -990,12 +1009,8 @@ function parseRelationChanges(input: unknown, context: FinalizedCharacterContext
 
 const KNOWN_RAW_STATE_KEYS: ReadonlySet<string> = new Set<string>([...CHARACTER_STATE_TEXT_FIELDS, 'updatedAtChapter'])
 const KNOWN_UPDATE_KEYS: ReadonlySet<string> = new Set<string>([
-  'characterId', 'character_id', 'id',
-  'name', 'characterName', 'character_name',
-  'currentState', 'keyItemsDelta',
-  'evidence', 'quote',
-  'newCharacterProfile', 'updatedAtChapter',
-  ...CHARACTER_STATE_TEXT_FIELDS,
+  'characterId', 'character_id', 'id', 'name', 'characterName', 'character_name',
+  'currentState', 'keyItemsDelta', 'evidence', 'quote', 'newCharacterProfile', 'updatedAtChapter', ...CHARACTER_STATE_TEXT_FIELDS,
 ])
 
 const UNKNOWN_VALUE_MAX_DEPTH = 64
@@ -1075,13 +1090,9 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(
 
     const extractedState = extractNormalizedCurrentState(input, legacySealedReplay)
     if (!extractedState.ok) {
-      if (extractedState.kind === 'conflict') {
-        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${extractedState.field}`, detail: `conflicting nested and flat "${extractedState.field}"` })
-      } else if (extractedState.kind === 'invalid-field') {
-        pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${extractedState.field}`, detail: 'invalid field value type' })
-      } else {
-        pushRejected('FINALIZED_CHARACTER_UPDATE_INVALID', 'update-invalid', { ...idMeta, field: 'currentState', detail: extractedState.kind === 'missing' ? 'missing currentState' : 'currentState must be an object' })
-      }
+      if (extractedState.kind === 'conflict') pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${extractedState.field}`, detail: `conflicting nested and flat "${extractedState.field}"` })
+      else if (extractedState.kind === 'invalid-field') pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...idMeta, field: `currentState.${extractedState.field}`, detail: 'invalid field value type' })
+      else pushRejected('FINALIZED_CHARACTER_UPDATE_INVALID', 'update-invalid', { ...idMeta, field: 'currentState', detail: extractedState.kind === 'missing' ? 'missing currentState' : 'currentState must be an object' })
       continue
     }
     const { currentState, rawState } = extractedState
@@ -1151,15 +1162,7 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(
     if (!merged.ok) {
       const { conflictEntry } = merged
       rejectedCharacterIds.add(characterId)
-      result.rejected.push({
-        updateIndex: conflictEntry.updateIndex,
-        code: 'FINALIZED_CHARACTER_DUPLICATE_ID',
-        reasonKind: 'duplicate-id',
-        ...conflictEntry.idMeta,
-        field: 'characterId',
-        detail: 'conflicting duplicate update',
-        rawSnippet: rejectedSnippetOf(conflictEntry.rawInput),
-      })
+      result.rejected.push({ updateIndex: conflictEntry.updateIndex, code: 'FINALIZED_CHARACTER_DUPLICATE_ID', reasonKind: 'duplicate-id', ...conflictEntry.idMeta, field: 'characterId', detail: 'conflicting duplicate update', rawSnippet: rejectedSnippetOf(conflictEntry.rawInput) })
       continue
     }
     if (!rejectedCharacterIds.has(characterId)) result.updates.push(merged.update)
