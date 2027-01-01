@@ -25,7 +25,7 @@ export function materialCharacterGroups(batch: CharacterProposalBatch): Material
     byMaterial.set(key, items)
   }
   return [...byMaterial.values()].flatMap(items => {
-    if (items.length < 2 || new Set(items.map(item => item.sourceId)).size !== items.length) return []
+    if (items.length < 2) return []
     const first = profile(items[0])
     return [{
       selectionKey: items[0].selectionKey, items,
@@ -63,7 +63,10 @@ function mergedCandidate({ items }: MaterialCharacterGroup): CharacterProposalIt
       variants.add(value.trim())
       values.set(key, variants)
     }
-    for (const edge of item.relationships) relationships.set(JSON.stringify([edge.targetName?.trim(), edge.relation]), edge)
+    for (const edge of item.relationships) {
+      const edgeKey = JSON.stringify([edge.targetName?.trim(), edge.relation])
+      if (!relationships.has(edgeKey)) relationships.set(edgeKey, edge)
+    }
   }
   for (const [key, variants] of values) Object.assign(fields, { [key]: [...variants].join('；') })
   return { ...items[0], fields, resolution: mergedResolution(items), relationships: [...relationships.values()] }

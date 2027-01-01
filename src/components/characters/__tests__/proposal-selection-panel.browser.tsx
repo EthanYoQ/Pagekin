@@ -79,13 +79,333 @@ it('同名资料有差异时先展示来源，作者确认合并后能核对两�
   expect(latest.relationships).toHaveLength(0)
 })
 
-it('一段有两位同名角色，另一段再出现同名时仍逐张确认', async () => {
-  const batch = materialBatch('旧港')
-  batch.items.push({ ...batch.items[0], selectionKey: 'third' })
+it('一段有两位同名角色，另一段再出现同名时归入同一分组并在对比区标明同段序号', async () => {
+  const batch = materialBatch('新港')
+  batch.items.splice(1, 0, {
+    ...batch.items[0],
+    selectionKey: 'slot-0b',
+    fields: { name: '周岚', role: 'antagonist', background: '旧港密探' },
+  })
   await renderMaterial(batch)
-  expect(host.querySelector('select[aria-label^="同名角色"]')).toBeNull()
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group).not.toBeNull()
+  expect(group?.value).toBe('')
+  expect(host.querySelector('summary')?.textContent).toBe('核对各条候选')
+  const entries = [...host.querySelectorAll('details[open] > div')].map(node => node.textContent)
+  expect(entries).toHaveLength(3)
+  expect(entries[0]).toContain('第 1 段 · 第 1 条 · 配角')
+  expect(entries[1]).toContain('第 1 段 · 第 2 条 · 反派')
+  expect(entries[2]).toContain('第 2 段 · 配角')
+  expect(entries[2]).not.toContain('第 2 段 · 第 1 条')
+
+  await changeMaterialMode('merge')
+  expect(host.textContent).toContain('已合并各条候选内容。定位沿用第一条，可在下方编辑')
+  expect(host.textContent).not.toContain('已合并各段内容')
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：slot-0"]')?.value).toBe('旧港；旧港密探；新港')
+  expect(latest.selections).toEqual([{ selectionKey: 'slot-0', action: 'create' }])
+
+  await changeMaterialMode('separate')
   expect(host.querySelectorAll('select[aria-label^="采用方式"]')).toHaveLength(3)
   expect(latest.selections.map(item => item.action)).toEqual(['create', 'create', 'create'])
+})
+
+it('单分片内返回两条同名候选时归入分组，三语展示同段序号、自然合并提示与分别保留区分', async () => {
+  const singleChunkBatch: CharacterProposalBatch = {
+    ...architectureBatch,
+    proposalBatchId: 'cpb:single-chunk-same-name',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run' },
+      artifacts: [],
+    },
+    items: [
+      {
+        selectionKey: '1:1:character:1',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'protagonist', background: '旧港测绘师' },
+        relationships: [{ targetName: '周岚', relation: '镜像' }, { targetName: '林岚', relation: '搭档' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:2',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'supporting', background: '北堤守夜人', notes: '持有旧钥匙' },
+        relationships: [{ targetName: '林岚', relation: '搭档' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        ...architectureBatch.items[0],
+        selectionKey: '1:1:character:3',
+        sourceId: '1:1',
+        relationships: [{ targetName: '周岚', relation: '旧识' }],
+      },
+    ],
+  }
+
+  await renderMaterial(singleChunkBatch)
+  const group = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')
+  expect(group).not.toBeNull()
+  expect(group?.value).toBe('')
+  const entries = [...host.querySelectorAll('details[open] > div')].map(node => node.textContent)
+  expect(entries).toHaveLength(2)
+  expect(entries[0]).toContain('第 1 段 · 第 1 条 · 主角')
+  expect(entries[0]).toContain('旧港测绘师')
+  expect(entries[1]).toContain('第 1 段 · 第 2 条 · 配角')
+  expect(entries[1]).toContain('北堤守夜人')
+  expect(entries[1]).toContain('持有旧钥匙')
+
+  await changeMaterialMode('merge')
+  expect(host.textContent).toContain('已合并各条候选内容。定位沿用第一条，可在下方编辑')
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：1:1:character:1"]')?.value).toBe('旧港测绘师；北堤守夜人')
+  const selfRelation = [...host.querySelectorAll('label')].find(label => label.textContent?.includes('周岚 → 周岚：镜像'))?.querySelector('input')
+  expect(selfRelation?.disabled).toBe(true)
+  expect(selfRelation?.checked).toBe(false)
+  const incomingRelation = [...host.querySelectorAll('label')].find(label => label.textContent?.includes('沈砚 → 周岚：旧识'))?.querySelector('input')
+  expect(incomingRelation?.disabled).toBe(false)
+  expect(incomingRelation?.checked).toBe(true)
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={singleChunkBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(host.textContent).toContain('Compare candidates')
+  expect(host.textContent).toContain('Passage 1 · #1')
+  expect(host.textContent).toContain('Passage 1 · #2')
+  expect(host.textContent).toContain('Details combined. The role comes from the first candidate. Edit it below.')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={singleChunkBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(host.textContent).toContain('各候補の内容を確認')
+  expect(host.textContent).toContain('第1部分・1件目')
+  expect(host.textContent).toContain('第1部分・2件目')
+  expect(host.textContent).toContain('各候補の内容をまとめました。最初の役割を使います。下で編集できます')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+    root.render(<MaterialHost batch={singleChunkBatch} />)
+  })
+  await changeMaterialMode('separate')
+  expect(host.querySelectorAll('select[aria-label^="采用方式"]')).toHaveLength(3)
+  expect(host.textContent).toContain('第 1 段 · 第 1 条 · 旧港测绘师')
+  expect(host.textContent).toContain('第 1 段 · 第 2 条 · 北堤守夜人')
+  const incomingSeparate = [...host.querySelectorAll('label')].find(label => label.textContent?.includes('沈砚 → 周岚：旧识'))?.querySelector('input')
+  expect(incomingSeparate?.disabled).toBe(true)
+  expect(incomingSeparate?.checked).toBe(false)
+})
+
+it('单分片内返回两条完全相同且无匹配的同名候选时默认建议合并', async () => {
+  const singleIdentical: CharacterProposalBatch = {
+    ...architectureBatch,
+    proposalBatchId: 'cpb:single-chunk-identical',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run' },
+      artifacts: [],
+    },
+    items: [0, 1].map(index => ({
+      selectionKey: `1:1:character:${index + 1}`,
+      sourceId: '1:1',
+      fields: { name: '周岚', role: 'supporting', background: '旧港' },
+      relationships: [{ targetName: '林岚', relation: '朋友' }],
+      resolution: { status: 'unresolved', candidateIds: [] },
+    })),
+  }
+  await renderMaterial(singleIdentical)
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚"]')?.value).toBe('merge')
+  expect(latest.selections).toEqual([{ selectionKey: '1:1:character:1', action: 'create' }])
+})
+
+it('纯跨分片同名候选仍保持简洁段号与跨段合并提示', async () => {
+  await mergeMaterial(materialBatch('新港'))
+  expect(host.querySelector('summary')?.textContent).toBe('核对各段资料')
+  expect(host.textContent).toContain('已合并各段内容。定位沿用第一段，可在下方编辑')
+  const crossEntries = [...host.querySelectorAll('details > div')].map(node => node.textContent)
+  expect(crossEntries[0]).toContain('第 1 段 · 配角')
+  expect(crossEntries[0]).not.toContain('第 1 条')
+  expect(crossEntries[1]).toContain('第 2 段 · 配角')
+})
+
+it('多份资料同时包含同名候选时，在三语对比区、分别保留/合并卡片与出边关系中保留来源文档标识', async () => {
+  const multiDocBatch: CharacterProposalBatch = {
+    ...architectureBatch,
+    proposalBatchId: 'cpb:multi-doc-same-name',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run' },
+      artifacts: [],
+    },
+    items: [
+      {
+        selectionKey: '1:1:character:1',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'protagonist', background: '旧港测绘师' },
+        relationships: [{ targetName: '林岚', relation: '搭档' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:2',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'supporting' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '2:1:character:1',
+        sourceId: '2:1',
+        fields: { name: '周岚', role: 'antagonist', background: '雾灯守夜人' },
+        relationships: [{ targetName: '林岚', relation: '线人' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '2:1:character:2',
+        sourceId: '2:1',
+        fields: { name: '周岚', role: 'minor' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:3',
+        sourceId: '1:1',
+        fields: { name: '陈九', role: 'supporting', background: '当铺掌柜' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:4',
+        sourceId: '1:1',
+        fields: { name: '陈九', role: 'antagonist', background: '码头暗桩' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+    ],
+  }
+
+  await renderMaterial(multiDocBatch)
+  const doc1Select = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚 · 资料 1"]')
+  const doc2Select = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚 · 资料 2"]')
+  const chenSelect = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陈九"]')
+  expect(doc1Select).not.toBeNull()
+  expect(doc2Select).not.toBeNull()
+  expect(chenSelect).not.toBeNull()
+  expect(host.textContent).toContain('资料 1 中有 2 条“周岚”的记录')
+  expect(host.textContent).toContain('资料 2 中有 2 条“周岚”的记录')
+  expect(host.textContent).toContain('同一份资料中有 2 条“陈九”的记录')
+  const detailGroups = [...host.querySelectorAll('details[open]')].map(node => node.textContent ?? '')
+  expect(detailGroups[0]).toContain('资料 1 · 第 1 段 · 第 1 条 · 主角')
+  expect(detailGroups[0]).toContain('资料 1 · 第 1 段 · 第 2 条 · 配角')
+  expect(detailGroups[1]).toContain('资料 2 · 第 1 段 · 第 1 条 · 反派')
+  expect(detailGroups[1]).toContain('资料 2 · 第 1 段 · 第 2 条 · 龙套')
+  expect(detailGroups[2]).toContain('第 1 段 · 第 1 条 · 配角')
+  expect(detailGroups[2]).not.toContain('资料 1')
+
+  await act(async () => {
+    doc1Select!.value = 'separate'
+    doc1Select!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await act(async () => {
+    doc2Select!.value = 'separate'
+    doc2Select!.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const subtitles = [...host.querySelectorAll('span.block.text-xs')].map(node => node.textContent)
+  expect(subtitles).toContain('资料 1 · 第 1 段 · 第 1 条 · 旧港测绘师')
+  expect(subtitles).toContain('资料 1 · 第 1 段 · 第 2 条')
+  expect(subtitles).toContain('资料 2 · 第 1 段 · 第 1 条 · 雾灯守夜人')
+  expect(subtitles).toContain('资料 2 · 第 1 段 · 第 2 条')
+  const relationTexts = [...host.querySelectorAll('label')].map(node => node.textContent)
+  expect(relationTexts).toContain('周岚 → 林岚：搭档 · 资料 1 · 第 1 段 · 第 1 条')
+  expect(relationTexts).toContain('周岚 → 林岚：线人 · 资料 2 · 第 1 段 · 第 1 条')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={multiDocBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(host.querySelector('select[aria-label="Same name: 周岚 · Document 1"]')).not.toBeNull()
+  expect(host.querySelector('select[aria-label="Same name: 周岚 · Document 2"]')).not.toBeNull()
+  expect(host.textContent).toContain('2 candidates named “周岚” in document 1')
+  expect(host.textContent).toContain('Document 1 · Passage 1 · #1 · 旧港测绘师')
+  expect(host.textContent).toContain('Document 2 · Passage 1 · #2')
+  expect(host.textContent).toContain('周岚 → 林岚：搭档 · Document 1 · Passage 1 · #1')
+  expect(host.textContent).toContain('周岚 → 林岚：线人 · Document 2 · Passage 1 · #1')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={multiDocBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(host.querySelector('select[aria-label="同名の人物：周岚・資料1"]')).not.toBeNull()
+  expect(host.textContent).toContain('資料1に「周岚」の候補が2件あります')
+  expect(host.textContent).toContain('資料1・第1部分・1件目 · 旧港测绘师')
+  expect(host.textContent).toContain('資料2・第1部分・2件目')
+  expect(host.textContent).toContain('周岚 → 林岚：搭档 · 資料1・第1部分・1件目')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+    root.render(<MaterialHost batch={multiDocBatch} />)
+  })
+  await act(async () => {
+    const first = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚 · 资料 1"]')!
+    first.value = 'merge'
+    first.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await act(async () => {
+    const second = host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：周岚 · 资料 2"]')!
+    second.value = 'merge'
+    second.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const mergedSubtitles = [...host.querySelectorAll('span.block.text-xs')].map(node => node.textContent)
+  expect(mergedSubtitles).toContain('资料 1 · 旧港测绘师')
+  expect(mergedSubtitles).toContain('资料 2 · 雾灯守夜人')
+  const mergedRelations = [...host.querySelectorAll('label')].map(node => node.textContent)
+  expect(mergedRelations).toContain('周岚 → 林岚：搭档 · 资料 1')
+  expect(mergedRelations).toContain('周岚 → 林岚：线人 · 资料 2')
+})
+
+it('一份资料含同名分组且另一份资料含单条同名候选时，两侧卡片与关系均标明来源文档', async () => {
+  const mixedDocBatch: CharacterProposalBatch = {
+    ...architectureBatch,
+    proposalBatchId: 'cpb:multi-doc-group-and-single',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run' },
+      artifacts: [],
+    },
+    items: [
+      {
+        selectionKey: '1:1:character:1',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'protagonist', background: '旧港测绘师' },
+        relationships: [{ targetName: '林岚', relation: '搭档' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '1:1:character:2',
+        sourceId: '1:1',
+        fields: { name: '周岚', role: 'supporting', background: '北堤守夜人' },
+        relationships: [],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+      {
+        selectionKey: '2:1:character:1',
+        sourceId: '2:1',
+        fields: { name: '周岚', role: 'minor' },
+        relationships: [{ targetName: '林岚', relation: '师徒' }],
+        resolution: { status: 'unresolved', candidateIds: [] },
+      },
+    ],
+  }
+
+  await renderMaterial(mixedDocBatch)
+  expect(host.querySelector('select[aria-label="同名角色：周岚 · 资料 1"]')).not.toBeNull()
+  expect(host.textContent).toContain('资料 1 · 第 1 段 · 第 1 条 · 主角')
+  const subtitles = [...host.querySelectorAll('span.block.text-xs')].map(node => node.textContent)
+  expect(subtitles).toContain('资料 2 · 第 1 段')
+  const relationTexts = [...host.querySelectorAll('label')].map(node => node.textContent)
+  expect(relationTexts).toContain('周岚 → 林岚：师徒 · 资料 2 · 第 1 段')
 })
 
 it.each(['approved', 'cancelled'] as const)('历史提案 %s 可查阅每段原始候选，不要求重新选择', async status => {

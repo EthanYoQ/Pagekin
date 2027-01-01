@@ -130,6 +130,45 @@ describe('workflow pause at a safe step boundary', () => {
     expect(executor).toHaveBeenCalledOnce()
   })
 
+  it('单分片内存在有差异的同名候选时，未决定分组前阻止继续确认', async () => {
+    const runId = 'single-chunk-pending'
+    const batch: CharacterProposalBatch = {
+      proposalBatchId: 'single-chunk-diff', revision: 0, status: 'pending-approval',
+      source: { kind: 'generation', inputKind: 'planning-material', artifacts: [],
+        handle: { epoch: 'e', projectId: 'test-project', runId, rootActionId: runId } },
+      items: [
+        { selectionKey: '1:1:character:1', sourceId: '1:1', fields: { name: '林岚', role: 'protagonist', background: '旧港' },
+          resolution: { status: 'unresolved', candidateIds: [] }, relationships: [] },
+        { selectionKey: '1:1:character:2', sourceId: '1:1', fields: { name: '林岚', role: 'supporting', background: '新港' },
+          resolution: { status: 'unresolved', candidateIds: [] }, relationships: [] },
+      ],
+    }
+    const workflow = useWorkflowStore.getState()
+    const executor = vi.fn(async () => '已采用')
+    const pending = workflow.startWorkflow({
+      runId, type: 'architecture_generation', title: '采用角色候选', projectPath, projectSession: frozenSession(),
+      steps: [{ name: { key: 'chapter.draft' }, executor: async (_step, context) => {
+        context.data.characterProposalBatch = batch
+      } }, { name: { key: 'chapter.draft' }, executor, requiresConfirmation: true }],
+    })
+    await vi.waitFor(() => expect(useWorkflowStore.getState().waitingRuns[runId]?.waitingForConfirm).toBe(true))
+    const initial = createCharacterProposalChoices(batch, [])
+    expect(workflow.setCharacterProposalChoices(runId, initial)).toBe(true)
+    workflow.confirmContinue(runId)
+    expect(useWorkflowStore.getState().waitingRuns[runId]?.waitingForConfirm).toBe(true)
+    expect(executor).not.toHaveBeenCalled()
+
+    const decided = {
+      ...initial,
+      materialGroups: [{ selectionKey: '1:1:character:1', mode: 'merge' as const }],
+      selections: [{ selectionKey: '1:1:character:1', action: 'create' as const }],
+    }
+    expect(workflow.setCharacterProposalChoices(runId, decided)).toBe(true)
+    workflow.confirmContinue(runId)
+    await pending
+    expect(executor).toHaveBeenCalledOnce()
+  })
+
   it('等待采用期间取消不会执行采用步骤', async () => {
     const executor = vi.fn(async () => '不应执行')
     const cancelMain = vi.fn().mockResolvedValue(undefined)
