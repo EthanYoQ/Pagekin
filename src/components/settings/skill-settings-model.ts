@@ -15,6 +15,7 @@ import {
   MAX_WRITING_SKILL_BYTES,
   MAX_WRITING_SKILL_HUMAN_NAME_LENGTH,
   WRITING_SKILL_STAGES,
+  writingSkillSuggestedStages,
   writingSkillSupportsLanguage,
   type CustomWritingSkillScope,
   type LocalWritingSkillInspection,
@@ -22,6 +23,7 @@ import {
   type RemoteWritingSkillInspection,
   type WritingSkillBundledFile,
   type WritingSkillCompatibilityReason,
+  type WritingSkillInspection,
   type WritingSkillPackageInspection,
   type WritingSkillStage,
 } from '../../shared/writing-skills'
@@ -357,6 +359,22 @@ export function scopeSegmentOptions(
 export function stageCopy(text: LocalizedText, stage: WritingSkillStage): string {
   const copy = STAGE_COPY[stage]
   return text(copy[0], copy[1], copy[2])
+}
+
+export function suggestedStagesCopy(
+  text: LocalizedText,
+  inspection: Pick<WritingSkillInspection, 'metadata' | 'suggestedStage'>,
+): string {
+  const separator = text('、', ', ', '・')
+  return writingSkillSuggestedStages(inspection).map(stage => stageCopy(text, stage)).join(separator)
+}
+
+export function bestForStagesCopy(
+  text: LocalizedText,
+  inspection: Pick<WritingSkillInspection, 'metadata' | 'suggestedStage'>,
+): string {
+  const label = suggestedStagesCopy(text, inspection)
+  return text(`适合 ${label}`, `Best for ${label}`, `${label}向け`)
 }
 
 export function formatCompatibilityReasons(reasons: readonly WritingSkillCompatibilityReason[], text: LocalizedText): string {

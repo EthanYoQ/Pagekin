@@ -502,6 +502,219 @@ describe('Unicode safe segments, directory slug derivation, and full Chinese wri
     })
   })
 
+  it('parses multi-stage frontmatter values into canonical stage lists while preserving single-stage shape', () => {
+    const commaSeparated = inspectWritingSkillMarkdown('---\nname: multi-stage\nstage: "planning, drafting"\n---\n守住因果与场景。')
+    expect(commaSeparated).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const chineseList = inspectLocalWritingSkill('---\n名称：跨阶段约束\n适用阶段：设定与规划、章节正文\n---\n保持连续性。')
+    expect(chineseList).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const flowSequence = inspectWritingSkillMarkdown('---\nname: reordered\nstage: [drafting, planning, drafting]\n---\nTrack beats.')
+    expect(flowSequence.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+
+    const allStages = inspectWritingSkillMarkdown('---\nname: universal\nstage: all\n---\nKeep voice steady.')
+    expect(allStages.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting', 'review', 'refinement'],
+    })
+
+    const chineseAllStages = inspectLocalWritingSkill('---\n名称：全流程\n阶段：全阶段\n---\n保持风格统一。')
+    expect(chineseAllStages.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting', 'review', 'refinement'],
+    })
+
+    const singleStage = inspectWritingSkillMarkdown('---\nname: single\nstage: drafting\n---\nFocus on action.')
+    expect(singleStage.metadata.stage).toBe('drafting')
+    expect('stages' in singleStage.metadata).toBe(false)
+
+    const invalidMixed = inspectWritingSkillMarkdown('---\nname: mixed\nstage: planning, unknown-stage\n---\nFocus on action.')
+    expect(invalidMixed.metadata.stage).toBeUndefined()
+    expect('stages' in invalidMixed.metadata).toBe(false)
+
+    const spacedAnd = inspectWritingSkillMarkdown('---\nname: spaced-and\nstage: planning  and  drafting\n---\nTrack continuity.')
+    expect(spacedAnd).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const upperAnd = inspectLocalWritingSkill('---\nname: upper-and\nstages: Drafting\t\tAND\t\tPlanning\n---\nTrack continuity.')
+    expect(upperAnd.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+  })
+
+  it('parses YAML block-style stage lists without swallowing sibling keys', () => {
+    const blockList = inspectLocalWritingSkill([
+      '---',
+      'name: block-stages',
+      'stages:',
+      '  - planning',
+      '  - drafting',
+      'language: en-US',
+      '---',
+      'Keep long-form continuity steady.',
+    ].join('\n'))
+    expect(blockList).toMatchObject({
+      compatible: true,
+      reasons: [],
+      suggestedStage: 'planning',
+      metadata: {
+        name: 'block-stages',
+        language: 'en-US',
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const indentlessWithTools = inspectWritingSkillMarkdown([
+      '---',
+      'name: indentless-stages',
+      'stages:',
+      '- drafting',
+      '- planning',
+      '- drafting',
+      'allowed-tools: Bash',
+      '---',
+      'Track beats.',
+    ].join('\n'))
+    expect(indentlessWithTools.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+    expect(indentlessWithTools.compatible).toBe(false)
+    expect(indentlessWithTools.reasons).toContain('tool-dependency')
+
+    const chineseBlockList = inspectLocalWritingSkill([
+      '---',
+      '名称：跨阶段约束',
+      '适用阶段： # 支持注释',
+      '  # 阶段列表',
+      '  - "章节正文"',
+      "  - '设定与规划' # 首阶段",
+      '语言：中文',
+      '---',
+      '保持连续性。',
+    ].join('\n'))
+    expect(chineseBlockList).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        name: '跨阶段约束',
+        language: 'zh-CN',
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const singleBlockStage = inspectWritingSkillMarkdown('---\nname: single-block\nstages:\n  - review\n---\nCheck prose.')
+    expect(singleBlockStage.metadata.stage).toBe('review')
+    expect('stages' in singleBlockStage.metadata).toBe(false)
+
+    const mixedInvalidBlock = inspectWritingSkillMarkdown('---\nname: mixed-block\nstages:\n  - planning\n  - unknown-stage\n---\nCheck prose.')
+    expect(mixedInvalidBlock.metadata.stage).toBeUndefined()
+    expect('stages' in mixedInvalidBlock.metadata).toBe(false)
+
+    const emptyStages = inspectWritingSkillMarkdown('---\nstages:\nname: empty-stages\n---\nCheck prose.')
+    expect(emptyStages.metadata.name).toBe('empty-stages')
+    expect(emptyStages.metadata.stage).toBeUndefined()
+  })
+
+  it('strips unquoted trailing YAML comments on inline stage declarations without stripping # inside quotes', () => {
+    const flowWithComment = inspectWritingSkillMarkdown('---\nname: flow-comment\nstages: [planning, drafting] # phases\n---\nKeep continuity steady.')
+    expect(flowWithComment).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const singleWithComment = inspectWritingSkillMarkdown('---\nname: single-comment\nstage: planning # main\n---\nKeep outline causal.')
+    expect(singleWithComment).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+      },
+    })
+    expect('stages' in singleWithComment.metadata).toBe(false)
+
+    const quotedWithComment = inspectLocalWritingSkill('---\n名称：引号注释\n适用阶段："设定, 正文" # phases\n---\n保持连续性。')
+    expect(quotedWithComment.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+
+    const chineseFlowWithComment = inspectLocalWritingSkill('---\n名称：中文流式注释\n阶段：[设定, 正文] # 双阶段\n---\n保持连续性。')
+    expect(chineseFlowWithComment.metadata).toMatchObject({
+      stage: 'planning',
+      stages: ['planning', 'drafting'],
+    })
+
+    const hashInsideDoubleQuotes = inspectWritingSkillMarkdown('---\nname: quoted-hash\nstage: "planning # literal" # comment\n---\nKeep prose concrete.')
+    expect(hashInsideDoubleQuotes.metadata.stage).toBeUndefined()
+    expect('stages' in hashInsideDoubleQuotes.metadata).toBe(false)
+
+    const hashInsideSingleQuotes = inspectWritingSkillMarkdown("---\nname: single-quoted-hash\nstage: 'planning # literal' # comment\n---\nKeep prose concrete.")
+    expect(hashInsideSingleQuotes.metadata.stage).toBeUndefined()
+    expect('stages' in hashInsideSingleQuotes.metadata).toBe(false)
+
+    const hashInsideBlockQuote = inspectWritingSkillMarkdown('---\nname: block-quoted-hash\nstages:\n  - "planning # literal" # comment\n  - drafting\n---\nKeep prose concrete.')
+    expect(hashInsideBlockQuote.metadata.stage).toBeUndefined()
+    expect('stages' in hashInsideBlockQuote.metadata).toBe(false)
+
+    const unspacedHash = inspectWritingSkillMarkdown('---\nname: unspaced-hash\nstage: planning#main\n---\nKeep prose concrete.')
+    expect(unspacedHash.metadata.stage).toBeUndefined()
+    expect('stages' in unspacedHash.metadata).toBe(false)
+  })
+
+  it('parses stage lists containing 60,000 consecutive spaces in linear time', () => {
+    const spaces = ' '.repeat(60_000)
+    const folded = inspectLocalWritingSkill(`---\nname: folded-spaces\nstage: >\n  planning${spaces}, drafting\n---\nKeep prose concrete.`)
+    expect(folded).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+
+    const inline = inspectWritingSkillMarkdown(`---\nname: inline-spaces\nstage: planning${spaces}, drafting\n---\nKeep prose concrete.`)
+    expect(inline).toMatchObject({
+      compatible: true,
+      suggestedStage: 'planning',
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    })
+  }, 500)
+
   it('does not misclassify Chinese craft metaphors like 工具人 or 叙事工具 as tool-dependency while still catching real tool instructions', () => {
     const craftProse = inspectInstalledWritingSkill(`---
 名称：去AI味叙事打磨

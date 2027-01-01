@@ -22,6 +22,7 @@ export interface WritingSkillMetadata {
   version?: string
   language: WritingSkillLanguage
   stage?: WritingSkillStage
+  stages?: readonly WritingSkillStage[]
 }
 
 export interface WritingSkillInspection {
@@ -403,6 +404,39 @@ export function resolveUniqueLegacyFrontmatterMatch<T>(
   return { status: 'missing' }
 }
 
+function stripTrailingYamlComment(value: string): string {
+  let quote: '"' | "'" | null = null
+  for (let index = 0; index < value.length; index++) {
+    const ch = value[index]
+    if (quote === '"') {
+      if (ch === '\\') {
+        index++
+      } else if (ch === '"') {
+        quote = null
+      }
+      continue
+    }
+    if (quote === "'") {
+      if (ch === "'") {
+        if (value[index + 1] === "'") {
+          index++
+        } else {
+          quote = null
+        }
+      }
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '#' && (index === 0 || /\s/u.test(value[index - 1] ?? ''))) {
+      return value.slice(0, index).trim()
+    }
+  }
+  return value.trim()
+}
+
 function unquote(value: string): string {
   const trimmed = value.trim()
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
@@ -428,6 +462,7 @@ const FRONTMATTER_KEY_ALIASES: Readonly<Record<string, string>> = {
   language: 'language',
   '语言': 'language',
   stage: 'stage',
+  stages: 'stage',
   '阶段': 'stage',
   '适用阶段': 'stage',
   version: 'version',
@@ -455,7 +490,7 @@ function parseFrontmatter(raw: string): { fields: Record<string, string>; conten
   const fields: Record<string, string> = {}
   const lines = match[1].split(/\r?\n/)
   for (let index = 0; index < lines.length; index++) {
-    const field = lines[index].match(/^(\s*)([^:#：][^:：]*)([:：])\s*(.*?)\s*$/u)
+    const field = lines[index].match(/^(\s*)([^:#：\s][^:：]*)([:：])\s*(.*)$/u)
     if (!field) continue
     const keyIndent = field[1].length
     const rawKey = field[2].trim().toLowerCase()
@@ -463,9 +498,29 @@ function parseFrontmatter(raw: string): { fields: Record<string, string>; conten
     const aliased = Object.hasOwn(FRONTMATTER_KEY_ALIASES, rawKey) ? FRONTMATTER_KEY_ALIASES[rawKey] : undefined
     if (separator === '：' && !aliased) continue
     const key = aliased ?? rawKey
-    const blockStyle = field[4].match(/^([>|])[+-0-9]*(?:\s+#.*)?$/u)?.[1]
+    const rawValue = field[4].trim()
+    const blockStyle = rawValue.match(/^([>|])[+-0-9]*(?:\s+#.*)?$/u)?.[1]
     if (!blockStyle) {
-      fields[key] = unquote(field[4])
+      if (key === 'stage' && (!rawValue || rawValue.startsWith('#'))) {
+        const items: string[] = []
+        while (index + 1 < lines.length) {
+          const nextLine = lines[index + 1]!
+          const trimmedNext = nextLine.trim()
+          if (!trimmedNext || trimmedNext.startsWith('#')) {
+            index++
+            continue
+          }
+          const nextIndent = nextLine.length - nextLine.trimStart().length
+          if (nextIndent < keyIndent || !/^-\s+/u.test(trimmedNext)) break
+          const rawItem = trimmedNext.slice(1).trim()
+          const item = unquote(stripTrailingYamlComment(rawItem))
+          if (item) items.push(item)
+          index++
+        }
+        fields[key] = items.join(', ')
+        continue
+      }
+      fields[key] = unquote(key === 'stage' ? stripTrailingYamlComment(rawValue) : rawValue)
       continue
     }
     const block: string[] = []
@@ -476,7 +531,7 @@ function parseFrontmatter(raw: string): { fields: Record<string, string>; conten
         index++
         continue
       }
-      const nextIndent = nextLine.match(/^(\s*)/u)?.[1].length ?? 0
+      const nextIndent = nextLine.length - nextLine.trimStart().length
       if (nextIndent <= keyIndent) break
       block.push(nextLine.trim())
       index++
@@ -683,14 +738,50 @@ const STAGE_ALIASES: Readonly<Record<string, WritingSkillStage>> = {
   '修稿与定稿前润色': 'refinement',
 }
 
+const ALL_STAGE_ALIASES = new Set(['all', '全部', '全阶段', '通用'])
+const STAGE_LIST_SEPARATOR = /[,，、;/／|+&]+| and |和/iu
+
 function normalizedLanguage(value: string | undefined): WritingSkillLanguage {
   const normalized = value?.trim().toLowerCase()
   return (normalized && Object.hasOwn(LANGUAGE_ALIASES, normalized)) ? LANGUAGE_ALIASES[normalized] : 'bilingual'
 }
 
-function normalizedStage(value: string | undefined): WritingSkillStage | undefined {
-  const normalized = value?.trim().toLowerCase()
-  return (normalized && Object.hasOwn(STAGE_ALIASES, normalized)) ? STAGE_ALIASES[normalized] : undefined
+function normalizedStages(value: string | undefined): WritingSkillStage[] {
+  const trimmed = value?.trim()
+  if (!trimmed) return []
+  const lower = trimmed.toLowerCase()
+  if (Object.hasOwn(STAGE_ALIASES, lower)) return [STAGE_ALIASES[lower]]
+  if (ALL_STAGE_ALIASES.has(lower)) return [...WRITING_SKILL_STAGES]
+
+  const unwrapped = trimmed.startsWith('[') && trimmed.endsWith(']')
+    ? trimmed.slice(1, -1).trim()
+    : trimmed
+  if (!unwrapped) return []
+
+  const parts = unwrapped
+    .replace(/\s+/gu, ' ')
+    .split(STAGE_LIST_SEPARATOR)
+    .map(part => unquote(part).trim().toLowerCase())
+    .filter(Boolean)
+  if (parts.length === 0) return []
+
+  const matched = new Set<WritingSkillStage>()
+  for (const part of parts) {
+    if (ALL_STAGE_ALIASES.has(part)) {
+      for (const stage of WRITING_SKILL_STAGES) matched.add(stage)
+      continue
+    }
+    if (!Object.hasOwn(STAGE_ALIASES, part)) return []
+    matched.add(STAGE_ALIASES[part])
+  }
+  return WRITING_SKILL_STAGES.filter(stage => matched.has(stage))
+}
+
+export function writingSkillSuggestedStages(
+  inspection: Pick<WritingSkillInspection, 'metadata' | 'suggestedStage'>,
+): readonly WritingSkillStage[] {
+  const explicit = inspection.metadata.stages
+  return explicit && explicit.length > 0 ? explicit : [inspection.suggestedStage]
 }
 
 const NON_AGENT_CHINESE_TOOL_SUFFIX = /(?:叙事|修辞|文学|写作|创作|描写|表达|表现|语言|剧情|情节|戏剧|烘托|铺垫|日常|交通|通讯|作案|防身|劳动|生产|照明|计时|测量|农家|随身)工具$/u
@@ -711,9 +802,8 @@ function hasChineseScriptDependency(content: string): boolean {
   return /(?<!像|像在|如同|仿佛)运行[^\n，。！？；：]{0,12}脚本/u.test(content)
 }
 
-function suggestedStage(fields: Record<string, string>, content: string): WritingSkillStage {
-  const explicit = normalizedStage(fields.stage)
-  if (explicit) return explicit
+function suggestedStage(explicitStages: readonly WritingSkillStage[], fields: Record<string, string>, content: string): WritingSkillStage {
+  if (explicitStages.length > 0) return explicitStages[0]
   const searchable = `${fields.name ?? ''} ${fields.description ?? ''} ${content.slice(0, 1000)}`.toLowerCase()
   if (/review|critique|审稿|审阅|检查/.test(searchable)) return 'review'
   if (/refin|polish|prose|润色|修稿|改写/.test(searchable)) return 'refinement'
@@ -760,7 +850,8 @@ function inspectSkill(raw: string, parsed: {
     || /\b(?:use|call|invoke)\s+(?:the\s+)?[a-z0-9_-]+\s+tools?\b/i.test(content)
     || hasChineseToolDependency(content)) reasons.add('tool-dependency')
 
-  const stage = suggestedStage(fields, content)
+  const explicitStages = normalizedStages(fields.stage)
+  const stage = suggestedStage(explicitStages, fields, content)
   return {
     metadata: {
       name,
@@ -768,7 +859,8 @@ function inspectSkill(raw: string, parsed: {
       description: fields.description || `Writing skill: ${name}`,
       version: fields.version,
       language: normalizedLanguage(fields.language),
-      stage: normalizedStage(fields.stage),
+      stage: explicitStages[0],
+      ...(explicitStages.length > 1 ? { stages: explicitStages } : {}),
     },
     content,
     compatible: reasons.size === 0,

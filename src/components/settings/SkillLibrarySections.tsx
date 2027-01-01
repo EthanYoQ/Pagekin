@@ -16,6 +16,7 @@ import { EmptyState } from '../ui/EmptyState'
 import { Menu, type MenuGroupSpec } from '../ui/Menu'
 import ProjectSettingsLock from './ProjectSettingsLock'
 import {
+  bestForStagesCopy,
   brokenBindingLabel,
   brokenBindingReason,
   canEditWritingSkillInPlace,
@@ -184,11 +185,7 @@ export function SkillLibrarySections({
                 : null
               const metaLine = [
                 languageLabel(skill.writingSkill.metadata.language, text),
-                text(
-                  `适合 ${stageCopy(text, skill.writingSkill.suggestedStage)}`,
-                  `Best for ${stageCopy(text, skill.writingSkill.suggestedStage)}`,
-                  `${stageCopy(text, skill.writingSkill.suggestedStage)}向け`,
-                ),
+                bestForStagesCopy(text, skill.writingSkill),
                 activeStageText,
               ].filter(Boolean).join(' · ')
 

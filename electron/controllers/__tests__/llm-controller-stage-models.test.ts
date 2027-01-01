@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
 vi.mock('../../utils/config-utils', () => ({
   MODELS_CONFIG_PATH: 'models.json',
   GLOBAL_CONFIG_PATH: 'config.json',
-  DEFAULT_GLOBAL_CONFIG: { theme: 'dark', defaultModelId: null, editorFontSize: 16, editorFontFamily: 'serif', autoSaveInterval: 30 },
+  DEFAULT_GLOBAL_CONFIG: { theme: 'dark', defaultModelId: null, editorFontSize: 16, editorFontFamily: 'serif' },
   readJsonFile: vi.fn((filePath: string, fallback: unknown) => structuredClone(mocks.files.get(filePath) ?? fallback)),
   tryReadJsonFile: vi.fn((filePath: string): ReadResult => {
     if (mocks.corrupt.has(filePath)) return { status: 'error', error: new Error('broken json') }

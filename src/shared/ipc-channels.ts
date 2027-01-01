@@ -288,7 +288,6 @@ export interface GlobalConfig {
   blueprintStateCheckAfterFinalize?: boolean
   editorFontSize: number
   editorFontFamily: string
-  autoSaveInterval: number
   dailyWordGoal?: number
   updatePreferences?: UpdatePreferences
   usageStats?: 'on' | 'off' | 'stopped'

@@ -250,11 +250,30 @@ it('pure builtin data keeps all eight skills bilingual, self-contained, and unde
     }
   }
 
+  const continuity = skillRegistry.getById('builtin:long-form-continuity')
+  expect(continuity).toMatchObject({
+    metadata: {
+      name: 'long-form-continuity',
+      displayName: '长篇连续性与场景推进',
+    },
+    writingSkill: {
+      suggestedStage: 'planning',
+      compatible: true,
+      metadata: {
+        stage: 'planning',
+        stages: ['planning', 'drafting'],
+      },
+    },
+  })
+  expect(readBuiltinWritingSkill('long-form-continuity', 'zh-CN')).toContain('stage: "planning, drafting"')
+  expect(readBuiltinWritingSkill('long-form-continuity', 'en-US')).toContain('stage: "planning, drafting"')
+
   const proseRefinement = skillRegistry.getById('builtin:natural-prose-refinement')
   expect(proseRefinement).toMatchObject({
     metadata: { version: '1.1.0', displayName: '自然语言润色' },
     writingSkill: { suggestedStage: 'refinement', compatible: true },
   })
+  expect(proseRefinement?.writingSkill.metadata && 'stages' in proseRefinement.writingSkill.metadata).toBe(false)
   const proseZh = readBuiltinWritingSkill('natural-prose-refinement', 'zh-CN')!
   const proseEn = readBuiltinWritingSkill('natural-prose-refinement', 'en-US')!
   for (const ruleHeading of ['机械重复', '台词解说', '套路化收束', '空泛总结', '修饰堆砌', '静态填充', '过度解释', '情绪直说']) {

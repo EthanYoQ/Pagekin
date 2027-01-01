@@ -1,8 +1,6 @@
 import {
-  readJsonFile,
+  readGlobalConfig,
   updateGlobalConfig,
-  GLOBAL_CONFIG_PATH,
-  DEFAULT_GLOBAL_CONFIG,
 } from '../utils/config-utils'
 import { GlobalConfig } from '../../src/shared/ipc-channels'
 import { handle } from '../ipc/handle'
@@ -10,7 +8,7 @@ import { applyNetworkProxy } from '../network-proxy'
 
 export function registerConfigController() {
   handle('config:get', async () => {
-    return readJsonFile<GlobalConfig>(GLOBAL_CONFIG_PATH, DEFAULT_GLOBAL_CONFIG)
+    return readGlobalConfig()
   })
 
   handle('config:set', async (_event, config: Partial<GlobalConfig>) => {
