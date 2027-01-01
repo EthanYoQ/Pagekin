@@ -16,6 +16,7 @@ import { readFrozenCharacterSnapshot } from '../../repositories/finalized-charac
 import { readCharacterContinuityNodes, readCharacterContinuityTimeline } from '../../repositories/character-continuity-repository'
 import { latestNodesBefore } from '../../../src/shared/character-continuity'
 import { commitAuthorCharacterRoster } from '../character-roster-author'
+import { hasRecordedFinalizedCharacterRepair, markFinalizedCharacterRepairHandled, upsertFinalizedCharacterRepair } from '../finalized-character-repair-store'
 import { getProjectDb } from '../../database'
 import { textHash, GenerationRunRepository } from '../../repositories/generation-run-repository'
 import { generationOutputContract } from '../../../src/shared/generation-owner-contract'
@@ -1812,5 +1813,72 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     })
     const freshAfterPromptChange = f.owner.beginFinalizationGeneration({ slot: notesSlot, modelId: 'model-b', refreshMode: true })
     expect(freshAfterPromptChange.view.handle.runId).not.toBe(notesRefreshBegin.view.handle.runId)
+  })
+
+  it('#1642 circuit-broken 与 chapter-failed 标记已处理后仍放行 refreshMode:true 重抽，且水位失效红线保持拒绝', async () => {
+    const f = createBookFixture()
+    const s1 = f.finalizeChapter(1)
+    const s2 = f.finalizeChapter(2)
+    const notes1: FinalizationGenerationSlot = { source: s1, stepKey: 'chapter_notes' }
+    const cards1: FinalizationGenerationSlot = { source: s1, stepKey: 'character_cards' }
+    const notes2: FinalizationGenerationSlot = { source: s2, stepKey: 'chapter_notes' }
+    const cards2: FinalizationGenerationSlot = { source: s2, stepKey: 'character_cards' }
+
+    await f.runSlot(notes1, '林岚走进北塔，握住青铜钥匙。')
+    f.setReply(() => '不是合法JSON{{{')
+    const failedBegin = f.owner.beginFinalizationGeneration({ slot: cards1, modelId: 'model-a' })
+    await f.owner.executeFinalizationGeneration({ handle: failedBegin.view.handle })
+    upsertFinalizedCharacterRepair(f.db, {
+      finalizationId: s1.finalizationId, draftId: s1.draftId, chapterNumber: 1, chapterTitle: '第1章',
+      kind: 'chapter-failed', failureCode: 'FINALIZED_CHARACTER_UPDATES_INVALID',
+      summary: '格式无效', failedItems: [{ characterName: '第 1 章', code: 'FINALIZED_CHARACTER_UPDATES_INVALID', reason: '格式无效' }],
+    })
+    markFinalizedCharacterRepairHandled(f.db, s1.finalizationId)
+    expect(hasRecordedFinalizedCharacterRepair(f.db, s1.finalizationId)).toBe(true)
+
+    const ch1Read = f.owner.readFinalizationGeneration({ slot: cards1 })
+    expect(ch1Read).not.toBeNull()
+    expect(canRegenerateFinalizationStep(ch1Read, false)).toBe(false)
+    expect(canRegenerateFinalizationStep(ch1Read, true)).toBe(true)
+
+    const ch1Refreshed = await f.runSlot(cards1, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '北塔一层', recentEvents: '标记已处理后重抽成功' },
+        evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
+      }],
+    }), { refreshMode: true, modelId: 'model-b' })
+    expect(ch1Refreshed.effect).toMatchObject({ stepKey: 'character_cards', applied: 2 })
+    expect(hasRecordedFinalizedCharacterRepair(f.db, s1.finalizationId)).toBe(false)
+
+    await f.runSlot(notes2, '林岚登上中庭，收起青铜钥匙。')
+    upsertFinalizedCharacterRepair(f.db, {
+      finalizationId: s2.finalizationId, draftId: s2.draftId, chapterNumber: 2, chapterTitle: '第2章',
+      kind: 'circuit-broken', failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '已熔断跳过', failedItems: [],
+    })
+    markFinalizedCharacterRepairHandled(f.db, s2.finalizationId)
+    expect(f.owner.readFinalizationGeneration({ slot: cards2 })).toBeNull()
+    expect(canRegenerateFinalizationStep(null, true)).toBe(true)
+
+    const ch2Refreshed = await f.runSlot(cards2, JSON.stringify({
+      updates: [{
+        characterId: 'char-lan',
+        currentState: { location: '中庭', recentEvents: '熔断标记处理后重抽成功' },
+        evidence: evidenceOf(CHAPTER_PROSE[2], '林岚登上中庭，收起青铜钥匙。'),
+      }],
+    }), { refreshMode: true, modelId: 'model-b' })
+    expect(ch2Refreshed.effect).toMatchObject({ stepKey: 'character_cards', applied: 2 })
+    expect(hasRecordedFinalizedCharacterRepair(f.db, s2.finalizationId)).toBe(false)
+
+    invalidateContinuityProjectionFrom(f.db, 2)
+    upsertFinalizedCharacterRepair(f.db, {
+      finalizationId: s2.finalizationId, draftId: s2.draftId, chapterNumber: 2, chapterTitle: '第2章',
+      kind: 'circuit-broken', failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+      summary: '已熔断跳过', failedItems: [],
+    })
+    markFinalizedCharacterRepairHandled(f.db, s2.finalizationId)
+    expect(() => f.owner.beginFinalizationGeneration({ slot: cards2, modelId: 'model-b', refreshMode: true }))
+      .toThrow('GENERATION_FINALIZATION_PREDECESSOR_REQUIRED')
   })
 })

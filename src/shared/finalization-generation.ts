@@ -116,6 +116,12 @@ export function canRegenerateFinalizationStep(
   if (recovery === null || (recovery.context.refreshMode === true && !recovery.effect && recovery.latestRefresh !== undefined)) {
     return Boolean(stepOk)
   }
+  if (!recovery.effect && recovery.context.slot.stepKey === 'character_cards' && recovery.context.refreshMode !== true && recovery.latestAttempt?.inFlight !== true) {
+    const candidate = latestFinalizationCandidate(recovery.view)
+    if (!hasReusableFinalizationCandidate(recovery) || !candidate || Boolean(characterContractFailure(candidate.text, recovery.context.identity))) {
+      return Boolean(stepOk)
+    }
+  }
   return Boolean(recovery.effect)
 }
 export interface FinalizationGenerationChannels {

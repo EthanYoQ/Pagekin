@@ -27,6 +27,7 @@ import { globalEventBus } from '../../../../shared/event-bus'
 import { toast } from '../../../ui/Toast'
 import RunCapsule from '../../RunCapsule'
 import RunSheet from '../RunSheet'
+import { isCharacterRepairRunningForSession } from '../use-character-repairs'
 import StageCharacters from '../../characters/StageCharacters'
 import PostProcessSteps from '../../chapter/PostProcessSteps'
 
@@ -395,6 +396,7 @@ describe('持久角色状态待修清单三处联动界面 (#1642)', () => {
     const repairAllBtn = findButton('一键补修全部') as HTMLButtonElement
     expect(repairAllBtn.disabled).toBe(true)
     expect(repairAllBtn.className).not.toContain('pi-btn--primary')
+    expect((findButton('查看该章') as HTMLButtonElement).disabled).toBe(false)
     expect(host!.textContent).toContain('当前有正在进行的任务，完成后即可补修')
 
     useWorkflowStore.setState({ activeRuns: [] })
@@ -519,5 +521,107 @@ describe('持久角色状态待修清单三处联动界面 (#1642)', () => {
 
     await act(async () => resolveProjectB())
     await vi.waitFor(() => expect(findButton('一键补修全部')).toBeTruthy())
+  })
+
+  it('partial 章换模型补修再败时读取 latestRefresh 最新产物并保留 partial 与 appliedCharacterNames', async () => {
+    openRepairs = [makeRepair({ chapterNumber: 2, kind: 'partial', appliedCharacterNames: ['林岚'] })]
+    const baseInvoke = invokeSpy.getMockImplementation()!
+    invokeSpy.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'finalization-generation:read') {
+        return {
+          effect: { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] },
+          view: { candidates: [{ text: '{"updates":[{"model":"old-model-a"}]}' }], artifacts: [] },
+          context: { identity: null },
+          latestRefresh: {
+            state: 'failed',
+            failureCode: 'FINALIZED_CHARACTER_FIELD_INVALID',
+            view: { candidates: [{ text: '{"updates":[{"model":"new-model-b-bad"}]}' }], artifacts: [] },
+            context: { identity: null },
+          },
+        }
+      }
+      return baseInvoke(channel, ...args)
+    })
+    genMocks.runFinalizationGeneration.mockRejectedValueOnce(new Error('FINALIZED_CHARACTER_FIELD_INVALID'))
+
+    await act(async () => root!.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(findButton('补修此章')).toBeTruthy())
+    await act(async () => findButton('补修此章')!.click())
+
+    await vi.waitFor(() => expect(openRepairs[0]?.rawExcerpt).toBe('{"updates":[{"model":"new-model-b-bad"}]}'))
+    expect(openRepairs[0]?.kind).toBe('partial')
+    expect(openRepairs[0]?.appliedCharacterNames).toEqual(['林岚'])
+    expect(openRepairs[0]?.failureCode).toBe('FINALIZED_CHARACTER_FIELD_INVALID')
+  })
+
+  it('repairAll 每章循环内复检并发工作流并维护双向互斥锁；首次加载失败（records 为空）仍显重载按钮并可恢复', async () => {
+    let failInitial = true
+    const baseInvoke = invokeSpy.getMockImplementation()!
+    invokeSpy.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'finalization:character-repairs-list' && failInitial) throw new Error('DB_BUSY')
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => root!.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(findButton('重新加载')).toBeTruthy())
+    expect(host!.textContent).toContain('待修清单加载失败，请重新加载')
+
+    failInitial = false
+    await act(async () => findButton('重新加载')!.click())
+    await vi.waitFor(() => expect(host!.querySelectorAll('.run-repair-item')).toHaveLength(2))
+
+    const repairedChapters: number[] = []
+    genMocks.runFinalizationGeneration.mockImplementation(async (options: { slot: { source: { chapterNumber: number } } }) => {
+      expect(isCharacterRepairRunningForSession(SESSION)).toBe(true)
+      repairedChapters.push(options.slot.source.chapterNumber)
+      useWorkflowStore.setState({
+        activeRuns: [{
+          id: 'mid-run', projectPath: SESSION.projectPath, projectSession: SESSION, status: 'running',
+          title: '定稿', currentStepIndex: 0, uiLocale: 'zh-CN', writingLanguage: 'zh-CN', type: 'chapter_creation',
+          createdAt: '2027-01-01T00:00:00.000Z', steps: [],
+        } as unknown as WorkflowRun],
+      })
+      return { success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [] }
+    })
+    await act(async () => findButton('一键补修全部')!.click())
+    await vi.waitFor(() => expect(isCharacterRepairRunningForSession(SESSION)).toBe(false))
+    expect(repairedChapters).toEqual([2])
+  })
+
+  it('无基线章补修遇 8 码失败不重复渲染两套折叠区；遇非 8 码鉴权失败不误称「原结果已保留」', async () => {
+    openRepairs = [makeRepair({ chapterNumber: 5, kind: 'chapter-failed', failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' })]
+    await act(async () => root!.render(
+      <PostProcessSteps
+        chapterNumber={5}
+        draftId={105}
+        publication="published"
+        busy={false}
+        hasCardsBaseline={false}
+        overlays={{ character_cards: { state: 'failed', failureCode: 'FINALIZED_CHARACTER_EVIDENCE_MISSING' } }}
+        onRetryStep={vi.fn()}
+        onRetryFailed={vi.fn()}
+        onRetryPublication={vi.fn()}
+      />,
+    ))
+    await vi.waitFor(() => expect(host!.querySelector('.stage-ch-post-step[data-state="warn"]')).not.toBeNull())
+    expect(host!.querySelectorAll('details.stage-ch-post-reason')).toHaveLength(1)
+    expect(host!.textContent).not.toContain('原结果已保留')
+
+    await act(async () => root!.render(
+      <PostProcessSteps
+        chapterNumber={5}
+        draftId={105}
+        publication="published"
+        busy={false}
+        hasCardsBaseline={false}
+        overlays={{ character_cards: { state: 'failed', failureCode: 'GENERATION_PROVIDER_AUTH_FAILED' } }}
+        onRetryStep={vi.fn()}
+        onRetryFailed={vi.fn()}
+        onRetryPublication={vi.fn()}
+      />,
+    ))
+    expect(host!.textContent).toContain('补修失败，请检查模型设置或重试')
+    expect(host!.textContent).not.toContain('原结果已保留')
+    expect(host!.querySelectorAll('details.stage-ch-post-reason')).toHaveLength(2)
   })
 })

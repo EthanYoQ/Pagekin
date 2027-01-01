@@ -54,6 +54,7 @@ import { routeModelId } from '../model-routing'
 import { getBuiltinPromptTemplate, resolvePromptTemplate, type PromptTemplate } from '../prompt-templates'
 import { planImportBlueprintBatches, resolveBlueprintModelBatchProfile } from './blueprint-inference-task'
 import {
+  assertNoActiveCharacterRepair,
   CIRCUIT_BREAKER_FALLBACK_CODE,
   recordCharacterFailedRepair,
   whitelistedCharacterValidationCode,
@@ -405,16 +406,17 @@ function productionDependencies(
   let circuitStateInitialized = false
   const restoreAuthorCircuitState = async (run: ImportRunSnapshot): Promise<void> => {
     if (circuitStateInitialized) return
-    circuitStateInitialized = true
     const completedChapters = (run.completedBatches['author-postprocess'] ?? [])
       .map(id => /^chapter:(\d+)$/u.exec(id)?.[1])
       .filter((v): v is string => v !== undefined)
       .map(Number)
       .filter(n => Number.isSafeInteger(n) && n > 0)
       .sort((a, b) => a - b)
-    if (completedChapters.length === 0) return
-    const list = await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-list').catch(() => [])
-    if (!Array.isArray(list) || list.length === 0) return
+    if (completedChapters.length === 0) { circuitStateInitialized = true; return }
+    const list = await ipc.invokeWithProjectSession(session, 'finalization:character-repairs-list')
+    if (!Array.isArray(list)) throw new Error('FINALIZED_CHARACTER_REPAIRS_READ_FAILED')
+    circuitStateInitialized = true
+    if (list.length === 0) return
     const byChapter = new Map(list.map(item => [item.chapterNumber, item]))
     const broken = completedChapters.map(n => byChapter.get(n)).find(item => item?.kind === 'circuit-broken')
     if (broken) {
@@ -742,6 +744,7 @@ function productionDependencies(
         chapterNumber: chapter.number,
         contentHash: draft.contentHash,
       }
+      let currentStepKey: string | null = null
       const baseParams = {
         project: current,
         chapterNumber: chapter.number,
@@ -753,7 +756,10 @@ function productionDependencies(
         onlyFailed: true,
         retryInvalidResult: true,
         skipBlueprintStateCheck: true,
-        onStepStart: (label: string) => callbacks.setActivityText?.(textForLocale(run.locale, `第 ${chapter.number} 章 · ${label}`, `Chapter ${chapter.number} · ${label}`)),
+        onStepStart: (label: string, stepKey?: string) => {
+          currentStepKey = stepKey ?? null
+          callbacks.setActivityText?.(textForLocale(run.locale, `第 ${chapter.number} 章 · ${label}`, `Chapter ${chapter.number} · ${label}`))
+        },
       }
       if (characterCircuitBroken) {
         const failureCode = lastCharacterFailureCode ?? CIRCUIT_BREAKER_FALLBACK_CODE
@@ -781,7 +787,7 @@ function productionDependencies(
         consecutiveCharacterFailures = 0
         lastCharacterFailureCode = null
       } catch (error) {
-        if (context.cancelled) throw error
+        if (context.cancelled || currentStepKey !== 'character_cards') throw error
         const failureCode = whitelistedCharacterValidationCode(error)
         if (!failureCode) throw error
         const details = await recordCharacterFailedRepair(
@@ -864,6 +870,7 @@ function importStep(
   return {
     name: { key: `import.${stage}` } as const,
     executor: async (_step: WorkflowStep, context: WorkflowContext, callbacks: StepCallbacks) => {
+      assertNoActiveCharacterRepair(context.projectSession, context.interfaceLocale)
       await new ImportRunOrchestrator(productionDependencies(context, callbacks))
         .executeStage(run.id, stage, executionOwner, context, callbacks)
     },

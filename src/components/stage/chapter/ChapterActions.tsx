@@ -49,6 +49,7 @@ import { canRegenerateFinalizationStep } from '../../../shared/finalization-gene
 import type { RegenerableFinalizationStepKey } from '../../../shared/finalization-step-error'
 import { getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
 import { usePostProcessStatus } from '../../ui/use-post-process-status'
+import { useCharacterRepairs } from '../run/use-character-repairs'
 import { usePostProcessRegenerationState } from './use-post-process-regeneration'
 import { useWorkflowStore } from '../../../stores/workflow-store'
 import MergeView from './MergeView'
@@ -350,7 +351,10 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
   }
   const restored = checklist.cycle?.restoredHistory === true
   const restoredHint = t('error.generationReviewRestoredHistory')
-  const busy = draft.isChapterBusy || switching
+  const repairs = useCharacterRepairs()
+  const repairBusy = repairs.batchRunning || repairs.batchHandling || repairs.activeFinalizationId !== null || repairs.handlingFinalizationId !== null
+  const chapterBusy = draft.isChapterBusy || switching
+  const busy = chapterBusy || repairBusy
   const annotating = annotation !== null
   const reviseLocked = busy || annotating
   const lockHint = annotating ? (
@@ -358,7 +362,8 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
       {text('批注修改还在等你处理，修稿或换稿会冲掉它。先接受或取消批注修改。', 'Your annotation edits are still pending, and revising or switching drafts would discard them. Accept or cancel them first.', '改稿や原稿の切り替えで、保留中の注釈の変更が失われます。先に変更を採用するか、取り消してください。')}
       {annotation.reveal && <Button variant="text" size="sm" onClick={annotation.reveal}>{text('回到预览', 'Back to preview', 'プレビューに戻る')}</Button>}
     </>
-  ) : switching ? text('正在切换稿件…', 'Switching drafts…', '原稿を切り替え中…') : null
+  ) : switching ? text('正在切换稿件…', 'Switching drafts…', '原稿を切り替え中…')
+    : repairBusy ? text('正在补修角色状态，完成后即可操作', 'Character state repair is running; try again once it finishes.', '人物状態を補修中です。完了後に操作できます') : null
   const generationModels = models.filter(isGenerationModel)
   const selectedReviseModel = reviseModelId ?? preferredGenerationModelId(models, refinementModelId)
   const pending = draft.pendingRevisions.find(revision => revision.id === facts?.mergeable.at(-1))
@@ -813,9 +818,10 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
           chapterNumber={chapterNumber}
           draftId={meta.id}
           publication={draft.finalizationPublication}
-          busy={busy}
+          busy={chapterBusy}
           postProcessStatus={finalPostStatus}
           overlays={regenState.overlays}
+          hasCardsBaseline={Boolean(regenState.recoveries.character_cards?.effect)}
           onRetryStep={stepKey => void draft.repairFinalize(stepKey)}
           onRetryFailed={() => void draft.repairFinalize()}
           onRetryPublication={() => void draft.retryManuscriptPublication()}

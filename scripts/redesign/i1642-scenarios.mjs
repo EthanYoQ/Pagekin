@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { FAKE_MODEL } from './fake-model.mjs'
+import { runsStarted, waitRunDone } from './i686-scenarios.mjs'
 import { trackOpenedSession, uiSession } from './opened-session.mjs'
 import * as architecture from './pages/architecture.mjs'
+import * as chapterView from './pages/chapter-view.mjs'
 import * as runSheet from './pages/run-sheet.mjs'
 import * as stage from './pages/stage.mjs'
 import { seedStageSample } from './scenarios.mjs'
 import { STAGE_SAMPLE, stageChapterTitle } from './stage-sample.mjs'
+
+const CH2_QUOTE = '北堤比地图上画得更长。'
 
 const makeBackupModel = port => Object.freeze({
   ...FAKE_MODEL,
@@ -226,6 +230,29 @@ export const I1642_SCENARIOS = {
       await page.waitForTimeout(200)
       await shoot('i1642-cleared-1440')
 
+      assert.ok(STAGE_SAMPLE.finalized[2].includes(CH2_QUOTE))
+      fake.replyCharacterState(() => JSON.stringify({
+        updates: [{
+          characterId: context.i1642LinLanId,
+          currentState: { location: '北堤尽头', recentEvents: '林岚沿北堤走到礁石刻痕处' },
+          evidence: { text: CH2_QUOTE },
+        }],
+        relations: [],
+      }))
+      await stage.stageButton(page, '正文').click()
+      await chapterView.open(page, 2)
+      await page.locator('.stage-ch-post:not([aria-busy="true"])').waitFor({ state: 'visible', timeout: 15_000 })
+      const regenAttempt = await runsStarted(page)
+      await chapterView.more(page, '重新生成角色状态更新…')
+      const regenDialog = page.getByRole('dialog', { name: '重新生成角色状态更新？' })
+      await regenDialog.waitFor({ state: 'visible', timeout: 10_000 })
+      await regenDialog.getByRole('button', { name: '开始重新生成', exact: true }).click()
+      await waitRunDone(page, regenAttempt)
+      await chapterView.postProcess(page).locator('.stage-ch-post-step[data-refresh]').waitFor({ state: 'detached', timeout: 30_000 })
+      const rosterCh2 = await invoke(page, 'db:character-roster-read', context.samplePath, session)
+      const linLanCh2 = rosterCh2.entries.find(entry => entry.name === '林岚')
+      assert.equal(linLanCh2?.currentState?.location, '北堤尽头', '第 2 章标记已处理后仍可触发重新生成并真实落库')
+
       return {
         capsuleText,
         postProcessTitle,
@@ -237,6 +264,7 @@ export const I1642_SCENARIOS = {
         repairedWithBackupModel: true,
         repairedLocation: linLanAfter.currentState.location,
         ch2StepSyncedOk: true,
+        ch2RegenLocation: linLanCh2.currentState.location,
       }
     },
   },

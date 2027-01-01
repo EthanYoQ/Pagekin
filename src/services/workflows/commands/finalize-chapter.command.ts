@@ -358,7 +358,7 @@ export interface RunFinalizePostProcessParams {
   finalizedSource: FinalizedSourceIdentity
   stopOnFailure?: boolean
   skipBlueprintStateCheck?: boolean
-  onStepStart?: (label: string) => void
+  onStepStart?: (label: string, stepKey?: string) => void
   onlyFailed?: boolean
   retryInvalidResult?: boolean
   stepKeys?: readonly string[]
@@ -491,7 +491,7 @@ export class RunFinalizePostProcessCommand extends BaseWorkflowCommand<PostProce
     const steps = onStepStart ? selected.map(step => ({
       ...step,
       executor: (...args: Parameters<PostProcessStep['executor']>) => {
-        onStepStart(step.label)
+        onStepStart(step.label, step.key)
         return step.executor(...args)
       },
     })) : selected

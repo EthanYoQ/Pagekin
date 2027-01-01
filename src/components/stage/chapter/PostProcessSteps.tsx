@@ -10,6 +10,7 @@ import type { FinalizedCharacterRepairRecord } from '../../../shared/finalizatio
 import { pluralEn } from '../../../shared/plural-en'
 import { catalogNote, failureText, reasonOf } from '../../../i18n/app-errors'
 import { finalizationStepErrorMessage, getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
+import { whitelistedCharacterValidationCode } from '../../../services/workflows/character-repair-diagnostics'
 import {
   describeFinalizationRefreshError,
   isRegenerableFinalizationStep,
@@ -108,6 +109,7 @@ export default function PostProcessSteps({
   busy,
   postProcessStatus,
   overlays: preloadedOverlays,
+  hasCardsBaseline: preloadedCardsBaseline,
   onRetryStep,
   onRetryFailed,
   onRetryPublication,
@@ -120,6 +122,7 @@ export default function PostProcessSteps({
   busy: boolean
   postProcessStatus?: PostProcessStatusSnapshot
   overlays?: Partial<Record<RegenerableFinalizationStepKey, StepRefreshOverlay>>
+  hasCardsBaseline?: boolean
   onRetryStep: (stepKey: string) => void
   onRetryFailed: () => void
   onRetryPublication: () => void
@@ -144,6 +147,7 @@ export default function PostProcessSteps({
     draftId: preloadedOverlays === undefined ? draftId : undefined,
   })
   const overlays = preloadedOverlays ?? fallbackRegen.overlays
+  const hasCardsBaseline = preloadedCardsBaseline ?? Boolean(fallbackRegen.recoveries.character_cards?.effect)
   const repairs = useCharacterRepairs()
   const chapterRepair = repairs.records.find(
     item => item.chapterNumber === chapterNumber && (draftId === undefined || item.draftId === draftId),
@@ -258,14 +262,18 @@ export default function PostProcessSteps({
       </div>
       <ol className="stage-ch-post-steps">
         {rows.map(row => {
-          const refresh = row.refresh
           const repair = row.repair
+          const rawRefresh = row.refresh
+          const redundantValidationRefresh = Boolean(repair && !hasCardsBaseline && rawRefresh?.state === 'failed' && whitelistedCharacterValidationCode(rawRefresh.failureCode))
+          const refresh = redundantValidationRefresh ? undefined : rawRefresh
           const rowDetail = refresh?.state === 'running'
             ? (refresh.cancelling
               ? text('正在取消…', 'Cancelling…', 'キャンセル中…')
               : text('重新生成中…', 'Regenerating…', '再生成中…'))
             : refresh?.state === 'failed'
-              ? text('重新生成失败，原结果已保留', 'Regeneration failed; existing result kept', '再生成に失敗しました。元の結果は保持されています')
+              ? (repair && !hasCardsBaseline
+                ? text('补修失败，请检查模型设置或重试', 'Repair failed; check model settings or retry', '補修に失敗しました。モデル設定を確認するか再試行してください')
+                : text('重新生成失败，原结果已保留', 'Regeneration failed; existing result kept', '再生成に失敗しました。元の結果は保持されています'))
               : refresh?.state === 'cancelled'
                 ? text('已取消重新生成，原结果已保留', 'Regeneration cancelled; existing result kept', '再生成をキャンセルしました。元の結果は保持されています')
                 : row.detail

@@ -3,7 +3,7 @@ import type { LocalizedText } from '../../../i18n/core'
 import { failureText, reasonOf } from '../../../i18n/app-errors'
 import { runFinalizationGeneration } from '../../../services/finalization-generation'
 import { ipc } from '../../../services/ipc-client'
-import { recordCharacterFailedRepair, whitelistedCharacterValidationCode } from '../../../services/workflows/character-repair-diagnostics'
+import { isCharacterRepairRunningForSession, recordCharacterFailedRepair, setActiveCharacterRepairSession, whitelistedCharacterValidationCode } from '../../../services/workflows/character-repair-diagnostics'
 import { getChapterFinalizeScope } from '../../../services/workflows/workflow-utils'
 import { globalEventBus } from '../../../shared/event-bus'
 import type { FinalizedCharacterRepairKind, FinalizedCharacterRepairRecord } from '../../../shared/finalization-character-repair'
@@ -19,6 +19,8 @@ import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore, type WorkflowRun } from '../../../stores/workflow-store'
 import { captureProjectSession, isProjectSessionCurrent } from '../../project-session-gate'
 import { toast } from '../../ui/Toast'
+
+export { isCharacterRepairRunningForSession }
 
 const REPAIR_BATCH_CIRCUIT_BREAKER_THRESHOLD = 3
 const ACTIVE_WORKFLOW_STATUSES = new Set<WorkflowRun['status']>(['running', 'waiting', 'paused', 'cancelling'])
@@ -60,14 +62,13 @@ let stopWatchers: (() => void) | null = null
 const listeners = new Set<() => void>()
 
 const emit = () => { for (const listener of listeners) listener() }
-const updateState = (patch: Partial<StoreState>) => { state = { ...state, ...patch }; emit() }
+const isBusy = () => state.batchRunning || state.batchHandling || state.activeFinalizationId !== null || state.handlingFinalizationId !== null
+const syncActiveRepairLock = () => setActiveCharacterRepairSession(isBusy() ? state.session : null)
+const updateState = (patch: Partial<StoreState>) => { state = { ...state, ...patch }; syncActiveRepairLock(); emit() }
 const sessionKeyOf = (session: ProjectSessionContext | null) => session ? `${session.projectId}:${session.leaseId}:${session.projectPath}` : null
 const sortRepairs = (records: readonly FinalizedCharacterRepairRecord[]) => [...records].sort((l, r) => l.chapterNumber - r.chapterNumber || l.finalizationId.localeCompare(r.finalizationId, 'en-US'))
-const isBusy = () => state.batchRunning || state.batchHandling || state.activeFinalizationId !== null || state.handlingFinalizationId !== null
 const ownsOp = (key: string | null, token: number) => state.sessionKey === key && state.activeOpToken === token
-const stepSyncFailCopy = (chapterNumber: number, text: LocalizedText) => text(
-  `第 ${chapterNumber} 章步骤状态同步失败，请重试`, `Chapter ${chapterNumber} step status failed to sync; retry.`, `第${chapterNumber}章のステップ同期に失敗しました。再試行してください`,
-)
+const stepSyncFailCopy = (n: number, text: LocalizedText) => text(`第 ${n} 章步骤状态同步失败，请重试`, `Chapter ${n} step status failed to sync; retry.`, `第${n}章のステップ同期に失敗しました。再試行してください`)
 
 function emitRepairUpdated(session: ProjectSessionContext, chapterNumber: number): void {
   globalEventBus.emit('REFRESH_RESOURCE', { resources: ['characterCards'], projectPath: session.projectPath, projectSession: session })
@@ -92,7 +93,7 @@ async function fetchRepairs(session: ProjectSessionContext): Promise<readonly Fi
 }
 
 function attachWatchers(session: ProjectSessionContext): () => void {
-  const same = (candidate: ProjectSessionContext | undefined) => Boolean(candidate && sameProjectSessionContext(candidate, session))
+  const same = (c: ProjectSessionContext | undefined) => Boolean(c && sameProjectSessionContext(c, session))
   const refresh = () => { void fetchRepairs(session) }
   const stops = [
     globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
@@ -107,22 +108,16 @@ function attachWatchers(session: ProjectSessionContext): () => void {
 }
 
 function resetStore(): void {
-  stopWatchers?.()
-  stopWatchers = null
-  requestSeq += 1
-  state = { ...EMPTY_STATE }
+  stopWatchers?.(); stopWatchers = null; requestSeq += 1; state = { ...EMPTY_STATE }; syncActiveRepairLock()
 }
 
 function activateSession(session: ProjectSessionContext | null): void {
   const nextKey = sessionKeyOf(session)
   if (state.sessionKey === nextKey) return
-  stopWatchers?.()
-  stopWatchers = null
-  requestSeq += 1
-  if (!session || !nextKey) { state = { ...EMPTY_STATE }; emit(); return }
+  stopWatchers?.(); stopWatchers = null; requestSeq += 1
+  if (!session || !nextKey) { state = { ...EMPTY_STATE }; syncActiveRepairLock(); emit(); return }
   state = { ...EMPTY_STATE, sessionKey: nextKey, session, loading: true }
-  stopWatchers = attachWatchers(session)
-  emit()
+  syncActiveRepairLock(); stopWatchers = attachWatchers(session); emit()
   void fetchRepairs(session)
 }
 
@@ -182,8 +177,7 @@ async function executeChapterRepair(record: FinalizedCharacterRepairRecord, sess
   const sourceRead = await ipc.invokeWithProjectSession(session, 'db:continuity-read-source', record.draftId, session.projectPath)
   if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
   if (sourceRead.status !== 'valid' || sourceRead.snapshot.source.finalizationId !== record.finalizationId) {
-    await fetchRepairs(session)
-    return { kind: 'stale-source' }
+    await fetchRepairs(session); return { kind: 'stale-source' }
   }
   const finalizedSource = sourceRead.snapshot.source
   let effect: Awaited<ReturnType<typeof runFinalizationGeneration>>
@@ -197,7 +191,7 @@ async function executeChapterRepair(record: FinalizedCharacterRepairRecord, sess
     if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
     const validationCode = whitelistedCharacterValidationCode(error)
     if (!validationCode) throw error
-    const details = await recordCharacterFailedRepair(session, finalizedSource, record.chapterTitle, validationCode, text)
+    const details = await recordCharacterFailedRepair(session, finalizedSource, record.chapterTitle, validationCode, text, record)
     emitRepairUpdated(session, record.chapterNumber)
     await fetchRepairs(session)
     return { kind: 'validation-failed', code: validationCode, summary: details.summary }
@@ -249,13 +243,16 @@ async function repairAll(): Promise<void> {
   try {
     for (const record of queue) {
       if (!ownsOp(op.key, op.opToken) || state.pauseRequested || !isProjectSessionCurrent(op.session)) break
+      if (hasRunningProjectWorkflow(useWorkflowStore.getState().activeRuns, op.session.projectPath)) {
+        toast.info(op.text('检测到其他任务开始，已暂停补修', 'Another task started; repair paused.', '別のタスクが開始されたため補修を一時停止しました'))
+        stoppedEarly = true; break
+      }
       updateState({ activeFinalizationId: record.finalizationId, progress: { completed, total: queue.length, currentChapter: record.chapterNumber } })
       try {
         const outcome = await executeChapterRepair(record, op.session, overrideModelId, op.text)
         if (outcome.kind === 'stale-session' || !ownsOp(op.key, op.opToken)) break
         if (outcome.kind === 'validation-failed') {
-          consecutiveFailures += 1
-          validationFailures.push({ chapterNumber: record.chapterNumber, summary: outcome.summary })
+          consecutiveFailures += 1; validationFailures.push({ chapterNumber: record.chapterNumber, summary: outcome.summary })
           if (consecutiveFailures >= REPAIR_BATCH_CIRCUIT_BREAKER_THRESHOLD) {
             toast.warning(op.text('连续 3 章补修失败，已暂停，建议换模型再继续', 'Stopped after 3 consecutive failures. Try another model.', '3章連続で失敗したため一時停止しました。別モデルをお試しください'))
             stoppedEarly = true; break
@@ -381,10 +378,7 @@ export function useCharacterRepairs(): CharacterRepairsState {
     listeners.add(listener)
     const session = projectId && leaseId && projectPath ? Object.freeze({ projectId, leaseId, projectPath }) : null
     activateSession(session)
-    return () => {
-      listeners.delete(listener)
-      if (listeners.size === 0 && !isBusy()) resetStore()
-    }
+    return () => { listeners.delete(listener); if (listeners.size === 0 && !isBusy()) resetStore() }
   }, [projectId, leaseId, projectPath])
 
   const currentKey = projectId && leaseId && projectPath ? `${projectId}:${leaseId}:${projectPath}` : null

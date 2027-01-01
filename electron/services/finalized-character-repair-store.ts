@@ -169,6 +169,14 @@ export function hasOpenFinalizedCharacterRepair(
   return record !== null && record.status === 'open' && isActiveFinalizedRepair(db, record)
 }
 
+export function hasRecordedFinalizedCharacterRepair(
+  db: Database.Database,
+  finalizationId: string,
+): boolean {
+  const record = readFinalizedCharacterRepair(db, finalizationId)
+  return record !== null && isActiveFinalizedRepair(db, record)
+}
+
 export function listOpenFinalizedCharacterRepairs(
   db: Database.Database,
 ): FinalizedCharacterRepairRecord[] {

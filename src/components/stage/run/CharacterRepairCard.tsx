@@ -14,37 +14,24 @@ import { RecoveryShell } from './RunRecoveryList'
 import { copyRepairDiagnostics, hasRunningProjectWorkflow, repairKindLabel, type CharacterRepairsState } from './use-character-repairs'
 
 export function RepairDiagnosticsDetails({
-  record,
-  className = 'run-repair-details',
-  bodyClassName = 'run-repair-diag',
-  showSummary = false,
-  extraAction,
+  record, className = 'run-repair-details', bodyClassName = 'run-repair-diag', showSummary = false, extraAction,
 }: {
-  record: FinalizedCharacterRepairRecord
-  className?: string
-  bodyClassName?: string
-  showSummary?: boolean
-  extraAction?: ReactNode
+  record: FinalizedCharacterRepairRecord; className?: string; bodyClassName?: string; showSummary?: boolean; extraAction?: ReactNode
 }) {
   const text = useLocaleStore(s => s.text)
   return (
     <details className={className}>
       <summary className="pi-focusable">
-        <ChevronRight size={13} aria-hidden />
-        <span>{text('查看诊断信息', 'View diagnostics', '診断情報を見る')}</span>
+        <ChevronRight size={13} aria-hidden /><span>{text('查看诊断信息', 'View diagnostics', '診断情報を見る')}</span>
       </summary>
       <div className={bodyClassName}>
         {showSummary && <p>{record.summary}</p>}
-        <p className="run-repair-diag-code">
-          {text('错误码：', 'Code: ', 'エラーコード：')}<code>{record.failureCode}</code>
-        </p>
+        <p className="run-repair-diag-code">{text('错误码：', 'Code: ', 'エラーコード：')}<code>{record.failureCode}</code></p>
         {record.failedItems.length > 0 && (
           <ul className="run-repair-diag-items">
             {record.failedItems.map((item, index) => (
               <li key={`${item.characterId ?? item.characterName}:${item.field ?? ''}:${item.code}:${index}`}>
-                <strong>{item.characterName}</strong>
-                {item.field && <span>{` · ${item.field}`}</span>}
-                <span>{` (${item.code})`}</span>
+                <strong>{item.characterName}</strong>{item.field && <span>{` · ${item.field}`}</span>}<span>{` (${item.code})`}</span>
                 <p>{item.reason}</p>
               </li>
             ))}
@@ -62,11 +49,8 @@ export function RepairDiagnosticsDetails({
   )
 }
 
-function RepairRow({ record, repairs, busy, hasModel }: {
-  record: FinalizedCharacterRepairRecord
-  repairs: CharacterRepairsState
-  busy: boolean
-  hasModel: boolean
+function RepairRow({ record, repairs, repairBusy, blocked, hasModel }: {
+  record: FinalizedCharacterRepairRecord; repairs: CharacterRepairsState; repairBusy: boolean; blocked: boolean; hasModel: boolean
 }) {
   const text = useLocaleStore(s => s.text)
   const [confirming, setConfirming] = useState(false)
@@ -87,17 +71,11 @@ function RepairRow({ record, repairs, busy, hasModel }: {
         </span>
       </div>
       <p className="run-repair-summary">{record.summary}</p>
-      {names.length > 0 && (
-        <p className="run-repair-chars">{text('涉及角色：', 'Characters: ', '対象の人物：')}{names.join(text('、', ', ', '、'))}</p>
-      )}
+      {names.length > 0 && <p className="run-repair-chars">{text('涉及角色：', 'Characters: ', '対象の人物：')}{names.join(text('、', ', ', '、'))}</p>}
       <div className="run-card-buttons">
         {confirming ? (
           <InlineConfirm
-            message={text(
-              `标记后第 ${record.chapterNumber} 章将从待修清单移出，角色状态保持现状。`,
-              `Chapter ${record.chapterNumber} will leave the repair list; character states stay as they are.`,
-              `第${record.chapterNumber}章を未補修一覧から外します。人物状態は現在のまま残ります。`,
-            )}
+            message={text(`标记后第 ${record.chapterNumber} 章将从待修清单移出，角色状态保持现状。`, `Chapter ${record.chapterNumber} will leave the repair list; character states stay as they are.`, `第${record.chapterNumber}章を未補修一覧から外します。人物状態は現在のまま残ります。`)}
             confirmLabel={text('确认已处理', 'Mark handled', '処理済みにする')}
             cancelLabel={text('取消', 'Cancel', 'キャンセル')}
             onConfirm={() => { setConfirming(false); void repairs.markHandled(record) }}
@@ -106,13 +84,13 @@ function RepairRow({ record, repairs, busy, hasModel }: {
           />
         ) : (
           <>
-            <Button variant="secondary" size="sm" disabled={busy || !hasModel} aria-busy={isRepairing || undefined} onClick={() => void repairs.repairOne(record)}>
+            <Button variant="secondary" size="sm" disabled={blocked || !hasModel} aria-busy={isRepairing || undefined} onClick={() => void repairs.repairOne(record)}>
               {isRepairing ? text('补修中…', 'Repairing…', '補修中…') : text('补修此章', 'Repair chapter', 'この章を補修')}
             </Button>
-            <Button variant="text" size="sm" disabled={busy} onClick={() => navigate({ kind: 'chapter', chapterNumber: record.chapterNumber })}>
+            <Button variant="text" size="sm" disabled={repairBusy} onClick={() => navigate({ kind: 'chapter', chapterNumber: record.chapterNumber })}>
               {text('查看该章', 'Open chapter', 'この章を開く')}
             </Button>
-            <Button ref={markButtonRef} variant="text" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
+            <Button ref={markButtonRef} variant="text" size="sm" disabled={blocked} onClick={() => setConfirming(true)}>
               {text('标记已处理', 'Mark handled', '処理済みにする')}
             </Button>
           </>
@@ -138,30 +116,22 @@ export function CharacterRepairCard({ repairs, primary = true }: { repairs: Char
   const defaultRouteName = defaultRouteModel ? (defaultRouteModel.name || defaultRouteModel.modelName) : ''
   const activeSelection = availableGenerationModelId(models, repairs.selectedModelId) ?? ''
   const hasModel = Boolean(activeSelection || defaultRoute.modelId)
-  const busy = repairs.batchRunning || repairs.batchHandling || repairs.activeFinalizationId !== null || repairs.handlingFinalizationId !== null
-  const blocked = busy || workflowBusy
+  const repairBusy = repairs.batchRunning || repairs.batchHandling || repairs.activeFinalizationId !== null || repairs.handlingFinalizationId !== null
+  const blocked = repairBusy || workflowBusy
   const count = repairs.records.length
-  if (count === 0) return null
+  if (count === 0 && !repairs.loadError) return null
 
   const meta = repairs.progress
-    ? text(
-      `正在按章号升序补修 · ${repairs.progress.completed} / ${repairs.progress.total}${repairs.progress.currentChapter ? `（第 ${repairs.progress.currentChapter} 章）` : ''}`,
-      `Repairing in chapter order · ${repairs.progress.completed} / ${repairs.progress.total}${repairs.progress.currentChapter ? ` (Ch. ${repairs.progress.currentChapter})` : ''}`,
-      `章番号の昇順に補修中 · ${repairs.progress.completed} / ${repairs.progress.total}${repairs.progress.currentChapter ? `（第${repairs.progress.currentChapter}章）` : ''}`,
-    )
+    ? text(`正在按章号升序补修 · ${repairs.progress.completed} / ${repairs.progress.total}${repairs.progress.currentChapter ? `（第 ${repairs.progress.currentChapter} 章）` : ''}`, `Repairing in chapter order · ${repairs.progress.completed} / ${repairs.progress.total}${repairs.progress.currentChapter ? ` (Ch. ${repairs.progress.currentChapter})` : ''}`, `章番号の昇順に補修中 · ${repairs.progress.completed} / ${repairs.progress.total}${repairs.progress.currentChapter ? `（第${repairs.progress.currentChapter}章）` : ''}`)
     : undefined
 
   const notes = [
-    text(
-      '切换模型后按章号从低到高补修，不会覆盖后章已生成状态或你的手改',
-      'Repairs run in ascending chapter order with the chosen model and never overwrite later states or your manual edits.',
-      '選択したモデルで章番号の昇順に補修します。後の章の状態や手動編集は上書きされません',
-    ),
+    ...(count > 0 ? [text('切换模型后按章号从低到高补修，不会覆盖后章已生成状态或你的手改', 'Repairs run in ascending chapter order with the chosen model and never overwrite later states or your manual edits.', '選択したモデルで章番号の昇順に補修します。後の章の状態や手動編集は上書きされません')] : []),
     ...(workflowBusy ? [text('当前有正在进行的任务，完成后即可补修', 'Another task is running; repair is available once it finishes.', '実行中のタスクがあります。完了後に補修できます')] : []),
     ...(repairs.loadError ? [text(
-      '待修清单刷新失败，以下可能不是最新状态',
-      'Could not refresh the repair list; items below may be outdated.',
-      '補修一覧の更新に失敗しました。表示は最新でない可能性があります',
+      count > 0 ? '待修清单刷新失败，以下可能不是最新状态' : '待修清单加载失败，请重新加载',
+      count > 0 ? 'Could not refresh the repair list; items below may be outdated.' : 'Could not load the repair list. Reload to try again.',
+      count > 0 ? '補修一覧の更新に失敗しました。表示は最新でない可能性があります' : '補修一覧の読み込みに失敗しました。再読み込みしてください',
     )] : []),
   ]
 
@@ -169,32 +139,20 @@ export function CharacterRepairCard({ repairs, primary = true }: { repairs: Char
     <RecoveryShell
       state="character-repairs"
       kicker={text('待补修', 'Needs repair', '要補修')}
-      title={text(`角色状态待补修 · ${count} 章`, `Character state repairs · ${count} ${pluralEn(count, 'chapter')}`, `人物状態の補修待ち · ${count}章`)}
-      meta={meta}
-      text={text}
-      notes={notes}
+      title={count > 0 ? text(`角色状态待补修 · ${count} 章`, `Character state repairs · ${count} ${pluralEn(count, 'chapter')}`, `人物状態の補修待ち · ${count}章`) : text('角色状态待补修', 'Character state repairs', '人物状態の補修待ち')}
+      meta={meta} text={text} notes={notes}
     >
       {repairs.loadError && (
         <div className="run-card-buttons">
-          <Button variant="secondary" size="sm" disabled={repairs.loading} onClick={() => void repairs.reload()}>
-            {text('重新加载', 'Reload', '再読み込み')}
-          </Button>
+          <Button variant="secondary" size="sm" disabled={repairs.loading} onClick={() => void repairs.reload()}>{text('重新加载', 'Reload', '再読み込み')}</Button>
         </div>
       )}
-      <label className="pi-field run-repair-model">
+      {count > 0 && (
+        <>
+          <label className="pi-field run-repair-model">
             <span>{text('本次补修模型', 'Model for repair', '今回の補修モデル')}</span>
-            <select
-              className="pi-input"
-              aria-label={text('本次补修模型', 'Model for repair', '今回の補修モデル')}
-              value={activeSelection}
-              disabled={blocked || generationModels.length === 0}
-              onChange={event => repairs.setSelectedModelId(event.target.value)}
-            >
-              <option value="">
-                {defaultRouteName
-                  ? text(`跟随定稿后处理默认模型（${defaultRouteName}）`, `Follow post-finalization default (${defaultRouteName})`, `定稿後処理の既定モデル（${defaultRouteName}）`)
-                  : text('跟随定稿后处理默认模型', 'Follow post-finalization default', '定稿後処理の既定モデル')}
-              </option>
+            <select className="pi-input" aria-label={text('本次补修模型', 'Model for repair', '今回の補修モデル')} value={activeSelection} disabled={blocked || generationModels.length === 0} onChange={event => repairs.setSelectedModelId(event.target.value)}>
+              <option value="">{defaultRouteName ? text(`跟随定稿后处理默认模型（${defaultRouteName}）`, `Follow post-finalization default (${defaultRouteName})`, `定稿後処理の既定モデル（${defaultRouteName}）`) : text('跟随定稿后处理默认模型', 'Follow post-finalization default', '定稿後処理の既定モデル')}</option>
               {generationModels.map(model => <option key={model.id} value={model.id}>{model.name || model.modelName}</option>)}
             </select>
           </label>
@@ -205,11 +163,7 @@ export function CharacterRepairCard({ repairs, primary = true }: { repairs: Char
               </Button>
             ) : confirmingAll ? (
               <InlineConfirm
-                message={text(
-                  `将全部 ${count} 章从待修清单移出，角色状态保持现状。`,
-                  `Remove all ${count} ${pluralEn(count, 'chapter')} from the repair list; character states stay as they are.`,
-                  `全${count}章を未補修一覧から外します。人物状態は現在のまま残ります。`,
-                )}
+                message={text(`将全部 ${count} 章从待修清单移出，角色状态保持现状。`, `Remove all ${count} ${pluralEn(count, 'chapter')} from the repair list; character states stay as they are.`, `全${count}章を未補修一覧から外します。人物状態は現在のまま残ります。`)}
                 confirmLabel={text('确认全部已处理', 'Mark all handled', 'すべて処理済みにする')}
                 cancelLabel={text('取消', 'Cancel', 'キャンセル')}
                 onConfirm={() => { setConfirmingAll(false); void repairs.markAllHandled() }}
@@ -218,20 +172,16 @@ export function CharacterRepairCard({ repairs, primary = true }: { repairs: Char
               />
             ) : (
               <>
-                <Button variant={primary && !workflowBusy ? 'primary' : 'secondary'} size="sm" disabled={blocked || !hasModel} onClick={() => void repairs.repairAll()}>
-                  {text('一键补修全部', 'Repair all', 'すべて補修')}
-                </Button>
-                {count >= 2 && (
-                  <Button ref={markAllRef} variant="text" size="sm" disabled={blocked} onClick={() => setConfirmingAll(true)}>
-                    {text('全部标记已处理', 'Mark all handled', 'すべて処理済みにする')}
-                  </Button>
-                )}
+                <Button variant={primary && !workflowBusy ? 'primary' : 'secondary'} size="sm" disabled={blocked || !hasModel} onClick={() => void repairs.repairAll()}>{text('一键补修全部', 'Repair all', 'すべて補修')}</Button>
+                {count >= 2 && <Button ref={markAllRef} variant="text" size="sm" disabled={blocked} onClick={() => setConfirmingAll(true)}>{text('全部标记已处理', 'Mark all handled', 'すべて処理済みにする')}</Button>}
               </>
             )}
           </div>
-      <ul className="run-repair-list" aria-label={text('角色状态待补修章节', 'Chapters needing character state repair', '人物状態の補修待ち章')}>
-        {repairs.records.map(record => <RepairRow key={record.finalizationId} record={record} repairs={repairs} busy={blocked} hasModel={hasModel} />)}
-      </ul>
+          <ul className="run-repair-list" aria-label={text('角色状态待补修章节', 'Chapters needing character state repair', '人物状態の補修待ち章')}>
+            {repairs.records.map(record => <RepairRow key={record.finalizationId} record={record} repairs={repairs} repairBusy={repairBusy} blocked={blocked} hasModel={hasModel} />)}
+          </ul>
+        </>
+      )}
     </RecoveryShell>
   )
 }
