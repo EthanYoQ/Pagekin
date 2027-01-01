@@ -817,8 +817,8 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
     choose('卷标与问句.epub', volAndChapterEpub)
     expect((await selectReference('epub-vol-and-question'))?.success).toBe(true)
     expect(persistedReferenceChapters('epub-vol-and-question').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
-      { src: 1, title: '碑裂', content: '第一卷\n\n正文一，风吹过断碑。' },
-      { src: 2, title: '潮生', content: '第二卷\n\n正文二。' },
+      { src: 1, title: '碑裂', content: '第一卷\n\n\n正文一，风吹过断碑。' },
+      { src: 2, title: '潮生', content: '第二卷\n\n\n正文二。' },
       { src: 6, title: '再问', content: '第2章 到底去哪儿了？\n\n她低头翻看目录。' },
     ])
 

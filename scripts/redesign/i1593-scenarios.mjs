@@ -50,12 +50,16 @@ function buildStandardEpubFile(filePath) {
     'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>',
     'OPS/content.opf': `<package version="2.0"><manifest><item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/><item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/><item id="titlepage" href="titlepage.xhtml" media-type="application/xhtml+xml"/><item id="copyright" href="copyright.xhtml" media-type="application/xhtml+xml"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="cover"/><itemref idref="toc"/><itemref idref="titlepage"/><itemref idref="copyright"/><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/></spine><guide><reference type="cover" href="cover.xhtml"/><reference type="toc" href="toc.xhtml"/><reference type="title-page" href="titlepage.xhtml"/><reference type="copyright-page" href="copyright.xhtml"/></guide></package>`,
     'OPS/cover.xhtml': '<html><head><title>封面</title></head><body><h1>断碑录</h1></body></html>',
-    'OPS/toc.xhtml': `<html><head><title>目录</title></head><body><h1>目录</h1><ul>${EPUB_CHAPTERS.map(ch => `<li><a href="ch${ch.chapterNumber}.xhtml">第${ch.chapterNumber}章 ${ch.title}</a></li>`).join('')}</ul><p>共 3 章</p></body></html>`,
+    'OPS/toc.xhtml': `<html><head><title>目录</title></head><body><h1>目录</h1><p>卷一：风起旧港</p><ol>${EPUB_CHAPTERS.slice(0, 2).map(ch => `<li>${ch.chapterNumber}. <a href="ch${ch.chapterNumber}.xhtml">第${ch.chapterNumber}章 ${ch.title}</a></li>`).join('')}</ol><p>卷二：深水暗潮</p><ol><li>3. <a href="ch3.xhtml">第3章 ${EPUB_CHAPTERS[2].title}</a></li></ol></body></html>`,
     'OPS/titlepage.xhtml': '<html><head><title>断碑录</title></head><body><h1>断碑录</h1><p>断碑录 · 作者：测试</p></body></html>',
-    'OPS/copyright.xhtml': '<html><head><title>版权页</title></head><body><p>版权所有 2026</p></body></html>',
-    ...Object.fromEntries(EPUB_CHAPTERS.map(ch => [
+    'OPS/copyright.xhtml': '<html><head><title>版权信息</title></head><body><h1>版权信息</h1><p>书名：断碑录</p><p>作者：沈砚</p><p>策划编辑：张三</p><p>出版时间：2026年5月</p><p>字数：30万字</p><p>电子书制作：青石数字</p><p>版权所有，侵权必究。</p></body></html>',
+    ...Object.fromEntries(EPUB_CHAPTERS.map((ch, index) => [
       `OPS/ch${ch.chapterNumber}.xhtml`,
-      `<html><head><title>第${ch.chapterNumber}章 ${ch.title} - 断碑录</title></head><body><h1>${ch.title}</h1><p>${ch.content}</p></body></html>`,
+      index === 0
+        ? `<html><head><title>《断碑录》第${ch.chapterNumber}章 ${ch.title}</title></head><body><h1>${ch.title}</h1><p>${ch.content}</p></body></html>`
+        : index === 1
+          ? `<html><head><title>断碑录_第${ch.chapterNumber}章 ${ch.title}</title></head><body><h1>${ch.title}</h1><p>${ch.content}</p></body></html>`
+          : `<html><head><title>第${ch.chapterNumber}章 ${ch.title}_断碑录</title></head><body><h1>${ch.title}</h1><p>${ch.content}</p></body></html>`,
     ])),
   })
   fs.writeFileSync(filePath, archive)
