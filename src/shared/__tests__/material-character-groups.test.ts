@@ -268,7 +268,7 @@ describe('materialCharacterGroups single-chunk and mixed-chunk aggregation', () 
         selectionKey: '1:1:character:3',
         sourceId: '1:1',
         fields: { name: '陈九', role: 'antagonist', background: '码头暗桩' },
-        relationships: [{ targetName: '林岚', relation: '敌对' }],
+        relationships: [{ targetName: '顾安', relation: '敌对' }],
       }),
       makeItem({
         selectionKey: '1:1:character:4',
@@ -347,18 +347,24 @@ describe('materialCharacterGroups single-chunk and mixed-chunk aggregation', () 
       ),
       edits: [{ selectionKey: '1:1:character:3', fields: { background: '手工修订码头暗桩' } }],
     }
+    expect(adoptedRelationships(batch, manual)).toContainEqual({
+      sourceSelectionKey: '1:1:character:3',
+      targetSelectionKey: '1:1:character:8',
+      relation: '敌对',
+    })
     manual = chooseRelationship(
       batch,
       manual,
       {
         sourceSelectionKey: '1:1:character:3',
-        targetName: '林岚',
+        targetName: '顾安',
         relation: '敌对',
-        edge: { sourceSelectionKey: '1:1:character:3', targetCharacterId: 'heroine', relation: '敌对' },
+        edge: { sourceSelectionKey: '1:1:character:3', targetSelectionKey: '1:1:character:8', relation: '敌对' },
         adoptable: true,
       },
       false,
     )
+    expect(adoptedRelationships(batch, manual).some(edge => edge.sourceSelectionKey === '1:1:character:3' && edge.relation === '敌对')).toBe(false)
 
     manual = chooseMaterialGroup(batch, manual, xuGroup, 'separate')
     manual = {

@@ -1808,18 +1808,26 @@ describe('创作资料多组同名角色批量确认（#1637）', () => {
     const choices = createCharacterProposalChoices(batch, [{ characterId: 'heroine', name: '林岚', role: 'protagonist' }])
     const waitingRun = run('1637', 'waiting', {
       title: '从创作资料提取角色',
-      type: 'planning_material_import',
+      type: 'architecture_generation',
       characterProposalBatch: batch,
       characterProposalChoices: choices,
       steps: [
-        { id: 's1', name: { key: 'planning.generate-character-candidates' }, description: '', status: 'completed', progress: 100, logs: [] },
-        { id: 's2', name: { key: 'planning.confirm-character-cards' }, description: '', status: 'pending', progress: 0, logs: [] },
+        { id: 's1', name: { key: 'planning.generate-character-candidates' }, status: 'completed', progress: 100, logs: [] },
+        { id: 's2', name: { key: 'planning.confirm-character-cards' }, status: 'pending', progress: 0, logs: [] },
       ],
     })
     const confirmContinue = vi.fn()
     useWorkflowStore.setState({
       activeRuns: [waitingRun],
       waitingRuns: { [waitingRun.id]: { waitingForConfirm: true, waitingAfterStepIndex: 0 } },
+      setCharacterProposalChoices: (runId, nextChoices) => {
+        useWorkflowStore.setState(state => ({
+          activeRuns: state.activeRuns.map(item =>
+            item.id === runId ? { ...item, characterProposalChoices: nextChoices } : item,
+          ),
+        }))
+        return true
+      },
       confirmContinue,
     })
     await render({ kind: 'run', tab: 'active' })
@@ -1829,6 +1837,10 @@ describe('创作资料多组同名角色批量确认（#1637）', () => {
     const confirmBtn = card.querySelector<HTMLButtonElement>('.run-confirm-button')!
     expect(confirmBtn.disabled).toBe(true)
     expect(card.querySelector('.run-note')?.textContent).toContain('还有 5 组同名角色待决定')
+    expect([...card.querySelectorAll<HTMLButtonElement>('.proposal-group-toolbar button')].map(btn => btn.textContent)).toEqual([
+      '全部合并',
+      '全部保留',
+    ])
 
     const proposalsBox = card.querySelector<HTMLElement>('.run-proposals')!
     expect(proposalsBox.scrollWidth).toBeLessThanOrEqual(proposalsBox.clientWidth)
@@ -1838,6 +1850,7 @@ describe('创作资料多组同名角色批量确认（#1637）', () => {
       chenSelect.value = 'separate'
       chenSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
+    expect(card.querySelector('.run-note')?.textContent).toContain('还有 4 组同名角色待决定')
     const mergeRemainingBtn = [...card.querySelectorAll<HTMLButtonElement>('.proposal-group-toolbar button')]
       .find(btn => btn.textContent === '其余全部合并')!
     expect(mergeRemainingBtn).toBeTruthy()

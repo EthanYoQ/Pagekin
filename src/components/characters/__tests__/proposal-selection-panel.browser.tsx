@@ -910,7 +910,7 @@ function multiMixedMaterialBatch(): CharacterProposalBatch {
         selectionKey: '1:1:character:2',
         sourceId: '1:1',
         fields: { name: '陈九', role: 'supporting', background: '当铺掌柜' },
-        relationships: [{ targetName: '林岚', relation: '线人' }],
+        relationships: [{ targetName: '顾安', relation: '线人' }],
         resolution: { status: 'unresolved', candidateIds: [] },
       },
       {
@@ -1008,7 +1008,7 @@ it('多组跨分片与同分片同名角色提供快捷批量处理，展示已�
     chenEditInput.dispatchEvent(new Event('input', { bubbles: true }))
   })
   const chenRelationBox = [...host.querySelectorAll('label')]
-    .find(label => label.textContent?.includes('陈九 → 林岚：线人'))!
+    .find(label => label.textContent?.includes('陈九 → 顾安：线人'))!
     .querySelector<HTMLInputElement>('input[type="checkbox"]')!
   expect(chenRelationBox.checked).toBe(true)
   await act(async () => {
@@ -1029,7 +1029,7 @@ it('多组跨分片与同分片同名角色提供快捷批量处理，展示已�
   expect(host.querySelector<HTMLSelectElement>('select[aria-label="同名角色：陆远"]')?.value).toBe('merge')
   expect(host.querySelector<HTMLInputElement>('input[aria-label="编辑候选背景：1:1:character:2"]')?.value).toBe('精修当铺掌柜')
   const afterChenBox = [...host.querySelectorAll('label')]
-    .find(label => label.textContent?.includes('陈九 → 林岚：线人'))!
+    .find(label => label.textContent?.includes('陈九 → 顾安：线人'))!
     .querySelector<HTMLInputElement>('input[type="checkbox"]')!
   expect(afterChenBox.checked).toBe(false)
   expect(latest.edits).toEqual([{ selectionKey: '1:1:character:2', fields: { background: '精修当铺掌柜' } }])

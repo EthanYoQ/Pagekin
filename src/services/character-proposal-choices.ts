@@ -62,6 +62,59 @@ export function chooseRelationship(batch: CharacterProposalBatch, choices: Chara
   return { ...choices, relationships, excludedRelationshipKeys: [...excluded] }
 }
 
+export interface MaterialGroupBatchSummary {
+  total: number
+  decidedCount: number
+  pendingCount: number
+  pendingWithMatchCount: number
+  pendingWithDiffCount: number
+}
+
+export function pendingMaterialGroups(
+  batch: CharacterProposalBatch,
+  choices: Pick<CharacterProposalChoices, 'materialGroups'>,
+  groups = materialCharacterGroups(batch),
+): MaterialCharacterGroup[] {
+  const decided = new Set(choices.materialGroups?.map(item => item.selectionKey))
+  return groups.filter(group => !decided.has(group.selectionKey))
+}
+
+export function summarizeMaterialGroups(
+  groups: readonly MaterialCharacterGroup[],
+  decisions: readonly MaterialGroupDecision[] | undefined,
+): MaterialGroupBatchSummary {
+  const decided = new Set(decisions?.map(item => item.selectionKey))
+  let pendingCount = 0
+  let pendingWithMatchCount = 0
+  let pendingWithDiffCount = 0
+  for (const group of groups) {
+    if (decided.has(group.selectionKey)) continue
+    pendingCount += 1
+    if (group.hasMatch) pendingWithMatchCount += 1
+    if (!group.identical) pendingWithDiffCount += 1
+  }
+  return {
+    total: groups.length,
+    decidedCount: groups.length - pendingCount,
+    pendingCount,
+    pendingWithMatchCount,
+    pendingWithDiffCount,
+  }
+}
+
+export function choosePendingMaterialGroups(
+  batch: CharacterProposalBatch,
+  choices: CharacterProposalChoices,
+  mode: MaterialGroupDecision['mode'],
+): CharacterProposalChoices {
+  const pending = pendingMaterialGroups(batch, choices)
+  if (!pending.length) return choices
+  return pending.reduce(
+    (current, group) => chooseMaterialGroup(batch, current, group, mode),
+    choices,
+  )
+}
+
 export function chooseMaterialGroup(batch: CharacterProposalBatch, choices: CharacterProposalChoices,
   group: MaterialCharacterGroup, mode: MaterialGroupDecision['mode']): CharacterProposalChoices {
   const previousMode = choices.materialGroups?.find(item => item.selectionKey === group.selectionKey)?.mode
