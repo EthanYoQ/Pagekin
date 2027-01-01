@@ -337,15 +337,15 @@ describe('character-key-items-merge', () => {
       { op: 'update', item: '银票', delta: 0.000001 },
     ])).toBe('银票（1000000000两）')
 
-    expect(parseKeyItemsDelta([
+    expect(() => parseKeyItemsDelta([
       { op: 'acquire', item: '银票', quantity: 1, unit: '0两' },
-    ])).toEqual([{ op: 'acquire', item: '银票', quantity: 1, detail: '0两' }])
-    expect(parseKeyItemsDelta([
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([
       { op: 'acquire', item: '银票', quantity: 1, unit: '.两' },
-    ])).toEqual([{ op: 'acquire', item: '银票', quantity: 1, detail: '.两' }])
-    expect(parseKeyItemsDelta([
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([
       { op: 'acquire', item: '银票', quantity: 1, unit: '+两' },
-    ])).toEqual([{ op: 'acquire', item: '银票', quantity: 1, detail: '+两' }])
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
     expect(() => parseKeyItemsDelta([
       { op: 'acquire', item: '银票', quantity: 1, unit: '两、克' },
     ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
@@ -466,12 +466,12 @@ describe('character-key-items-merge', () => {
       unit: 'spirit energy points',
       note: 'steady',
     })
-    expect(parseKeyItemsDelta([
+    expect(() => parseKeyItemsDelta([
       { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts:bad' },
-    ])).toEqual([{ op: 'acquire', item: 'Mana', quantity: 10, detail: 'pts:bad' }])
-    expect(parseKeyItemsDelta([
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([
       { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts-bad' },
-    ])).toEqual([{ op: 'acquire', item: 'Mana', quantity: 10, detail: 'pts-bad' }])
+    ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
     expect(() => parseKeyItemsDelta([
       { op: 'acquire', item: 'Mana', quantity: 10, unit: 'pts(bad' },
     ])).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')

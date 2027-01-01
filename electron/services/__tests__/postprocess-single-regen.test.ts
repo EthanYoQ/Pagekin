@@ -1761,11 +1761,11 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     let cardsAttempt = 0
     f.setReply(() => {
       cardsAttempt += 1
-      if (cardsAttempt < 3) return '坏JSON{{{'
+      if (cardsAttempt < 2) return '坏JSON{{{'
       return JSON.stringify({
         updates: [{
           characterId: 'char-lan',
-          currentState: { location: '北塔三层', recentEvents: '三次修复后完成' },
+          currentState: { location: '北塔三层', recentEvents: '一次修复后完成' },
           evidence: evidenceOf(CHAPTER_PROSE[1], '林岚走进北塔，握住青铜钥匙。'),
         }],
       })
@@ -1774,15 +1774,15 @@ describe('ADR-0017 #1422 已定稿章节单步重新生成', () => {
     await f.owner.executeFinalizationGeneration({ handle: cardsRefreshBegin.view.handle })
     const runsRepo = new GenerationRunRepository(() => f.db)
     const cardsBudget = runsRepo.budget(cardsRefreshBegin.view.handle.rootActionId)
-    expect(cardsBudget.attempts.length).toBe(3)
-    f.db.prepare("UPDATE generation_roots SET budget_json = json_set(budget_json, '$.maxPhysicalRequests', 3) WHERE root_action_id = ?")
+    expect(cardsBudget.attempts.length).toBe(2)
+    f.db.prepare("UPDATE generation_roots SET budget_json = json_set(budget_json, '$.maxPhysicalRequests', 2) WHERE root_action_id = ?")
       .run(cardsRefreshBegin.view.handle.rootActionId)
 
     const readInterruptedCards = f.owner.readFinalizationGeneration({ slot: cardsSlot })
     expect(readInterruptedCards?.latestRefresh).toMatchObject({
       state: 'failed',
       failureCode: null,
-      attemptCount: 3,
+      attemptCount: 2,
     })
 
     const callsBeforeReuse = f.dispatchSpy.mock.calls.length

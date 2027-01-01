@@ -420,12 +420,9 @@ describe('finalized character identities and derived state in the M02 database',
       expect(parsed.updates[0]!.currentState).toEqual({ [otherField]: '北塔' })
     }
     expect(parseFinalizedCharacterStateResponse(JSON.stringify({
-      updates: [{ characterId: f.ids[0], currentState: { location: 1, recentEvents: '进塔' }, evidence }],
-    }), context).updates[0]!.currentState).toEqual({ location: '1', recentEvents: '进塔' })
-    expect(parseFinalizedCharacterStateResponse(JSON.stringify({
       updates: [{ characterId: f.ids[0], currentState: { location: [], recentEvents: '进塔' }, evidence }],
     }), context).updates[0]!.currentState).toEqual({ recentEvents: '进塔' })
-    for (const invalid of [{}, [{}], false]) {
+    for (const invalid of [1, {}, [{}], false]) {
       expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
         updates: [{ characterId: f.ids[0], currentState: { location: invalid, recentEvents: '进塔' }, evidence }],
       }), context)).toThrow('FINALIZED_CHARACTER_FIELD_INVALID')

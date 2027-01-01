@@ -153,6 +153,8 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
     expect(zhMessage).toContain('周研')
     expect(zhMessage).toContain('currentState.location')
     expect(zhMessage).toContain('保留本轮已通过校验的其余角色更新')
+    expect(zhMessage).toContain('重新核对并修正该条更新的全部字段')
+    expect(zhMessage).not.toContain('仅修正上述问题项')
     expect(zhMessage).not.toContain('上一份回答未满足要求的 JSON 结构或原文证据校验')
 
     const repairEn = buildFinalizationRepairTask(initialTask, 'en-US', invalidJson, 1, parseErr)
@@ -160,6 +162,8 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
     expect(enMessage).toContain('updates[1]')
     expect(enMessage).toContain('currentState.location')
     expect(enMessage).toContain('Keep the other valid character updates')
+    expect(enMessage).toContain('recheck and fix all of its fields')
+    expect(enMessage).not.toContain('fix only the listed issues')
     expect(enMessage).not.toMatch(/\p{Script=Han}/u)
   })
 

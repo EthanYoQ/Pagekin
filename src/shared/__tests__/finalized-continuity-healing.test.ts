@@ -305,7 +305,7 @@ describe('#1642 目标 1：原文证据匹配安全放宽与反伪证边界', ()
 })
 
 describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章重复合并与单角色隔离解析', () => {
-  it('剥离思考标签、前后解释文字与尾逗号，并将空容器 [] 与 {} 归一为空更新', () => {
+  it('剥离思考标签、前后解释文字与尾逗号，将空数组 [] 归一为空更新并拒收缺失 updates 的 {}', () => {
     const content = '林岚抵达青石镇。'
     const ctx = makeContext(content)
     const wrapped = [
@@ -333,7 +333,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
       evidence: { start: 0, end: content.length, text: content },
     }])
 
-    expect(parseFinalizedCharacterStateResponse('{}', ctx)).toEqual({ updates: [], unresolved: [], relations: [] })
+    expect(() => parseFinalizedCharacterStateResponse('{}', ctx)).toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
     expect(parseFinalizedCharacterStateResponse('[]', ctx)).toEqual({ updates: [], unresolved: [], relations: [] })
     expect(() => parseFinalizedCharacterStateResponse('{"updates": [', ctx)).toThrow(SyntaxError)
   })
@@ -384,7 +384,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(() => parseFinalizedCharacterStateResponse('{"updates":[{"characterId":"char-lin","bad":foo,"currentState":{"location":"北塔"}}]}', ctx)).toThrow(SyntaxError)
   })
 
-  it('兼容缺失 currentState 的纯 keyItemsDelta、别名、数字转字符串、null/字符章号、无变化占位与 keyItemsDelta 同义词/数值串', () => {
+  it('兼容缺失 currentState 的纯 keyItemsDelta、别名、null/字符章号、无变化占位与 keyItemsDelta 同义词/数值串', () => {
     const content = '林岚拿到五十两银票，顺手收起回春丹，又丢掉破布袋。周研站在原地。'
     const ctx = makeContext(content)
     const payload = {
@@ -407,7 +407,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
         },
         {
           characterName: '新出场掌柜',
-          currentState: { powerLevel: 3, updatedAtChapter: null },
+          currentState: { powerLevel: '筑基三层', updatedAtChapter: null },
           evidence: '周研站在原地。',
         },
       ],
@@ -420,7 +420,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
       currentState: {},
       keyItemsDelta: [
         { op: 'acquire', item: '银票', quantity: 50, unit: '两', detail: '50' },
-        { op: 'acquire', item: '回春丹', quantity: 2, detail: '瓶（每瓶3颗）' },
+        { op: 'acquire', item: '回春丹', quantity: 2, unit: '瓶', detail: '每瓶3颗' },
         { op: 'remove', item: '破布袋' },
         { op: 'consume', item: '干粮', delta: -1 },
       ],
@@ -429,7 +429,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(parsed.unresolved).toHaveLength(1)
     expect(parsed.unresolved[0]).toMatchObject({
       displayName: '新出场掌柜',
-      currentState: { powerLevel: '3' },
+      currentState: { powerLevel: '筑基三层' },
       reason: 'name-only',
     })
 
@@ -489,6 +489,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
         },
       ],
     }), ctx)
+    expect(doubleDelta.updates).toEqual([])
     expect(doubleDelta.rejected).toEqual([
       expect.objectContaining({ updateIndex: 1, code: 'FINALIZED_CHARACTER_DUPLICATE_ID', reasonKind: 'duplicate-id' }),
     ])
@@ -507,6 +508,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
         },
       ],
     }), ctx)
+    expect(doubleFullKeyItems.updates).toEqual([])
     expect(doubleFullKeyItems.rejected).toEqual([
       expect.objectContaining({ updateIndex: 1, code: 'FINALIZED_CHARACTER_DUPLICATE_ID', reasonKind: 'duplicate-id' }),
     ])
@@ -525,6 +527,7 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
         },
       ],
     }), ctx)
+    expect(overlappingConflict.updates).toEqual([])
     expect(overlappingConflict.rejected).toEqual([
       expect.objectContaining({ updateIndex: 1, code: 'FINALIZED_CHARACTER_DUPLICATE_ID', reasonKind: 'duplicate-id' }),
     ])
@@ -542,9 +545,14 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
           keyItemsDelta: [{ op: 'acquire', item: '地图' }],
           evidence: { text: '随后林岚转去南门，神色疲惫。' },
         },
+        {
+          characterId: 'char-zhou',
+          currentState: { location: '北塔' },
+          evidence: { text: '林岚先来到北塔，拿到铜钥匙。' },
+        },
       ],
     }), ctx)
-    expect(conflicting.updates).toHaveLength(1)
+    expect(conflicting.updates.map(u => u.characterId)).toEqual(['char-zhou'])
     expect(conflicting.rejected).toEqual([
       expect.objectContaining({
         updateIndex: 1,
@@ -607,6 +615,283 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(zhContract).not.toContain('若提供 start/end')
     expect(enContract).toContain('do not output start or end')
     expect(enContract).not.toContain('If you supply start/end')
+  })
+
+  it('严禁静默吞掉非空未知状态键或增量键，且拒绝 currentState 非字符串数字类型', () => {
+    const content = '林岚进入北塔拿到铜钥匙。周研站在渡口。'
+    const ctx = makeContext(content)
+    const invalidPayloads = [
+      {
+        updates: [{
+          character_id: 'char-lin',
+          currentState: { recent_events: '进入北塔拿到铜钥匙', physical_state: '左臂重伤', power_level: '筑基中期' },
+          key_items_delta: [{ op: 'acquire', item: '铜钥匙' }],
+          evidence: { text: '林岚进入北塔拿到铜钥匙。' },
+        }],
+      },
+      {
+        updates: [{
+          characterId: 'char-lin',
+          currentState: { status: '重伤濒死', items: '铜钥匙' },
+          evidence: { text: '林岚进入北塔拿到铜钥匙。' },
+        }],
+      },
+      {
+        updates: [{
+          characterId: 'char-lin',
+          currentState: { keyItemsDelta: [{ op: 'acquire', item: '铜钥匙' }] },
+          evidence: { text: '林岚进入北塔拿到铜钥匙。' },
+        }],
+      },
+      {
+        updates: [{
+          characterId: 'char-lin',
+          currentState: { 位置: '北塔', 近期事件: '拿到铜钥匙' },
+          evidence: { text: '林岚进入北塔拿到铜钥匙。' },
+        }],
+      },
+      {
+        updates: [{
+          characterId: 'char-lin',
+          currentState: {},
+          key_items_delta: [{ op: 'acquire', item: '铜钥匙' }],
+          evidence: { text: '林岚进入北塔拿到铜钥匙。' },
+        }],
+      },
+      {
+        updates: [{
+          characterId: 'char-lin',
+          currentState: { location: 7 },
+          evidence: { text: '林岚进入北塔拿到铜钥匙。' },
+        }],
+      },
+      {
+        updates: [{
+          characterId: 'char-lin',
+          currentState: { powerLevel: 3 },
+          evidence: { text: '林岚进入北塔拿到铜钥匙。' },
+        }],
+      },
+    ]
+    for (const payload of invalidPayloads) {
+      expect(() => parseFinalizedCharacterStateResponse(JSON.stringify(payload), ctx))
+        .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    }
+  })
+
+  it('parseKeyItemsDelta 拆分括号附注并保留主单位护栏，拒绝非法数值串与带数值非法单位', () => {
+    const pillsDelta = parseKeyItemsDelta([{ op: 'gain', item: '回春丹', quantity: '2', unit: '瓶（每瓶3颗）' }], 0)!
+    expect(pillsDelta).toEqual([{ op: 'acquire', item: '回春丹', quantity: 2, unit: '瓶', detail: '每瓶3颗' }])
+    const afterCh1 = applyKeyItemsDelta('', pillsDelta)
+    expect(afterCh1).toBe('回春丹（2瓶，每瓶3颗）')
+    const ch2CrossUnit = parseKeyItemsDelta([{ op: 'consume', item: '回春丹', delta: -1, unit: '颗' }], 0)!
+    expect(applyKeyItemsDelta(afterCh1, ch2CrossUnit)).toBe('回春丹（2瓶，每瓶3颗）')
+    const ch2SameUnit = parseKeyItemsDelta([{ op: 'consume', item: '回春丹', delta: -1, unit: '瓶' }], 0)!
+    expect(applyKeyItemsDelta(afterCh1, ch2SameUnit)).toBe('回春丹（1瓶，每瓶3颗）')
+
+    const silverConsume = parseKeyItemsDelta([{ op: 'consume', item: '银票', delta: -20, unit: '两（碎银）' }], 0)!
+    expect(silverConsume).toEqual([{ op: 'consume', item: '银票', delta: -20, unit: '两', detail: '碎银' }])
+    expect(applyKeyItemsDelta('银票（100文）', silverConsume)).toBe('银票（100文）')
+
+    const silverAcquire = parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: 50, unit: '两（折银）' }], 0)!
+    expect(applyKeyItemsDelta('银票（100文）', silverAcquire)).toBe('银票（100文）')
+
+    const kgApprox = parseKeyItemsDelta([{ op: 'consume', item: '银票', delta: -5, unit: 'kg (approx)' }], 0)!
+    expect(kgApprox).toEqual([{ op: 'consume', item: '银票', delta: -5, unit: 'kg', detail: 'approx' }])
+    expect(applyKeyItemsDelta('银票（100两）', kgApprox)).toBe('银票（100两）')
+
+    for (const badUnit of ['0两', '+两', '.两', '123', 'pts:bad', 'kg - approx']) {
+      expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: 1, unit: badUnit }], 0))
+        .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    }
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '令牌', unit: '123' }], 0))
+      .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(parseKeyItemsDelta([{ op: 'acquire', item: '令牌', unit: 'pts:special' }], 0))
+      .toEqual([{ op: 'acquire', item: '令牌', detail: 'pts:special' }])
+
+    expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: '1000000000.00000001', unit: '两' }], 0))
+      .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(() => parseKeyItemsDelta([{ op: 'update', item: '灵砂', delta: '0.00000100000000000000001', unit: '两' }], 0))
+      .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
+    expect(parseKeyItemsDelta([{ op: 'acquire', item: '银票', quantity: '1000000000.000000', unit: '两' }], 0))
+      .toEqual([{ op: 'acquire', item: '银票', quantity: 1_000_000_000, unit: '两' }])
+  })
+
+  it('拒绝围栏与未加围栏竞争 JSON 以及裸对象数组配空对象，避免静默丢更新', () => {
+    const content = '林岚进入北塔拿到铜钥匙。周研站在渡口。'
+    const ctx = makeContext(content)
+    const validUpdate = { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔拿到铜钥匙。' } }
+
+    const fencedPlusUnfenced = [
+      '示例：',
+      '```json',
+      '{}',
+      '```',
+      JSON.stringify({ updates: [validUpdate] }),
+    ].join('\n')
+    expect(() => parseFinalizedCharacterStateResponse(fencedPlusUnfenced, ctx)).toThrow(SyntaxError)
+
+    const emptyFencePlusUnfenced = [
+      '```json',
+      '{"updates":[]}',
+      '```',
+      JSON.stringify({ updates: [validUpdate] }),
+    ].join('\n')
+    expect(() => parseFinalizedCharacterStateResponse(emptyFencePlusUnfenced, ctx)).toThrow(SyntaxError)
+
+    const bareArrayAndEmptyObj = `updates: ${JSON.stringify([validUpdate])}\nrelations: {}`
+    expect(() => parseFinalizedCharacterStateResponse(bareArrayAndEmptyObj, ctx)).toThrow(SyntaxError)
+
+    const bareArrayAndEmptyUpdates = `updates: ${JSON.stringify([validUpdate])}\n{"updates":[]}`
+    expect(() => parseFinalizedCharacterStateResponse(bareArrayAndEmptyUpdates, ctx)).toThrow(SyntaxError)
+  })
+
+  it('单角色原子隔离：同角色任一失败或冲突重复均整体撤出 updates，仅保留干净角色', () => {
+    const content = '林岚先来到北塔，拿到铜钥匙。随后林岚转去南门。周研站在渡口。'
+    const ctx = makeContext(content)
+
+    const passThenFail = parseFinalizedCharacterStateResponseWithDiagnostics(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚先来到北塔，拿到铜钥匙。' } },
+        { characterId: 'char-lin', currentState: { location: '南门' }, evidence: { text: '不存在的伪造句子' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+      ],
+    }), ctx)
+    expect(passThenFail.updates.map(u => u.characterId)).toEqual(['char-zhou'])
+    expect(passThenFail.rejected).toEqual([
+      expect.objectContaining({ updateIndex: 1, characterId: 'char-lin', code: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE' }),
+    ])
+
+    const failThenPass = parseFinalizedCharacterStateResponseWithDiagnostics(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: { bad: true } }, evidence: { text: '林岚先来到北塔，拿到铜钥匙。' } },
+        { characterId: 'char-lin', currentState: { location: '南门' }, evidence: { text: '随后林岚转去南门。' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+      ],
+    }), ctx)
+    expect(failThenPass.updates.map(u => u.characterId)).toEqual(['char-zhou'])
+    expect(failThenPass.rejected).toEqual([
+      expect.objectContaining({ updateIndex: 0, characterId: 'char-lin', code: 'FINALIZED_CHARACTER_FIELD_INVALID' }),
+    ])
+
+    const clearThenDeltaConflict = parseFinalizedCharacterStateResponseWithDiagnostics(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { keyItems: '' }, evidence: { text: '林岚先来到北塔，拿到铜钥匙。' } },
+        { characterId: 'char-lin', currentState: { location: '南门' }, keyItemsDelta: [{ op: 'acquire', item: '地图' }], evidence: { text: '随后林岚转去南门。' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+      ],
+    }), ctx)
+    expect(clearThenDeltaConflict.updates.map(u => u.characterId)).toEqual(['char-zhou'])
+    expect(clearThenDeltaConflict.rejected).toEqual([
+      expect.objectContaining({ updateIndex: 1, characterId: 'char-lin', code: 'FINALIZED_CHARACTER_DUPLICATE_ID' }),
+    ])
+  })
+
+  it('带说明前缀或围栏响应中完整保留合法 JSON 字符串内的字面 think 与闭合标签', () => {
+    const content = '林岚抄下 </think> 标签后离开北塔。周研站在渡口。'
+    const ctx = makeContext(content)
+
+    const withPrefix = `以下是更新：\n${JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { recentEvents: '看到</think>暗号' }, evidence: { text: '林岚抄下 </think> 标签后离开北塔。' } }],
+    })}`
+    expect(parseFinalizedCharacterStateResponse(withPrefix, ctx).updates[0]!.currentState.recentEvents).toBe('看到</think>暗号')
+
+    const fenced = [
+      '```json',
+      JSON.stringify({
+        updates: [{ characterId: 'char-lin', currentState: { recentEvents: '抄下</think>标签' }, evidence: { text: '林岚抄下 </think> 标签后离开北塔。' } }],
+      }),
+      '```',
+    ].join('\n')
+    const fencedParsed = parseFinalizedCharacterStateResponse(fenced, ctx)
+    expect(fencedParsed.updates[0]!.currentState.recentEvents).toBe('抄下</think>标签')
+    expect(fencedParsed.updates[0]!.evidence.text).toBe('林岚抄下 </think> 标签后离开北塔。')
+
+    const nonLeadingThinkWithBrace = `说明：<think>参考示例 {"a":1}</think>\n${JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { recentEvents: '看到<think>暗号</think>' }, evidence: { text: '林岚抄下 </think> 标签后离开北塔。' } }],
+    })}`
+    expect(parseFinalizedCharacterStateResponse(nonLeadingThinkWithBrace, ctx).updates[0]!.currentState.recentEvents)
+      .toBe('看到<think>暗号</think>')
+
+    const prefixTwoUpdates = `以下是更新：\n${JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { recentEvents: '看到</think>暗号' }, evidence: { text: '林岚抄下 </think> 标签后离开北塔。' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+      ],
+    })}`
+    const twoParsed = parseFinalizedCharacterStateResponse(prefixTwoUpdates, ctx)
+    expect(twoParsed.updates).toHaveLength(2)
+    expect(twoParsed.updates[0]!.currentState.recentEvents).toBe('看到</think>暗号')
+  })
+
+  it('同章合并按完整事件句去重且重叠冲突仅按实际重叠来源项逐项比对', () => {
+    const reversalContent = '林岚在门外徘徊，尚未抵达北塔。随后林岚推门抵达北塔。'
+    const reversalParsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { recentEvents: '尚未抵达北塔' }, evidence: { text: '林岚在门外徘徊，尚未抵达北塔。' } },
+        { characterId: 'char-lin', currentState: { recentEvents: '抵达北塔' }, evidence: { text: '随后林岚推门抵达北塔。' } },
+      ],
+    }), makeContext(reversalContent))
+    expect(reversalParsed.updates[0]!.currentState.recentEvents).toBe('尚未抵达北塔；抵达北塔')
+
+    const exactClauseDup = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { recentEvents: '抵达北塔；拿到钥匙。' }, evidence: { text: '林岚在门外徘徊，尚未抵达北塔。' } },
+        { characterId: 'char-lin', currentState: { recentEvents: '拿到钥匙；检查门锁' }, evidence: { text: '随后林岚推门抵达北塔。' } },
+      ],
+    }), makeContext(reversalContent))
+    expect(exactClauseDup.updates[0]!.currentState.recentEvents).toBe('抵达北塔；拿到钥匙；检查门锁')
+
+    const threeStepContent = '林岚来到北塔。林岚渐感疲惫，随后林岚走到南门。'
+    const threeStepParsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚来到北塔。' } },
+        { characterId: 'char-lin', currentState: { physicalState: '疲惫' }, evidence: { text: '林岚渐感疲惫，随后林岚走到南门。' } },
+        { characterId: 'char-lin', currentState: { location: '南门' }, evidence: { text: '随后林岚走到南门。' } },
+      ],
+    }), makeContext(threeStepContent))
+    expect(threeStepParsed.updates).toHaveLength(1)
+    expect(threeStepParsed.updates[0]!.currentState).toEqual({ location: '南门', physicalState: '疲惫' })
+
+    const realOverlapConflict = parseFinalizedCharacterStateResponseWithDiagnostics(JSON.stringify({
+      updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚来到北塔。林岚渐感疲惫' } },
+        { characterId: 'char-lin', currentState: { physicalState: '疲惫' }, evidence: { text: '林岚渐感疲惫，随后林岚走到南门。' } },
+        { characterId: 'char-lin', currentState: { location: '南门' }, evidence: { text: '林岚渐感疲惫，随后林岚走到南门。' } },
+      ],
+    }), makeContext(threeStepContent))
+    expect(realOverlapConflict.updates).toEqual([])
+    expect(realOverlapConflict.rejected).toEqual([
+      expect.objectContaining({ updateIndex: 2, characterId: 'char-lin', code: 'FINALIZED_CHARACTER_DUPLICATE_ID' }),
+    ])
+  })
+
+  it('保留非 ASCII 拉丁词间空格边界、拦截带精确偏移的空白证据并支持 6 点省略号等价', () => {
+    const latinContent = 'Lin waited outside café noir until dawn.'
+    const latinCtx = makeContext(latinContent)
+    expect(() => parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: 'café noir' }, evidence: { text: 'Lin waited outside cafénoir until dawn.' } }],
+    }), latinCtx)).toThrow('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE')
+    expect(parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: 'café noir' }, evidence: { text: 'Lin waited outside café   noir until dawn.' } }],
+    }), latinCtx).updates[0]!.evidence.text).toBe(latinContent)
+
+    const blankContent = '  林岚进入北塔。\n\n周研站在渡口。'
+    const blankCtx = makeContext(blankContent)
+    for (const blankEvidence of [{ start: 0, end: 2, text: '  ' }, { start: 9, end: 11, text: '\n\n' }]) {
+      const diag = parseFinalizedCharacterStateResponseWithDiagnostics(JSON.stringify({
+        updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: blankEvidence }],
+      }), blankCtx)
+      expect(diag.rejected).toEqual([
+        expect.objectContaining({ code: 'FINALIZED_CHARACTER_EVIDENCE_INVALID', reasonKind: 'evidence-missing' }),
+      ])
+    }
+
+    const ellipsisContent = '林岚低声道：“别再追问了……”'
+    const ellipsisParsed = parseFinalizedCharacterStateResponse(JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { recentEvents: '制止追问' }, evidence: { text: '林岚低声道:"别再追问了......"' } }],
+    }), makeContext(ellipsisContent))
+    expect(ellipsisParsed.updates[0]!.evidence.text).toBe(ellipsisContent)
   })
 })
 
@@ -692,5 +977,9 @@ describe('#1642 目标 3：7 类校验错误人话拆分、细分诊断与 MANUA
     expect(formattedEn).toContain('Chapter 12')
     expect(formattedEn).toContain('Lin Lan')
     expect(formattedEn).toMatch(/multiple times/i)
+
+    expect(describeFinalizationStepError('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE', zh)).toContain('依据找不到或重复')
+    expect(describeFinalizationRefreshError('FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE', zh)).toContain('依据找不到或重复')
+    expect(describeFinalizedCharacterRejectionReason('FINALIZED_CHARACTER_UPDATES_INVALID', 'updates-invalid', zh)).toContain('未读出角色更新')
   })
 })
