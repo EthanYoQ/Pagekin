@@ -200,32 +200,23 @@ export const I1592_SCENARIOS = {
       const { page, fake, shoot } = context
       fake.replyReview(prompt => {
         if (!prompt.includes('【资料 ')) return null
-        if (prompt.includes('跨分片合并首段')) {
+        const requestedIds = [...prompt.matchAll(/【资料 ([^｜】]+)｜/gu)].map(match => match[1])
+        if (prompt.includes('跨分片同名合并.txt')) {
+          const cardsById = {
+            '1:1': [{ name: '许青', role: 'supporting', background: '旧港档案员', notes: '负责登记潮汐表' }],
+            '1:2': [{ name: '许青', role: 'supporting', background: '北堤见证人', notes: '保留沉船原稿' }],
+          }
           return JSON.stringify({
-            results: [
-              {
-                sourceId: '1:1',
-                characterCards: [{ name: '许青', role: 'supporting', background: '旧港档案员', notes: '负责登记潮汐表' }],
-              },
-              {
-                sourceId: '1:2',
-                characterCards: [{ name: '许青', role: 'supporting', background: '北堤见证人', notes: '保留沉船原稿' }],
-              },
-            ],
+            results: requestedIds.map(sourceId => ({ sourceId, characterCards: cardsById[sourceId] ?? [] })),
           })
         }
-        if (prompt.includes('跨分片分别保留首段')) {
+        if (prompt.includes('跨分片同名分别保留.txt')) {
+          const cardsById = {
+            '1:1': [{ name: '陆远', role: 'supporting', background: '青年陆远', notes: '旧船坞学徒' }],
+            '1:2': [{ name: '陆远', role: 'antagonist', background: '同名船主', notes: '三十年后回港' }],
+          }
           return JSON.stringify({
-            results: [
-              {
-                sourceId: '1:1',
-                characterCards: [{ name: '陆远', role: 'supporting', background: '青年陆远', notes: '旧船坞学徒' }],
-              },
-              {
-                sourceId: '1:2',
-                characterCards: [{ name: '陆远', role: 'antagonist', background: '同名船主', notes: '三十年后回港' }],
-              },
-            ],
+            results: requestedIds.map(sourceId => ({ sourceId, characterCards: cardsById[sourceId] ?? [] })),
           })
         }
         return null
