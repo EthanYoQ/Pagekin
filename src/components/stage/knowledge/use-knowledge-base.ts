@@ -50,6 +50,13 @@ import { authorOwned, note, type AuthorNote, type Failure } from '../../../share
 
 const EMPTY_STATS: KBStatsData = { documentCount: 0, totalChunks: 0, vectorDimension: 0 }
 export const EMPTY_DRAFT: KnowledgeDraft = { docId: null, copy: null, content: '' }
+export const VISIBLE_RESTORE_FAILURE_LIMIT = 5
+
+const CHAPTER_LIST_SEPARATOR: Record<InterfaceLocale, string> = {
+  'zh-CN': '、',
+  'en-US': ', ',
+  'ja-JP': '・',
+}
 
 interface RestoreActionToastHandle {
   session: ProjectSessionContext
@@ -116,10 +123,6 @@ function showRestoreActionToast(
       },
     }],
   })
-  if (!active) {
-    dismiss()
-    return
-  }
   activeRestoreActionToast = { session, dismiss, cleanup }
   if (!matchesProjectSession(useProjectStore.getState().currentProject, session)) {
     dismissRestoreActionToast(session)
@@ -212,9 +215,9 @@ function restoreFailureSummary(failed: readonly FinalChapterRestoreFailure[], lo
       { chapter: first.chapterNumber },
     )
   }
-  const separator = locale === 'en-US' ? ', ' : locale === 'ja-JP' ? '・' : '、'
-  const shown = failed.slice(0, 5).map(item => item.chapterNumber).join(separator)
-  if (failed.length <= 5) {
+  const separator = CHAPTER_LIST_SEPARATOR[locale]
+  const shown = failed.slice(0, VISIBLE_RESTORE_FAILURE_LIMIT).map(item => item.chapterNumber).join(separator)
+  if (failed.length <= VISIBLE_RESTORE_FAILURE_LIMIT) {
     return note(
       '第 {chapters} 章定稿恢复失败',
       'Could not restore final chapters {chapters}.',
@@ -289,10 +292,7 @@ export function useKnowledgeIndex() {
   const projectPath = currentProject?.path
   const sessionLease = currentProject?.sessionLease
   const currentSession = projectSessionContextFromProject(currentProject)
-  const backfillActive = useKnowledgeRebuildStore(state => {
-    void state.activeRuns
-    return isKnowledgeBackfillRunning(currentSession)
-  })
+  const backfillActive = useKnowledgeRebuildStore(() => isKnowledgeBackfillRunning(currentSession))
   const backfilling = backfillingLocal || backfillActive
   const models = useLLMStore(s => s.models)
   const embeddingModelId = useLLMStore(s => s.defaultEmbeddingModelId)

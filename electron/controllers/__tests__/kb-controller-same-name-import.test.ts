@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 type IpcHandler = (...args: unknown[]) => Promise<unknown>
-interface ListedDocument { id: string; fileName: string; role: string }
+interface ListedDocument { id: string; fileName: string; role: string; protectedMaterial?: boolean }
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, IpcHandler>(),
@@ -419,7 +419,7 @@ it('清空创作资料只删除已确认的资料，保留拆书、定稿和旧�
   mocks.chapters.set('legacy', 1)
 
   expect(await call('kb:clear-all', mocks.projectPath, [material.docId, second.docId, 'novel', 'legacy', 'unknown', chapter.docId])).toEqual({
-    success: true, removedCount: 2, retainedFinalCount: 2, retainedProtectedCount: 2,
+    success: true, removedCount: 2, retainedFinalCount: 2, retainedProtectedCount: 1,
   })
   expect((await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)).map(item => item.id).sort())
     .toEqual(['legacy', 'novel', 'unknown', chapter.docId, newMaterial.docId].sort())
@@ -729,4 +729,25 @@ it('仅有受保护旧资料时，清空回执返回 removedCount 为 0 并如�
   })
   expect(listed.map(doc => doc.id).sort()).toEqual(['legacy-only', chapter.docId].sort())
   expect(await call('kb:search', '灯塔', 5, mocks.projectPath)).toHaveLength(1)
+})
+
+it('存在未确认的可清理创作资料时，不删除该资料且不计入受保护资料保留数', async () => {
+  const confirmed = await importMaterial('已确认清空的资料', '设定一.txt')
+  const unconfirmed = await importMaterial('确认后新导入的潮汐资料', '设定二.txt')
+  const chapter = await importChapter('第一章正文', '第1章 雾钟.txt')
+  mocks.chapters.set(chapter.docId, 1)
+
+  const cleared = await call<{ success: boolean; removedCount?: number; retainedFinalCount?: number; retainedProtectedCount?: number }>(
+    'kb:clear-all', mocks.projectPath, [confirmed.docId],
+  )
+  const listed = await call<ListedDocument[]>('kb:list-documents', mocks.projectPath)
+  expect(cleared).toEqual({
+    success: true,
+    removedCount: 1,
+    retainedFinalCount: 1,
+    retainedProtectedCount: 0,
+  })
+  expect(listed.map(doc => doc.id).sort()).toEqual([unconfirmed.docId, chapter.docId].sort())
+  expect(listed.find(doc => doc.id === unconfirmed.docId)?.protectedMaterial).toBeUndefined()
+  expect(await call('kb:search', '潮汐资料', 5, mocks.projectPath)).toHaveLength(1)
 })

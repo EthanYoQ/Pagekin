@@ -365,7 +365,7 @@ export async function clearPlanningMaterials(
       doc => knowledgeDocumentRole(doc, linked) === 'finalized-chapter',
     ).length
     const retainedProtectedCount = remaining.filter(
-      doc => knowledgeDocumentRole(doc, linked) === 'author-material',
+      doc => knowledgeDocumentRole(doc, linked) === 'author-material' && !canClearPlanningMaterial(doc, linked),
     ).length
     return { success: true, removedCount: ids.length, retainedFinalCount, retainedProtectedCount }
   })
@@ -489,23 +489,24 @@ export async function restoreFinalChapters(
     const restoredDraftIds: number[] = []
     const failed: FinalChapterRestoreFailure[] = []
     let failure: string | undefined
-    for (const [index, link] of candidates.entries()) {
+    if (candidates.length > 0 && !knowledgeStoreSupportsCommits(projectPath)) {
+      const volumeError = 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED'
+      for (const link of candidates) {
+        assertActive()
+        if (finalCopyState(projectPath, link).status === 'recoverable') {
+          failed.push({ draftId: link.draftId, chapterNumber: link.chapterNumber, error: volumeError })
+        }
+      }
+      if (failed.length > 0) {
+        return { success: false, restored, restoredDraftIds, failed, error: volumeError }
+      }
+      return { success: true, restored, restoredDraftIds, failed }
+    }
+    for (const link of candidates) {
       const { draftId, documentId } = link
       assertActive()
       const state = finalCopyState(projectPath, link)
       if (state.status !== 'recoverable') continue
-      if (!knowledgeStoreSupportsCommits(projectPath)) {
-        const volumeError = 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED'
-        failure ??= volumeError
-        failed.push({ draftId, chapterNumber: link.chapterNumber, error: volumeError })
-        for (const next of candidates.slice(index + 1)) {
-          assertActive()
-          if (finalCopyState(projectPath, next).status === 'recoverable') {
-            failed.push({ draftId: next.draftId, chapterNumber: next.chapterNumber, error: volumeError })
-          }
-        }
-        return { success: false, restored, restoredDraftIds, failed, error: failure }
-      }
       const { contentSnapshot, targetFileName } = state.source
       try {
         await restoreFinalChapterChunks(projectPath, documentId, targetFileName, importedChunks(contentSnapshot, model),

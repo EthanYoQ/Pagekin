@@ -24,13 +24,12 @@ import { commandLabel } from '../shortcut-keys'
 import { ReferenceArchiveReader } from './ReferenceArchiveReader'
 import { SameNameDialog } from './SameNameDialog'
 import { highlight } from './search-highlight'
-import { EMPTY_DRAFT, useKnowledgeBase } from './use-knowledge-base'
+import { EMPTY_DRAFT, VISIBLE_RESTORE_FAILURE_LIMIT, useKnowledgeBase } from './use-knowledge-base'
 import { pluralEn } from '../../../shared/plural-en'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
 
 const TOP_K_OPTIONS = [5, 10, 20, 50] as const
 const DOCUMENT_RENDER_PAGE_SIZE = 100
-const VISIBLE_RESTORE_FAILURE_LIMIT = 5
 
 const SHELF_KEYS: Record<string, (index: number, count: number) => number> = {
   ArrowRight: (index, count) => (index + 1) % count,

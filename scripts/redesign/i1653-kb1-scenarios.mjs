@@ -99,7 +99,9 @@ export const I1653_KB1_SCENARIOS = {
       const session = await uiSession(app)
       const missingBefore = await invoke(page, 'kb:missing-final-chapters', session.projectPath, session)
       assert.equal(missingBefore.length, 3, `应有 3 章待恢复定稿：${JSON.stringify(missingBefore)}`)
-      const ch2DraftId = missingBefore.find(item => item.chapterNumber === 2).draftId
+      const ch2 = missingBefore.find(item => item.chapterNumber === 2)
+      assert.ok(ch2, `待恢复定稿中应包含第 2 章：${JSON.stringify(missingBefore)}`)
+      const ch2DraftId = ch2.draftId
 
       await refs.open(page, 'knowledge')
       await page.getByText('有 3 章定稿还查不到').waitFor({ state: 'visible', timeout: 15_000 })
@@ -168,7 +170,9 @@ export const I1653_KB1_SCENARIOS = {
       const clearedToast = stage.toastStack(page).locator(stage.LIVE_TOAST).filter({ hasText: '已清空创作资料，已保留 4 篇定稿章节。' })
       await clearedToast.waitFor({ state: 'visible', timeout: 15_000 })
       await page.getByRole('radio', { name: '创作资料 0' }).waitFor({ state: 'visible', timeout: 10_000 })
-      await page.getByRole('radio', { name: '定稿章节 4' }).waitFor({ state: 'visible', timeout: 10_000 })
+      const finalShelf = page.getByRole('radio', { name: '定稿章节 4' })
+      await finalShelf.waitFor({ state: 'visible', timeout: 10_000 })
+      const finalShelfText = (await finalShelf.innerText()).replace(/\s+/g, ' ').trim()
       const overflowAfterClear = await assertNoHorizontalOverflow(page)
       await shoot('i1653-kb1-a3-cleared-1440')
 
@@ -178,7 +182,7 @@ export const I1653_KB1_SCENARIOS = {
         overflow1280,
         overflowAfterClear,
         vectorlessAfterBackfill: statusAfterBackfill.vectorlessCount,
-        finalShelfText: '定稿章节 4',
+        finalShelfText,
         clearedToastText: (await clearedToast.innerText()).trim(),
       }
     },
