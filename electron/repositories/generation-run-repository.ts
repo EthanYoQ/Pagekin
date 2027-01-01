@@ -1,4 +1,4 @@
-import { parseImportRunChapterBatchCheckpointId } from '../../src/shared/import-run';
+import { IMPORT_RUN_BLUEPRINT_BATCH_SIZE, importBlueprintModelCapKey, parseImportRunChapterBatchCheckpointId } from '../../src/shared/import-run';
 import { parsePlanningTargetUnits, DEFAULT_PLANNING_TARGET_UNITS } from '../../src/shared/plot-outline-contract';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
@@ -20,6 +20,11 @@ import { assertReservation, assertAttemptTransition, rootActionIdempotencyKey, r
 import { isContentHash, sameProjectEpoch, type FrozenInputFingerprint, type SourceRef, type ProjectEpoch } from '../../src/shared/source-ref';
 import { isContinuityCheckChapter, type ContinuityCheckChapter } from '../../src/shared/blueprint-continuity-check';
 import { PLOT_OUTLINE_PROTOCOL, plotOutlinePolicy, plotOutlineExpected, plotOutlineConfirmedPrefix, plotOutlineSourceInvalid, derivePlotOutlineCursor, parsePlotOutlinePurpose, plotOutlinePurpose, validPlotOutlineEntry, joinPlotOutlineEntries, plotOutlineRequestContract, type PlotOutlineProgress, type PlotOutlineAuthorEditReceipt, type PlotOutlineRange } from '../../src/shared/plot-outline-contract';
+export interface ImportBlueprintLedgerState {
+    splitBatches: Record<string, number>;
+    downscaledBatchCaps: Record<string, number>;
+    activeBatch?: string;
+}
 export interface RunBinding extends ProjectEpoch {
     fingerprint: FrozenInputFingerprint;
     contextSnapshotId: string;
@@ -1002,17 +1007,18 @@ export class GenerationRunRepository {
         importRunId: string,
         completedBlueprintBatches: readonly string[],
         preparedBlueprints: readonly string[],
-    ): { splitBatches: Record<string, number>; activeBatch?: string } {
+    ): ImportBlueprintLedgerState {
         const { hits, unidentified } = runIndexOf(this.db()).lookup(
             click => click.operation === 'import-blueprints' && click.uiActionNonce.startsWith('import:'),
         );
         const candidates = [...hits, ...unidentified]
             .filter(entry => !entry.sealed)
             .sort(byOrder);
-        if (candidates.length === 0) return { splitBatches: {} };
+        if (candidates.length === 0) return { splitBatches: {}, downscaledBatchCaps: {} };
         const completedSet = new Set(completedBlueprintBatches);
         const preparedSet = new Set(preparedBlueprints);
         const splitBatches: Record<string, number> = {};
+        const splitCapByBatch = new Map<string, { capKey: string; derivedCap: number }>();
         const missingSplitAtBatches = new Set<string>();
         const activeBatches = new Set<string>();
         const rootStatuses = new Map<string, string | null>();
@@ -1024,7 +1030,9 @@ export class GenerationRunRepository {
                     '$.sourceManifest.importSlot.stage',
                     '$.sourceManifest.importSlot.batchId',
                     '$."$importRetirement"',
-                    '$."$importSplitAt"') AS meta
+                    '$."$importSplitAt"',
+                    '$.sourceManifest.modelReceipt.modelId',
+                    '$.sourceManifest.modelReceipt.modelRevision') AS meta
              FROM generation_runs WHERE run_id=?`,
         );
         const readRootStatus = this.db().prepare(
@@ -1033,7 +1041,7 @@ export class GenerationRunRepository {
         for (const entry of candidates) {
             const row = readMeta.get(entry.runId) as { rootActionId: string; ok: number; meta: string | null } | undefined;
             if (!row?.ok || !row.meta) continue;
-            const [operation, slotRunId, slotStage, batchId, retirement, splitAtValue] = JSON.parse(row.meta) as unknown[];
+            const [operation, slotRunId, slotStage, batchId, retirement, splitAtValue, modelId, modelRevision] = JSON.parse(row.meta) as unknown[];
             if (operation !== 'import-blueprints' || slotRunId !== importRunId || slotStage !== 'blueprints' || typeof batchId !== 'string') continue;
             let rootStatus = rootStatuses.get(row.rootActionId);
             if (rootStatus === undefined) {
@@ -1043,31 +1051,56 @@ export class GenerationRunRepository {
                     : null;
                 rootStatuses.set(row.rootActionId, rootStatus);
             }
-            if (rootStatus === null || rootStatus === 'sealed') continue;
+            if (rootStatus === null) continue;
             const parsed = parseImportRunChapterBatchCheckpointId(batchId);
             if (!parsed) continue;
+            const isSealedRoot = rootStatus === 'sealed';
             if (retirement === 'blueprint-batch-split') {
-                activeBatches.delete(batchId);
+                if (!isSealedRoot) activeBatches.delete(batchId);
                 if (parsed.contentFingerprintPrefixes.length > 1) {
                     if (splitAtValue === null || splitAtValue === undefined) {
-                        missingSplitAtBatches.add(batchId);
+                        if (!isSealedRoot) missingSplitAtBatches.add(batchId);
+                        splitCapByBatch.delete(batchId);
                     } else if (typeof splitAtValue === 'number'
                         && Number.isSafeInteger(splitAtValue)
                         && splitAtValue > 0
                         && splitAtValue < parsed.contentFingerprintPrefixes.length) {
-                        if (splitBatches[batchId] !== undefined && splitBatches[batchId] !== splitAtValue) {
-                            fail(GENERATION_LEDGER_UNREADABLE);
+                        if (!isSealedRoot) {
+                            if (splitBatches[batchId] !== undefined && splitBatches[batchId] !== splitAtValue) {
+                                fail(GENERATION_LEDGER_UNREADABLE);
+                            }
+                            splitBatches[batchId] = splitAtValue;
+                            missingSplitAtBatches.delete(batchId);
                         }
-                        splitBatches[batchId] = splitAtValue;
-                        missingSplitAtBatches.delete(batchId);
-                    } else {
+                        const derivedCap = Math.max(1, parsed.contentFingerprintPrefixes.length - 1);
+                        if (
+                            derivedCap < IMPORT_RUN_BLUEPRINT_BATCH_SIZE
+                            && typeof modelId === 'string'
+                            && modelId.trim().length > 0
+                            && typeof modelRevision === 'string'
+                            && modelRevision.trim().length > 0
+                        ) {
+                            splitCapByBatch.set(batchId, {
+                                capKey: importBlueprintModelCapKey(modelId, modelRevision),
+                                derivedCap,
+                            });
+                        } else {
+                            splitCapByBatch.delete(batchId);
+                        }
+                    } else if (!isSealedRoot) {
                         fail(GENERATION_LEDGER_UNREADABLE);
+                    } else {
+                        splitCapByBatch.delete(batchId);
                     }
                 }
                 continue;
             }
-            delete splitBatches[batchId];
-            missingSplitAtBatches.delete(batchId);
+            if (!isSealedRoot) {
+                delete splitBatches[batchId];
+                missingSplitAtBatches.delete(batchId);
+            }
+            splitCapByBatch.delete(batchId);
+            if (isSealedRoot) continue;
             if (retirement !== null && retirement !== undefined) {
                 activeBatches.delete(batchId);
                 continue;
@@ -1079,8 +1112,17 @@ export class GenerationRunRepository {
             }
         }
         if (missingSplitAtBatches.size > 0) fail(GENERATION_LEDGER_UNREADABLE);
+        const downscaledCaps = new Map<string, number>();
+        for (const { capKey, derivedCap } of splitCapByBatch.values()) {
+            const existingCap = downscaledCaps.get(capKey);
+            downscaledCaps.set(capKey, existingCap === undefined ? derivedCap : Math.min(existingCap, derivedCap));
+        }
         const activeBatch = [...activeBatches].at(-1);
-        return { splitBatches, ...(activeBatch ? { activeBatch } : {}) };
+        return {
+            splitBatches,
+            downscaledBatchCaps: Object.fromEntries(downscaledCaps),
+            ...(activeBatch ? { activeBatch } : {}),
+        };
     }
     recordDirectoryProgress(progress: DirectoryGenerationProgress): void {
         if (!this.db().inTransaction) fail('GENERATION_DIRECTORY_TRANSACTION_REQUIRED');

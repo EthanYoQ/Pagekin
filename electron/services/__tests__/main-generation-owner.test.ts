@@ -3445,6 +3445,178 @@ describe('durable character proposals from actual generation artifacts', () => {
     expect(f.owner.characterProposals.approve(request).created).toHaveLength(2)
     expect(f.owner.characterProposals.identitySnapshot().characters.map(c => c.fields.notes).sort()).toEqual(['来源1:1', '来源1:2'])
   })
+  async function proposedMaterialResults(
+    results: Array<{ sourceId: string; characterCards: Record<string, unknown>[] }>,
+    materialTexts: string[],
+  ) {
+    const output = JSON.stringify({ results })
+    const dispatch = vi.fn<GenerationRunServiceDependencies['dispatch']>(async (_request, options) => {
+      options.onVisible({ kind: 'delta', text: output }); return { finishReason: 'stop', usage: null }
+    })
+    const f = fixture(dispatch)
+    const run = f.owner.begin({
+      ...f.begin,
+      operation: 'planning-material-character-extraction',
+      output: 'structured-data',
+      promptKeys: ['planning_material_character_extraction'],
+      authorInputs: materialTexts.map((text, index) => ({
+        id: `planning-material:${index}`,
+        text: JSON.stringify({ fileName: `资料${index}.txt`, text }),
+      })),
+    })
+    const execution = await f.owner.execute({
+      handle: run.handle,
+      invocationNonce: 'extract',
+      task: { ...task, purpose: 'planning-material-character-extraction', output: 'structured-data' },
+    })
+    const artifact = execution.run.artifacts[0]!
+    const source = {
+      kind: 'generation' as const,
+      inputKind: 'planning-material' as const,
+      handle: run.handle,
+      artifacts: [{ artifactId: artifact.artifactId, revision: artifact.revision, textHash: artifact.textHash }],
+    }
+    return { ...f, source }
+  }
+  it('单分片内返回同名候选必须先分组决定，合并落库保留差异与关系且支持幂等重放', async () => {
+    const f = await proposedMaterialResults([
+      {
+        sourceId: '1:1',
+        characterCards: [
+          {
+            name: '周岚',
+            role: 'supporting',
+            background: '旧港测绘师',
+            notes: '来源段1条1',
+            relationships: [{ target: '沈砚', relation: '搭档' }],
+          },
+          {
+            name: '周岚',
+            role: 'protagonist',
+            background: '北堤守夜人',
+            notes: '来源段1条2',
+          },
+          {
+            name: '沈砚',
+            role: 'supporting',
+            background: '旧港船医',
+            relationships: [{ target: '周岚', relation: '旧识' }],
+          },
+        ],
+      },
+    ], ['周岚与沈砚的人物资料原文'])
+    const service = f.owner.characterProposals
+    const batch = service.stage(f.source)
+    expect(batch.items.map(item => item.selectionKey)).toEqual(['1:1:character:1', '1:1:character:2', '1:1:character:3'])
+    const ungroupedRequest = {
+      proposalBatchId: batch.proposalBatchId,
+      expectedRevision: batch.revision,
+      operationId: 'single-chunk-merge',
+      selections: batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })),
+    }
+    expect(() => service.approve(ungroupedRequest)).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    expect(service.identitySnapshot().characters).toHaveLength(0)
+
+    const mergeRequest = {
+      proposalBatchId: batch.proposalBatchId,
+      expectedRevision: batch.revision,
+      operationId: 'single-chunk-merge',
+      materialGroups: [{ selectionKey: '1:1:character:1', mode: 'merge' as const }],
+      selections: [
+        { selectionKey: '1:1:character:1', action: 'create' as const },
+        { selectionKey: '1:1:character:3', action: 'create' as const },
+      ],
+      relationships: [
+        { sourceSelectionKey: '1:1:character:1', targetSelectionKey: '1:1:character:3', relation: '搭档' },
+        { sourceSelectionKey: '1:1:character:3', targetSelectionKey: '1:1:character:1', relation: '旧识' },
+      ],
+      edits: [{ selectionKey: '1:1:character:1', fields: { role: 'protagonist' as const } }],
+    }
+    const approved = service.approve(mergeRequest)
+    expect(approved.created).toHaveLength(2)
+    expect(service.approve(mergeRequest)).toEqual(approved)
+    expect(() => service.approve({ ...mergeRequest, materialGroups: [{ selectionKey: '1:1:character:1', mode: 'separate' }] }))
+      .toThrow('CHARACTER_APPROVAL_NONCE_CONFLICT')
+
+    const snapshot = service.identitySnapshot()
+    const zhouLan = snapshot.characters.find(character => character.fields.name === '周岚')
+    expect(zhouLan?.fields).toMatchObject({
+      role: 'protagonist',
+      background: '旧港测绘师；北堤守夜人',
+      notes: '来源段1条1；来源段1条2',
+    })
+    expect(snapshot.relationships.map(item => item.relation).sort()).toEqual(['搭档', '旧识'])
+    expect(service.read(batch.proposalBatchId).items).toEqual(batch.items)
+  })
+  it('单分片内返回同名候选选择分别保留时写入两张独立角色卡', async () => {
+    const f = await proposedMaterialResults([
+      {
+        sourceId: '1:1',
+        characterCards: [
+          { name: '周岚', role: 'supporting', background: '青年周岚', notes: '条1' },
+          { name: '周岚', role: 'antagonist', background: '同名冒充者', notes: '条2' },
+        ],
+      },
+    ], ['同名不同人资料原文'])
+    const service = f.owner.characterProposals
+    const batch = service.stage(f.source)
+    const approved = service.approve({
+      proposalBatchId: batch.proposalBatchId,
+      expectedRevision: batch.revision,
+      operationId: 'single-chunk-separate',
+      materialGroups: [{ selectionKey: '1:1:character:1', mode: 'separate' }],
+      selections: batch.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })),
+    })
+    expect(approved.created).toHaveLength(2)
+    expect(service.identitySnapshot().characters.map(c => c.fields.background).sort()).toEqual(['同名冒充者', '青年周岚'])
+  })
+  it('同分片重复与跨分片混合出现同名候选时作为一个分组支持合并与分别保留', async () => {
+    const results = [
+      {
+        sourceId: '1:1',
+        characterCards: [
+          { name: '林岚', role: 'protagonist', notes: '来源1:1-1' },
+          { name: '林岚', role: 'protagonist', notes: '来源1:1-2' },
+        ],
+      },
+      {
+        sourceId: '1:2',
+        characterCards: [
+          { name: '林岚', role: 'protagonist', notes: '来源1:2-1' },
+        ],
+      },
+    ]
+    const fMerge = await proposedMaterialResults(results, ['林岚'.repeat(6001)])
+    const batchMerge = fMerge.owner.characterProposals.stage(fMerge.source)
+    expect(() => fMerge.owner.characterProposals.approve({
+      proposalBatchId: batchMerge.proposalBatchId,
+      expectedRevision: batchMerge.revision,
+      operationId: 'mixed-no-group',
+      selections: batchMerge.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })),
+    })).toThrow('CHARACTER_APPROVAL_SELECTION_INVALID')
+    const merged = fMerge.owner.characterProposals.approve({
+      proposalBatchId: batchMerge.proposalBatchId,
+      expectedRevision: batchMerge.revision,
+      operationId: 'mixed-merge',
+      materialGroups: [{ selectionKey: batchMerge.items[0]!.selectionKey, mode: 'merge' }],
+      selections: [{ selectionKey: batchMerge.items[0]!.selectionKey, action: 'create' }],
+    })
+    expect(merged.created).toHaveLength(1)
+    expect(fMerge.owner.characterProposals.identitySnapshot().characters[0]?.fields.notes).toBe('来源1:1-1；来源1:1-2；来源1:2-1')
+
+    const fSplit = await proposedMaterialResults(results, ['林岚'.repeat(6001)])
+    const batchSplit = fSplit.owner.characterProposals.stage(fSplit.source)
+    const separated = fSplit.owner.characterProposals.approve({
+      proposalBatchId: batchSplit.proposalBatchId,
+      expectedRevision: batchSplit.revision,
+      operationId: 'mixed-separate',
+      materialGroups: [{ selectionKey: batchSplit.items[0]!.selectionKey, mode: 'separate' }],
+      selections: batchSplit.items.map(item => ({ selectionKey: item.selectionKey, action: 'create' as const })),
+    })
+    expect(separated.created).toHaveLength(3)
+    expect(fSplit.owner.characterProposals.identitySnapshot().characters.map(c => c.fields.notes).sort())
+      .toEqual(['来源1:1-1', '来源1:1-2', '来源1:2-1'])
+  })
   it('分别保留并将两段候选按第二段优先的顺序关联到同一空字段角色时，落库保留第二段字段', async () => {
     let existingId = ''
     const f = await proposed(seed => seed.db.transaction(() => {
@@ -6869,5 +7041,33 @@ describe('reasoning readiness before dispatch', () => {
     const { handle } = f.owner.begin(f.begin)
     await f.owner.execute({ handle, invocationNonce: 'drift', task })
     expect(readiness.invalidateNegativeCache).toHaveBeenCalledExactlyOnceWith(f.model.id, resolveAutoProbeFingerprint(f.model), f.model.apiKey)
+  })
+})
+
+describe('readContext model reasoning capability (#1652)', () => {
+  it('exposes frozen model reasoning capability in readContext across non-reasoning, reasoning, unverified, and legacy records', () => {
+    const f = fixture()
+    const unverifiedRun = f.owner.begin({ ...f.begin, uiActionNonce: 'unverified-reasoning' })
+    expect(f.owner.readContext(unverifiedRun.handle).modelReasoning).toBeNull()
+
+    const resolveCapabilities = providerPresets.resolveModelProfileCapabilities
+    const nonReasoningSpy = vi.spyOn(providerPresets, 'resolveModelProfileCapabilities').mockImplementation(profile =>
+      profile.modelName === 'gpt-4.1'
+        ? { contextWindowTokens: 1_047_576, maxOutputTokens: 32_768, reasoning: false, structuredOutput: true, usage: true }
+        : resolveCapabilities(profile))
+    cleanups.push(() => nonReasoningSpy.mockRestore())
+    const nonReasoningRun = f.owner.begin({ ...f.begin, uiActionNonce: 'non-reasoning' })
+    expect(f.owner.readContext(nonReasoningRun.handle).modelReasoning).toBe(false)
+    nonReasoningSpy.mockRestore()
+
+    Object.assign(f.model, { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', modelName: 'deepseek-v4-flash' })
+    const reasoningRun = f.owner.begin({ ...f.begin, uiActionNonce: 'verified-reasoning' })
+    expect(f.owner.readContext(reasoningRun.handle).modelReasoning).toBe(true)
+
+    const row = f.db.prepare('SELECT binding_json FROM generation_runs WHERE run_id=?').get(reasoningRun.handle.runId) as { binding_json: string }
+    const legacyBinding = JSON.parse(row.binding_json) as { sourceManifest: { modelReceipt: { capabilityEvidence?: Record<string, unknown> } } }
+    delete legacyBinding.sourceManifest.modelReceipt.capabilityEvidence?.reasoning
+    f.db.prepare('UPDATE generation_runs SET binding_json=? WHERE run_id=?').run(JSON.stringify(legacyBinding), reasoningRun.handle.runId)
+    expect(f.reopen().readContext(reasoningRun.handle).modelReasoning).toBeNull()
   })
 })

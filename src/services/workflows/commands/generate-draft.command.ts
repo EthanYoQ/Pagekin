@@ -1216,10 +1216,11 @@ export class GenerateDraftCommand extends BaseWorkflowCommand {
           let initialVisibleDraft: string
           let initialFinishReason: LLMCompletion['finishReason']
           let initialReceipt: GenerationAttemptReceipt | undefined
-          let initialReasoning = true
+          let initialReasoning: boolean
           if (recovery?.composition) {
-            initialVisibleDraft = recovery.composition!.text
+            initialVisibleDraft = recovery.composition.text
             initialFinishReason = recovery.lastCompositionFinishReason as 'stop' | 'length'
+            initialReasoning = recovery.modelReasoning === true
             preview.stop()
           } else {
             let initialOutcome: GenerationOutcome

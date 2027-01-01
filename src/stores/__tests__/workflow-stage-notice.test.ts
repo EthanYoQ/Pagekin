@@ -5,6 +5,8 @@ import { useProjectStore } from '../project-store'
 import { useLocaleStore } from '../locale-store'
 import { createReviewOnlyWorkflow, createChapterWorkflow, createRepairFinalizeWorkflow } from '../../services/workflows/chapter-workflow'
 import { createBatchChapterWorkflow } from '../../services/workflows/batch-chapter-workflow'
+import { WorkflowConfirmationPauseError } from '../../services/workflows/workflow-confirmation-pause'
+import { note } from '../../shared/failure'
 import { createDraftRecoveryWorkflow } from '../../services/workflows/draft-recovery-workflow'
 import { createReviewRevisionRecoveryWorkflow } from '../../services/workflows/review-revision-recovery-workflow'
 
@@ -127,6 +129,28 @@ describe('批量创作整批结束时发一次通知', () => {
     }, async () => 'ok'))
     expect(useWorkflowStore.getState().history[0].status).toBe('cancelled')
     expect(notices()).toEqual([])
+  })
+
+  it.each([
+    ['zh-CN', 'zh-CN', '第 6 章草稿偏短，待确认', '第 6 章草稿偏短，已保存，待你确认后再继续自动定稿。'],
+    ['en-US', 'en-US', 'Chapter 6 short draft needs confirmation', 'Chapter 6 draft is short and saved. Confirm before resuming auto-finalization.'],
+    ['ja-JP', 'en-US', '第6章の草稿は短めのため確認待ち', '第6章の草稿は短めのため保存しました。確認してから自動確定を再開してください。'],
+  ] as const)('偏短草稿待确认暂停时发非失败的待确认通知，不写已取消（%s）', async (interfaceLocale, copyLoc, title, body) => {
+    useLocaleStore.setState({ interfaceLocale, locale: copyLoc, initialized: true })
+    const definition = batch('auto_finalize', async () => 'ok', async () => {
+      throw new WorkflowConfirmationPauseError('short draft', {
+        kind: 'short_draft',
+        chapterNumber: 6,
+        notice: note(
+          '第 6 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+          'Chapter 6 draft is short and saved. Confirm before resuming auto-finalization.',
+          '第6章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+        ),
+      })
+    }, async () => 'ok')
+    await useWorkflowStore.getState().startWorkflow({ ...definition, uiLocale: copyLoc })
+    expect(useWorkflowStore.getState().history[0].status).toBe('awaiting_confirmation')
+    expect(notices()).toEqual([{ title, body }])
   })
 })
 

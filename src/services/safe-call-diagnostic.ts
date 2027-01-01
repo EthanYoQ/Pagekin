@@ -32,7 +32,7 @@ export interface SafeCallDiagnosticInput {
 const CODE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
-const WORKFLOW_STATUS = new Set(['pending', 'running', 'waiting', 'paused', 'cancelling', 'completed', 'failed', 'cancelled'])
+const WORKFLOW_STATUS = new Set(['pending', 'running', 'waiting', 'paused', 'cancelling', 'completed', 'failed', 'cancelled', 'awaiting_confirmation'])
 const FAILURE_CODE = new Set(['length', 'content_filter', 'cancelled', 'error', 'unknown', 'prompt_budget_exhausted'])
 const FINISH_REASON = new Set(['stop', 'length', 'content_filter', 'cancelled', 'error', 'unknown'])
 const PLATFORM = new Set(['windows', 'macos', 'linux'])

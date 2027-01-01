@@ -51,11 +51,13 @@ describe('LLMHistoryRepository safe finish reasons', () => {
   it('returns only structured finish reasons without exposing raw provider errors', () => {
     log(true)
     log(false, 'finish:content_filter')
+    log(false, 'GENERATION_CANCELLED')
+    log(false, 'GENERATION_PROJECT_CLOSED')
     log(false, 'Authorization: Bearer private-provider-error')
 
     const history = LLMHistoryRepository.getHistory() as Array<Record<string, unknown>>
 
-    expect(history.map(row => row.finishReason)).toEqual([null, 'content_filter', 'stop'])
+    expect(history.map(row => row.finishReason)).toEqual([null, 'cancelled', 'cancelled', 'content_filter', 'stop'])
     expect(JSON.stringify(history)).not.toMatch(/Authorization|Bearer|private-provider-error/u)
   })
 })

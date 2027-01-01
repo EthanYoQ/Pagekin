@@ -1058,6 +1058,7 @@ describe('#1399 bilingual v2 empty detail normalization and main-process proof a
         { selectionKey: materialBatch.items[1]!.selectionKey, action: 'map', characterId: suWanId },
         { selectionKey: materialBatch.items[2]!.selectionKey, action: 'map', characterId: suWanId },
       ],
+      materialGroups: [{ selectionKey: materialBatch.items[1]!.selectionKey, mode: 'separate' }],
     })
 
     const linRow = f.db.prepare('SELECT background, notes FROM characters WHERE character_id = ?').get(linZhouId) as {

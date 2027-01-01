@@ -50,6 +50,18 @@ export interface ExecuteGenerationRequest {
 }
 export const REASONING_REJECTED = 'GENERATION_REASONING_REJECTED';
 export const GENERATION_STOPPED = new DOMException('GENERATION_STOPPED', 'AbortError');
+export const GENERATION_TIMED_OUT = new DOMException('ROOT_BUDGET_EXHAUSTED', 'AbortError');
+export interface GenerationAttemptSettledEvent {
+    attemptId: string;
+    runId: string;
+    providerRequest: unknown;
+    startedAt: number;
+    endedAt: number;
+    usage: GenerationProviderUsage | null;
+    finishReason: string | null;
+    failureCode?: string;
+    diagnostics?: GenerationTransportDiagnostics;
+}
 export interface GenerationRunServiceDependencies {
     repository: GenerationRunRepository;
     dispatch: (request: unknown, options: {
@@ -59,6 +71,7 @@ export interface GenerationRunServiceDependencies {
         onReasoning?: (text: string) => void;
         onFinalStart?: (offset: number) => void;
         onDiagnostics?: (diagnostics: GenerationTransportDiagnostics) => void;
+        onUsage?: (usage: GenerationProviderUsage) => void;
     }) => Promise<GenerationDispatchResult>;
     onReasoning?: (event: { runId: string; rootActionId: string; attemptId: string; text: string }) => void;
     onSnapshot?: (event: {
@@ -69,6 +82,7 @@ export interface GenerationRunServiceDependencies {
         storageFailed: boolean;
         diagnostics?: GenerationTransportDiagnostics;
     }) => void;
+    onAttemptSettled?: (event: GenerationAttemptSettledEvent) => void;
     validateRecovery?: (previous: RunBinding, next: RunBinding) => Promise<boolean>;
 }
 export function settleProviderUsage(usage: GenerationProviderUsage | null, policy: ProviderUsagePolicy): GenerationUsageReceipt {
@@ -157,6 +171,26 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
             let finalStart = receipt.artifact!.finalStart;
             let diagnostics: GenerationTransportDiagnostics | undefined;
             let diagnosticsAt = performance.now();
+            let dispatched = false;
+            let dispatchStartedAt = 0;
+            let dispatchUsage: GenerationProviderUsage | null = null;
+            let attemptSettledReported = false;
+            const reportAttemptSettled = (outcome: { finishReason: string | null; failureCode?: string }) => {
+                if (!dispatched || attemptSettledReported) return;
+                attemptSettledReported = true;
+                ignoreFailureSync(`Failed to notify attempt settled listener for run ${run.runId}`, () =>
+                    deps.onAttemptSettled?.({
+                        attemptId,
+                        runId: run.runId,
+                        providerRequest: request.providerRequest,
+                        startedAt: dispatchStartedAt,
+                        endedAt: Date.now(),
+                        usage: dispatchUsage,
+                        finishReason: outcome.finishReason,
+                        ...(outcome.failureCode ? { failureCode: outcome.failureCode } : {}),
+                        ...(diagnostics ? { diagnostics } : {}),
+                    }));
+            };
             const events = new Map<string, string>();
             const notify = () => ignoreFailureSync(`Failed to notify snapshot listener for run ${run.runId}`, () =>
                 deps.onSnapshot?.({ attemptId, visibleText: text, durableText: durable, durableRevision: revision, storageFailed, diagnostics }));
@@ -189,7 +223,15 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     deps.repository.recordPreAnswer(attemptId, elapsed));
             };
             controllers.set(attemptId, { controller, rootId: run.rootActionId, flush, recordPreAnswerTime,
-                suspend: () => { receipt = deps.repository.receipt(attemptId); suspended = true; controller.abort(); } });
+                suspend: () => {
+                    receipt = deps.repository.receipt(attemptId);
+                    suspended = true;
+                    reportAttemptSettled({
+                        finishReason: null,
+                        failureCode: storageFailed ? 'GENERATION_STORAGE_FAILED' : 'GENERATION_PROJECT_CLOSED',
+                    });
+                    controller.abort();
+                } });
             let timer: ReturnType<typeof setInterval> | undefined;
             let deadline: ReturnType<typeof setTimeout> | undefined;
             let removeAbortListener = () => { };
@@ -219,7 +261,7 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         storageFailed = true;
                         failedRoots.add(run.rootActionId);
                     }
-                    controller.abort(GENERATION_STOPPED);
+                    controller.abort(GENERATION_TIMED_OUT);
                     return true;
                 };
                 if (expireIfOverdue())
@@ -231,7 +273,12 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 deadline = setTimeout(checkDeadline, remaining);
                 const cancelled = new Promise<never>((_resolve, reject) => { const abort = () => reject(new Error('GENERATION_CANCELLED')); controller.signal.addEventListener('abort', abort, { once: true }); removeAbortListener = () => controller.signal.removeEventListener('abort', abort); });
                 if (request.trackPreAnswerTime) preAnswerStarted = performance.now();
-                const provider = deps.dispatch(request.providerRequest, { signal: controller.signal, onDiagnostics: value => {
+                dispatched = true;
+                dispatchStartedAt = Date.now();
+                const provider = deps.dispatch(request.providerRequest, { signal: controller.signal, onUsage: value => {
+                        if (terminal || attemptSettledReported) return;
+                        dispatchUsage = value;
+                    }, onDiagnostics: value => {
                         if (terminal || storageFailed || expireIfOverdue()) return;
                         diagnostics = { ...value };
                         diagnosticsAt = performance.now();
@@ -278,7 +325,14 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                         if (Buffer.byteLength(text) - Buffer.byteLength(durable) >= 4096)
                             flush();
                     } });
+                void provider.then(
+                    resolved => {
+                        if (!terminal && !attemptSettledReported && resolved.usage) dispatchUsage = resolved.usage;
+                    },
+                    () => undefined,
+                );
                 const result = await Promise.race([provider, cancelled]);
+                if (result.usage) dispatchUsage = result.usage;
                 removeAbortListener();
                 expireIfOverdue();
                 recordPreAnswerTime();
@@ -287,6 +341,10 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 const usage = streamFailed ? null : settleProviderUsage(result.usage, policy);
                 flush();
                 receipt = deps.repository.settle(attemptId, usage, storageFailed ? 'error' : result.finishReason, storageFailed ? 'GENERATION_STORAGE_FAILED' : undefined, diagnostics);
+                reportAttemptSettled({
+                    finishReason: storageFailed ? 'error' : result.finishReason,
+                    ...(storageFailed ? { failureCode: 'GENERATION_STORAGE_FAILED' } : {}),
+                });
             }
             catch (error) {
                 removeAbortListener();
@@ -297,12 +355,18 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                     endReason: controller.signal.aborted ? 'cancelled' : 'failed' };
                 flush();
                 try {
-                    if (suspended) return { ...receipt, ...(storageFailed ? { unsavedTail: text.slice(durable.length) } : {}),
-                        failureCode: storageFailed ? 'GENERATION_STORAGE_FAILED' : 'GENERATION_PROJECT_CLOSED' };
+                    if (suspended) {
+                        const suspendedFailureCode = storageFailed ? 'GENERATION_STORAGE_FAILED' : 'GENERATION_PROJECT_CLOSED';
+                        reportAttemptSettled({ finishReason: null, failureCode: suspendedFailureCode });
+                        return { ...receipt, ...(storageFailed ? { unsavedTail: text.slice(durable.length) } : {}),
+                            failureCode: suspendedFailureCode };
+                    }
                     const current = deps.repository.receipt(attemptId);
                     if (current.attempt.status === 'dispatch-marked') {
                         const networkCode = diagnostics?.causeCode ?? diagnostics?.errorCode;
-                        const network = Boolean(networkCode && /^(UND_ERR_|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ERR_STREAM_PREMATURE_CLOSE)/.test(networkCode))
+                        const networkName = diagnostics?.errorName;
+                        const network = Boolean(networkCode && /^(UND_ERR_|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ERR_STREAM_PREMATURE_CLOSE|PROXY_UNREACHABLE|PROXY_LOGIN_REQUIRED|CONNECTION_REDIRECTED|STREAM_INCOMPLETE|RESPONSE_BODY_MISSING)/.test(networkCode))
+                            || Boolean(networkName && /^(TimeoutError|BodyTimeoutError|HeadersTimeoutError|ConnectTimeoutError|SocketError)$/.test(networkName))
                             || error instanceof Error && /^(NETWORK_ERROR|ECONNRESET|ETIMEDOUT|FETCH_FAILED)$/.test(error.message);
                         let known = 'GENERATION_PROVIDER_FAILED';
                         if (error instanceof Error && isTerminalProviderFailure(error.message)) known = error.message;
@@ -329,11 +393,20 @@ export function createGenerationRunService(deps: GenerationRunServiceDependencie
                 removeAbortListener();
                 controllers.delete(attemptId);
             }
-            if (storageFailed)
+            if (storageFailed) {
+                reportAttemptSettled({ finishReason: null, failureCode: 'GENERATION_STORAGE_FAILED' });
                 return { ...receipt, unsavedTail: text.slice(durable.length), failureCode: 'GENERATION_STORAGE_FAILED' };
+            }
             const finalReceipt = deps.repository.receipt(attemptId);
-            if (controller.signal.aborted)
-                return { ...finalReceipt, failureCode: finalReceipt.failureCode ?? (timedOut ? 'ROOT_BUDGET_EXHAUSTED' : 'GENERATION_CANCELLED') };
+            if (controller.signal.aborted) {
+                const abortedFailureCode = finalReceipt.failureCode ?? (timedOut ? 'ROOT_BUDGET_EXHAUSTED' : 'GENERATION_CANCELLED');
+                reportAttemptSettled({ finishReason: null, failureCode: abortedFailureCode });
+                return { ...finalReceipt, failureCode: abortedFailureCode };
+            }
+            reportAttemptSettled({
+                finishReason: finalReceipt.failureCode ? null : (finalReceipt.result?.finishReason ?? null),
+                ...(finalReceipt.failureCode ? { failureCode: finalReceipt.failureCode } : {}),
+            });
             return finalReceipt;
         })();
         pending.set(key, operation);

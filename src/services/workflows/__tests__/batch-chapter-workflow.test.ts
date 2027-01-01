@@ -23,6 +23,7 @@ const doubles = vi.hoisted(() => ({
   batch: null as GenerationBatchProgress | null,
   draftContents: new Map<number, string>(),
   guardChapterWriting: vi.fn(),
+  invoke: vi.fn(),
   invokeWithProjectSession: vi.fn(),
   generateDraftExecute: vi.fn(),
   finalizeChapterExecute: vi.fn(),
@@ -42,7 +43,7 @@ vi.mock('../../workflow-guards', async importOriginal => ({
 
 vi.mock('../../ipc-client', () => ({
   ipc: {
-    invoke: async () => ({ shown: false }),
+    invoke: (...args: unknown[]) => doubles.invoke(...args),
     invokeWithProjectSession: async (context: unknown, channel: string, ...args: unknown[]) => {
       if (channel === 'fs:check-exists') return false
       if (channel === 'generation:begin-batch') {
@@ -169,6 +170,7 @@ beforeEach(() => {
   doubles.generateDraftOptions.length = 0
   resetWorkflowState()
   doubles.guardChapterWriting.mockResolvedValue({ ok: true })
+  doubles.invoke.mockResolvedValue({ shown: false })
   doubles.invokeWithProjectSession.mockImplementation(async (
     _session: unknown,
     channel: string,
@@ -198,7 +200,7 @@ beforeEach(() => {
 })
 
 describe('batch chapter workflow limits', () => {
-  it('偏短草稿已保存，作者暂不定稿时中止自动定稿与后续章节', async () => {
+  it('偏短草稿已保存，作者暂不定稿时以待确认态暂停自动定稿并释放锁，确认恢复后继续完成', async () => {
     doubles.generateDraftExecute.mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
       context.data.draftPath = 'ai-novel://draft/101'
       context.data.draftId = 101
@@ -213,13 +215,88 @@ describe('batch chapter workflow limits', () => {
     expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(1)
     expect(doubles.finalizeChapterExecute).not.toHaveBeenCalled()
     expect(doubles.batch?.completedChapters).toHaveLength(1)
-    expect(useWorkflowStore.getState().history[0]?.status).toBe('cancelled')
+    expect(useWorkflowStore.getState().activeRuns).toEqual([])
+    expect(useWorkflowStore.getState().getResourceConflict(workflow)).toBeNull()
+    const paused = useWorkflowStore.getState().history[0]
+    expect(paused?.status).toBe('awaiting_confirmation')
+    expect(paused?.confirmationPause).toMatchObject({
+      kind: 'short_draft',
+      chapterNumber: 1,
+      batchId: doubles.batch!.batchId,
+      draftId: 101,
+    })
+    expect(paused?.failure).toBeUndefined()
+    expect(paused?.steps[0]?.status).toBe('awaiting_confirmation')
+    expect(paused?.steps[0]?.failure).toBeUndefined()
+    expect(paused?.steps[1]?.status).toBe('pending')
+    expect(useWorkflowStore.getState().globalLogs.filter(entry => entry.level === 'error')).toEqual([])
+    expect(useWorkflowStore.getState().globalLogs.some(entry => entry.message.includes('[取消]'))).toBe(false)
+    const stageNotices = doubles.invoke.mock.calls.filter(([channel]) => channel === 'window:notify-stage').map(([, payload]) => payload)
+    expect(stageNotices).toEqual([{
+      title: '第 1 章草稿偏短，待确认',
+      body: '第 1 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+    }])
 
     await useWorkflowStore.getState().startWorkflow(await createBatchRecoveryWorkflow(projectSession(), doubles.batch!.batchId))
     expect(doubles.finalizeChapterParams[0]).toMatchObject({ draftContent: '她关上灯，回家了。', draftPath: 'ai-novel://draft/101' })
     expect(doubles.generateDraftExecute).toHaveBeenCalledTimes(2)
     expect(doubles.finalizeChapterExecute).toHaveBeenCalledTimes(2)
     expect(useWorkflowStore.getState().history[0]?.status).toBe('completed')
+  })
+
+  it.each([
+    ['zh-CN', 'zh-CN', '第 2 章草稿偏短，待确认', '第 2 章草稿偏短，已保存，待你确认后再继续自动定稿。'],
+    ['en-US', 'en-US', 'Chapter 2 short draft needs confirmation', 'Chapter 2 draft is short and saved. Confirm before resuming auto-finalization.'],
+    ['ja-JP', 'en-US', '第2章の草稿は短めのため確認待ち', '第2章の草稿は短めのため保存しました。確認してから自動確定を再開してください。'],
+  ] as const)('中途第 2 章偏短暂停时三语通知与步骤状态准确指向第 2 章，不混淆真实取消（%s）', async (interfaceLocale, copyLoc, title, body) => {
+    useLocaleStore.setState({ interfaceLocale, locale: copyLoc })
+    try {
+      doubles.generateDraftExecute
+        .mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+          context.data.draftPath = 'ai-novel://draft/101'
+          context.data.draftId = 101
+          context.data.draftVersion = 1
+          return '稿'.repeat(3000)
+        })
+        .mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+          context.data.draftPath = 'ai-novel://draft/102'
+          context.data.draftId = 102
+          context.data.draftVersion = 1
+          return '太短了。'
+        })
+      const workflow = createBatchChapterWorkflow({
+        projectPath, projectSession: projectSession(), startChapterNumber: 1, chapterCount: 3,
+        generationModelId: 'batch-model', completionMode: 'auto_finalize', locale: copyLoc,
+      })
+      await useWorkflowStore.getState().startWorkflow(workflow)
+      const paused = useWorkflowStore.getState().history[0]
+      expect(paused?.status).toBe('awaiting_confirmation')
+      expect(paused?.steps.map(step => step.status)).toEqual(['completed', 'awaiting_confirmation', 'pending'])
+      const stageNotices = doubles.invoke.mock.calls.filter(([channel]) => channel === 'window:notify-stage').map(([, payload]) => payload)
+      expect(stageNotices).toEqual([{ title, body }])
+    } finally {
+      useLocaleStore.setState({ interfaceLocale: 'zh-CN', locale: 'zh-CN' })
+    }
+  })
+
+  it('作者主动取消批量自动定稿仍记为已取消，且不发待确认通知', async () => {
+    doubles.generateDraftExecute.mockImplementationOnce(async ({ context }: { context: WorkflowContext }) => {
+      context.data.draftPath = 'ai-novel://draft/101'
+      context.data.draftId = 101
+      context.data.draftVersion = 1
+      useWorkflowStore.getState().cancelWorkflow(context.runId)
+      return '她关上灯，回家了。'
+    })
+    const workflow = createBatchChapterWorkflow({
+      projectPath, projectSession: projectSession(), startChapterNumber: 1, chapterCount: 2,
+      generationModelId: 'batch-model', completionMode: 'auto_finalize',
+    })
+    await useWorkflowStore.getState().startWorkflow(workflow)
+    const cancelled = useWorkflowStore.getState().history[0]
+    expect(cancelled?.status).toBe('cancelled')
+    expect(cancelled?.steps[0]?.status).toBe('cancelled')
+    const stageNotices = doubles.invoke.mock.calls.filter(([channel]) => channel === 'window:notify-stage')
+    expect(stageNotices).toEqual([])
   })
 
   it('恢复偏短草稿自动定稿前，当前草稿页签存在未保存的不同正文时拦下且保留批次进度', async () => {

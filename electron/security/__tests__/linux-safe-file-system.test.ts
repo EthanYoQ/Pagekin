@@ -17,7 +17,15 @@ vi.mock('node:fs/promises', async importOriginal => {
     disk.beforeChange()
     return call(...args)
   }
-  return { ...actual, open: vi.fn(watched(actual.open)), link: vi.fn(watched(actual.link)), rename: watched(actual.rename), unlink: watched(actual.unlink), rm: watched(actual.rm) }
+  return {
+    ...actual,
+    open: vi.fn(watched(actual.open)),
+    link: vi.fn(watched(actual.link)),
+    mkdir: vi.fn(watched(actual.mkdir)),
+    rename: watched(actual.rename),
+    unlink: watched(actual.unlink),
+    rm: watched(actual.rm),
+  }
 })
 
 describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
@@ -140,13 +148,61 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     ['EOPNOTSUPP', 'SECURE_FS_CREATE_UNSUPPORTED'],
     ['ENOTSUP', 'SECURE_FS_CREATE_UNSUPPORTED'],
     ['EPERM', 'SECURE_FS_CREATE_BLOCKED'],
-    ['EACCES', 'SECURE_FS_WRITE_FAILED'],
-  ])('导出新建遇到 %s 时区分不支持和权限不足，清理临时文件', async (code, expected) => {
+    ['EACCES', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EROFS', 'SECURE_FS_CREATE_BLOCKED'],
+    ['ENOSPC', 'SECURE_FS_WRITE_FAILED'],
+    ['ENOENT', 'SECURE_FS_NOT_FOUND'],
+  ])('导出新建遇到 %s 时区分不支持、权限不足、磁盘满和路径失效，清理临时文件', async (code, expected) => {
     vi.mocked(fsp.link).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
     await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, 'create'))
       .rejects.toThrow(expected)
     expect(fs.existsSync(path.join(root, '灯塔.txt'))).toBe(false)
     expect(listTemporaryDirectory(root).some(entry => entry.name.startsWith('.pagekin-'))).toBe(false)
+  })
+
+  it.each([
+    ['EACCES', 'create', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EPERM', 'create', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EROFS', 'create', 'SECURE_FS_CREATE_BLOCKED'],
+    ['ENOSPC', 'create', 'SECURE_FS_WRITE_FAILED'],
+    ['EACCES', 'replace', 'SECURE_FS_WRITE_FAILED'],
+    ['EPERM', 'replace', 'SECURE_FS_WRITE_FAILED'],
+    ['EROFS', 'replace', 'SECURE_FS_WRITE_FAILED'],
+  ] as const)('创建临时文件遇到 %s 时仅 %s 模式按权限拒绝映射', async (code, mode, expected) => {
+    if (mode === 'replace') fs.writeFileSync(path.join(root, '灯塔.txt'), '旧稿', 'utf8')
+    vi.mocked(fsp.open).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, mode))
+      .rejects.toThrow(expected)
+    expect(listTemporaryDirectory(root).some(entry => entry.name.startsWith('.pagekin-'))).toBe(false)
+    if (mode === 'replace') expect(fs.readFileSync(path.join(root, '灯塔.txt'), 'utf8')).toBe('旧稿')
+    else expect(fs.existsSync(path.join(root, '灯塔.txt'))).toBe(false)
+  })
+
+  it.each([
+    ['EACCES', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EPERM', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EROFS', 'SECURE_FS_CREATE_BLOCKED'],
+    ['ENOSPC', 'SECURE_FS_WRITE_FAILED'],
+  ] as const)('创建目录遇到 %s 时区分权限拒绝与普通写入失败', async (code, expected) => {
+    vi.mocked(fsp.mkdir).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await expect(system().mkdir(capability('分章目录'))).rejects.toThrow(expected)
+  })
+
+  it.skipIf(process.getuid?.() === 0)('真实只读目录新建文件和目录报 SECURE_FS_CREATE_BLOCKED，覆盖写入维持 SECURE_FS_WRITE_FAILED', async () => {
+    const readOnlyDir = path.join(root, 'nested')
+    fs.writeFileSync(path.join(readOnlyDir, 'existing.txt'), '旧稿', 'utf8')
+    fs.chmodSync(readOnlyDir, 0o555)
+    try {
+      await expect(system().writeTextAtomically(capability('nested/book.txt'), '新稿', undefined, 'create'))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(system().mkdir(capability('nested/split-folder')))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(system().writeTextAtomically(capability('nested/existing.txt'), '覆盖稿', undefined, 'replace'))
+        .rejects.toThrow(/^SECURE_FS_WRITE_FAILED$/u)
+      expect(listTemporaryDirectory(readOnlyDir).map(entry => entry.name)).toEqual(['existing.txt'])
+    } finally {
+      fs.chmodSync(readOnlyDir, 0o755)
+    }
   })
 
   it('导出链接已提交后清理失败，保留新文件并报结果未知', async () => {
@@ -281,5 +337,60 @@ describe.runIf(process.platform === 'linux')('Linux 安全文件层', () => {
     fs.writeFileSync(Buffer.concat([Buffer.from(`${root}/nested/`), Buffer.from([0xb5, 0xda, 0x31]), Buffer.from('.json')]), '')
     fs.writeFileSync(path.join(root, 'nested', '第1章.md'), '')
     expect(await system().listDirectory(capability('nested'))).toEqual([{ name: '第1章.md', isDirectory: false }])
+  })
+})
+
+describe('Linux 安全文件层错误码映射（跨平台校验）', () => {
+  let root: string
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'pagekin-linux-map-'))
+  })
+
+  afterEach(() => {
+    disk.beforeChange = () => {}
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  const capability = (relative: string) => createSecureFileCapability(root, path.join(root, relative))
+  const system = () => createSecureFileSystem({ platform: 'linux' })
+
+  it.each([
+    ['EACCES', 'create', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EPERM', 'create', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EROFS', 'create', 'SECURE_FS_CREATE_BLOCKED'],
+    ['ENOSPC', 'create', 'SECURE_FS_WRITE_FAILED'],
+    ['EACCES', 'replace', 'SECURE_FS_WRITE_FAILED'],
+    ['EPERM', 'replace', 'SECURE_FS_WRITE_FAILED'],
+    ['EROFS', 'replace', 'SECURE_FS_WRITE_FAILED'],
+  ] as const)('fsp.open 遇到 %s（%s 模式）映射为 %s', async (code, mode, expected) => {
+    vi.mocked(fsp.open).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, mode))
+      .rejects.toThrow(expected)
+  })
+
+  it.each([
+    ['EACCES', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EPERM', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EROFS', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EOPNOTSUPP', 'SECURE_FS_CREATE_UNSUPPORTED'],
+    ['ENOTSUP', 'SECURE_FS_CREATE_UNSUPPORTED'],
+    ['ENOSPC', 'SECURE_FS_WRITE_FAILED'],
+    ['ENOENT', 'SECURE_FS_NOT_FOUND'],
+  ] as const)('fsp.link 遇到 %s 映射为 %s 且清理临时文件', async (code, expected) => {
+    vi.mocked(fsp.link).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await expect(system().writeTextAtomically(capability('灯塔.txt'), '新稿', undefined, 'create'))
+      .rejects.toThrow(expected)
+    expect(listTemporaryDirectory(root).some(entry => entry.name.startsWith('.pagekin-'))).toBe(false)
+  })
+
+  it.each([
+    ['EACCES', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EPERM', 'SECURE_FS_CREATE_BLOCKED'],
+    ['EROFS', 'SECURE_FS_CREATE_BLOCKED'],
+    ['ENOSPC', 'SECURE_FS_WRITE_FAILED'],
+  ] as const)('fsp.mkdir 遇到 %s 映射为 %s', async (code, expected) => {
+    vi.mocked(fsp.mkdir).mockRejectedValueOnce(Object.assign(new Error(code), { code }))
+    await expect(system().mkdir(capability('分章目录'))).rejects.toThrow(expected)
   })
 })

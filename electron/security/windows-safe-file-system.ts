@@ -482,6 +482,11 @@ function parseDirectoryEntries(entries: unknown): SecureDirectoryEntry[] {
   })
 }
 
+function isLinuxCreateBlockedError(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+  return code === 'EACCES' || code === 'EPERM' || code === 'EROFS'
+}
+
 function linuxErrorCode(error: unknown, fallback: string): string {
   if (error instanceof Error && /^SECURE_FS_[A-Z0-9_]+$/.test(error.message)) return error.message
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
@@ -575,8 +580,12 @@ async function writeLinuxFileAtomically(
   try {
     if (!capability.relativePath) throw secureError('SECURE_FS_INVALID_PATH')
     const root = await resolveLinuxRoot(capability.rootPath, capability.rootIdentity)
+    const mapCreateBlocked = (error: unknown): never => {
+      if (mode === 'create' && isLinuxCreateBlockedError(error)) throw secureError('SECURE_FS_CREATE_BLOCKED')
+      throw error
+    }
     const target = mode === 'create'
-      ? path.join(await resolveLinuxTarget(root, path.win32.dirname(capability.relativePath)), path.win32.basename(capability.relativePath))
+      ? path.join(await resolveLinuxTarget(root, path.win32.dirname(capability.relativePath)).catch(mapCreateBlocked), path.win32.basename(capability.relativePath))
       : await resolveLinuxTarget(root, capability.relativePath)
     parent = path.dirname(target)
     const permissions = mode === 'create'
@@ -585,7 +594,7 @@ async function writeLinuxFileAtomically(
     const candidate = path.join(parent, `.pagekin-${randomUUID()}.tmp`)
     const staged = await fsp.open(candidate, 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'EEXIST') throw secureError('SECURE_FS_WRITE_FAILED')
-      throw error
+      return mapCreateBlocked(error)
     })
     temporary = candidate
     try {
@@ -603,8 +612,7 @@ async function writeLinuxFileAtomically(
     if (mode === 'create') {
       await fsp.link(temporary, target).catch((error: NodeJS.ErrnoException) => {
         if (error.code === 'EOPNOTSUPP' || error.code === 'ENOTSUP') throw secureError('SECURE_FS_CREATE_UNSUPPORTED')
-        if (error.code === 'EPERM') throw secureError('SECURE_FS_CREATE_BLOCKED')
-        throw error
+        mapCreateBlocked(error)
       })
     } else {
       await fsp.chmod(temporary, permissions)
@@ -653,7 +661,12 @@ async function invokeLinux(request: HelperRequest): Promise<HelperResponse> {
   const fallback = request.operation === 'mkdir' || request.operation === 'rename'
     ? 'SECURE_FS_WRITE_FAILED'
     : 'SECURE_FS_OPEN_FAILED'
-  return runLinuxOperation(request).catch((error: unknown) => ({ ok: false, code: linuxErrorCode(error, fallback) }))
+  return runLinuxOperation(request).catch((error: unknown) => ({
+    ok: false,
+    code: request.operation === 'mkdir' && isLinuxCreateBlockedError(error)
+      ? 'SECURE_FS_CREATE_BLOCKED'
+      : linuxErrorCode(error, fallback),
+  }))
 }
 
 export function createSecureFileSystem(

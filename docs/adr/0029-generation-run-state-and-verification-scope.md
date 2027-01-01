@@ -318,7 +318,9 @@ C07 要求开库顺序由单一 schema lane 掌握：未知的较高版本只读
 - `ExecuteGenerationRequest`：执行请求仅限主进程，计划及租约须由 IPC 控制器冻结，不能采用渲染层估算。（原文：Internal main-only request. The IPC controller supplies the frozen plan and lease, never renderer estimates.）
 - `replayTask`：正式调度之前须将原始语义任务与请求预留一并提交。（原文：The original semantic task is committed with the reservation before dispatch.）
 - `reconciliationInjected`：首稿提示经主进程复核确实带有生成前定稿对账注入块；恢复据此决定续写/压缩是否沿用对账结果。
-- `GENERATION_STOPPED`：作者暂停、取消、重开或本次运行总时长用尽时中止请求的原因；调用记录据此记为已取消，而不是服务商失败。存储失败、流不合规与关闭作品的中止不带它。
+- `GENERATION_STOPPED`：作者暂停、取消或重开时中止请求的原因，调用记录记为 `GENERATION_CANCELLED`。存储失败、流不合规、超时预算耗尽与关闭作品的中止不带它。
+- `GENERATION_TIMED_OUT`：本次运行总时长用尽时中止请求的原因，终态结算为 `ROOT_BUDGET_EXHAUSTED`（不再误记为取消）。
+- `onAttemptSettled`：每次已派发物理请求在终态结算（含关闭作品前的同步 `suspend`）时触发一次，向调用记录提供最终权威 `failureCode`、`finishReason`、已观测 `usage` 与 `diagnostics`。
 - `onReasoning`：思考内容只投影到渲染端，不能写入产物或收据。（原文：Renderer-only projection. Reasoning never enters an artifact or receipt.）
 - `item`：关库前须在已捕获句柄上同步刷出剩余内容，再落盘未知的用量状态。（原文：Flush synchronously while the captured DB is still open, then persist unknown accounting before its owner closes the handle.）
 
@@ -337,8 +339,7 @@ C07 要求开库顺序由单一 schema lane 掌握：未知的较高版本只读
 - `RECOVERY_KIND`：可能出现在运行侧页「可恢复」区的运行，按操作类型归类。不在表里的从不列出：定稿后处理、图生成、导入，以及随聊天隐藏的助手任务（磁盘记录保留）。
 - `createMainGenerationOwner`：生成所有者绑定一个捕获的数据库与会话，渲染端不能提供权威预算、租约或哈希。（原文：One owner per captured database/session. No renderer budget, lease or hash is authoritative.）
 - `sizeCharacterDetails`：第一次详情请求前，按本运行已结算的名单数出人数，给根加额。
-- `unrecordedCalls`：还没结束的请求；关闭作品时在关库前把它们记成已取消。
-- `recordedDispatch`：每次真正发出的模型请求都记入运行侧页的 AI 调用记录，每次只记一行；记录只作诊断，写不进去也不改变生成结果。
+- `recordSettledCall`：通过 `onAttemptSettled` 把每次真正发出的模型请求终态记入运行侧页的 AI 调用记录，每次只记一行（关闭作品前由 `suspend` 同步记为 `GENERATION_PROJECT_CLOSED`，取消记为 `GENERATION_CANCELLED`，超时预算耗尽记为 `ROOT_BUDGET_EXHAUSTED`）；记录只作诊断，写不进去也不改变生成结果。
 - `preparationProjection`：S10B：'materialDecision'/'materialDecisionHash' 只在**取得准入之后**才可能出现在真正 运行的 manifest 上（prepare 阶段早于材料装配），因此与 selectedFinalizedDraftIds 同类， 不参与「准备期冻结源未变」的比对。指纹侧的 contextSnapshotHash 本就被排除。
 - 选中行可包含作为依赖的前章，正式目标须另按持久 remainingRange 授权。（原文：Selected rows also include preceding chapters consumed as source dependencies. The formal target is separately authorized by the durable remainingRange.）
 - `batchId`：批次的新文字写在子运行上，根上记的字数比不出来；新开或续上的下一章开写就算不再放弃。

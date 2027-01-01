@@ -9,6 +9,8 @@ vi.mock('../../services/blueprint-state-check', async importOriginal => ({
 
 import { BATCH_STATE_CHECK_FINALIZATION_ID_KEY } from '../../services/blueprint-state-check'
 import { WorkflowCancelledError } from '../../services/workflows/workflow-cancellation'
+import { WorkflowConfirmationPauseError } from '../../services/workflows/workflow-confirmation-pause'
+import { note } from '../../shared/failure'
 import { useLocaleStore } from '../locale-store'
 import { useProjectStore } from '../project-store'
 import { useWorkflowStore, type WorkflowDefinition } from '../workflow-store'
@@ -126,6 +128,36 @@ describe('批量创作三种退出触发定稿后状态检查', () => {
 
     const ended = useWorkflowStore.getState().history.find(run => run.id === runId)
     expect(ended?.status).toBe('cancelled')
+    expect(triggerBlueprintStateCheck).toHaveBeenCalledTimes(1)
+    expect(triggerBlueprintStateCheck).toHaveBeenCalledWith(SESSION, 'fin-1')
+  })
+
+  it('批量在第 1 章定稿后、第 2 章因偏短草稿待确认暂停时，用第 1 章的 finalizationId 触发一次', async () => {
+    const runId = await useWorkflowStore.getState().startWorkflow(batchDefinition([
+      {
+        name: { key: 'batch.auto-finalize', params: { chapter: 1 } },
+        executor: async (_step, context) => {
+          context.data[BATCH_STATE_CHECK_FINALIZATION_ID_KEY] = 'fin-1'
+        },
+      },
+      {
+        name: { key: 'batch.auto-finalize', params: { chapter: 2 } },
+        executor: async () => {
+          throw new WorkflowConfirmationPauseError('短稿待确认', {
+            kind: 'short_draft',
+            chapterNumber: 2,
+            notice: note(
+              '第 2 章草稿偏短，已保存，待你确认后再继续自动定稿。',
+              'Chapter 2 draft is short and saved. Confirm before resuming auto-finalization.',
+              '第2章の草稿は短めのため保存しました。確認してから自動確定を再開してください。',
+            ),
+          })
+        },
+      },
+    ]))
+
+    const ended = useWorkflowStore.getState().history.find(run => run.id === runId)
+    expect(ended?.status).toBe('awaiting_confirmation')
     expect(triggerBlueprintStateCheck).toHaveBeenCalledTimes(1)
     expect(triggerBlueprintStateCheck).toHaveBeenCalledWith(SESSION, 'fin-1')
   })

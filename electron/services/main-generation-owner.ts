@@ -27,7 +27,7 @@ import { candidateRunIds, runIndexOf } from '../repositories/generation-run-inde
 import { isLedgerUnreadable } from '../repositories/generation-ledger-admission'
 import { getCurrentProjectPath } from '../database'
 import { ModelExecutionLeaseRegistry, createModelExecutionLeaseReceipt } from './model-execution-lease'
-import { createGenerationRunService, GENERATION_STOPPED, REASONING_REJECTED, type GenerationRunServiceDependencies } from './generation-run-service'
+import { createGenerationRunService, REASONING_REJECTED, type GenerationAttemptSettledEvent, type GenerationProviderUsage, type GenerationRunServiceDependencies } from './generation-run-service'
 import { LLMHistoryRepository } from '../repositories/llm-repository'
 import { REVIEW_REVISION_OPERATIONS } from './review-revision-context'
 import { decodeCharacterIdentityManifest } from '../../src/shared/character-proposal-parser'
@@ -132,6 +132,31 @@ const PROVIDER_FAILURE_GENERATION_CODES: Readonly<Record<ProviderFailureCode, Ge
   LLM_REQUEST_FAILED: 'GENERATION_PROVIDER_FAILED',
 }
 
+const SAFE_CALL_FAILURE_CODES: ReadonlySet<string> = new Set([
+  ...GENERATION_FAILURE_CODES,
+  REASONING_REJECTED,
+  'GENERATION_STREAM_INVALID',
+  'GENERATION_PROJECT_CLOSED',
+  'GENERATION_CANCELLED',
+])
+
+function resolveCallErrorMessage(event: Pick<GenerationAttemptSettledEvent, 'finishReason' | 'failureCode' | 'diagnostics'>): string | undefined {
+  const { failureCode, finishReason, diagnostics } = event
+  if (!failureCode) {
+    return finishReason === 'stop' ? undefined : `finish:${finishReason ?? 'unknown'}`
+  }
+  if (failureCode === 'GENERATION_PROVIDER_FAILED') {
+    if (diagnostics?.errorCode === 'STREAM_INVALID') return 'GENERATION_STREAM_INVALID'
+    if (diagnostics?.errorCode === 'PROVIDER_STREAM_ERROR') return 'LLM_STREAM_PROVIDER_ERROR'
+    const status = diagnostics?.httpStatus
+    if (typeof status === 'number' && Number.isSafeInteger(status) && status >= 400 && status <= 599) {
+      return `HTTP_${status}`
+    }
+    return 'GENERATION_PROVIDER_FAILED'
+  }
+  return SAFE_CALL_FAILURE_CODES.has(failureCode) ? failureCode : 'GENERATION_PROVIDER_FAILED'
+}
+
 export function providerStreamFailureCode(error: string): GenerationFailureCode {
   if (Object.hasOwn(PROVIDER_FAILURE_GENERATION_CODES, error)) return PROVIDER_FAILURE_GENERATION_CODES[error as ProviderFailureCode]
   return error === 'LLM_STREAM_NETWORK_FAILED' || error === 'LLM_STREAM_UNREADABLE' || error === 'LLM_STREAM_INCOMPLETE'
@@ -139,6 +164,20 @@ export function providerStreamFailureCode(error: string): GenerationFailureCode 
     || /fetch failed|failed to fetch|network|ECONNRESET|ETIMEDOUT/iu.test(error)
     ? 'NETWORK_ERROR' : 'GENERATION_PROVIDER_FAILED'
 }
+function toProviderUsage(
+  evidence: ProviderUsageEvidence,
+  model: ModelProfile,
+  plan: MainGenerationPlan,
+): GenerationProviderUsage {
+  return {
+    ...evidence.usage,
+    reasoningTokens: evidence.reasoningTokens,
+    accounting: evidence.accounting,
+    totalIncludesReasoning: evidence.totalIncludesReasoning,
+    trusted: plan.trustedUsage && evidence.protocol === model.protocol,
+  }
+}
+
 async function dispatchProvider(value: unknown, options: Parameters<GenerationRunServiceDependencies['dispatch']>[1]) {
   const { model, task, plan, conversationId } = value as ProviderRequest
   let evidence: ProviderUsageEvidence | null = null
@@ -165,6 +204,7 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
     onDiagnostics: options.onDiagnostics,
     onUsageEvidence: value => {
       evidence = value
+      options.onUsage?.(toProviderUsage(value, model, plan))
       if (value.reasoningTokens) options.onReasoningUsage?.()
     },
     onReasoningRejected: () => { rejected = true },
@@ -183,9 +223,7 @@ async function dispatchProvider(value: unknown, options: Parameters<GenerationRu
   if (failureCode === 'GENERATION_CONTEXT_LENGTH_EXCEEDED' && windowTokens !== null) throw new ProviderContextLengthError(windowTokens)
   if (failureCode || finishReason === null) throw new Error(failureCode ?? 'GENERATION_PROVIDER_FAILED')
   const usageEvidence = evidence as ProviderUsageEvidence | null
-  return { finishReason, usage: usageEvidence ? { ...usageEvidence.usage, reasoningTokens: usageEvidence.reasoningTokens,
-    accounting: usageEvidence.accounting, totalIncludesReasoning: usageEvidence.totalIncludesReasoning,
-    trusted: plan.trustedUsage && usageEvidence.protocol === model.protocol } : null }
+  return { finishReason, usage: usageEvidence ? toProviderUsage(usageEvidence, model, plan) : null }
 }
 
 export function parsePendingRunKey(key: unknown): string | undefined {
@@ -423,29 +461,14 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
     if (budget && [DRAFT_SHORT_OUTLINE_PURPOSE, 'chapter-draft'].includes(task.purpose)
       && tightenMaterialBudget(budget, windowTokens).inputTokens < budget.inputTokens) learnedWindows.set(runId, windowTokens)
   }
-  const unrecordedCalls = new Set<() => void>()
   const recordedDispatch: GenerationRunServiceDependencies['dispatch'] = async (request, options) => {
-    const { runId, model, task } = request as ProviderRequest, startedAt = Date.now()
+    const { runId, model } = request as ProviderRequest
     const omitted = pendingOmittedReasoning.get(runId)
     if (omitted) {
       pendingOmittedReasoning.delete(runId)
       ignoreFailureSync('Failed to persist omitted reasoning directives', () =>
         imports.recordOmittedReasoningByInvocation(runId, omitted.invocationNonce, omitted.directives))
     }
-    const record = (success: boolean, usage: Awaited<ReturnType<typeof providerDispatch>>['usage'], errorMessage?: string) => {
-      if (!unrecordedCalls.delete(recordCancelled)) return
-      const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
-      const completion = usage === null ? null : count(usage.completionTokens)
-      const reasoning = usage?.accounting !== 'separately-billed' || usage.reasoningTokens === null ? 0 : count(usage.reasoningTokens)
-      const completionTokens = completion === null || reasoning === null ? null : completion + reasoning
-      try {
-        LLMHistoryRepository.logCall({ modelId: model.id, modelName: model.name || recordedModelName(model.modelName), purpose: task.purpose,
-          promptTokens: usage?.promptTokens ?? null, completionTokens, totalTokens: usage?.totalTokens ?? null,
-          durationMs: Math.max(0, Date.now() - startedAt), success, errorMessage }, deps.database)
-      } catch (error) { console.warn('[AI Novel Writer] LLM call statistics were not recorded.', error) }
-    }
-    const recordCancelled = () => record(false, null, 'cancelled')
-    unrecordedCalls.add(recordCancelled)
     try {
       let observed = false
       const observe = () => {
@@ -458,17 +481,47 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         if (text.trim()) observe()
         options.onReasoning?.(text)
       } })
+      if (result.usage) options.onUsage?.(result.usage)
       if (result.usage?.reasoningTokens) observe()
-      record(result.finishReason === 'stop', result.usage, result.finishReason === 'stop' ? undefined : `finish:${result.finishReason ?? 'unknown'}`)
       return result
     } catch (error) {
       if (error instanceof ProviderContextLengthError) learnContextWindow(request as ProviderRequest, error.windowTokens)
-      if (options.signal.reason === GENERATION_STOPPED) recordCancelled()
-      else record(false, null, error instanceof Error ? error.message : String(error))
       throw error
     }
   }
-  const service = createGenerationRunService({ repository, dispatch: recordedDispatch,
+  const recordSettledCall = (event: GenerationAttemptSettledEvent) => {
+    const { model, task } = event.providerRequest as ProviderRequest
+    const usage = event.usage
+    const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
+    const completion = usage === null ? null : count(usage.completionTokens)
+    const reasoning = usage?.accounting !== 'separately-billed' || usage.reasoningTokens === null ? 0 : count(usage.reasoningTokens)
+    const completionTokens = completion === null || reasoning === null ? null : completion + reasoning
+    const errorMessage = resolveCallErrorMessage(event)
+    const success = errorMessage === undefined
+    if (!success) {
+      const httpStatus = event.diagnostics?.httpStatus
+      console.warn(
+        '[AI Novel Writer] LLM call did not complete.',
+        httpStatus !== undefined
+          ? { purpose: task.purpose, code: errorMessage, httpStatus }
+          : { purpose: task.purpose, code: errorMessage },
+      )
+    }
+    try {
+      LLMHistoryRepository.logCall({
+        modelId: model.id,
+        modelName: model.name || recordedModelName(model.modelName),
+        purpose: task.purpose,
+        promptTokens: usage?.promptTokens ?? null,
+        completionTokens,
+        totalTokens: usage?.totalTokens ?? null,
+        durationMs: Math.max(0, event.endedAt - event.startedAt),
+        success,
+        errorMessage,
+      }, deps.database)
+    } catch (error) { console.warn('[AI Novel Writer] LLM call statistics were not recorded.', error) }
+  }
+  const service = createGenerationRunService({ repository, dispatch: recordedDispatch, onAttemptSettled: recordSettledCall,
     onReasoning: event => deps.onReasoning?.({ projectId: deps.projectId, epoch: deps.epoch, ...event }),
     validateRecovery: async (previous, next) => {
       assertCurrent()
@@ -1305,9 +1358,10 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
         ? { draftId, chapterNumber: row.chapter_number, version: row.version, contentHash: ref.contentHash, content: row.body,
             ...(requiredCandidateDraftIds.has(draftId) ? { required: true } : {}) } : null
     })
+    const frozenModel = modelReceipt(run.binding)
     const rows = deps.database.prepare('SELECT attempt_id,usage_receipt_json FROM generation_attempts WHERE run_id=? ORDER BY rowid').all(run.runId) as { attempt_id: string; usage_receipt_json: string }[]
     const last = composition ? deps.database.prepare('SELECT attempt_id FROM generation_artifacts WHERE artifact_id=?').pluck().get(composition.artifactIds.at(-1)) as string : undefined
-    return { modelId: modelReceipt(run.binding).modelId, handle: handleOf(run), operation: manifest.operation as string, chapterNumber: manifest.chapterNumber as number | undefined,
+    return { modelId: frozenModel.modelId, modelReasoning: typeof frozenModel.capabilityEvidence?.reasoning === 'boolean' ? frozenModel.capabilityEvidence.reasoning : null, handle: handleOf(run), operation: manifest.operation as string, chapterNumber: manifest.chapterNumber as number | undefined,
       ...(plotOutline ? { plotOutline, plotOutlineRecovery: plotOutlineRecovery(run, plotOutline) } : {}),
       ...(continuation ? { planningContinuation: continuation } : {}),
       ...(draft ? { planningDraft: draft } : {}),
@@ -2298,7 +2352,6 @@ export function createMainGenerationOwner(deps: MainGenerationOwnerDependencies)
       finalizedCharacters.close()
       reviewRevisions.close()
       if (closed) return
-      for (const recordCancelled of [...unrecordedCalls]) recordCancelled()
       service.suspendForProjectClose()
       closed = true
       for (const leaseId of runLeases.values()) deps.leases.close(leaseId)

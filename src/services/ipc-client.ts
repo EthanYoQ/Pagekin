@@ -78,6 +78,19 @@ function isProjectScopedChannel(channel: string): boolean {
     || (PROJECT_SCOPED_EXACT_CHANNELS as readonly string[]).includes(channel)
 }
 
+export interface RecoveryAbandonmentChange {
+  readonly projectSession: ProjectSessionContext
+  readonly handle: AllInvokeChannels['generation:set-recovery-abandoned']['args'][0]['handle']
+  readonly abandoned: boolean
+}
+
+const recoveryAbandonmentListeners = new Set<(change: RecoveryAbandonmentChange) => void>()
+
+export function onRecoveryAbandonmentChanged(listener: (change: RecoveryAbandonmentChange) => void): () => void {
+  recoveryAbandonmentListeners.add(listener)
+  return () => { recoveryAbandonmentListeners.delete(listener) }
+}
+
 async function invokeWithSession<C extends InvokeChannel>(
   channel: C,
   args: AllInvokeChannels[C]['args'],
@@ -90,7 +103,15 @@ async function invokeWithSession<C extends InvokeChannel>(
   if (!projectSession) {
     throw new Error('GENERATION_PROJECT_SESSION_REQUIRED')
   }
-  return receivedIpcResult(await getAPI().invoke(channel, ...args, projectSession)) as AllInvokeChannels[C]['return']
+  const result = receivedIpcResult(await getAPI().invoke(channel, ...args, projectSession)) as AllInvokeChannels[C]['return']
+  if (channel === 'generation:set-recovery-abandoned') {
+    const request = args[0] as AllInvokeChannels['generation:set-recovery-abandoned']['args'][0] | undefined
+    if (request) {
+      const change: RecoveryAbandonmentChange = { projectSession, handle: request.handle, abandoned: request.abandoned }
+      for (const listener of [...recoveryAbandonmentListeners]) listener(change)
+    }
+  }
+  return result
 }
 
 export const ipc = {
