@@ -25,7 +25,9 @@ import { registerExternalFileGrantController } from '../../../electron/controlle
 import { closeProjectDatabase, getProjectDb } from '../../../electron/database'
 import { openCanonicalProjectFixture as initProjectDatabase } from '../../../test/helpers/canonical-project-fixture'
 import { FinalizationRepository } from '../../../electron/repositories/finalization-repository'
+import { FinalizedDraftImportRepository } from '../../../electron/repositories/finalized-draft-import-repository'
 import { ProjectCoreRepository } from '../../../electron/repositories/project-core-repository'
+import type { AuthorImportDecision } from '../../shared/author-manuscript-import'
 import { composeManuscript, manuscriptSections, parseReferenceChapters, splitReferenceText } from '../../../electron/services/manuscript-sections'
 import { renderPlotOutlineSynopsis } from '../../shared/plot-outline-contract'
 import { ExternalFileGrantService } from '../../../electron/services/external-file-grant-service'
@@ -550,8 +552,247 @@ describe('authoritative finalized export integration', () => {
     expect(composed.choices.some(choice => choice.problem === 'duplicate')).toBe(false)
     expect(composed.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
       { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。' },
-      { number: 2, title: '水下三下板', content: '水底浑浊不堪。\n\n' },
+      { number: 2, title: '水下三下板', content: '水底浑浊不堪。' },
     ])
+    expect(FinalizedDraftImportRepository.preview(composed.chapters.map(ch => ({
+      chapterNumber: ch.number,
+      title: ch.title,
+      content: ch.content,
+      wordCount: ch.wordCount,
+    })))).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+      newChapterNumbers: [],
+    })
+  })
+
+  it('真实导出 TXT、合并 Markdown 与分章 Markdown 经原稿分章导回当前已有定稿作品时全章判重零冲突（#1673）', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-export-roundtrip-1673-'))
+    temporaryRoots.push(root)
+    const projectPath = path.join(root, 'project')
+    const exportPath = path.join(root, 'export')
+    fs.mkdirSync(projectPath)
+    fs.mkdirSync(exportPath)
+    initProjectDatabase(projectPath, Buffer.alloc(32, 11))
+
+    const synopsis = '# 情节大纲\n\n## 第1章：雨夜残拓\n沈砚收到半块拓片。\n\n## 第2章：水下三响\n暗流中传来敲击。\n\n## 第3章：兽腹暗纹\n火折子照出刻痕。'
+    ProjectCoreRepository.init('断碑录', 'zh-CN')
+    ProjectCoreRepository.update({ synopsis })
+    const db = getProjectDb()
+    if (!db) throw new Error('Expected project database')
+    const insertContent = db.prepare('INSERT INTO contents (body) VALUES (?)')
+    const insertDraft = db.prepare(`
+      INSERT INTO drafts_all (chapter_number, version, status, content_id, word_count)
+      VALUES (?, ?, 'draft', ?, 0)
+    `)
+    const seedChapters = (
+      items: ReadonlyArray<{ chapterNumber: number; title: string; content: string }>,
+      version = 1,
+    ) => {
+      for (const ch of items) {
+        const contentId = Number(insertContent.run('draft').lastInsertRowid)
+        const draftId = Number(insertDraft.run(ch.chapterNumber, version, contentId).lastInsertRowid)
+        FinalizationRepository.commit({
+          finalizationId: `fin-1673-${ch.chapterNumber}-${randomSuffix()}`,
+          draftId,
+          chapterNumber: ch.chapterNumber,
+          chapterTitle: ch.title,
+          content: ch.content,
+          contentHash: sha256(ch.content),
+          contentRevision: 1,
+          targetFileName: `第${ch.chapterNumber}章 ${ch.title}.txt`,
+        })
+      }
+    }
+    let suffixSeq = 0
+    const randomSuffix = () => String(++suffixSeq)
+
+    const threeChapters = [
+      { chapterNumber: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上，门外传来三声急促的叩门。' },
+      { chapterNumber: 2, title: '水下三下板', content: '水底浑浊不堪，锈蚀的铜环在暗流里发出闷响。' },
+      { chapterNumber: 3, title: '兽腹下的三响', content: '火折子亮起，照出青铜兽腹上深浅不一的刻痕。' },
+    ]
+    seedChapters(threeChapters)
+
+    const grants = new ExternalFileGrantService()
+    const grant = grants.issueDirectory({
+      webContentsId: 19,
+      directoryPath: exportPath,
+      operations: ['write', 'create'],
+      ttlMs: 60_000,
+      maxUses: 40,
+    })
+    registerExternalFileGrantController(grants, nodeTestSecureFileSystem)
+    const projectSession: ProjectSessionContext = { projectId: 'proj-1673', leaseId: 'lease-1673', projectPath }
+    setActiveProjectSessionContext(projectSession)
+    const event = { sender: { id: 19, once: vi.fn() } }
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        invoke: async (channel: string, ...args: unknown[]) => {
+          if (channel === 'db:draft-export-snapshot') return FinalizationRepository.listAuthoritativeForExport()
+          if (channel === 'db:draft-export-authority-current') {
+            return FinalizationRepository.matchesAuthoritativeExportReceipt(args[0] as never)
+          }
+          if (channel === 'db:project-core-get') return ProjectCoreRepository.get()
+          const ipcHandler = electronMocks.handlers.get(channel)
+          if (!ipcHandler) throw new Error(`Missing IPC handler: ${channel}`)
+          return ipcHandler(event, ...args)
+        },
+      },
+    })
+    const snapshot = {
+      id: projectSession.projectId,
+      sessionLease: projectSession.leaseId,
+      path: projectPath,
+      name: '断碑录',
+      novelConfig: { genre: '悬疑', targetAudience: '全龄', writingLanguage: 'zh-CN' as const },
+    }
+    const previewFromPages = (
+      pages: Parameters<typeof manuscriptSections>[0],
+      pickDecisions: (sections: ReturnType<typeof manuscriptSections>) => AuthorImportDecision[],
+    ) => {
+      const sections = manuscriptSections(pages)
+      const composed = composeManuscript(sections, pickDecisions(sections))
+      expect(composed.choices.some(choice => choice.requiresDecision || choice.problem)).toBe(false)
+      return FinalizedDraftImportRepository.preview(composed.chapters.map(ch => ({
+        chapterNumber: ch.number,
+        title: ch.title,
+        content: ch.content,
+        wordCount: ch.wordCount,
+      })))
+    }
+    const skipFront = (sections: ReturnType<typeof manuscriptSections>): AuthorImportDecision[] => sections
+      .filter(section => section.choice.kind === 'front')
+      .map(section => ({ id: section.choice.id, action: 'skip' as const }))
+    const skipFrontAndSeparators = (
+      sections: ReturnType<typeof manuscriptSections>,
+      withOutlineStart = false,
+    ): AuthorImportDecision[] => {
+      const decisions: AuthorImportDecision[] = []
+      let pickedStart = false
+      for (const section of sections) {
+        if (section.choice.kind === 'front') decisions.push({ id: section.choice.id, action: 'skip' })
+        if (withOutlineStart && !pickedStart && section.start && section.choice.number === 1 && section.source.includes('雨点砸在青石瓦片上')) {
+          decisions.push({ id: section.start.id, action: 'start' })
+          pickedStart = true
+        }
+        if (section.separator) decisions.push({ id: section.separator.id, action: 'skip' })
+      }
+      return decisions
+    }
+
+    for (const includeOutline of [false, true]) {
+      const txtExport = await exportNovel({ format: 'txt', grantId: grant.grantId, includeOutline }, snapshot, projectSession)
+      expect(txtExport.success).toBe(true)
+      const txtContent = fs.readFileSync(path.join(exportPath, txtExport.path!), 'utf8')
+      expect(txtContent.endsWith('\n\n')).toBe(true)
+      expect(previewFromPages([{ sourceIndex: 0, title: '断碑录', content: txtContent }], skipFront)).toMatchObject({
+        classification: 'exact-duplicate',
+        duplicateChapterNumbers: [1, 2, 3],
+        conflictChapterNumbers: [],
+        newChapterNumbers: [],
+      })
+
+      const crlfContent = txtContent.replace(/\n/g, '\r\n')
+      expect(previewFromPages([{ sourceIndex: 0, title: '断碑录', content: crlfContent }], skipFront)).toMatchObject({
+        classification: 'exact-duplicate',
+        duplicateChapterNumbers: [1, 2, 3],
+        conflictChapterNumbers: [],
+      })
+
+      const appendedTxt = `${txtContent}第4章 续章\n\n新写一章。\n\n`
+      expect(previewFromPages([{ sourceIndex: 0, title: '断碑录', content: appendedTxt }], skipFront)).toMatchObject({
+        classification: 'ready',
+        duplicateChapterNumbers: [1, 2, 3],
+        newChapterNumbers: [4],
+        conflictChapterNumbers: [],
+      })
+
+      const editedLastChapter = txtContent.replace('深浅不一的刻痕。', '深浅不一的刻痕与暗记。')
+      expect(previewFromPages([{ sourceIndex: 0, title: '断碑录', content: editedLastChapter }], skipFront)).toMatchObject({
+        classification: 'conflict',
+        duplicateChapterNumbers: [1, 2],
+        conflictChapterNumbers: [3],
+      })
+
+      const mdExport = await exportNovel({ format: 'merged-md', grantId: grant.grantId, includeOutline }, snapshot, projectSession)
+      expect(mdExport.success).toBe(true)
+      const mdContent = fs.readFileSync(path.join(exportPath, mdExport.path!), 'utf8')
+      expect(previewFromPages(
+        [{ sourceIndex: 0, title: '断碑录', content: mdContent }],
+        sections => skipFrontAndSeparators(sections, includeOutline),
+      )).toMatchObject({
+        classification: 'exact-duplicate',
+        duplicateChapterNumbers: [1, 2, 3],
+        conflictChapterNumbers: [],
+      })
+    }
+
+    const splitExport = await exportNovel({ format: 'split-md', grantId: grant.grantId, includeOutline: false }, snapshot, projectSession)
+    expect(splitExport.success).toBe(true)
+    const splitDir = path.join(exportPath, splitExport.path!)
+    const splitFiles = fs.readdirSync(splitDir).sort()
+    expect(splitFiles).toEqual(['chapter_1.md', 'chapter_2.md', 'chapter_3.md'])
+    const splitPages = splitFiles.map((file, sourceIndex) => ({
+      sourceIndex,
+      title: path.parse(file).name,
+      number: sourceIndex + 1,
+      content: fs.readFileSync(path.join(splitDir, file), 'utf8'),
+    }))
+    expect(previewFromPages(splitPages, () => [])).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2, 3],
+      conflictChapterNumbers: [],
+    })
+
+    db.prepare("UPDATE drafts_all SET status = 'archived' WHERE chapter_number > 1").run()
+    for (const includeOutline of [false, true]) {
+      const singleTxt = await exportNovel({ format: 'txt', grantId: grant.grantId, includeOutline }, snapshot, projectSession)
+      expect(singleTxt.success).toBe(true)
+      const singleContent = fs.readFileSync(path.join(exportPath, singleTxt.path!), 'utf8')
+      expect(singleContent.endsWith('\n\n')).toBe(true)
+      expect(previewFromPages([{ sourceIndex: 0, title: '断碑录', content: singleContent }], skipFront)).toMatchObject({
+        classification: 'exact-duplicate',
+        duplicateChapterNumbers: [1],
+        conflictChapterNumbers: [],
+      })
+      const singleEdited = singleContent.replace('急促的叩门。', '急促的拍门。')
+      expect(previewFromPages([{ sourceIndex: 0, title: '断碑录', content: singleEdited }], skipFront)).toMatchObject({
+        classification: 'conflict',
+        conflictChapterNumbers: [1],
+      })
+    }
+
+    db.prepare("UPDATE drafts_all SET status = 'archived'").run()
+    const trailingNewlineChapters = [
+      { chapterNumber: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上。\n' },
+      { chapterNumber: 2, title: '水下三下板', content: '水底浑浊不堪。\n' },
+    ]
+    seedChapters(trailingNewlineChapters, 2)
+    const mdTrailingExport = await exportNovel(
+      { format: 'merged-md', grantId: grant.grantId, includeOutline: false },
+      snapshot,
+      projectSession,
+    )
+    expect(mdTrailingExport.success).toBe(true)
+    const mdTrailingContent = fs.readFileSync(path.join(exportPath, mdTrailingExport.path!), 'utf8')
+    const mdTrailingSections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: mdTrailingContent }])
+    const mdTrailingComposed = composeManuscript(mdTrailingSections, skipFrontAndSeparators(mdTrailingSections, false))
+    expect(mdTrailingComposed.chapters.map(ch => ch.content)).toEqual([
+      '雨点砸在青石瓦片上。\n',
+      '水底浑浊不堪。\n',
+    ])
+    expect(FinalizedDraftImportRepository.preview(mdTrailingComposed.chapters.map(ch => ({
+      chapterNumber: ch.number,
+      title: ch.title,
+      content: ch.content,
+      wordCount: ch.wordCount,
+    })))).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+    })
   })
 })
 

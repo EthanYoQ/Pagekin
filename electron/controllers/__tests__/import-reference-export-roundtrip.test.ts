@@ -1708,7 +1708,7 @@ describe('拆解参考书无损往返书童带大纲纯文本 TXT（#1636）', (
     expect(skipped.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
       { number: 1, title: '雨夜叩门声', content: '雨点砸在青石瓦片上，门外传来三声急促的叩门。' },
       { number: 2, title: '水下三下板', content: '水底浑浊不堪，锈蚀的铜环在暗流里发出闷响。' },
-      { number: 3, title: '兽腹下的三响', content: '火折子亮起，照出青铜兽腹上深浅不一的刻痕。\n' },
+      { number: 3, title: '兽腹下的三响', content: '火折子亮起，照出青铜兽腹上深浅不一的刻痕。' },
     ])
 
     const asMaterial = composeManuscript(sections, [{ id: frontSections[0]!.choice.id, action: 'material' }])
@@ -1767,7 +1767,27 @@ describe('拆解参考书无损往返书童带大纲纯文本 TXT（#1636）', (
       { number: 2, title: '水下三下板' },
       { number: 3, title: '兽腹下的三响' },
     ])
-    expect(importInspectionStore.peek(selected!.inspection!.inspectionId, sender.id).chapters[0]?.content)
-      .toBe('雨点砸在青石瓦片上，门外传来三声急促的叩门。')
+    expect(importInspectionStore.peek(selected!.inspection!.inspectionId, sender.id).chapters.map(ch => ch.content))
+      .toEqual([
+        '雨点砸在青石瓦片上，门外传来三声急促的叩门。',
+        '水底浑浊不堪，锈蚀的铜环在暗流里发出闷响。',
+        '火折子亮起，照出青铜兽腹上深浅不一的刻痕。',
+      ])
+
+    const paddedNumberedBannerTxt = ' 第1章 失踪 \n================\n\n第1章 序幕\n\n正文一。\n\n'
+    expect(splitReferenceText(paddedNumberedBannerTxt, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '序幕', content: '正文一。' },
+    ])
+    const paddedSingleExportTxt = ' 断碑录 \n==========\n\n第1章 序幕\n\n正文一。\n\n'
+    expect(splitReferenceText(paddedSingleExportTxt, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '序幕', content: '正文一。' },
+    ])
+    const paddedSections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: paddedSingleExportTxt }])
+    const paddedFront = paddedSections.find(section => section.choice.kind === 'front')
+    expect(paddedFront).toBeDefined()
+    const paddedComposed = composeManuscript(paddedSections, [{ id: paddedFront!.choice.id, action: 'skip' }])
+    expect(paddedComposed.chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '序幕', content: '正文一。' },
+    ])
   })
 })

@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { AuthorImportDecision } from '../../../src/shared/author-manuscript-import'
 import type { DatabaseChannels, ImportChannels } from '../../../src/shared/ipc-channels'
 import { MAX_IMPORT_CHAPTERS } from '../../../src/shared/import-limits'
-import { manuscriptSections } from '../../services/manuscript-sections'
+import { composeManuscript, manuscriptSections } from '../../services/manuscript-sections'
 import { receivedIpcResult } from '../../../src/i18n/app-errors'
 import { openCanonicalProjectFixture } from '../../../test/helpers/canonical-project-fixture'
 import { nodeTestSecureFileSystem } from '../../../test/helpers/node-test-secure-file-system'
@@ -1083,5 +1083,419 @@ describe('原稿续导与可逆核对', () => {
     choose('标准.md', '# 第1章 初见\n\n原文1。\n\n# 第2章 别离\n\n原文2。')
     await commitAuthor()
     expect(drafts()).toMatchObject([{ body: Buffer.from('原文1。') }, { body: Buffer.from('原文2。') }])
+  })
+})
+
+describe('导出原稿导回当前作品判重与末章尾换行边界（#1673）', () => {
+  it('书童导出多章 TXT（LF/CRLF、无大纲/含大纲）导回当前作品全章判重，追加新章可直接续导，改动末章仍报冲突', async () => {
+    choose('首导.txt', '第1章 雨夜叩门声\n\n正文一。\n\n第2章 水下三下板\n\n正文二。\n\n第3章 兽腹下的三响\n\n正文三。')
+    await commitAuthor()
+
+    const exportedTxt = [
+      '断碑录',
+      '======',
+      '',
+      '第1章 雨夜叩门声',
+      '',
+      '正文一。',
+      '',
+      '第2章 水下三下板',
+      '',
+      '正文二。',
+      '',
+      '第3章 兽腹下的三响',
+      '',
+      '正文三。',
+      '',
+      '',
+    ].join('\n')
+    const exportedTxtWithOutline = [
+      '断碑录',
+      '======',
+      '',
+      '故事大纲',
+      '',
+      '第1章：纲要一',
+      '梗概一。',
+      '',
+      '======',
+      '',
+      '第1章 雨夜叩门声',
+      '',
+      '正文一。',
+      '',
+      '第2章 水下三下板',
+      '',
+      '正文二。',
+      '',
+      '第3章 兽腹下的三响',
+      '',
+      '正文三。',
+      '',
+      '',
+    ].join('\n')
+
+    for (const [index, content] of [exportedTxt, exportedTxt.replace(/\n/g, '\r\n'), exportedTxtWithOutline].entries()) {
+      choose(`断碑录-${index}.txt`, content)
+      const initial = await inspectAuthor(`dup-${index}`)
+      const front = initial.preview.choices!.find(choice => choice.kind === 'front')!
+      expect(front).toBeDefined()
+      const skipped = await revise(initial.inspectionId, [{ id: front.id, action: 'skip' }], `dup-${index}`)
+      expect(skipped.preview).toMatchObject({
+        classification: 'exact-duplicate',
+        duplicateChapterNumbers: [1, 2, 3],
+        conflictChapterNumbers: [],
+        newChapterNumbers: [],
+      })
+      expect(skipped.preview.requiresDecision).toBeFalsy()
+    }
+
+    choose('断碑录-改末章.txt', exportedTxt.replace('正文三。', '正文三（已改）。'))
+    const edited = await inspectAuthor('edited-last')
+    const editedFront = edited.preview.choices!.find(choice => choice.kind === 'front')!
+    const editedPreview = await revise(edited.inspectionId, [{ id: editedFront.id, action: 'skip' }], 'edited-last')
+    expect(editedPreview.preview).toMatchObject({
+      classification: 'conflict',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [3],
+    })
+    expect((await editedPreview.prepare()).success).toBe(false)
+
+    choose('断碑录-续写.txt', `${exportedTxt}第4章 归航\n\n正文四。\n\n`)
+    const extended = await inspectAuthor('append-fourth')
+    const extendedFront = extended.preview.choices!.find(choice => choice.kind === 'front')!
+    const ready = await revise(extended.inspectionId, [{ id: extendedFront.id, action: 'skip' }], 'append-fourth')
+    expect(ready.preview).toMatchObject({
+      classification: 'ready',
+      duplicateChapterNumbers: [1, 2, 3],
+      newChapterNumbers: [4],
+      conflictChapterNumbers: [],
+    })
+    await commitAuthor(ready, 'append-fourth')
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('正文一。') },
+      { n: 2, status: 'finalized', body: Buffer.from('正文二。') },
+      { n: 3, status: 'finalized', body: Buffer.from('正文三。') },
+      { n: 4, status: 'finalized', body: Buffer.from('正文四。') },
+    ])
+  })
+
+  it.each([
+    ['单章常规标题', '雨夜叩门声', '断碑录\n======\n\n第1章 雨夜叩门声\n\n正文一。\n\n'],
+    ['单章 CRLF', '雨夜叩门声', '断碑录\r\n======\r\n\r\n第1章 雨夜叩门声\r\n\r\n正文一。\r\n\r\n'],
+    ['单章问号弱标题', '谁在那里？', '断碑录\n======\n\n第1章 谁在那里？\n\n正文一。\n\n'],
+  ] as const)('书童单章导出 TXT（%s）导回当前作品正确判重且改动后仍判冲突', async (label, title, exported) => {
+    choose(`原章-${label}.txt`, `第1章 ${title}\n\n正文一。`)
+    await commitAuthor()
+
+    choose(`导出-${label}.txt`, exported)
+    const initial = await inspectAuthor(`single-${label}`)
+    const front = initial.preview.choices!.find(choice => choice.kind === 'front')!
+    const checked = await revise(initial.inspectionId, [{ id: front.id, action: 'skip' }], `single-${label}`)
+    expect(checked.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1],
+      conflictChapterNumbers: [],
+    })
+
+    choose(`改动-${label}.txt`, exported.replace('正文一。', '正文一改。'))
+    const changed = await inspectAuthor(`single-changed-${label}`)
+    const changedFront = changed.preview.choices!.find(choice => choice.kind === 'front')!
+    const conflict = await revise(changed.inspectionId, [{ id: changedFront.id, action: 'skip' }], `single-changed-${label}`)
+    expect(conflict.preview).toMatchObject({
+      classification: 'conflict',
+      conflictChapterNumbers: [1],
+    })
+  })
+
+  it('非书童导出的普通多章 TXT 保持历史末章尾换行守恒，按 v1.6.1 存库后原样重导零冲突', async () => {
+    const legacyMultiChapter = '第1章 初见\r\n\r\n原文1。\r\n\r\n第2章 别离\r\n\r\n原文2。\r\n\r\n'
+    choose('历史母稿-两章.txt', legacyMultiChapter)
+    await commitAuthor()
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('原文1。') },
+      { n: 2, status: 'finalized', body: Buffer.from('原文2。\r\n\r\n') },
+    ])
+
+    choose('历史母稿-重导.txt', legacyMultiChapter)
+    const reimported = await inspectAuthor('legacy-reimport-dup')
+    expect(reimported.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+      newChapterNumbers: [],
+    })
+  })
+
+  it('书童导出 TXT 首次导入两章后在同份导出文件末尾追加第三章可直接续导', async () => {
+    const exportedTwo = '断碑录\n======\n\n第1章 初见\n\n原文1。\n\n第2章 别离\n\n原文2。\n\n'
+    choose('断碑录-两章.txt', exportedTwo)
+    const first = await inspectAuthor('export-two-first')
+    const firstFront = first.preview.choices!.find(choice => choice.kind === 'front')!
+    await commitAuthor(await revise(first.inspectionId, [{ id: firstFront.id, action: 'skip' }], 'export-two-first'), 'export-two-first')
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('原文1。') },
+      { n: 2, status: 'finalized', body: Buffer.from('原文2。') },
+    ])
+
+    choose('断碑录-三章.txt', `${exportedTwo}第3章 归来\n\n原文3。\n\n`)
+    const next = await inspectAuthor('export-three-next')
+    const nextFront = next.preview.choices!.find(choice => choice.kind === 'front')!
+    const ready = await revise(next.inspectionId, [{ id: nextFront.id, action: 'skip' }], 'export-three-next')
+    expect(ready.preview).toMatchObject({
+      classification: 'ready',
+      duplicateChapterNumbers: [1, 2],
+      newChapterNumbers: [3],
+      conflictChapterNumbers: [],
+    })
+    await commitAuthor(ready, 'export-three-next')
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('原文1。') },
+      { n: 2, status: 'finalized', body: Buffer.from('原文2。') },
+      { n: 3, status: 'finalized', body: Buffer.from('原文3。') },
+    ])
+  })
+
+  it('分章 Markdown 与合并 Markdown 导回当前作品全章判重，保留分隔线仍维持原样冲突检测', async () => {
+    choose('初导.md', '# 第1章 初见\n\n原文1。\n\n# 第2章 别离\n\n原文2。')
+    await commitAuthor()
+
+    choose('chapter_1.md', '# 第1章 初见\n\n原文1。')
+    choose('chapter_2.md', '# 第2章 别离\n\n原文2。')
+    mocks.showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: [path.join(parent, 'chapter_1.md'), path.join(parent, 'chapter_2.md')],
+    })
+    const split = await inspectAuthor('split-md-dup')
+    expect(split.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+    })
+
+    const mergedMd = '# 夜灯集\n\n> 悬疑 · 全龄\n\n---\n\n# 第1章 初见\n\n原文1。\n\n---\n\n# 第2章 别离\n\n原文2。\n\n---\n\n'
+    choose('夜灯集.md', mergedMd)
+    const merged = await inspectAuthor('merged-md-dup')
+    const skipAll: AuthorImportDecision[] = merged.preview.choices!.flatMap(choice => {
+      if (choice.kind === 'front' || choice.kind === 'separator') return [{ id: choice.id, action: 'skip' as const }]
+      return []
+    })
+    const skipped = await revise(merged.inspectionId, skipAll, 'merged-md-dup')
+    expect(skipped.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+    })
+
+    const keepSeparators = merged.preview.choices!.flatMap<AuthorImportDecision>(choice => {
+      if (choice.kind === 'front') return [{ id: choice.id, action: 'skip' }]
+      if (choice.kind === 'separator') return [{ id: choice.id, action: 'keep' }]
+      return []
+    })
+    const kept = await revise(merged.inspectionId, keepSeparators, 'merged-md-keep')
+    expect(kept.preview).toMatchObject({
+      classification: 'conflict',
+      conflictChapterNumbers: [1, 2],
+    })
+    expect(importInspectionStore.peek(merged.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([
+      '原文1。\n\n---\n\n',
+      '原文2。\n\n---\n\n',
+    ])
+  })
+
+  it('书童导出 TXT 末章弱标题自动保留与手动往返切回字节一致，多卷书童导出跨文件同样无损判重', async () => {
+    const ch2WithWeak = '她低声问了一句。\n第3章 真的在这里吗？\n水底浑浊不堪。'
+    choose('两卷首导.txt', `第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n${ch2WithWeak}\n\n第3章 归来\n\n原文3。\n\n第4章 黎明\n\n原文4。`)
+    await commitAuthor()
+
+    const exportedWithWeakLast = [
+      '断碑录',
+      '======',
+      '',
+      '第1章 初见',
+      '',
+      '原文1。',
+      '',
+      '第2章 暗潮',
+      '',
+      ch2WithWeak,
+      '',
+      '',
+    ].join('\n')
+    choose('弱标题末章.txt', exportedWithWeakLast)
+    const weakInitial = await inspectAuthor('weak-last-dup')
+    const weakFront = weakInitial.preview.choices!.find(choice => choice.kind === 'front')!
+    const weakHeading = weakInitial.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === 3)!
+    const autoKeep = await revise(weakInitial.inspectionId, [{ id: weakFront.id, action: 'skip' }], 'weak-last-dup')
+    const autoContents = importInspectionStore.peek(weakInitial.inspectionId, sender.id).chapters.map(ch => ch.content)
+    expect(autoKeep.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+    })
+
+    await revise(weakInitial.inspectionId, [{ id: weakFront.id, action: 'skip' }, { id: weakHeading.id, action: 'split' }], 'weak-last-dup')
+    const toggledBackKeep = await revise(
+      weakInitial.inspectionId,
+      [{ id: weakFront.id, action: 'skip' }, { id: weakHeading.id, action: 'keep' }],
+      'weak-last-dup',
+    )
+    expect(importInspectionStore.peek(weakInitial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual(autoContents)
+    expect(toggledBackKeep.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2],
+      conflictChapterNumbers: [],
+    })
+
+    choose('01-上卷.txt', `断碑录\n======\n\n第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n${ch2WithWeak}\n\n`)
+    choose('02-下卷.txt', '断碑录\n======\n\n第3章 归来\n\n原文3。\n\n第4章 黎明\n\n原文4。\n\n')
+    mocks.showOpenDialog.mockResolvedValue({
+      canceled: false,
+      filePaths: [path.join(parent, '01-上卷.txt'), path.join(parent, '02-下卷.txt')],
+    })
+    const multiVolume = await inspectAuthor('multi-volume-dup')
+    const multiFronts = multiVolume.preview.choices!.filter(choice => choice.kind === 'front')
+    const multiChecked = await revise(
+      multiVolume.inspectionId,
+      multiFronts.map(choice => ({ id: choice.id, action: 'skip' as const })),
+      'multi-volume-dup',
+    )
+    expect(multiChecked.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [1, 2, 3, 4],
+      conflictChapterNumbers: [],
+    })
+  })
+
+  it.each([
+    [
+      '多章末章',
+      '第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n正文二。\n\n第3章 戏中戏\n\n戏中正文。',
+      '断碑录\n======\n\n第1章 初见\n\n原文1。\n\n第2章 暗潮\n\n正文二。\n\n第3章 戏中戏\n\n戏中正文。\n\n',
+      [1, 2],
+      3,
+    ],
+    [
+      '单章',
+      '第1章 暗潮\n\n正文一。\n\n第2章 戏中戏\n\n戏中正文。',
+      '断碑录\n======\n\n第1章 暗潮\n\n正文一。\n\n第2章 戏中戏\n\n戏中正文。\n\n',
+      [1],
+      2,
+    ],
+  ] as const)('书童导出 TXT %s含强疑似标题手动改回正文后仍裁去导出尾换行并判重', async (label, initialSource, exportedSource, expectedNumbers, keptNumber) => {
+    choose(`原稿-${label}.txt`, initialSource)
+    const seed = await inspectAuthor(`seed-strong-${label}`)
+    const seedKeep = seed.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === keptNumber)!
+    await commitAuthor(await revise(seed.inspectionId, [{ id: seedKeep.id, action: 'keep' }], `seed-strong-${label}`), `seed-strong-${label}`)
+
+    choose(`导出-${label}.txt`, exportedSource)
+    const reimport = await inspectAuthor(`reimport-strong-${label}`)
+    const front = reimport.preview.choices!.find(choice => choice.kind === 'front')!
+    const strongHeading = reimport.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === keptNumber)!
+    const checked = await revise(
+      reimport.inspectionId,
+      [{ id: front.id, action: 'skip' }, { id: strongHeading.id, action: 'keep' }],
+      `reimport-strong-${label}`,
+    )
+    expect(checked.preview).toMatchObject({
+      classification: 'exact-duplicate',
+      duplicateChapterNumbers: [...expectedNumbers],
+      conflictChapterNumbers: [],
+    })
+  })
+
+  it('书童导出 TXT 末章中间段跳过分隔线后接无分隔线并入段时仍正常裁去导出尾换行', () => {
+    const source = '断碑录\n======\n\n第1章 初见\n\n正文一。\n\n---\n\n第2章 真的？\n尾段。\n\n'
+    const sections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: source }])
+    const front = sections.find(section => section.choice.kind === 'front')!
+    const separator = sections.find(section => section.separator)?.separator
+    expect(separator).toBeDefined()
+    const composed = composeManuscript(sections, [
+      { id: front.choice.id, action: 'skip' },
+      { id: separator!.id, action: 'skip' },
+    ])
+    expect(composed.chapters.map(ch => ch.content)).toEqual(['正文一。\n\n第2章 真的？\n尾段。'])
+  })
+
+  it('无大纲书童横幅仅在章标题后紧跟空行时生效，普通等号下划线草稿不误拆前文且保留原末尾空白', async () => {
+    const embeddedWeak = '前记\n====\n\n第1章 真的写完了吗？\n她合上笔记本。'
+    choose('叙事草稿.txt', embeddedWeak)
+    const embeddedPreview = await inspectAuthor('non-export-weak')
+    expect(embeddedPreview.preview.choices?.some(choice => choice.kind === 'front')).toBe(false)
+    expect(embeddedPreview.preview.requiresDecision).toBeFalsy()
+    await commitAuthor(embeddedPreview, 'non-export-weak')
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(embeddedWeak) }])
+  })
+
+  it.each([
+    ['草稿.txt', true, '　　雾。\r\n\r\n　　归来。  \r\n\r\n'],
+    ['第1章 归来.txt', false, '第一卷\r\n======\r\n\r\n第1章 归来\r\n　　雾。\r\n\r\n　　归来。  \r\n\r\n'],
+  ] as const)('等号下划线后章标题无空行的单章草稿（%s）保持末尾 CRLF 与原稿守恒', async (name, expectsFront, expectedBody) => {
+    const source = '第一卷\r\n======\r\n\r\n第1章 归来\r\n　　雾。\r\n\r\n　　归来。  \r\n\r\n'
+    choose(name, source)
+    const initial = await inspectAuthor(`tight-heading-${name}`)
+    const front = initial.preview.choices?.find(choice => choice.kind === 'front')
+    expect(Boolean(front)).toBe(expectsFront)
+    const checked = front
+      ? await revise(initial.inspectionId, [{ id: front.id, action: 'skip' }], `tight-heading-${name}`)
+      : initial
+    await commitAuthor(checked, `tight-heading-${name}`)
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(expectedBody) }])
+  })
+
+  it('大纲偏移扫描无标题回退整页扫描时重置书童导出标记，不误裁单章末尾换行', () => {
+    const fallbackTxt = '断碑录\n======\n\n故事大纲\n\n第1章 梗概\n大纲内容。\n\n======\n\n第1章 ，测试\n\n正文。\n\n'
+    const sections = manuscriptSections([{ sourceIndex: 0, title: '断碑录', content: fallbackTxt }])
+    const front = sections.find(section => section.choice.kind === 'front')
+    expect(front).toBeDefined()
+    const composed = composeManuscript(sections, [{ id: front!.choice.id, action: 'skip' }])
+    expect(composed.chapters).toHaveLength(1)
+    expect(composed.chapters[0]?.content.endsWith('\n\n')).toBe(true)
+  })
+
+  it('非书童导出的普通多章稿无论自动保留或手动将末尾疑似标题改回正文均守恒保留尾部换行', async () => {
+    const source = '第1章 初见\n\n正文一。\n\n第2章 别离\n\n正文二。\n\n第3章 真的？\n尾段。\n'
+    choose('多章疑句.txt', source)
+    const initial = await inspectAuthor('explicit-vs-auto-keep')
+    expect(importInspectionStore.peek(initial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([
+      '正文一。',
+      '正文二。\n\n第3章 真的？\n尾段。\n',
+    ])
+
+    const weakHeading = initial.preview.choices!.find(choice => choice.kind === 'heading' && choice.number === 3)!
+    const manualKeep = await revise(initial.inspectionId, [{ id: weakHeading.id, action: 'keep' }], 'explicit-vs-auto-keep')
+    expect(importInspectionStore.peek(initial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([
+      '正文一。',
+      '正文二。\n\n第3章 真的？\n尾段。\n',
+    ])
+    await commitAuthor(manualKeep, 'explicit-vs-auto-keep')
+    expect(drafts()).toEqual([
+      { n: 1, status: 'finalized', body: Buffer.from('正文一。') },
+      { n: 2, status: 'finalized', body: Buffer.from('正文二。\n\n第3章 真的？\n尾段。\n') },
+    ])
+  })
+
+  it('单章页含非分章跳过、转存或正文起点前置跳过条目时仍保持单章末尾换行守恒', async () => {
+    const body = '　　归来。  \r\n\r\n'
+    const withFrontMaterial = `序言说明\r\n\r\n# 第1章 正文\r\n\r\n${body}`
+    choose('单章转存.md', withFrontMaterial)
+    const materialInitial = await inspectAuthor('single-material-keep-tail')
+    const materialFront = materialInitial.preview.choices!.find(choice => choice.kind === 'front')!
+    await revise(materialInitial.inspectionId, [{ id: materialFront.id, action: 'material' }], 'single-material-keep-tail')
+    expect(importInspectionStore.peek(materialInitial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([body])
+
+    const withOutlineAndStart = `# 书名\r\n\r\n# 第1章 梗概\r\n大纲。\r\n\r\n# 第1章 正文\r\n\r\n${body}`
+    choose('单章大纲.md', withOutlineAndStart)
+    const initial = await inspectAuthor('single-start-keep-tail')
+    const front = initial.preview.choices!.find(choice => choice.kind === 'front')!
+    const start = initial.preview.choices!.find(choice => choice.kind === 'start' && choice.excerpt.includes('归来。'))!
+    const selected = await revise(
+      initial.inspectionId,
+      [{ id: front.id, action: 'skip' }, { id: start.id, action: 'start' }],
+      'single-start-keep-tail',
+    )
+    expect(importInspectionStore.peek(initial.inspectionId, sender.id).chapters.map(ch => ch.content)).toEqual([body])
+    await commitAuthor(selected, 'single-start-keep-tail')
+    expect(drafts()).toEqual([{ n: 1, status: 'finalized', body: Buffer.from(body) }])
   })
 })
