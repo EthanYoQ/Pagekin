@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   createSecureFileCapability,
@@ -11,11 +11,26 @@ import {
 } from '../windows-safe-file-system'
 
 const temporaryRoots: string[] = []
+const cleanupCallbacks: Array<() => void> = []
 
 function fixtureRoot(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-novel-secure-fs-'))
   temporaryRoots.push(root)
   return root
+}
+
+function denyDirectoryWrite(directory: string): () => void {
+  execFileSync('icacls', [directory, '/deny', '*S-1-1-0:(WD,AD,WEA,WA)'], { stdio: 'ignore' })
+  let restored = false
+  const restore = () => {
+    if (restored) return
+    restored = true
+    if (fs.existsSync(directory)) {
+      execFileSync('icacls', [directory, '/remove:d', '*S-1-1-0'], { stdio: 'ignore' })
+    }
+  }
+  cleanupCallbacks.push(restore)
+  return restore
 }
 
 function capability(rootPath: string, relativePath: string): SecureFileCapability {
@@ -33,7 +48,7 @@ function replaceRootWithOutsideJunction(rootPath: string, outsidePath: string): 
   fs.symlinkSync(outsidePath, rootPath, 'junction')
 }
 
-function buildDarwinHelper(fixture: string, renameError?: 'ENOTSUP' | 'EOPNOTSUPP' | 'EPERM'): string {
+function buildDarwinHelper(fixture: string, renameError?: 'ENOTSUP' | 'EOPNOTSUPP' | 'EPERM' | 'EACCES' | 'EROFS'): string {
   const output = path.join(fixture, 'darwin-safe-file-system')
   const source = path.resolve('electron/security/darwin-safe-file-system.m')
   const header = path.join(fixture, 'rename-error.h')
@@ -58,6 +73,9 @@ function buildDarwinHelper(fixture: string, renameError?: 'ENOTSUP' | 'EOPNOTSUP
 const builtWindowsHelper = path.resolve('electron/security/windows-safe-file-system.exe')
 
 afterEach(() => {
+  for (const restore of cleanupCallbacks.splice(0).reverse()) {
+    restore()
+  }
   for (const root of temporaryRoots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -121,6 +139,19 @@ describe('Darwin handle-bound secure file system', () => {
     expect(source).toContain('ParseUnsignedDecimal(identity[@"fileIndex"], UINT64_MAX, expectedFileIndex)')
     expect(source).toContain('OpenRoot(rootPath, expectedDevice, expectedFileIndex, errorCode)')
     expect(source).toContain('(uint64_t)information.st_dev != expectedDevice || (uint64_t)information.st_ino != expectedFileIndex')
+  })
+
+  it('maps create-mode and mkdir permission denials to SECURE_FS_CREATE_BLOCKED across temp file, rename, and mkdir', () => {
+    const source = fs.readFileSync(
+      path.resolve('electron/security/darwin-safe-file-system.m'),
+      'utf8',
+    )
+
+    expect(source).toContain('value == EACCES || value == EPERM || value == EROFS')
+    expect(source).toMatch(/OpenTemporaryFile\(int parent,\s*BOOL exclusive,/u)
+    expect(source).toContain('OpenTemporaryFile(parent, exclusive, &temporaryName, &errorCode)')
+    expect(source).toContain('if (exclusive && IsCreateBlockedErrno(savedErrno)) errorCode = kCreateBlocked;')
+    expect(source).toContain('OpenDirectoryChain(rootPath, expectedDevice, expectedFileIndex, segments, YES, YES, &errorCode)')
   })
 
   it('fails closed in packaged mode when the bundled Darwin helper is missing', async () => {
@@ -555,23 +586,113 @@ describe.runIf(process.platform === 'win32')('Windows handle-bound secure file s
 
     expect(fs.readFileSync(targetPath, 'utf8')).toBe('old content')
   })
+
+  it('reports SECURE_FS_CREATE_BLOCKED for create and mkdir in ACL read-only root and subdirectory while keeping replace unchanged', async () => {
+    const fixture = fixtureRoot()
+    const readOnlyRoot = path.join(fixture, 'readonly-root')
+    const writableRoot = path.join(fixture, 'writable-root')
+    const readOnlySub = path.join(writableRoot, 'locked-sub')
+    fs.mkdirSync(readOnlyRoot)
+    fs.mkdirSync(readOnlySub, { recursive: true })
+    fs.writeFileSync(path.join(readOnlyRoot, 'existing.txt'), 'kept', 'utf8')
+    fs.writeFileSync(path.join(readOnlySub, 'existing.txt'), 'kept-sub', 'utf8')
+    const safeFileSystem = createWindowsSafeFileSystem()
+
+    const restoreRoot = denyDirectoryWrite(readOnlyRoot)
+    try {
+      await expect(safeFileSystem.writeTextAtomically(capability(readOnlyRoot, 'book.txt'), '导出稿', undefined, 'create'))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(safeFileSystem.mkdir(capability(readOnlyRoot, 'split-folder')))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(safeFileSystem.writeTextAtomically(capability(readOnlyRoot, 'existing.txt'), '覆盖稿', undefined, 'replace'))
+        .rejects.toThrow(/^SECURE_FS_OPEN_FAILED$/u)
+      await expect(safeFileSystem.exists(capability(readOnlyRoot, 'existing.txt'))).resolves.toBe(true)
+      await expect(safeFileSystem.listDirectory(capability(readOnlyRoot, '')))
+        .resolves.toEqual([{ name: 'existing.txt', isDirectory: false }])
+      expect(fs.readdirSync(readOnlyRoot)).toEqual(['existing.txt'])
+    } finally {
+      restoreRoot()
+    }
+
+    const restoreSub = denyDirectoryWrite(readOnlySub)
+    try {
+      await expect(safeFileSystem.writeTextAtomically(capability(writableRoot, 'locked-sub/chapter_1.md'), '导出稿', undefined, 'create'))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(safeFileSystem.mkdir(capability(writableRoot, 'locked-sub/nested')))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(safeFileSystem.writeTextAtomically(capability(writableRoot, 'locked-sub/existing.txt'), '覆盖稿', undefined, 'replace'))
+        .rejects.toThrow(/^SECURE_FS_OPEN_FAILED$/u)
+      expect(fs.readdirSync(readOnlySub)).toEqual(['existing.txt'])
+    } finally {
+      restoreSub()
+    }
+
+    await safeFileSystem.mkdir(capability(readOnlyRoot, 'split-folder'))
+    await safeFileSystem.writeTextAtomically(capability(readOnlyRoot, 'book.txt'), '恢复后可写', undefined, 'create')
+    expect(fs.readFileSync(path.join(readOnlyRoot, 'book.txt'), 'utf8')).toBe('恢复后可写')
+  })
+
+  it('keeps ALREADY_EXISTS for read-only existing target and NOT_FOUND for missing parent in create mode', async () => {
+    const fixture = fixtureRoot()
+    const selectedRoot = path.join(fixture, 'selected')
+    const existingTarget = path.join(selectedRoot, 'book.txt')
+    fs.mkdirSync(selectedRoot)
+    fs.writeFileSync(existingTarget, '原稿', 'utf8')
+    fs.chmodSync(existingTarget, 0o444)
+    const safeFileSystem = createWindowsSafeFileSystem()
+    try {
+      await expect(safeFileSystem.writeTextAtomically(capability(selectedRoot, 'book.txt'), '导出稿', undefined, 'create'))
+        .rejects.toThrow(/^SECURE_FS_ALREADY_EXISTS$/u)
+      await expect(safeFileSystem.writeTextAtomically(capability(selectedRoot, 'missing/book.txt'), '导出稿', undefined, 'create'))
+        .rejects.toThrow(/^SECURE_FS_NOT_FOUND$/u)
+      expect(fs.readFileSync(existingTarget, 'utf8')).toBe('原稿')
+    } finally {
+      fs.chmodSync(existingTarget, 0o666)
+    }
+  })
 })
 
 describe.runIf(process.platform === 'darwin')('Darwin handle-bound secure file system', () => {
   testRenameWithoutReplacing(buildDarwinHelper)
 
-  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EPERM'] as const)('排他改名遇到 %s 时保留原稿且不降级覆盖', async code => {
+  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EACCES', 'EROFS'] as const)('排他改名遇到 %s 时保留原稿且不降级覆盖', async code => {
     const root = fixtureRoot()
     const system = createWindowsSafeFileSystem({ helperPath: buildDarwinHelper(root, code) })
     const output = capability(root, 'book.txt')
     fs.writeFileSync(path.join(root, 'book.txt'), '手改稿')
     const before = fs.readdirSync(root).sort()
+    const expected = code === 'ENOTSUP' || code === 'EOPNOTSUPP'
+      ? 'SECURE_FS_CREATE_UNSUPPORTED'
+      : 'SECURE_FS_CREATE_BLOCKED'
     await expect(system.writeTextAtomically(output, '导出稿', undefined, 'create'))
-      .rejects.toThrow(code === 'EPERM' ? 'SECURE_FS_WRITE_FAILED' : 'SECURE_FS_CREATE_UNSUPPORTED')
+      .rejects.toThrow(expected)
     await expect(system.readText(output)).resolves.toBe('手改稿')
     expect(fs.readdirSync(root).sort()).toEqual(before)
     await system.writeTextAtomically(output, '受管更新')
     await expect(system.readText(output)).resolves.toBe('受管更新')
+  })
+
+  it.skipIf(process.getuid?.() === 0)('真实只读目录新建文件和目录报 SECURE_FS_CREATE_BLOCKED，覆盖写入维持 SECURE_FS_WRITE_FAILED', async () => {
+    const fixture = fixtureRoot()
+    const readOnlyDir = path.join(fixture, 'readonly')
+    fs.mkdirSync(readOnlyDir)
+    fs.writeFileSync(path.join(readOnlyDir, 'existing.txt'), '原稿', 'utf8')
+    const system = createWindowsSafeFileSystem({
+      platform: 'darwin',
+      helperPath: buildDarwinHelper(fixture),
+    })
+    fs.chmodSync(readOnlyDir, 0o555)
+    try {
+      await expect(system.writeTextAtomically(capability(readOnlyDir, 'book.txt'), '导出稿', undefined, 'create'))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(system.mkdir(capability(readOnlyDir, 'split-folder')))
+        .rejects.toThrow(/^SECURE_FS_CREATE_BLOCKED$/u)
+      await expect(system.writeTextAtomically(capability(readOnlyDir, 'existing.txt'), '覆盖稿', undefined, 'replace'))
+        .rejects.toThrow(/^SECURE_FS_WRITE_FAILED$/u)
+      expect(fs.readdirSync(readOnlyDir)).toEqual(['existing.txt'])
+    } finally {
+      fs.chmodSync(readOnlyDir, 0o755)
+    }
   })
 
   it('排他新建保留同名符号链接及其指向的手稿', async () => {

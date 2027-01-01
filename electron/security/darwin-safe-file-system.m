@@ -23,6 +23,7 @@ static NSString *const kNotFound = @"SECURE_FS_NOT_FOUND";
 static NSString *const kReparsePoint = @"SECURE_FS_REPARSE_POINT";
 static NSString *const kOpenFailed = @"SECURE_FS_OPEN_FAILED";
 static NSString *const kWriteFailed = @"SECURE_FS_WRITE_FAILED";
+static NSString *const kCreateBlocked = @"SECURE_FS_CREATE_BLOCKED";
 static NSString *const kRootChanged = @"SECURE_FS_ROOT_CHANGED";
 
 static void WriteResponse(NSDictionary *response) {
@@ -47,10 +48,19 @@ static NSDictionary *Success(void) {
   return @{ @"ok": @YES };
 }
 
-static NSString *CodeForErrno(int value) {
+static BOOL IsCreateBlockedErrno(int value) {
+  return value == EACCES || value == EPERM || value == EROFS;
+}
+
+static NSString *CodeForErrnoWithCreateBlocked(int value, BOOL mapCreateBlocked) {
   if (value == ELOOP) return kReparsePoint;
   if (value == ENOENT || value == ENOTDIR) return kNotFound;
+  if (mapCreateBlocked && IsCreateBlockedErrno(value)) return kCreateBlocked;
   return kOpenFailed;
+}
+
+static NSString *CodeForErrno(int value) {
+  return CodeForErrnoWithCreateBlocked(value, NO);
 }
 
 static NSData *ReadLine(NSUInteger limit, NSString **errorCode) {
@@ -230,7 +240,7 @@ static int OpenRoot(
   return fd;
 }
 
-static int OpenDirectoryAt(int parent, NSString *segment, BOOL createIfMissing, NSString **errorCode) {
+static int OpenDirectoryAt(int parent, NSString *segment, BOOL createIfMissing, BOOL mapCreateBlocked, NSString **errorCode) {
   const char *name = segment.fileSystemRepresentation;
   if (!name) {
     *errorCode = kInvalidPath;
@@ -243,20 +253,20 @@ static int OpenDirectoryAt(int parent, NSString *segment, BOOL createIfMissing, 
       return -1;
     }
   } else if (errno != ENOENT) {
-    *errorCode = CodeForErrno(errno);
+    *errorCode = CodeForErrnoWithCreateBlocked(errno, mapCreateBlocked);
     return -1;
   }
   int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   if (fd >= 0 || !createIfMissing || errno != ENOENT) {
-    if (fd < 0) *errorCode = CodeForErrno(errno);
+    if (fd < 0) *errorCode = CodeForErrnoWithCreateBlocked(errno, mapCreateBlocked);
     return fd;
   }
   if (mkdirat(parent, name, 0755) < 0 && errno != EEXIST) {
-    *errorCode = CodeForErrno(errno);
+    *errorCode = CodeForErrnoWithCreateBlocked(errno, mapCreateBlocked);
     return -1;
   }
   fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) *errorCode = CodeForErrno(errno);
+  if (fd < 0) *errorCode = CodeForErrnoWithCreateBlocked(errno, mapCreateBlocked);
   return fd;
 }
 
@@ -266,12 +276,18 @@ static int OpenDirectoryChain(
   uint64_t expectedFileIndex,
   NSArray<NSString *> *segments,
   BOOL createIfMissing,
+  BOOL mapCreateBlocked,
   NSString **errorCode
 ) {
   int current = OpenRoot(rootPath, expectedDevice, expectedFileIndex, errorCode);
-  if (current < 0) return -1;
+  if (current < 0) {
+    if (mapCreateBlocked && [*errorCode isEqualToString:kOpenFailed] && IsCreateBlockedErrno(errno)) {
+      *errorCode = kCreateBlocked;
+    }
+    return -1;
+  }
   for (NSString *segment in segments) {
-    int child = OpenDirectoryAt(current, segment, createIfMissing, errorCode);
+    int child = OpenDirectoryAt(current, segment, createIfMissing, mapCreateBlocked, errorCode);
     close(current);
     if (child < 0) return -1;
     current = child;
@@ -284,6 +300,7 @@ static int OpenParentDirectory(
   uint64_t expectedDevice,
   uint64_t expectedFileIndex,
   NSArray<NSString *> *segments,
+  BOOL mapCreateBlocked,
   NSString **leaf,
   NSString **errorCode
 ) {
@@ -293,7 +310,7 @@ static int OpenParentDirectory(
   }
   *leaf = segments.lastObject;
   NSArray<NSString *> *prefix = [segments subarrayWithRange:NSMakeRange(0, segments.count - 1)];
-  return OpenDirectoryChain(rootPath, expectedDevice, expectedFileIndex, prefix, NO, errorCode);
+  return OpenDirectoryChain(rootPath, expectedDevice, expectedFileIndex, prefix, NO, mapCreateBlocked, errorCode);
 }
 
 static BOOL RequireRegularFile(int fd, NSString **errorCode) {
@@ -358,7 +375,7 @@ static NSDictionary *ReadText(
 ) {
   NSString *errorCode = nil;
   NSString *leaf = nil;
-  int parent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, segments, &leaf, &errorCode);
+  int parent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, segments, NO, &leaf, &errorCode);
   if (parent < 0) return Failure(errorCode);
   const char *name = leaf.fileSystemRepresentation;
   int file = name ? openat(parent, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC) : -1;
@@ -405,7 +422,7 @@ static NSDictionary *Exists(
     return @{ @"ok": @YES, @"exists": @YES };
   }
   NSString *leaf = nil;
-  int parent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, segments, &leaf, &errorCode);
+  int parent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, segments, NO, &leaf, &errorCode);
   if (parent < 0) {
     if ([errorCode isEqualToString:kNotFound]) return @{ @"ok": @YES, @"exists": @NO };
     return Failure(errorCode);
@@ -432,9 +449,9 @@ static NSDictionary *RenameWithoutReplacing(
   NSString *errorCode = nil;
   NSString *sourceName = nil;
   NSString *targetName = nil;
-  int sourceParent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, source, &sourceName, &errorCode);
+  int sourceParent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, source, NO, &sourceName, &errorCode);
   if (sourceParent < 0) return Failure(errorCode);
-  int targetParent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, target, &targetName, &errorCode);
+  int targetParent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, target, NO, &targetName, &errorCode);
   if (targetParent >= 0) {
     if (renameatx_np(sourceParent, sourceName.fileSystemRepresentation,
                      targetParent, targetName.fileSystemRepresentation, RENAME_EXCL) < 0) {
@@ -453,7 +470,7 @@ static NSDictionary *MakeDirectory(
   NSArray<NSString *> *segments
 ) {
   NSString *errorCode = nil;
-  int directory = OpenDirectoryChain(rootPath, expectedDevice, expectedFileIndex, segments, YES, &errorCode);
+  int directory = OpenDirectoryChain(rootPath, expectedDevice, expectedFileIndex, segments, YES, YES, &errorCode);
   if (directory < 0) return Failure(errorCode);
   close(directory);
   return Success();
@@ -466,7 +483,7 @@ static NSDictionary *ListDirectory(
   NSArray<NSString *> *segments
 ) {
   NSString *errorCode = nil;
-  int directory = OpenDirectoryChain(rootPath, expectedDevice, expectedFileIndex, segments, NO, &errorCode);
+  int directory = OpenDirectoryChain(rootPath, expectedDevice, expectedFileIndex, segments, NO, NO, &errorCode);
   if (directory < 0) return Failure(errorCode);
   int duplicate = dup(directory);
   if (duplicate < 0) {
@@ -518,7 +535,7 @@ static NSDictionary *ListDirectory(
   return @{ @"ok": @YES, @"entries": entries };
 }
 
-static int OpenTemporaryFile(int parent, NSString **temporaryName, NSString **errorCode) {
+static int OpenTemporaryFile(int parent, BOOL exclusive, NSString **temporaryName, NSString **errorCode) {
   for (NSUInteger attempt = 0; attempt < 32; attempt++) {
     NSString *candidate = [NSString stringWithFormat:@".ai-novel-%d-%08x.tmp", getpid(), arc4random()];
     int fd = openat(parent, candidate.fileSystemRepresentation,
@@ -527,8 +544,9 @@ static int OpenTemporaryFile(int parent, NSString **temporaryName, NSString **er
       *temporaryName = candidate;
       return fd;
     }
-    if (errno != EEXIST) {
-      *errorCode = kWriteFailed;
+    int savedErrno = errno;
+    if (savedErrno != EEXIST) {
+      *errorCode = (exclusive && IsCreateBlockedErrno(savedErrno)) ? kCreateBlocked : kWriteFailed;
       return -1;
     }
   }
@@ -573,15 +591,16 @@ static void WriteAtomically(
     WriteResponse(Failure(errorCode));
     return;
   }
+  BOOL exclusive = [request[@"operation"] isEqualToString:@"create"];
   NSString *leaf = nil;
-  int parent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, segments, &leaf, &errorCode);
+  int parent = OpenParentDirectory(rootPath, expectedDevice, expectedFileIndex, segments, exclusive, &leaf, &errorCode);
   if (parent < 0) {
     WriteResponse(Failure(errorCode));
     return;
   }
 
   NSString *temporaryName = nil;
-  int temporary = OpenTemporaryFile(parent, &temporaryName, &errorCode);
+  int temporary = OpenTemporaryFile(parent, exclusive, &temporaryName, &errorCode);
   if (temporary < 0 || !WriteAll(temporary, content, &errorCode)) {
     if (temporary >= 0) close(temporary);
     if (temporaryName) unlinkat(parent, temporaryName.fileSystemRepresentation, 0);
@@ -601,7 +620,6 @@ static void WriteAtomically(
     return;
   }
 
-  BOOL exclusive = [request[@"operation"] isEqualToString:@"create"];
   int result = exclusive
     ? renameatx_np(parent, temporaryName.fileSystemRepresentation, parent, leaf.fileSystemRepresentation, RENAME_EXCL)
     : renameat(parent, temporaryName.fileSystemRepresentation, parent, leaf.fileSystemRepresentation);
@@ -610,6 +628,7 @@ static void WriteAtomically(
     errorCode = kWriteFailed;
     if (exclusive && savedErrno == EEXIST) errorCode = @"SECURE_FS_ALREADY_EXISTS";
     if (exclusive && (savedErrno == ENOTSUP || savedErrno == EOPNOTSUPP)) errorCode = @"SECURE_FS_CREATE_UNSUPPORTED";
+    if (exclusive && IsCreateBlockedErrno(savedErrno)) errorCode = kCreateBlocked;
     unlinkat(parent, temporaryName.fileSystemRepresentation, 0);
     close(parent);
     WriteResponse(Failure(errorCode));
