@@ -1,5 +1,5 @@
 import { ignoreFailureSync } from '../../src/shared/ignore-failure'
-import { safeTransportError, type GenerationTransportDiagnostics } from '../../src/shared/generation-contract'
+import { safeTransportError, transportTimedOut, type GenerationTransportDiagnostics } from '../../src/shared/generation-contract'
 import { refusedRedirect } from '../../src/shared/connection-failure'
 import { proxyFailureCode } from '../network-proxy'
 
@@ -32,7 +32,10 @@ export class StreamTransportDiagnostics {
     try {
       res = await request
     } catch (error) {
-      this.networkFailure = error instanceof TypeError && error.message === 'fetch failed'
+      const transport = safeTransportError(error)
+      const isAbort = (error as { name?: unknown } | null)?.name === 'AbortError' || transport.errorCode === 'ABORT_ERR'
+      this.networkFailure = !isAbort && ((error instanceof TypeError && error.message === 'fetch failed')
+        || Boolean(transport.errorCode || transport.causeCode || transportTimedOut(transport)))
       const proxyFailure = this.networkFailure && proxyFailureCode(error)
       if (proxyFailure) this.value.errorCode = proxyFailure
       if (refusedRedirect(error)) this.value.errorCode = 'CONNECTION_REDIRECTED'

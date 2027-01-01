@@ -85,7 +85,7 @@ export class LLMHistoryRepository {
           WHEN success = 1 THEN 'stop'
           WHEN error_message = 'finish:length' THEN 'length'
           WHEN error_message = 'finish:content_filter' THEN 'content_filter'
-          WHEN error_message IN ('finish:cancelled', 'cancelled') THEN 'cancelled'
+          WHEN error_message IN ('finish:cancelled', 'cancelled', 'GENERATION_CANCELLED', 'GENERATION_PROJECT_CLOSED') THEN 'cancelled'
           WHEN error_message = 'finish:error' THEN 'error'
           WHEN error_message = 'finish:unknown' THEN 'unknown'
           ELSE NULL

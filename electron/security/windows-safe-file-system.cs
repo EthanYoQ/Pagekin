@@ -50,6 +50,7 @@ namespace AiNovelSecureFs {
     private const int FileDispositionInformation = 13;
     private const int STATUS_SUCCESS = 0;
     private const int STATUS_ACCESS_DENIED = unchecked((int)0xC0000022);
+    private const int STATUS_MEDIA_WRITE_PROTECTED = unchecked((int)0xC00000A2);
     private const int STATUS_SHARING_VIOLATION = unchecked((int)0xC0000043);
     private const int STATUS_BUFFER_OVERFLOW = unchecked((int)0x80000005);
     private const int STATUS_NO_MORE_FILES = unchecked((int)0x80000006);
@@ -196,7 +197,11 @@ namespace AiNovelSecureFs {
       handle = IntPtr.Zero;
     }
 
-    private static void ThrowForStatus(int status) {
+    private static bool IsCreateBlockedStatus(int status) {
+      return status == STATUS_ACCESS_DENIED || status == STATUS_MEDIA_WRITE_PROTECTED;
+    }
+
+    private static void ThrowForStatus(int status, bool mapCreateBlocked = false) {
       if (status == STATUS_REPARSE_POINT_ENCOUNTERED || status == STATUS_REPARSE_POINT_NOT_RESOLVED || status == STATUS_DIRECTORY_IS_A_REPARSE_POINT) {
         throw new SecureFsException("SECURE_FS_REPARSE_POINT");
       }
@@ -205,6 +210,7 @@ namespace AiNovelSecureFs {
       }
       if (status == STATUS_SHARING_VIOLATION) throw new SecureFsException("SECURE_FS_FILE_IN_USE");
       if (status == STATUS_OBJECT_NAME_COLLISION) throw new SecureFsException("SECURE_FS_ALREADY_EXISTS");
+      if (mapCreateBlocked && IsCreateBlockedStatus(status)) throw new SecureFsException("SECURE_FS_CREATE_BLOCKED");
       throw new SecureFsException("SECURE_FS_OPEN_FAILED");
     }
 
@@ -280,25 +286,8 @@ namespace AiNovelSecureFs {
       uint desiredAccess,
       uint fileAttributes,
       uint disposition,
-      uint options) {
-      return OpenRelative(
-        rootDirectory,
-        name,
-        desiredAccess,
-        fileAttributes,
-        disposition,
-        options,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
-    }
-
-    private static IntPtr OpenRelative(
-      IntPtr rootDirectory,
-      string name,
-      uint desiredAccess,
-      uint fileAttributes,
-      uint disposition,
       uint options,
-      uint shareAccess) {
+      bool mapCreateBlocked = false) {
       return OpenRelative(
         rootDirectory,
         name,
@@ -306,8 +295,9 @@ namespace AiNovelSecureFs {
         fileAttributes,
         disposition,
         options,
-        shareAccess,
-        true);
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        true,
+        mapCreateBlocked);
     }
 
     private static IntPtr OpenRelative(
@@ -318,10 +308,11 @@ namespace AiNovelSecureFs {
       uint disposition,
       uint options,
       uint shareAccess,
-      bool preventReparse) {
+      bool preventReparse,
+      bool mapCreateBlocked = false) {
       IntPtr handle;
       int status = CreateRelative(rootDirectory, name, desiredAccess, fileAttributes, disposition, options, shareAccess, preventReparse, out handle);
-      if (status != STATUS_SUCCESS) ThrowForStatus(status);
+      if (status != STATUS_SUCCESS) ThrowForStatus(status, mapCreateBlocked);
       return handle;
     }
 
@@ -388,7 +379,7 @@ namespace AiNovelSecureFs {
       return access;
     }
 
-    private static IntPtr OpenRoot(string rootPath, RootIdentity rootIdentity, bool writable) {
+    private static IntPtr OpenRoot(string rootPath, RootIdentity rootIdentity, bool writable, bool mapCreateBlocked = false) {
       IntPtr root = OpenRelative(
         IntPtr.Zero,
         ToNtPath(rootPath),
@@ -397,7 +388,8 @@ namespace AiNovelSecureFs {
         FILE_OPEN,
         FILE_DIRECTORY_FILE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        false);
+        false,
+        mapCreateBlocked);
       try {
         VerifyRootIdentity(root, rootIdentity);
         return root;
@@ -407,33 +399,35 @@ namespace AiNovelSecureFs {
       }
     }
 
-    private static IntPtr OpenDirectory(IntPtr parent, string segment, bool createIfMissing, bool writable) {
+    private static IntPtr OpenDirectory(IntPtr parent, string segment, bool createIfMissing, bool writable, bool mapCreateBlocked = false) {
       return OpenRelative(
         parent,
         segment,
         DirectoryAccess(writable),
         FILE_ATTRIBUTE_DIRECTORY,
         createIfMissing ? FILE_OPEN_IF : FILE_OPEN,
-        FILE_DIRECTORY_FILE);
+        FILE_DIRECTORY_FILE,
+        mapCreateBlocked);
     }
 
-    private static IntPtr OpenFile(IntPtr parent, string segment, uint desiredAccess, uint disposition) {
+    private static IntPtr OpenFile(IntPtr parent, string segment, uint desiredAccess, uint disposition, bool mapCreateBlocked = false) {
       return OpenRelative(
         parent,
         segment,
         desiredAccess,
         FILE_ATTRIBUTE_NORMAL,
         disposition,
-        FILE_NON_DIRECTORY_FILE);
+        FILE_NON_DIRECTORY_FILE,
+        mapCreateBlocked);
     }
 
-    private static List<IntPtr> OpenDirectoryChain(string rootPath, RootIdentity rootIdentity, string[] segments, bool createIfMissing, bool writable) {
+    private static List<IntPtr> OpenDirectoryChain(string rootPath, RootIdentity rootIdentity, string[] segments, bool createIfMissing, bool writable, bool mapCreateBlocked = false) {
       List<IntPtr> handles = new List<IntPtr>();
       try {
-        IntPtr current = OpenRoot(rootPath, rootIdentity, writable);
+        IntPtr current = OpenRoot(rootPath, rootIdentity, writable, mapCreateBlocked);
         handles.Add(current);
         foreach (string segment in segments) {
-          current = OpenDirectory(current, segment, createIfMissing, writable);
+          current = OpenDirectory(current, segment, createIfMissing, writable, mapCreateBlocked);
           handles.Add(current);
         }
         return handles;
@@ -520,7 +514,7 @@ namespace AiNovelSecureFs {
       }
     }
 
-    private static void RenameIntoDirectory(IntPtr fileHandle, IntPtr parentDirectory, string targetName, bool replaceIfExists) {
+    private static void RenameIntoDirectory(IntPtr fileHandle, IntPtr parentDirectory, string targetName, bool replaceIfExists, bool mapCreateBlocked = false) {
       byte[] name = System.Text.Encoding.Unicode.GetBytes(targetName);
       int lengthOffset = (int)Marshal.OffsetOf(typeof(RenameInformationHeader), "FileNameLength") + sizeof(uint);
       IntPtr buffer = Marshal.AllocHGlobal(lengthOffset + name.Length);
@@ -542,7 +536,7 @@ namespace AiNovelSecureFs {
         if (status == STATUS_ACCESS_DENIED && TargetIsOpenElsewhere(parentDirectory, targetName)) {
           throw new SecureFsException("SECURE_FS_TARGET_IN_USE");
         }
-        if (status != STATUS_SUCCESS) ThrowForStatus(status);
+        if (status != STATUS_SUCCESS) ThrowForStatus(status, mapCreateBlocked);
       } finally {
         Marshal.FreeHGlobal(buffer);
       }
@@ -638,7 +632,7 @@ namespace AiNovelSecureFs {
         if (temporaryFile == null || temporaryFile.IsClosed || temporaryFile.IsInvalid) {
           throw new SecureFsException("SECURE_FS_WRITE_FAILED");
         }
-        RenameIntoDirectory(temporaryFile.DangerousGetHandle(), parentDirectory, targetName, replaceIfExists);
+        RenameIntoDirectory(temporaryFile.DangerousGetHandle(), parentDirectory, targetName, replaceIfExists, !replaceIfExists);
         committed = true;
       }
 
@@ -659,11 +653,11 @@ namespace AiNovelSecureFs {
       }
     }
 
-    public static AtomicWriteSession BeginAtomicWrite(string rootPath, RootIdentity rootIdentity, string relativePath, byte[] content) {
+    public static AtomicWriteSession BeginAtomicWrite(string rootPath, RootIdentity rootIdentity, string relativePath, byte[] content, bool createOnly = false) {
       if (content == null || content.Length > MaxTextBytes) throw new SecureFsException("SECURE_FS_FILE_TOO_LARGE");
       string[] segments = RelativeSegments(relativePath);
       if (segments.Length == 0) throw new SecureFsException("SECURE_FS_INVALID_PATH");
-      List<IntPtr> directories = OpenDirectoryChain(rootPath, rootIdentity, Prefix(segments), false, true);
+      List<IntPtr> directories = OpenDirectoryChain(rootPath, rootIdentity, Prefix(segments), false, true, createOnly);
       IntPtr temporaryFile = IntPtr.Zero;
       try {
         IntPtr parent = directories[directories.Count - 1];
@@ -672,7 +666,8 @@ namespace AiNovelSecureFs {
           parent,
           temporaryName,
           FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | DELETE | SYNCHRONIZE,
-          FILE_CREATE);
+          FILE_CREATE,
+          createOnly);
         WriteAndFlush(temporaryFile, content);
         SafeFileHandle safeHandle = new SafeFileHandle(temporaryFile, true);
         temporaryFile = IntPtr.Zero;
@@ -691,7 +686,7 @@ namespace AiNovelSecureFs {
 
     public static void MakeDirectory(string rootPath, RootIdentity rootIdentity, string relativePath) {
       string[] segments = RelativeSegments(relativePath);
-      List<IntPtr> directories = OpenDirectoryChain(rootPath, rootIdentity, segments, true, true);
+      List<IntPtr> directories = OpenDirectoryChain(rootPath, rootIdentity, segments, true, true, true);
       CloseDirectoryChain(directories);
     }
 
@@ -862,10 +857,11 @@ namespace AiNovelSecureFs {
         }
         case "create":
         case "write": {
+          bool createOnly = operation == "create";
           string contentBase64 = Field(request, "contentBase64") as string;
           if (contentBase64 == null) throw new SecureFsException("SECURE_FS_INVALID_TEXT");
           byte[] content = Convert.FromBase64String(contentBase64);
-          using (SecureHandleFileSystem.AtomicWriteSession session = SecureHandleFileSystem.BeginAtomicWrite(rootPath, rootIdentity, relativePath, content)) {
+          using (SecureHandleFileSystem.AtomicWriteSession session = SecureHandleFileSystem.BeginAtomicWrite(rootPath, rootIdentity, relativePath, content, createOnly)) {
             Dictionary<string, object> ready = Ok();
             ready["phase"] = "ready";
             Respond(output, ready);
@@ -879,7 +875,7 @@ namespace AiNovelSecureFs {
               Respond(output, cancelled);
               return;
             }
-            session.Commit(operation == "write");
+            session.Commit(!createOnly);
             Respond(output, Ok());
           }
           return;

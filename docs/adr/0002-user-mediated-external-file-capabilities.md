@@ -4,7 +4,7 @@
 
 ## 导出正文时保留已有文件
 
-目录授权下的正文导出只新建文件。Windows 和 macOS 使用原生助手执行排他改名，Linux 用硬链接把已落盘的临时文件发布到目标名。macOS 排他改名或 Linux 创建硬链接返回 `EOPNOTSUPP` 或 `ENOTSUP` 时，提示作者改选本地文件夹。Linux 创建硬链接返回 `EPERM` 时无法断定原因，提示检查权限或改选本地文件夹。以上情况均禁止降级到覆盖写入。
+目录授权下的正文导出只新建文件。Windows 和 macOS 使用原生助手执行排他改名，Linux 用硬链接把已落盘的临时文件发布到目标名。macOS 排他改名或 Linux 创建硬链接返回 `EOPNOTSUPP` 或 `ENOTSUP` 时，提示作者改选本地文件夹。三端在 `create` 阶段（打开父目录、创建临时文件、排他提交）以及 `mkdir` 创建目录遇只读卷或权限拒绝（Windows `STATUS_ACCESS_DENIED` 或 `STATUS_MEDIA_WRITE_PROTECTED`，macOS 和 Linux `EACCES`、`EPERM` 或 `EROFS`）时统一报 `SECURE_FS_CREATE_BLOCKED`，提示检查权限或改选本地文件夹；覆盖写入（`replace`）、`rename`、磁盘满、路径失效、目标占用与文件已存在均保持原有错误码。以上情况均禁止降级到覆盖写入。
 
 Linux 创建临时文件时若临时名已存在，保留该文件并报告写入失败。只有发布到目标名时的冲突才算导出文件同名。父目录不存在或父路径为普通文件时，沿用原有路径错误。
 

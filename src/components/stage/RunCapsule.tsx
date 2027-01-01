@@ -14,6 +14,7 @@ import { runProgress, stepWait } from '../../stores/navigation/stage-progress'
 import { useNow } from '../run/use-now'
 import { ProgressRing } from './ProgressRing'
 import { durationText, rebuildDone, rebuildOutlook } from './run/run-format'
+import { useShortDraftConfirmationState } from './run/use-short-draft-confirmation'
 
 const DONE_VISIBLE_MS = 1800
 
@@ -27,6 +28,7 @@ export default function RunCapsule() {
   const rebuild = useKnowledgeRebuild()
   const sheetOpen = useStageStore(s => s.sheet?.kind === 'run')
   const runs = projectPath ? allRuns.filter(run => sameProjectPathKey(run.projectPath, projectPath)) : []
+  const confirmationState = useShortDraftConfirmationState(runs.length === 0 ? lastEnded : undefined)
   const doneUntil = lastEnded?.status === 'completed' && lastEnded.completedAt ? Date.parse(lastEnded.completedAt) + DONE_VISIBLE_MS : 0
 
   const toggle = (runId?: string) => {
@@ -67,6 +69,21 @@ export default function RunCapsule() {
       const label = finalizationGapLabel(gap, text)
       return (
         <button type="button" className="stage-capsule" data-kind="gap" data-tone="warn" title={label} aria-expanded={sheetOpen} onClick={() => toggle()}>
+          <TriangleAlert size={14} aria-hidden="true" />
+          <span className="stage-capsule-label">{label}</span>
+        </button>
+      )
+    }
+    if (lastEnded?.status === 'awaiting_confirmation' && confirmationState === 'active') {
+      const chapter = lastEnded.confirmationPause?.chapterNumber
+      const title = chapter !== undefined
+        ? text(`第 ${chapter} 章草稿偏短 · 待确认`, `Chapter ${chapter} short draft · Needs confirmation`, `第${chapter}章の草稿は短め・確認待ち`)
+        : text('草稿偏短 · 待确认', 'Short draft · Needs confirmation', '草稿が短め・確認待ち')
+      const label = chapter !== undefined
+        ? text(`第 ${chapter} 章草稿偏短 · 待确认`, `Confirm Ch. ${chapter} draft`, `第${chapter}章の草稿は短め・確認待ち`)
+        : text('草稿偏短 · 待确认', 'Confirm short draft', '草稿が短め・確認待ち')
+      return (
+        <button type="button" className="stage-capsule" data-kind="confirmation" data-tone="warn" title={title} aria-expanded={sheetOpen} onClick={() => toggle()}>
           <TriangleAlert size={14} aria-hidden="true" />
           <span className="stage-capsule-label">{label}</span>
         </button>

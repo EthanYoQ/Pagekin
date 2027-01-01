@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { BrowserWindow } from 'electron'
 import {
@@ -27,7 +28,7 @@ import { assignStageModel, availableGenerationModelId, isModelStage, parseStageM
 import type { RerankFailure } from '../../src/shared/knowledge-ranking'
 import { RerankError, requestOrder, rerankUrl } from '../rerank'
 import { LLMFactory } from '../llm/llm-factory'
-import { createAutoReasoningProbeCoordinator } from '../llm/auto-reasoning-probe'
+import { createAutoReasoningProbeCoordinator, type PersistedProbeTimeoutMarker } from '../llm/auto-reasoning-probe'
 import { probeModelReasoning } from '../llm/reasoning-probe'
 import { EmbeddingRequestError, EmbeddingResponseValidationError, type EmbeddingRefusal } from '../services/embedding-response-error'
 import { connectionAdvice, type HttpReplyInput } from '../llm/connection-advice'
@@ -113,6 +114,21 @@ function loadGlobalConfigForUpdate(): GlobalConfig {
     throw new Error('LLM_GLOBAL_CONFIG_CORRUPT', { cause: result.error })
   }
   return result.status === 'ok' ? result.value : { ...DEFAULT_GLOBAL_CONFIG }
+}
+
+function timeoutMarkersPath(): string {
+  return path.join(path.dirname(MODELS_CONFIG_PATH), 'reasoning-probe-backoff.json')
+}
+
+function loadProbeTimeoutMarkers(): Record<string, PersistedProbeTimeoutMarker> {
+  const result = tryReadJsonFile<Record<string, PersistedProbeTimeoutMarker>>(timeoutMarkersPath())
+  return result.status === 'ok' && result.value && typeof result.value === 'object' && !Array.isArray(result.value)
+    ? result.value
+    : {}
+}
+
+function saveProbeTimeoutMarkers(markers: Record<string, PersistedProbeTimeoutMarker>): void {
+  writeJsonFile(timeoutMarkersPath(), markers)
 }
 
 function saveModelConfigs(models: ModelProfile[]) {
@@ -419,6 +435,8 @@ export function registerLLMController(options?: LLMControllerOptions) {
   const autoProbe = createAutoReasoningProbeCoordinator({
     loadModelsForUpdate: loadModelConfigsForUpdate,
     saveModels: saveModelConfigs,
+    loadTimeoutMarkers: loadProbeTimeoutMarkers,
+    saveTimeoutMarkers: saveProbeTimeoutMarkers,
     probe,
     emit: options?.emitAutoProbe ?? defaultEmitAutoProbe,
   })
@@ -462,10 +480,11 @@ export function registerLLMController(options?: LLMControllerOptions) {
       if (idx >= 0) models[idx] = next
       else models.push(next)
       saveModelConfigs(models)
-      if (stored && (!isStoredSameIdentity(stored, next) || stored.apiKey !== next.apiKey
-        || !samePurposeSet(stored.purposes, next.purposes)
-        || !isDeepStrictEqual(stored.reasoningMapping, next.reasoningMapping)
-        || !isDeepStrictEqual(stored.reasoningMappingProvenance, next.reasoningMappingProvenance))) {
+      if (saveOptions?.clearReasoningMapping === true
+        || (stored && (!isStoredSameIdentity(stored, next) || stored.apiKey !== next.apiKey
+          || !samePurposeSet(stored.purposes, next.purposes)
+          || !isDeepStrictEqual(stored.reasoningMapping, next.reasoningMapping)
+          || !isDeepStrictEqual(stored.reasoningMappingProvenance, next.reasoningMappingProvenance)))) {
         autoProbe.invalidateConfig(next.id)
       } else if (shouldCancelAutoProbe) autoProbe.cancel(next.id)
       if (!saveOptions?.clearReasoningMapping && !saveOptions?.deferAutoProbe) {

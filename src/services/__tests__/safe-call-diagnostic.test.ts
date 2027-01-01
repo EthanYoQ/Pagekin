@@ -130,4 +130,34 @@ describe('formatSafeCallDiagnostic', () => {
     })
     expect(diagnostic).toContain(line)
   })
+
+  it.each([
+    ['zh-CN', '- 工作流状态: awaiting_confirmation', '- 步骤状态: awaiting_confirmation'],
+    ['en-US', '- Workflow status: awaiting_confirmation', '- Step status: awaiting_confirmation'],
+  ] as const)('安全诊断白名单放行 awaiting_confirmation 状态而不输出未知（%s）', (locale, statusLine, stepStatusLine) => {
+    const diagnostic = formatSafeCallDiagnostic({
+      locale,
+      appVersion: '1.6.1',
+      platform: 'windows',
+      call: {
+        id: 9,
+        modelId: '2f491640-c201-4c6e-922b-3103e8c2c5f7',
+        modelName: 'Grok 4',
+        purpose: 'chapter-draft',
+        promptTokens: 100,
+        completionTokens: 20,
+        totalTokens: 120,
+        durationMs: 420,
+        success: true,
+        createdAt: '2026-10-12T08:20:00.000Z',
+      } as LLMCallRecord,
+      workflow: {
+        status: 'awaiting_confirmation',
+        stepName: '第 3 章 · 自动定稿并后处理',
+        stepStatus: 'awaiting_confirmation',
+      },
+    })
+    expect(diagnostic).toContain(statusLine)
+    expect(diagnostic).toContain(stepStatusLine)
+  })
 })
