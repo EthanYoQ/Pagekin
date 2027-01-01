@@ -48,6 +48,7 @@ const RE_REF_CN_PROSE_PERIOD_END = /。[\p{Pe}\p{Pf}"']*$/u
 const PAGEKIN_TXT_BANNER = /^\ufeff?(?:[ \t]*\r?\n)*([^\r\n]+)\r?\n(={2,})[ \t]*\r?\n(?:[ \t]*\r?\n)+/u
 const PAGEKIN_MD_HEADER = /^\ufeff?(?:[ \t]*\r?\n)*(#[ \t]+\S[^\r\n]*)\r?\n(?:[ \t]*\r?\n)+>[ \t]*[^\r\n]*·[^\r\n]*\r?\n(?:[ \t]*\r?\n)+---[ \t]*(?:\r?\n(?:[ \t]*\r?\n)*|$)/u
 const OUTLINE_HEADING_PREFIX = /^#{1,3}[ \t]+(?:(?:情节大纲|故事大纲|剧情大纲|章节大纲|大纲|故事梗概|剧情梗概|内容梗概|梗概|故事简介|剧情简介|内容简介|plot[ \t]+outline|story[ \t]+outline|chapter[ \t]+outline|outline|story[ \t]+synopsis|synopsis|(?:story|plot)[ \t]+summary|プロットアウトライン|あらすじ)(?:$|\s|[:：])|(?:简介|summary)(?:$|[ \t]*[:：]))/iu
+const VOLUME_HEADING = /^(?:第[一二三四五六七八九十百千万零〇\d]+[卷部篇册辑季]|卷[一二三四五六七八九十百千万零〇\d]+|[上中下前后终外番][卷部篇]|(?:(?:volume|part|book|act)\s+|vol\.?\s*)(?:[ivxlcdm]+|\d+|one|two|three|four|five|six|seven|eight|nine|ten))(?:$|[\s:：·—–\-－（(])/iu
 
 function closedFences(content: string) {
   const tokens = Array.from(content.matchAll(/^[\t ]*(~{3,}|\x60{3,})([^\r\n]*)/gmu), match => ({
@@ -414,15 +415,12 @@ export interface ReferenceHeadingLine {
   separated: boolean
 }
 
-interface ReferenceHeadingMatch {
+interface ReferenceHeadingMatch extends Omit<ReferenceHeadingLine, 'isZero'> {
   offset: number
   bodyOffset: number
-  level: number
-  number?: number
-  title: string
-  weak: boolean
-  separated: boolean
 }
+
+const mdHeadingLevel = (trimmed: string) => (trimmed.startsWith('#') ? /^(#{1,6})[ \t]+\S/u.exec(trimmed)?.[1].length ?? 0 : 0)
 
 export function isPrologueHeadingLine(trimmed: string): boolean {
   if (!trimmed) return false
@@ -572,16 +570,8 @@ function* scanReferenceHeadingMatches(
     const parsed = parseReferenceHeadingLine(trimmed)
     if (!parsed) continue
     if (markdownOnly && parsed.level === 0) continue
-    const explicitHeading = Boolean(explicitHeadingOffsets?.has(match.index))
-    yield {
-      offset: match.index,
-      bodyOffset: match.index + match[0].length,
-      level: parsed.level,
-      number: parsed.number,
-      title: parsed.title,
-      weak: explicitHeading ? false : parsed.weak,
-      separated: parsed.separated,
-    }
+    const { level, number, title, weak, separated } = parsed
+    yield { offset: match.index, bodyOffset: match.index + match[0].length, level, number, title, weak: explicitHeadingOffsets?.has(match.index) ? false : weak, separated }
   }
 }
 
@@ -591,16 +581,18 @@ function isCustomExportOutline(segment: string, firstH1Number: number): boolean 
   let firstLineIsH1 = false
   let hasHeading = false
   let h1Count = 0
-  let maxSubChapterNum = 0
+  let sawMatchingSubChapter = false
   for (const match of segment.matchAll(/[^\r\n]*(?:\r\n|\n|\r|$)/gu)) {
     if (!match[0] && match.index === segment.length) break
     if (inFence(match.index, match[0])) continue
     const trimmed = match[0].trim()
     if (!trimmed) continue
-    const mdLevel = trimmed.startsWith('#') ? /^(#{1,6})[ \t]+\S/u.exec(trimmed)?.[1].length ?? 0 : 0
+    if (trimmed === '---') return false
+    const mdLevel = mdHeadingLevel(trimmed)
     if (!sawNonEmpty) {
       sawNonEmpty = true
       firstLineIsH1 = mdLevel === 1
+      if (firstLineIsH1 && VOLUME_HEADING.test(trimmed.slice(1).trimStart())) return false
     }
     if (isPrologueHeadingLine(trimmed)) return false
     const parsed = parseReferenceHeadingLine(trimmed)
@@ -611,13 +603,12 @@ function isCustomExportOutline(segment: string, firstH1Number: number): boolean 
     }
     hasHeading = true
     if (mdLevel === 1) {
-      h1Count++
-      if (h1Count > 1 || !firstLineIsH1) return false
-    } else if (parsed?.number !== undefined && parsed.number > maxSubChapterNum) {
-      maxSubChapterNum = parsed.number
+      if (++h1Count > 1 || !firstLineIsH1) return false
+    } else if (parsed?.number === firstH1Number) {
+      sawMatchingSubChapter = true
     }
   }
-  return !hasHeading || (maxSubChapterNum > 0 && firstH1Number <= maxSubChapterNum)
+  return !hasHeading || (firstLineIsH1 && sawMatchingSubChapter)
 }
 
 function hasContentBeforeRule(text: string, start: number, end: number): boolean {
@@ -646,7 +637,7 @@ function findOutlineEndOffset(
     if (!match[0] && match.index === afterHeader.length) break
     if (inFence(match.index, match[0]) || match.index === 0) continue
     const trimmed = match[0].trim()
-    const level = trimmed.startsWith('#') ? /^(#{1,6})[ \t]+\S/u.exec(trimmed)?.[1].length ?? 0 : 0
+    const level = mdHeadingLevel(trimmed)
     if (level === 0) continue
     const parsed = parseReferenceHeadingLine(trimmed)
     const isPrologueOrZero = Boolean(isPrologueHeadingLine(trimmed) || parsed?.isZero)
@@ -824,10 +815,11 @@ function splitReferenceStream(
     })
   }
 
-  const hasBlankPadding = (heading: ReferenceHeadingMatch) => (
-    (heading.offset > 0 && hasBlankLineBefore(normalized, heading.offset))
-    || hasBlankLineAfter(normalized, heading.bodyOffset)
-  )
+  const hasProseAfter = (bodyOffset: number, blankAfter: boolean) => {
+    const nextLine = nextNonEmptyLine(normalized, bodyOffset)
+    const nextParsed = nextLine ? parseReferenceHeadingLine(nextLine) : undefined
+    return Boolean(nextLine && (!nextParsed || (nextParsed.weak && blankAfter)))
+  }
   const iterator = scanReferenceHeadingMatches(normalized, false, explicitHeadingOffsets)
   let buffered: ReferenceHeadingMatch | undefined
   const pull = () => { const step = iterator.next(); return step.done ? undefined : step.value }
@@ -837,14 +829,24 @@ function splitReferenceStream(
   for (let heading = nextMatch(); heading; heading = nextMatch()) {
     if (heading.level > 0) {
       markdownCount++
-      if (hasBlankPadding(heading)) markdownUsesBlankLines = true
+      if ((heading.offset > 0 && hasBlankLineBefore(normalized, heading.offset)) || hasBlankLineAfter(normalized, heading.bodyOffset)) {
+        markdownUsesBlankLines = true
+      }
     } else if (heading.weak) {
-      if (
-        epubOwnedWeakHeading
-        && (heading.offset !== 0 || heading.number !== epubOwnedWeakHeading.number || heading.title !== epubOwnedWeakHeading.title)
-      ) continue
-      const nextLine = nextNonEmptyLine(normalized, heading.bodyOffset)
-      if (!nextLine || parseReferenceHeadingLine(nextLine)) continue
+      const blankBefore = hasBlankLineBefore(normalized, heading.offset)
+      const blankAfter = hasBlankLineAfter(normalized, heading.bodyOffset)
+      if (epubOwnedWeakHeading) {
+        const ownsStart = heading.offset === 0
+          && heading.number === epubOwnedWeakHeading.number
+          && heading.title === epubOwnedWeakHeading.title
+        const paragraphSequential = current?.number !== undefined
+          && !explicitHeadingOffsets?.has(current.offset)
+          && heading.number === current.number + 1
+          && blankBefore && blankAfter && heading.separated
+        if (!ownsStart && !paragraphSequential) continue
+      }
+      if (!hasProseAfter(heading.bodyOffset, blankAfter)) continue
+      if (current && !blankAfter && !normalized.slice(current.bodyOffset, heading.offset).trim()) continue
       const nextHeading = peekMatch()
       if (nextHeading && !nextHeading.weak && heading.number !== undefined && nextHeading.number === heading.number) continue
       if (
@@ -853,8 +855,6 @@ function splitReferenceStream(
         && nextHeading.number === current.number + 1
         && heading.number !== current.number + 1
       ) continue
-      const blankBefore = hasBlankLineBefore(normalized, heading.offset)
-      const blankAfter = hasBlankLineAfter(normalized, heading.bodyOffset)
       const chained = current?.number !== undefined && heading.number === current.number + 1 && nextHeading?.number === heading.number + 1
       const terminalSequential = current?.number !== undefined && heading.number === current.number + 1 && !nextHeading && blankAfter && heading.separated
       if (markdownCount > 0) {
@@ -870,14 +870,21 @@ function splitReferenceStream(
         !chained && !terminalSequential
         && ((plainUsesBlankBefore && !blankBefore) || (plainUsesBlankAfter && !blankBefore && !blankAfter))
       ) continue
-      if (hasHeadings && blankBefore) plainUsesBlankBefore = true
+      if (heading.offset > 0 && blankBefore) plainUsesBlankBefore = true
       if (blankAfter) plainUsesBlankAfter = true
     } else if (markdownCount > 0) {
-      if (markdownUsesBlankLines && !hasBlankLineBefore(normalized, heading.offset)) continue
-      const nextLine = nextNonEmptyLine(normalized, heading.bodyOffset)
-      if (!nextLine || parseReferenceHeadingLine(nextLine)) continue
+      const blankBefore = hasBlankLineBefore(normalized, heading.offset)
+      const nextHeading = peekMatch()
+      const sequentialSeparated = current?.number !== undefined
+        && heading.number === current.number + 1
+        && heading.separated
+        && !(nextHeading && nextHeading.level > 0 && nextHeading.number === heading.number)
+      if (
+        (markdownUsesBlankLines && !blankBefore && !sequentialSeparated)
+        || !hasProseAfter(heading.bodyOffset, hasBlankLineAfter(normalized, heading.bodyOffset))
+      ) continue
     } else {
-      if (hasHeadings && hasBlankLineBefore(normalized, heading.offset)) plainUsesBlankBefore = true
+      if (heading.offset > 0 && hasBlankLineBefore(normalized, heading.offset)) plainUsesBlankBefore = true
       if (hasBlankLineAfter(normalized, heading.bodyOffset)) plainUsesBlankAfter = true
     }
     if (!hasHeadings) {

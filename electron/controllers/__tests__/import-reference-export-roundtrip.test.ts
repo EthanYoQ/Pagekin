@@ -13,7 +13,7 @@ import { storedZip } from '../../services/__tests__/epub-test-fixture'
 import { prepareGlobalDataFixture } from '../../services/__tests__/global-data-fixture'
 import { ExternalFileGrantService } from '../../services/external-file-grant-service'
 import { importInspectionStore } from '../../services/import-inspection-store'
-import { splitReferenceText } from '../../services/manuscript-sections'
+import { parseReferenceChapters, splitReferenceText } from '../../services/manuscript-sections'
 import { projectAccess } from '../../services/project-access'
 import { registerDatabaseController } from '../db-controller'
 import { registerImportController } from '../import-controller'
@@ -361,6 +361,55 @@ describe('拆解参考书无损导入书童自身导出 TXT', () => {
     expect(splitReferenceText(mdInlineAndJumpQuestionsNotSplit, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
       { number: 1, title: 'Start', content: 'Body.\nChapter 2 Where?\nHe asked.\n\nChapter 5 Why?\n\nShe wondered.' },
       { number: 3, title: 'End', content: 'Body.' },
+    ])
+  })
+
+  it('问号章标题后接正文弱问句、Markdown 后接顺延纯文本章标题及前置正文后首标题前空行均准确拆章', () => {
+    const questionTitleWithOpeningWeakProse = '书名\n====\n\n第1章 谁？\n\n第二章写了什么？\n他问。\n\n第2章 走\n\n再见。'
+    expect(splitReferenceText(questionTitleWithOpeningWeakProse, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '谁？', content: '第二章写了什么？\n他问。' },
+      { number: 2, title: '走', content: '再见。' },
+    ])
+
+    const singleQuestionTitleWithOpeningWeakProse = '书名\n====\n\n第1章 谁？\n\n第二章写了什么？\n他问。'
+    expect(splitReferenceText(singleQuestionTitleWithOpeningWeakProse, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '谁？', content: '第二章写了什么？\n他问。' },
+    ])
+
+    const blankBeforeNoBlankAfterWeakCh2 = '第1章 开头\n\n正文一。\n\n第2章 谁在那里？\n门外没有任何回应。'
+    expect(splitReferenceText(blankBeforeNoBlankAfterWeakCh2, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '开头', content: '正文一。' },
+      { number: 2, title: '谁在那里？', content: '门外没有任何回应。' },
+    ])
+
+    const tightConsecutiveWeakHeadings = '第1章 谁？\n第2章 为什么？\n正文。'
+    expect(splitReferenceText(tightConsecutiveWeakHeadings, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 2, title: '为什么？' },
+    ])
+
+    const mdThenPlainSequentialNoBlank = '# 第1章 开端\n\n正文。\n第2章 结局\n下一段。'
+    expect(splitReferenceText(mdThenPlainSequentialNoBlank, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '开端', content: '正文。' },
+      { number: 2, title: '结局', content: '下一段。' },
+    ])
+
+    const mdThenPlainNonSeqOrUnseparatedOrShadowed = [
+      '# 第1章 开端', '', '正文。', '第5章 往事', '第2章回来了', '第2章 回', '他合上笔记本。', '',
+      '# 第2章 暗潮', '', '正文二。',
+    ].join('\n')
+    expect(splitReferenceText(mdThenPlainNonSeqOrUnseparatedOrShadowed, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '开端', content: '正文。\n第5章 往事\n第2章回来了\n第2章 回\n他合上笔记本。' },
+      { number: 2, title: '暗潮', content: '正文二。' },
+    ])
+
+    const prefaceThenFirstHeadingBlankBefore = 'Preface text.\n\n第1章 开头\n他低声问了一句。\n第 2 章在哪？\n无人回应。'
+    expect(splitReferenceText(prefaceThenFirstHeadingBlankBefore, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '开头', content: 'Preface text.\n\n他低声问了一句。\n第 2 章在哪？\n无人回应。' },
+    ])
+
+    const prefaceThenWeakFirstHeadingBlankBefore = 'Preface text.\n\n第1章 谁在那里？\n他低声问了一句。\n第 2 章在哪？\n无人回应。'
+    expect(splitReferenceText(prefaceThenWeakFirstHeadingBlankBefore, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 1, title: '谁在那里？', content: 'Preface text.\n\n他低声问了一句。\n第 2 章在哪？\n无人回应。' },
     ])
   })
 })
@@ -1126,6 +1175,56 @@ describe('拆解参考书无损导入书童自身导出合并 Markdown', () => {
       '# Chapter 1 Start', '', 'Body one.', '', '---', '',
     ].join('\n')
     expect(splitReferenceText(realUnnumberedOpeningH1, 10, true).chapters[0]?.content).toContain('Rain hammered the pier all night.')
+
+    const volumeIWithRuledH2Restart = [
+      '# Book', '', '> Fantasy · All', '', '---', '',
+      '# Volume I', '', '## Chapter 1 A', '', 'First body.', '', '---', '',
+      '## Chapter 2 B', '', 'Second body.', '', '---', '',
+      '# Chapter 1 C', '', 'Third body.', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(volumeIWithRuledH2Restart, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 1, title: 'A' },
+      { number: 2, title: 'B' },
+      { number: 1, title: 'C' },
+    ])
+
+    const volumeIWithoutInternalRuleRestart = [
+      '# Book', '', '> Fantasy · All', '', '---', '',
+      '# Volume I', '', '## Chapter 1 A', '', 'First body.', '',
+      '## Chapter 2 B', '', 'Second body.', '', '---', '',
+      '# Chapter 1 C', '', 'Third body.', '', '---', '',
+    ].join('\n')
+    expect(splitReferenceText(volumeIWithoutInternalRuleRestart, 10, true).chapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 1, title: 'A' },
+      { number: 2, title: 'B' },
+      { number: 1, title: 'C' },
+    ])
+
+    const bareH2FlashbackBeforeH1Ch1 = [
+      '# Book', '', '> Fantasy · All', '', '---', '',
+      '## Chapter 2 Flashback', '', 'Real flashback prose.', '', '---', '',
+      '# Chapter 1 Beginning', '', 'Beginning prose.', '', '---', '',
+    ].join('\n')
+    const flashbackChapters = parseReferenceChapters(bareH2FlashbackBeforeH1Ch1, 'Book', 10, { sourceKind: 'text' })
+    expect(flashbackChapters.map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 2, title: 'Flashback' },
+      { number: 1, title: 'Beginning' },
+    ])
+    expect(flashbackChapters[0]?.content).toContain('Real flashback prose.')
+
+    const bareH2MultiVolumeResetToH1 = [
+      '# Book', '', '> Fantasy · All', '', '---', '',
+      '## Chapter 1 A', '', 'First body.', '', '---', '',
+      '## Chapter 2 B', '', 'Second body.', '', '---', '',
+      '# Chapter 1 C', '', 'Third body.', '', '---', '',
+      '# Chapter 2 D', '', 'Fourth body.', '', '---', '',
+    ].join('\n')
+    expect(parseReferenceChapters(bareH2MultiVolumeResetToH1, 'Book', 10, { sourceKind: 'text' }).map(ch => ({ number: ch.number, title: ch.title }))).toEqual([
+      { number: 1, title: 'A' },
+      { number: 2, title: 'B' },
+      { number: 1, title: 'C' },
+      { number: 2, title: 'D' },
+    ])
   })
 })
 
@@ -1378,6 +1477,26 @@ describe('拆解参考书与导入原稿无损解析标准 EPUB', () => {
     expect(persistedReferenceChapters('epub-sep-en-quoted-cover').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
       { src: 1, title: '旧书', content: '旧书\n\n他读到“如有雷同，纯属巧合”时忽然停下了脚步，因为这书里写的每一件事情都和他昨天的经历一模一样。' },
       { src: 5, title: 'Arrival', content: 'Rain fell.' },
+    ])
+
+    expect(parseReferenceChapters('第5章 开场\n\n第一段。\n\n第6章 你是谁？\n\n第二段。', '第5章 开场', 10, { sourceKind: 'epub' }).map(ch => ({ number: ch.number, title: ch.title, content: ch.content }))).toEqual([
+      { number: 5, title: '开场', content: '第一段。' },
+      { number: 6, title: '你是谁？', content: '第二段。' },
+    ])
+
+    const paragraphStyledMultiChapterEpub = buildStandardEpub(
+      {
+        'ch5.xhtml': '<html><head><title>第5章 开场</title></head><body><p class="title">第5章 开场</p><p>第一段。</p><p class="title">第6章 你是谁？</p><p>第二段。</p></body></html>',
+        'ch7.xhtml': '<html><head><title>第7章 尾声</title></head><body><p class="title">第7章 尾声</p><p>第一段。</p><p>第9章 跳号问句？</p><p>她没有回答。</p></body></html>',
+      },
+      ['ch5.xhtml', 'ch7.xhtml'],
+    )
+    choose('段落样式多章问号标题.epub', paragraphStyledMultiChapterEpub)
+    expect((await selectReference('epub-paragraph-styled-q-multi'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-paragraph-styled-q-multi').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 5, title: '开场', content: '第一段。' },
+      { src: 6, title: '你是谁？', content: '第二段。' },
+      { src: 7, title: '尾声', content: '第一段。\n\n第9章 跳号问句？\n\n她没有回答。' },
     ])
   })
 
