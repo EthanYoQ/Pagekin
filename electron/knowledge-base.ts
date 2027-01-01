@@ -544,11 +544,21 @@ export async function resolveProtectedFinalCopy(
         if (existing) {
           backupDocId = existing.document.id
           backupFileName = existing.document.fileName
-          if (existing.copy && !knowledgeCopyIndexed(existing.copy)) {
+          const integrity = await getDocumentIntegrity(projectPath, existing.document.id)
+          assertActive()
+          if (!existing.copy) {
+            return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+          }
+          if (!knowledgeCopyIndexed(existing.copy) || !integrity?.complete) {
             const indexed = await indexDocumentCopy(existing.document.id, existing.copy, projectPath, model)
             if (!indexed.success) {
               assertActive()
               return { success: false, error: indexed.error ?? 'KNOWLEDGE_BASE_OPERATION_FAILED' }
+            }
+            const verified = await getDocumentIntegrity(projectPath, existing.document.id)
+            assertActive()
+            if (!verified?.complete) {
+              return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
             }
           }
         } else {
@@ -601,6 +611,17 @@ export async function resolveProtectedFinalCopy(
           if (current.source.contentSnapshot !== contentSnapshot) {
             throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
           }
+          if (backupDocId) {
+            let backedUp: KnowledgeCopy | null
+            try {
+              backedUp = readKnowledgeCopy(getProjectDataRoot(projectPath), backupDocId)
+            } catch {
+              throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+            }
+            if (!backedUp || backedUp.content !== expectedOldContent) {
+              throw new Error('KNOWLEDGE_BASE_OPERATION_FAILED')
+            }
+          }
           writeKnowledgeCopy(getProjectDataRoot(projectPath), link.documentId, {
             content: contentSnapshot,
             indexedHash: copyHash(contentSnapshot),
@@ -608,6 +629,7 @@ export async function resolveProtectedFinalCopy(
             indexDirty: false,
           })
         },
+        assertActive,
       )
     } catch (error) {
       assertActive()
@@ -674,7 +696,7 @@ export async function restoreFinalChapters(
             writeKnowledgeCopy(getProjectDataRoot(projectPath), documentId, {
               content: contentSnapshot, indexedHash: createHash('sha256').update(contentSnapshot).digest('hex'), edited: false, indexDirty: false,
             })
-          })
+          }, assertActive)
         restored += 1
         restoredDraftIds.push(draftId)
       } catch (error) {
