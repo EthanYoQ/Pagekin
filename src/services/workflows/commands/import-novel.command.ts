@@ -3,7 +3,7 @@ import type { MessageKey } from '../../../i18n/core'
 import type { ErrorDisplayLocale } from '../../../i18n/types'
 import { AuthorError, authorOwned, codeOf, note, type AuthorNote, type Failure, type NoteParams } from '../../../shared/failure'
 import { specificWriteFailure } from '../../specific-write-failure'
-import { IMPORT_SLOT_MAX_REQUESTS } from '../../../shared/import-generation'
+import { IMPORT_PRIOR_BLUEPRINT_WINDOW, IMPORT_SLOT_MAX_REQUESTS } from '../../../shared/import-generation'
 import {
   IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
   isReferenceIsolatedBlueprintReceipt,
@@ -79,7 +79,12 @@ import {
   preservesStructuredJsonEvidence,
   recoverStructuredJsonPunctuation,
 } from '../structured-syntax-repair'
-import { buildBlueprintInferenceTask, planImportBlueprintBatches } from '../blueprint-inference-task'
+import {
+  buildBlueprintInferenceTask,
+  mergePriorBlueprints,
+  planImportBlueprintBatches,
+  type PriorBlueprintSummary,
+} from '../blueprint-inference-task'
 import { ImportBlueprintBatchSplitRequestedError } from '../import-run-orchestrator'
 import { selectStyleSampleChapters } from '../../../shared/style-sample-selection'
 
@@ -936,6 +941,22 @@ function describeBlueprintOutputLimitFailure(
   }
 }
 
+function resolveImportPriorBlueprints(
+  frozen: ImportGenerationContext | undefined,
+): readonly PriorBlueprintSummary[] {
+  return frozen?.priorBlueprints ?? []
+}
+
+function chunkChaptersByMaxBatchSize(
+  chapters: readonly ImportedChapter[],
+): ImportedChapter[][] {
+  const batches: ImportedChapter[][] = []
+  for (let index = 0; index < chapters.length; index += IMPORT_RUN_BLUEPRINT_BATCH_SIZE) {
+    batches.push(chapters.slice(index, index + IMPORT_RUN_BLUEPRINT_BATCH_SIZE))
+  }
+  return batches
+}
+
 export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> {
   private static readonly MAX_CHAPTERS_PER_OPERATION = 50
   private static readonly MAX_ITEMS_PER_BATCH = IMPORT_RUN_BLUEPRINT_BATCH_SIZE
@@ -953,9 +974,19 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
 
   async execute(params: CommandExecuteParams): Promise<void> {
     if (!params.context.data.importGenerationSlot && Array.isArray(params.context.data.chapters)) {
+      const writingLanguage = workflowWritingLanguage(params.context)
+      const fallbackConfigSummary = this.referenceIsolated
+        ? promptLanguageText(writingLanguage, '（参考书独立拆解，不引用本书设定）', '(isolated reference analysis without current book setup)')
+        : (typeof params.context.data.novelConfigSummary === 'string' ? params.context.data.novelConfigSummary : undefined)
       const precheck = planImportBlueprintBatches(
         params.context.data.chapters as ImportedChapter[],
         params.context.generationModelId,
+        {
+          configSummary: fallbackConfigSummary,
+          maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+          planningSkillContent: params.context.writingSkills?.planning?.content,
+          writingLanguage,
+        },
       )
       if (precheck.oversizedChapters.length > 0) {
         throw authorError(params.context.interfaceLocale, {
@@ -1010,14 +1041,44 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
       throw authorError(context.interfaceLocale, { note: catalogNote('error.importBlueprintRangeNotContiguous') })
     }
 
+    const priorBlueprints = resolveImportPriorBlueprints(frozen)
+    const removedModel = context.data.importRecoveryRemovedModel === true
     const planningModelId = trimmedImportRecoveryModelId(context) ?? context.generationModelId
-    const planned = planImportBlueprintBatches(orderedChapters, planningModelId)
-    if (planned.oversizedChapters.length > 0) {
-      throw authorError(context.interfaceLocale, {
-        note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
-      })
+    const frozenWindowTokens = typeof frozen?.modelContextWindowTokens === 'number'
+      && Number.isFinite(frozen.modelContextWindowTokens)
+      && frozen.modelContextWindowTokens > 0
+      ? frozen.modelContextWindowTokens
+      : undefined
+    const planningBudget = {
+      configSummary,
+      savedBlueprints: priorBlueprints,
+      maxPriorBlueprints: IMPORT_PRIOR_BLUEPRINT_WINDOW,
+      planningSkillContent: context.writingSkills?.planning?.content,
+      templateContent: template.content,
+      taskGuidance: template.taskGuidance,
+      systemRole: template.systemRole,
+      writingLanguage,
+      ...(frozenWindowTokens !== undefined ? { contextWindowTokens: frozenWindowTokens } : {}),
     }
-    const plannedBatches = planned.batches
+    let plannedBatches: ImportedChapter[][]
+    if (removedModel) {
+      if (frozenWindowTokens !== undefined) {
+        const planned = planImportBlueprintBatches(orderedChapters, planningModelId, planningBudget)
+        plannedBatches = planned.oversizedChapters.length === 0
+          ? planned.batches
+          : chunkChaptersByMaxBatchSize(orderedChapters)
+      } else {
+        plannedBatches = chunkChaptersByMaxBatchSize(orderedChapters)
+      }
+    } else {
+      const planned = planImportBlueprintBatches(orderedChapters, planningModelId, planningBudget)
+      if (planned.oversizedChapters.length > 0) {
+        throw authorError(context.interfaceLocale, {
+          note: blueprintChapterOversizedNote(planned.oversizedChapters[0]!.number),
+        })
+      }
+      plannedBatches = planned.batches
+    }
     const estimatedCalls = plannedBatches.length
     callbacks.log(text(
       `开始分批推演蓝图（共 ${chapters.length} 章，预计至多 ${estimatedCalls} 次调用）...`,
@@ -1029,6 +1090,8 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
     const contract: StructuredBatchContract<ImportedChapter, ChapterBlueprint> = {
       buildTask: ({ items, validatedPrefix }) => {
         const activeChapterNumbers = items.map(item => item.number)
+        const previous = mergePriorBlueprints(priorBlueprints, validatedPrefix, items[0]?.number)
+          .slice(-IMPORT_PRIOR_BLUEPRINT_WINDOW)
         callbacks.log(text(
           `  正在推演第 ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)} 章...`,
           `  Inferring Chapters ${activeChapterNumbers[0]}–${activeChapterNumbers.at(-1)}...`,
@@ -1038,7 +1101,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
           template,
           writingLanguage,
           items,
-          previous: validatedPrefix,
+          previous,
           configSummary,
           chapterHeading: chapter => importedChapterHeading(writingLanguage, chapter, context),
           chapterTitle: chapter => importedPromptTitle(chapter, context),
@@ -1048,6 +1111,8 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
         })
       },
       buildCompactSingleTask: ({ item, validatedPrefix, diagnostic }) => {
+        const previous = mergePriorBlueprints(priorBlueprints, validatedPrefix, item.number)
+          .slice(-IMPORT_PRIOR_BLUEPRINT_WINDOW)
         callbacks.log(diagnostic
           ? text(
               `  正在按校验诊断重试第 ${item.number} 章...`,
@@ -1061,7 +1126,7 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
           template,
           writingLanguage,
           items: [item],
-          previous: validatedPrefix,
+          previous,
           configSummary,
           chapterHeading: chapter => importedChapterHeading(writingLanguage, chapter, context),
           chapterTitle: chapter => importedPromptTitle(chapter, context),
@@ -1128,7 +1193,14 @@ export class InferBlueprintsPerChapterCommand extends BaseWorkflowCommand<void> 
                 execution: currentImportSelection.importExecution,
               })
               handoffSplitAt = splitResult.splitAt
-              logLengthSplit(recovery.kind === 'split' ? recovery.items : orderedChapters)
+              if (recovery.kind === 'split') {
+                logLengthSplit(recovery.items)
+              } else {
+                callbacks.log(text(
+                  `  第 ${recovery.item.number} 章输出超出单次上限，正在将第 ${orderedChapters[0]!.number}–${orderedChapters.at(-1)!.number} 章拆分为独立小批继续推演...`,
+                  `  Chapter ${recovery.item.number} exceeded the single-response output limit; splitting Chapters ${orderedChapters[0]!.number}–${orderedChapters.at(-1)!.number} into smaller batches to continue...`,
+                ))
+              }
               return 'handoff'
             }
             return 'stop'

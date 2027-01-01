@@ -14,7 +14,13 @@ import {
   type ManuscriptCastIndexBlueprint,
   type ManuscriptCastIndexChapterNote,
 } from '../../src/shared/import-cast-index'
-import type { ImportGenerationContext, ImportGenerationSlot } from '../../src/shared/import-generation'
+import {
+  IMPORT_PRIOR_BLUEPRINT_WINDOW,
+  toPriorImportBlueprintSummary,
+  type ImportGenerationContext,
+  type ImportGenerationSlot,
+  type PriorImportBlueprintSummary,
+} from '../../src/shared/import-generation'
 import { BlueprintRepository, type BlueprintData, type BlueprintRelationshipHint } from '../repositories/blueprint-repository'
 import { ProjectCoreRepository, type ProjectCoreData } from '../repositories/project-core-repository'
 import { SummaryRepository } from '../repositories/summary-repository'
@@ -93,19 +99,17 @@ function readStructuredHints(value: unknown): BlueprintRelationshipHint[] {
   return list
 }
 
-function committedBlueprintSnapshotsForRunChain(
+function forEachCommittedReceiptBlueprint(
   db: Database.Database,
   runChainIds: readonly string[],
-  chapterByNumber: ReadonlyMap<number, ImportRunChapterRow>,
-): ManuscriptCastIndexBlueprint[] {
-  const byChapter = new Map<number, ManuscriptCastIndexBlueprint>()
-  if (runChainIds.length === 0 || !relationExists(db, 'import_run_receipts')) return []
+  visitor: (candidate: Partial<BlueprintData>) => boolean | void,
+): void {
+  if (runChainIds.length === 0 || !relationExists(db, 'import_run_receipts')) return
   const readReceipts = db.prepare(
-    "SELECT effect_receipt_json FROM import_run_receipts WHERE run_id = ? AND stage='blueprints' AND state='committed'",
+    "SELECT effect_receipt_json FROM import_run_receipts WHERE run_id = ? AND stage='blueprints' AND state='committed' ORDER BY rowid DESC",
   )
   for (const runId of runChainIds) {
-    const receipts = readReceipts.all(runId) as Array<{ effect_receipt_json: string | null }>
-    for (const row of receipts) {
+    for (const row of readReceipts.iterate(runId) as IterableIterator<{ effect_receipt_json: string | null }>) {
       if (!row.effect_receipt_json) continue
       let parsed: { mode?: unknown; characterSyncInput?: unknown; blueprints?: unknown }
       try {
@@ -117,30 +121,139 @@ function committedBlueprintSnapshotsForRunChain(
       if (!Array.isArray(items)) continue
       for (const item of items) {
         if (!item || typeof item !== 'object') continue
-        const candidate = item as Partial<BlueprintData>
-        const chapterNumber = candidate.chapterNumber
-        if (
-          typeof chapterNumber !== 'number'
-          || candidate.retainedByFillEmpty !== undefined
-          || !chapterByNumber.has(chapterNumber)
-          || byChapter.has(chapterNumber)
-          || typeof candidate.title !== 'string'
-          || typeof candidate.keyEvents !== 'string'
-          || !Array.isArray(candidate.characters)
-          || !candidate.characters.every(name => typeof name === 'string')
-        ) continue
-        const hints = readStructuredHints(candidate.relationshipHints)
-        byChapter.set(chapterNumber, {
-          chapterNumber,
-          title: candidate.title,
-          keyEvents: candidate.keyEvents,
-          characters: candidate.characters,
-          ...(hints.length > 0 ? { relationshipHints: hints } : {}),
-        })
+        if (visitor(item as Partial<BlueprintData>) === false) return
       }
     }
   }
+}
+
+function committedBlueprintSnapshotsForRunChain(
+  db: Database.Database,
+  runChainIds: readonly string[],
+  chapterByNumber: ReadonlyMap<number, ImportRunChapterRow>,
+): ManuscriptCastIndexBlueprint[] {
+  const byChapter = new Map<number, ManuscriptCastIndexBlueprint>()
+  forEachCommittedReceiptBlueprint(db, runChainIds, candidate => {
+    const chapterNumber = candidate.chapterNumber
+    if (
+      typeof chapterNumber !== 'number'
+      || candidate.retainedByFillEmpty !== undefined
+      || !chapterByNumber.has(chapterNumber)
+      || byChapter.has(chapterNumber)
+      || typeof candidate.title !== 'string'
+      || typeof candidate.keyEvents !== 'string'
+      || !Array.isArray(candidate.characters)
+      || !candidate.characters.every(name => typeof name === 'string')
+    ) return
+    const hints = readStructuredHints(candidate.relationshipHints)
+    byChapter.set(chapterNumber, {
+      chapterNumber,
+      title: candidate.title,
+      keyEvents: candidate.keyEvents,
+      characters: candidate.characters,
+      ...(hints.length > 0 ? { relationshipHints: hints } : {}),
+    })
+  })
   return [...byChapter.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
+}
+
+interface PriorBlueprintRow {
+  chapter_number: number
+  title: string
+  key_events: string | null
+  purpose: string | null
+  end_state: string | null
+}
+
+function collectReceiptPriorBlueprints(
+  db: Database.Database,
+  runChainIds: readonly string[],
+  startChapter: number,
+  byChapter: Map<number, PriorImportBlueprintSummary>,
+  authoritativeChapters: ReadonlySet<number>,
+  initialTightWindowCount: number,
+  minCandidateChapter: number,
+): void {
+  const windowStart = Math.max(1, startChapter - IMPORT_PRIOR_BLUEPRINT_WINDOW)
+  const expectedWindowCount = startChapter - windowStart
+  if (initialTightWindowCount >= expectedWindowCount || minCandidateChapter >= startChapter) return
+  let tightWindowCount = initialTightWindowCount
+  const seenChapters = new Set<number>(authoritativeChapters)
+  forEachCommittedReceiptBlueprint(db, runChainIds, candidate => {
+    const chapterNumber = candidate.chapterNumber
+    if (
+      typeof chapterNumber !== 'number'
+      || !Number.isSafeInteger(chapterNumber)
+      || chapterNumber < minCandidateChapter
+      || chapterNumber >= startChapter
+      || candidate.retainedByFillEmpty !== undefined
+      || seenChapters.has(chapterNumber)
+    ) return
+    seenChapters.add(chapterNumber)
+    const summary = toPriorImportBlueprintSummary(candidate)
+    if (!summary) return
+    byChapter.set(chapterNumber, summary)
+    if (chapterNumber >= windowStart) {
+      tightWindowCount += 1
+      if (tightWindowCount >= expectedWindowCount) return false
+    }
+  })
+}
+
+function capturePriorBlueprints(
+  db: Database.Database,
+  purpose: ImportPurpose,
+  referenceIsolated: boolean,
+  runChainIds: readonly string[],
+  startChapter: number,
+): PriorImportBlueprintSummary[] | undefined {
+  if (startChapter <= 1) return undefined
+  const windowStart = Math.max(1, startChapter - IMPORT_PRIOR_BLUEPRINT_WINDOW)
+  const byChapter = new Map<number, PriorImportBlueprintSummary>()
+  const authoritativeChapters = new Set<number>()
+  let tightWindowCount = 0
+  let minCandidateChapter = 1
+  if (!referenceIsolated && purpose !== 'reference' && relationExists(db, 'blueprints')) {
+    const readBookPrior = db.prepare(
+      'SELECT chapter_number, title, key_events, purpose, end_state FROM blueprints WHERE chapter_number < ? ORDER BY chapter_number DESC',
+    )
+    let lowestScannedChapter = startChapter
+    for (const row of readBookPrior.iterate(startChapter) as IterableIterator<PriorBlueprintRow>) {
+      if (row.chapter_number < 1) break
+      lowestScannedChapter = row.chapter_number
+      authoritativeChapters.add(row.chapter_number)
+      const summary = toPriorImportBlueprintSummary({
+        chapterNumber: row.chapter_number,
+        title: row.title,
+        keyEvents: row.key_events ?? '',
+        purpose: row.purpose ?? '',
+        endState: row.end_state ?? '',
+      })
+      if (!summary) continue
+      byChapter.set(summary.chapterNumber, summary)
+      if (summary.chapterNumber >= windowStart) {
+        tightWindowCount += 1
+      }
+      if (byChapter.size >= IMPORT_PRIOR_BLUEPRINT_WINDOW) break
+    }
+    if (byChapter.size >= IMPORT_PRIOR_BLUEPRINT_WINDOW) {
+      const hasUnscannedGapAboveLowest = authoritativeChapters.size < startChapter - lowestScannedChapter
+      minCandidateChapter = hasUnscannedGapAboveLowest ? lowestScannedChapter + 1 : startChapter
+    }
+  }
+  collectReceiptPriorBlueprints(
+    db,
+    runChainIds,
+    startChapter,
+    byChapter,
+    authoritativeChapters,
+    tightWindowCount,
+    minCandidateChapter,
+  )
+  const windowed = [...byChapter.values()]
+    .sort((left, right) => left.chapterNumber - right.chapterNumber)
+    .slice(-IMPORT_PRIOR_BLUEPRINT_WINDOW)
+  return windowed.length > 0 ? windowed : undefined
 }
 
 function collectCastBlueprints(
@@ -323,7 +436,15 @@ export function captureImportGenerationContext(db: Database.Database, slot: Impo
     }
     castIndex = captureGlobalCastIndex(db, run.purpose, runChainIds, manifestRows)
   }
-  if (!authorCore || Buffer.byteLength(JSON.stringify({ chapters, ...(quantileChapters ? { quantileChapters } : {}), ...(castIndex ? { castIndex } : {}) }), 'utf8') > 8 * 1024 * 1024) {
+  const priorBlueprints = slot.stage === 'blueprints' && range
+    ? capturePriorBlueprints(db, run.purpose, referenceIsolated, runChainIds, range.startChapter)
+    : undefined
+  if (!authorCore || Buffer.byteLength(JSON.stringify({
+    chapters,
+    ...(quantileChapters ? { quantileChapters } : {}),
+    ...(castIndex ? { castIndex } : {}),
+    ...(priorBlueprints ? { priorBlueprints } : {}),
+  }), 'utf8') > 8 * 1024 * 1024) {
     throw new Error('GENERATION_IMPORT_CONTEXT_LIMIT')
   }
   const core = referenceIsolated && (slot.stage === 'blueprints' || slot.stage === 'global')
@@ -340,5 +461,6 @@ export function captureImportGenerationContext(db: Database.Database, slot: Impo
     core,
     prompts: {},
     ...(castIndex ? { castIndex } : {}),
+    ...(priorBlueprints ? { priorBlueprints } : {}),
   }
 }

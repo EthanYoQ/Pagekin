@@ -7,7 +7,6 @@ import { resolveOperationContextWindowTokens } from '../model-routing'
 import { blueprintCastGuidance, promptChapterHeading, promptLanguageText } from '../prompt-language'
 import { ImportPromptBuilder } from '../prompts/prompt-builder'
 import { composePromptSystemRole, type PromptTemplate } from '../prompt-templates'
-import type { ChapterBlueprint } from './directory-workflow'
 
 const TEMPLATE_BASE_OVERHEAD_BYTES = 4096
 const NOVEL_CONFIG_SUMMARY_PLACEHOLDER = '{{novel_config_summary}}'
@@ -15,6 +14,10 @@ const CHAPTER_CONTENT_PLACEHOLDER = '{{chapter_content}}'
 const NOVEL_CONFIG_SUMMARY_PLACEHOLDER_BYTES = utf8ByteLength(NOVEL_CONFIG_SUMMARY_PLACEHOLDER)
 const CHAPTER_CONTENT_PLACEHOLDER_BYTES = utf8ByteLength(CHAPTER_CONTENT_PLACEHOLDER)
 const MAX_PRIOR_BLUEPRINTS = 10
+export const ESTIMATED_PLANNED_PRIOR_BLUEPRINT_BYTES: Readonly<Record<WritingLanguage, number>> = Object.freeze({
+  'zh-CN': 768,
+  'en-US': 512,
+})
 
 export interface BlueprintInferenceChapter {
   number: number
@@ -23,13 +26,53 @@ export interface BlueprintInferenceChapter {
   wordCount: number
 }
 
+export interface PriorBlueprintSummary {
+  readonly chapterNumber: number
+  readonly title: string
+  readonly keyEvents: string
+  readonly purpose?: string
+  readonly endState?: string
+}
+
+export function mergePriorBlueprints(
+  frozenPrior: readonly PriorBlueprintSummary[] | undefined,
+  validatedPrefix: readonly PriorBlueprintSummary[],
+  beforeChapterNumber?: number,
+): PriorBlueprintSummary[] {
+  const byChapter = new Map<number, PriorBlueprintSummary>()
+  for (const item of frozenPrior ?? []) {
+    if (beforeChapterNumber !== undefined && item.chapterNumber >= beforeChapterNumber) continue
+    byChapter.set(item.chapterNumber, item)
+  }
+  for (const item of validatedPrefix) {
+    if (beforeChapterNumber !== undefined && item.chapterNumber >= beforeChapterNumber) continue
+    byChapter.set(item.chapterNumber, item)
+  }
+  return [...byChapter.values()].sort((left, right) => left.chapterNumber - right.chapterNumber)
+}
+
+export interface ImportBlueprintBatchBudgetInput extends BlueprintInferenceBudgetEstimatorInput {
+  priorPlannedChapterNumbers?: readonly number[]
+  contextWindowTokens?: number
+}
+
 export function planImportBlueprintBatches<T extends { number: number; content: string }>(
   chapters: readonly T[],
   generationModelId: string | undefined,
+  budget?: ImportBlueprintBatchBudgetInput,
 ): {
   batches: T[][]
   oversizedChapters: T[]
 } {
+  const estimator = budget ? createBlueprintInferenceBudgetEstimator(budget) : undefined
+  const plannedNumbers = budget?.priorPlannedChapterNumbers?.length
+    ? [...budget.priorPlannedChapterNumbers, ...chapters.map(chapter => chapter.number)]
+    : chapters.map(chapter => chapter.number)
+  const contextWindowTokens = typeof budget?.contextWindowTokens === 'number'
+    && Number.isFinite(budget.contextWindowTokens)
+    && budget.contextWindowTokens > 0
+    ? budget.contextWindowTokens
+    : resolveOperationContextWindowTokens('import-blueprints', generationModelId)
   const plan = planBlueprintInferenceBatches(
     chapters.map(chapter => ({
       chapter,
@@ -37,8 +80,14 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
       contentBytes: utf8ByteLength(chapter.content),
     })),
     {
-      contextWindowTokens: resolveOperationContextWindowTokens('import-blueprints', generationModelId),
+      contextWindowTokens,
       maxBatchSize: IMPORT_RUN_BLUEPRINT_BATCH_SIZE,
+      ...(estimator
+        ? {
+            extraPromptBytesForBatch: estimator.forPlannedChapters(plannedNumbers),
+            chapterByteMultiplier: estimator.chapterByteMultiplier,
+          }
+        : {}),
     },
   )
   return {
@@ -49,7 +98,9 @@ export function planImportBlueprintBatches<T extends { number: number; content: 
 
 export interface BlueprintInferenceBudgetEstimatorInput {
   configSummary?: string
-  savedBlueprints?: readonly ChapterBlueprint[]
+  savedBlueprints?: readonly PriorBlueprintSummary[]
+  maxPriorBlueprints?: number
+  reserveMissingPriorSlots?: boolean
   planningSkillContent?: string
   templateContent?: string
   taskGuidance?: string
@@ -63,12 +114,12 @@ export interface BlueprintInferenceBudgetEstimator {
   forPlannedChapters(plannedChapterNumbers: readonly number[]): (firstChapterNumber: number) => number
 }
 
-function priorBlueprintSummary(item: ChapterBlueprint): string {
-  return item.keyEvents.trim() || item.purpose.trim() || (item.endState ?? '').trim()
+function priorBlueprintSummary(item: PriorBlueprintSummary): string {
+  return item.keyEvents.trim() || (item.purpose ?? '').trim() || (item.endState ?? '').trim()
 }
 
 function formatPriorBlueprintLine(
-  item: ChapterBlueprint,
+  item: PriorBlueprintSummary,
   writingLanguage: WritingLanguage,
 ): string {
   return promptLanguageText(
@@ -79,10 +130,10 @@ function formatPriorBlueprintLine(
 }
 
 function formatPriorBlueprints(
-  previous: readonly ChapterBlueprint[],
+  previous: readonly PriorBlueprintSummary[],
   writingLanguage: WritingLanguage,
 ): string {
-  return previous
+  return mergePriorBlueprints(previous, [])
     .slice(-MAX_PRIOR_BLUEPRINTS)
     .map(item => formatPriorBlueprintLine(item, writingLanguage))
     .join('\n')
@@ -176,7 +227,7 @@ function countNumbersBefore(
 }
 
 function countPriorBlueprints(
-  sortedBlueprints: readonly ChapterBlueprint[],
+  sortedBlueprints: readonly PriorBlueprintSummary[],
   firstChapterNumber: number,
 ): number {
   let low = 0
@@ -203,10 +254,11 @@ export function createBlueprintInferenceBudgetEstimator(
   input: BlueprintInferenceBudgetEstimatorInput,
 ): BlueprintInferenceBudgetEstimator {
   const writingLanguage = input.writingLanguage ?? 'zh-CN'
+  const defaultPriorLimit = normalizePriorBlueprintLimit(input.maxPriorBlueprints)
+  const reserveMissingPriorSlots = input.reserveMissingPriorSlots === true
+  const plannedLineBytes = ESTIMATED_PLANNED_PRIOR_BLUEPRINT_BYTES[writingLanguage]
   const invariant = computeInvariantPromptOverhead(input)
-  const sortedBlueprints = [...(input.savedBlueprints ?? [])].sort(
-    (left, right) => left.chapterNumber - right.chapterNumber,
-  )
+  const sortedBlueprints = mergePriorBlueprints(input.savedBlueprints, [])
   const lineByteCache = new Map<number, number>()
   const priorBytesByWindow = new Map<number, number>()
 
@@ -230,16 +282,50 @@ export function createBlueprintInferenceBudgetEstimator(
     return totalBytes
   }
 
+  const plannedBytesFor = (savedCount: number, plannedCount: number): number => (
+    plannedCount > 0
+      ? plannedCount * plannedLineBytes + (savedCount > 0 ? plannedCount : plannedCount - 1)
+      : 0
+  )
+
+  const conservativePriorBytes = (
+    firstChapterNumber: number,
+    limit: number,
+    priorCount: number,
+    survivingSaved: number,
+    plannedOnly: number,
+    savedBytes: number,
+  ): number => {
+    const windowStart = Math.max(1, firstChapterNumber - limit)
+    const totalWindowChapters = Math.max(0, firstChapterNumber - windowStart)
+    const missingSlots = Math.max(0, totalWindowChapters - (survivingSaved + plannedOnly))
+    const paddedCurrentBytes = savedBytes + plannedBytesFor(survivingSaved, plannedOnly + missingSlots)
+    let windowSavedCount = 0
+    for (let index = priorCount - 1; index >= 0 && windowSavedCount < totalWindowChapters; index -= 1) {
+      if (sortedBlueprints[index]!.chapterNumber < windowStart) break
+      windowSavedCount += 1
+    }
+    const windowSavedBytes = priorBytesForWindow(priorCount, windowSavedCount)
+    const windowTotalBytes = windowSavedBytes + plannedBytesFor(windowSavedCount, totalWindowChapters - windowSavedCount)
+    return Math.max(paddedCurrentBytes, windowTotalBytes)
+  }
+
   const extraPromptBytesForBatch = (
     firstChapterNumber: number,
     maxPriorBlueprints?: number,
   ): number => {
-    const limit = normalizePriorBlueprintLimit(maxPriorBlueprints)
+    const limit = maxPriorBlueprints === undefined
+      ? defaultPriorLimit
+      : normalizePriorBlueprintLimit(maxPriorBlueprints)
     if (invariant.novelConfigSummaryOccurrences <= 0 || !(limit > 0)) {
       return invariant.baseBytes
     }
     const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
-    const previousBytes = priorBytesForWindow(priorCount, limit)
+    const survivingSaved = Math.min(priorCount, limit)
+    const savedBytes = priorBytesForWindow(priorCount, survivingSaved)
+    const previousBytes = reserveMissingPriorSlots
+      ? conservativePriorBytes(firstChapterNumber, limit, priorCount, survivingSaved, 0, savedBytes)
+      : savedBytes
     return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
   }
 
@@ -248,19 +334,24 @@ export function createBlueprintInferenceBudgetEstimator(
   ): ((firstChapterNumber: number) => number) => {
     const sortedPlanned = [...new Set(plannedChapterNumbers)].sort((left, right) => left - right)
     return (firstChapterNumber: number) => {
+      if (invariant.novelConfigSummaryOccurrences <= 0 || !(defaultPriorLimit > 0)) {
+        return invariant.baseBytes
+      }
       const priorCount = countPriorBlueprints(sortedBlueprints, firstChapterNumber)
       const earlierPlannedCount = countNumbersBefore(sortedPlanned, firstChapterNumber)
       let savedIndex = priorCount - 1
       let plannedIndex = earlierPlannedCount - 1
       let slots = 0
       let survivingSaved = 0
-      while (slots < MAX_PRIOR_BLUEPRINTS && (savedIndex >= 0 || plannedIndex >= 0)) {
+      let plannedOnly = 0
+      while (slots < defaultPriorLimit && (savedIndex >= 0 || plannedIndex >= 0)) {
         const savedChapter = savedIndex >= 0 ? sortedBlueprints[savedIndex]!.chapterNumber : -Infinity
         const plannedChapter = plannedIndex >= 0 ? sortedPlanned[plannedIndex]! : -Infinity
         if (savedChapter > plannedChapter) {
           survivingSaved += 1
           savedIndex -= 1
         } else if (plannedChapter > savedChapter) {
+          plannedOnly += 1
           plannedIndex -= 1
         } else {
           survivingSaved += 1
@@ -269,7 +360,18 @@ export function createBlueprintInferenceBudgetEstimator(
         }
         slots += 1
       }
-      return extraPromptBytesForBatch(firstChapterNumber, survivingSaved)
+      const savedBytes = priorBytesForWindow(priorCount, survivingSaved)
+      const previousBytes = reserveMissingPriorSlots
+        ? conservativePriorBytes(
+            firstChapterNumber,
+            defaultPriorLimit,
+            priorCount,
+            survivingSaved,
+            plannedOnly,
+            savedBytes,
+          )
+        : savedBytes + plannedBytesFor(survivingSaved, plannedOnly)
+      return invariant.baseBytes + invariant.novelConfigSummaryOccurrences * previousBytes
     }
   }
 
@@ -284,7 +386,7 @@ export function buildBlueprintInferenceTask<TChapter extends BlueprintInferenceC
   template: PromptTemplate
   writingLanguage: WritingLanguage
   items: readonly TChapter[]
-  previous: readonly ChapterBlueprint[]
+  previous: readonly PriorBlueprintSummary[]
   configSummary: string
   chapterHeading: (chapter: TChapter) => string
   chapterTitle: (chapter: TChapter) => string

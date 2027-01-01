@@ -40,6 +40,7 @@ vi.mock('../commands/analyze-style.command', () => ({
 import { createImportWorkflow, estimateImportCost, loadAuthorImportChapterNumbers } from '../import-workflow'
 import { estimateStylePromptTemplateBaseTokens } from '../../../shared/style-sample-selection'
 import {
+  createImportRunChapterBatchCheckpointId,
   IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
   type ImportRunEffectReceipt,
   type ImportRunSnapshot,
@@ -47,6 +48,8 @@ import {
 import type { StepCallbacks, WorkflowContext } from '../../../stores/workflow-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useWorkflowStore } from '../../../stores/workflow-store'
+import { useLLMStore } from '../../../stores/llm-store'
+import type { ModelProfile } from '../../../shared/ipc-channels'
 import { globalEventBus, type EventPayloadMap } from '../../../shared/event-bus'
 import { shown } from '../../../i18n/__tests__/shown-locale'
 import { appErrorMessage } from '../../../i18n/app-errors'
@@ -96,7 +99,12 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => useProjectStore.setState({ currentProject: null }))
+const originalLLM = useLLMStore.getState()
+
+afterEach(() => {
+  useProjectStore.setState({ currentProject: null })
+  useLLMStore.setState(originalLLM, true)
+})
 
 describe('createImportWorkflow', () => {
   it('loads sparse frozen chapter numbers from a resumed author run manifest', async () => {
@@ -217,6 +225,13 @@ describe('createImportWorkflow', () => {
       if (channel === 'db:import-run-effect-receipt-get') return null
       if (channel === 'db:import-run-fail') return { success: true, run: { ...snapshot, status: 'failed' } }
       if (channel === 'db:blueprint-get-all') return []
+      if (channel === 'db:project-core-get') return {
+        writingLanguage: 'en-US',
+        genre: 'Mystery',
+        coreOutline: 'Find the missing witness',
+        worldSetting: 'A coastal city',
+        protagonistProfile: 'A patient investigator',
+      }
       throw new Error(`Unexpected channel ${channel}`)
     })
     const workflow = createImportWorkflow({
@@ -248,6 +263,7 @@ describe('createImportWorkflow', () => {
       if (channel === 'db:import-run-effect-receipt-get') return null
       if (channel === 'db:import-run-fail') return { success: true, run: { ...snapshot, status: 'failed' } }
       if (channel === 'db:blueprint-get-all') return [{ chapterNumber: 1 }]
+      if (channel === 'db:project-core-get') return { writingLanguage: 'zh-CN', genre: '悬疑' }
       throw new Error(`Unexpected channel ${channel}`)
     })
     const workflow = createImportWorkflow({
@@ -459,6 +475,7 @@ describe('createImportWorkflow', () => {
         run: { ...snapshot, status: 'failed' },
       }
       if (channel === 'db:blueprint-get-all') return []
+      if (channel === 'db:project-core-get') return { writingLanguage: 'zh-CN', genre: '悬疑' }
       throw new Error(`Unexpected channel ${channel}`)
     })
     const workflow = createImportWorkflow({
@@ -1064,5 +1081,1411 @@ describe('按导入实际模块及剩余阶段推导 skillStages（#1511 P1-09�
     expect(shownFailure(ended!)).toContain('第 101 章超模型上限')
     expect(effectPrepareCalls).toHaveLength(0)
     expect(ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:import-run-effect-receipt-get')).toBe(false)
+  })
+
+  it('uses live routed planning model and full budget inputs (project core, saved blueprints, planned prior reserve, planning skill) during outer blueprint slot planning', async () => {
+    const model128k: ModelProfile = {
+      id: 'model-128k-stale',
+      name: 'Stale 128K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-128k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 4096,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 131_072, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    const model16k: ModelProfile = {
+      ...model128k,
+      id: 'model-16k-live',
+      name: 'Live 16K',
+      modelName: 'model-16k',
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model128k, model16k],
+      defaultModelId: model128k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const snapshot = run({
+      id: 'budget-parity-run',
+      purpose: 'author-manuscript',
+      authorInference: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      totalChapters: 8,
+      manifestChapterCount: 8,
+      authorityFingerprint: 'c'.repeat(64),
+    })
+    const chapterBody = '章节正文内容。'.repeat(320)
+    const chapters = Array.from({ length: 8 }, (_, index) => ({
+      number: index + 1,
+      title: `第${index + 1}章`,
+      content: chapterBody,
+      contentFingerprint: String(index + 1).padStart(64, '0'),
+      contentSize: Buffer.byteLength(chapterBody, 'utf8'),
+    }))
+    const heavyCore = {
+      projectName: '预算对齐书',
+      writingLanguage: 'zh-CN',
+      creativeStrategy: 'auto',
+      narrativeThreadDormantChapterThreshold: 5,
+      genre: '悬疑',
+      subGenre: '',
+      targetAudience: '',
+      totalChapters: 8,
+      wordsPerChapter: 2000,
+      plotStructure: 'three_act',
+      narrativePov: 'third_limited',
+      writingStyle: '',
+      referenceWorks: '',
+      globalGuidance: '',
+      goldenFinger: '',
+      coreOutline: '全书大纲与设定细节。'.repeat(320),
+      worldSetting: '',
+      protagonistProfile: '',
+      premise: '',
+      worldbuilding: '',
+      charactersArch: '',
+      synopsis: '',
+      characterStates: '',
+    }
+    const savedPriorBlueprints = [1, 2, 3, 4, 5].map(number => ({
+      chapterNumber: number,
+      title: `已存第${number}章`,
+      keyEvents: '前导蓝图核心剧情与伏笔。'.repeat(20),
+      purpose: `目标${number}`,
+      endState: `结尾${number}`,
+    }))
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return snapshot
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: snapshot, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:project-core-get') return heavyCore
+      if (channel === 'db:blueprint-get-all') return savedPriorBlueprints
+      if (channel === 'db:import-run-list-chapters') {
+        const after = args[1] as number
+        return chapters.filter(chapter => chapter.number > after)
+      }
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...snapshot, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const planningSkill = '规划技巧细则。'.repeat(320)
+    const wfContext: WorkflowContext = {
+      ...context(),
+      generationModelId: model128k.id,
+      writingSkills: {
+        planning: {
+          skillId: 'project:plan-skill',
+          name: '规划技能',
+          stage: 'planning',
+          source: 'project',
+          writingLanguage: 'zh-CN',
+          content: planningSkill,
+          utf8Bytes: Buffer.byteLength(planningSkill, 'utf8'),
+        },
+      },
+    }
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: snapshot,
+      executionOwner,
+      authorChapterNumbers: chapters.map(chapter => chapter.number),
+    })
+    const blueprintStep = workflow.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+
+    await expect(blueprintStep.executor({} as never, wfContext, callbacks))
+      .rejects.toThrow('stop-after-blueprint-prompt-context')
+
+    expect(commandMocks.blueprintContext?.data.chapters).toHaveLength(1)
+    expect((commandMocks.blueprintContext?.data.chapters as Array<{ number: number }>)[0]?.number).toBe(6)
+    expect(commandMocks.blueprintContext?.data.importGenerationSlot).toMatchObject({
+      runId: snapshot.id,
+      stage: 'blueprints',
+      batchId: '6-6-00000000',
+    })
+  })
+
+  it('rejects a later chapter up front during outer preflight when reference-isolated committed global receipt plus planned priors exceed model window without reading book core or book blueprints', async () => {
+    const model16k: ModelProfile = {
+      id: 'model-16k-iso',
+      name: 'Iso 16K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-16k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 4096,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const snapshot = run({
+      id: 'iso-global-oversized-run',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: { global: ['done'] },
+      totalChapters: 6,
+      manifestChapterCount: 6,
+    })
+    const chapters = Array.from({ length: 6 }, (_, index) => {
+      const body = index === 5 ? '第六章正文。'.repeat(260) : '短章正文。'.repeat(20)
+      return {
+        number: index + 1,
+        title: `第${index + 1}章`,
+        content: body,
+        contentFingerprint: String(index + 1).padStart(64, '0'),
+        contentSize: Buffer.byteLength(body, 'utf8'),
+      }
+    })
+    const globalReceipt: ImportRunEffectReceipt = {
+      schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+      runId: snapshot.id,
+      effectNamespace: snapshot.effectNamespace,
+      effectKey: 'global-facts',
+      stage: 'global',
+      batchId: 'done',
+      kind: 'project-global-facts',
+      payloadHash: 'a'.repeat(64),
+      state: 'committed',
+      payload: {},
+      effectReceipt: {
+        mode: 'reference-isolated',
+        core: {
+          genre: '悬疑',
+          subGenre: '',
+          targetAudience: '',
+          totalChapters: 6,
+          wordsPerChapter: 2000,
+          plotStructure: 'three_act',
+          narrativePov: 'third_limited',
+          goldenFinger: '',
+          globalGuidance: '',
+          coreOutline: '超长参考书核心设定。'.repeat(1000),
+          worldSetting: '',
+          protagonistProfile: '',
+          premise: '',
+          worldbuilding: '',
+          synopsis: '',
+        },
+        characterEntries: [],
+      },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    }
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return snapshot
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: snapshot, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-effect-receipt-get' && args[1] === 'global') return globalReceipt
+      if (channel === 'db:import-run-list-chapters') {
+        const after = args[1] as number
+        return chapters.filter(chapter => chapter.number > after)
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...snapshot, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: snapshot,
+      executionOwner,
+    })
+    const blueprintStep = workflow.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+
+    await expect(blueprintStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow(/第 6 章超模型上限/u)
+    expect(commandMocks.blueprintContext).toBeUndefined()
+    expect(ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:project-core-get')).toBe(false)
+    expect(ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:blueprint-get-all')).toBe(false)
+  })
+
+  it('backfills parent committed blueprints and full ancestor-chain global receipt for reference base_run_id continuation runs without reading book blueprints', async () => {
+    const model16k: ModelProfile = {
+      id: 'model-16k-chain',
+      name: 'Chain 16K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-16k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 4096,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const grandparent = run({
+      id: 'ref-chain-gp',
+      rootRunId: 'ref-chain-gp',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: { global: ['done'] },
+      totalChapters: 45,
+      manifestChapterCount: 45,
+    })
+    const parent = run({
+      id: 'ref-chain-parent',
+      baseRunId: grandparent.id,
+      rootRunId: grandparent.id,
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: {},
+      totalChapters: 5,
+      manifestChapterCount: 50,
+    })
+    const child = run({
+      id: 'ref-chain-child',
+      baseRunId: parent.id,
+      rootRunId: grandparent.id,
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: {},
+      totalChapters: 3,
+      manifestChapterCount: 53,
+    })
+
+    const chapterBody = '续导子运行章节正文。'.repeat(300)
+    const childChapters = [51, 52, 53].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: chapterBody,
+      contentFingerprint: String(number).padStart(64, '0'),
+      contentSize: Buffer.byteLength(chapterBody, 'utf8'),
+    }))
+    const gpGlobalReceipt: ImportRunEffectReceipt = {
+      schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+      runId: grandparent.id,
+      effectNamespace: grandparent.effectNamespace,
+      effectKey: 'global-facts',
+      stage: 'global',
+      batchId: 'done',
+      kind: 'project-global-facts',
+      payloadHash: 'a'.repeat(64),
+      state: 'committed',
+      payload: {},
+      effectReceipt: {
+        mode: 'reference-isolated',
+        core: {
+          genre: '悬疑',
+          subGenre: '',
+          targetAudience: '',
+          totalChapters: 53,
+          wordsPerChapter: 2000,
+          plotStructure: 'three_act',
+          narrativePov: 'third_limited',
+          goldenFinger: '',
+          globalGuidance: '',
+          coreOutline: '三跳祖先全局核心设定细节。'.repeat(360),
+          worldSetting: '',
+          protagonistProfile: '',
+          premise: '',
+          worldbuilding: '',
+          synopsis: '',
+        },
+        characterEntries: [],
+      },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    }
+    const parentBlueprintReceipts: ImportRunEffectReceipt[] = [
+      {
+        schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+        runId: parent.id,
+        effectNamespace: parent.effectNamespace,
+        effectKey: 'blueprints:46-48',
+        stage: 'blueprints',
+        batchId: '46-48-46464646.47474747.48484848',
+        kind: 'chapter-blueprint-range',
+        payloadHash: 'b'.repeat(64),
+        state: 'committed',
+        payload: {},
+        effectReceipt: {
+          mode: 'reference-isolated',
+          startChapter: 46,
+          endChapter: 48,
+          blueprints: [46, 47, 48].map(chapterNumber => ({
+            chapterNumber,
+            title: `父运行第${chapterNumber}章`,
+            role: 'setup',
+            purpose: `目标${chapterNumber}`,
+            keyEvents: '父运行已提交前导蓝图核心事件与伏笔。'.repeat(28),
+            characters: ['林岚'],
+            relationshipHints: [],
+            suspenseHook: '悬念',
+            userGuidance: '',
+            notes: '',
+            notesUpdatedAt: '',
+          })),
+        },
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+      {
+        schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+        runId: parent.id,
+        effectNamespace: parent.effectNamespace,
+        effectKey: 'blueprints:49-50',
+        stage: 'blueprints',
+        batchId: '49-50-49494949.50505050',
+        kind: 'chapter-blueprint-range',
+        payloadHash: 'c'.repeat(64),
+        state: 'committed',
+        payload: {},
+        effectReceipt: {
+          mode: 'reference-isolated',
+          startChapter: 49,
+          endChapter: 50,
+          blueprints: [49, 50].map(chapterNumber => ({
+            chapterNumber,
+            title: `父运行第${chapterNumber}章`,
+            role: 'setup',
+            purpose: `目标${chapterNumber}`,
+            keyEvents: '父运行已提交前导蓝图核心事件与伏笔。'.repeat(28),
+            characters: ['林岚'],
+            relationshipHints: [],
+            suspenseHook: '悬念',
+            userGuidance: '',
+            notes: '',
+            notesUpdatedAt: '',
+          })),
+        },
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-01',
+      },
+    ]
+
+    const listedReceiptRunIds: string[] = []
+    const globalReceiptRunIds: string[] = []
+    const runsById = new Map([
+      [grandparent.id, grandparent],
+      [parent.id, parent],
+      [child.id, child],
+    ])
+    let includeParentBlueprints = false
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return runsById.get(args[0] as string) ?? null
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: child, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        const targetRunId = args[0] as string
+        listedReceiptRunIds.push(targetRunId)
+        if (targetRunId === parent.id && includeParentBlueprints) return parentBlueprintReceipts
+        if (targetRunId === grandparent.id) return [gpGlobalReceipt]
+        return []
+      }
+      if (channel === 'db:import-run-effect-receipt-get') {
+        const [targetRunId, targetStage] = args as [string, string]
+        if (targetStage === 'global') globalReceiptRunIds.push(targetRunId)
+        if (targetRunId === grandparent.id && targetStage === 'global') return gpGlobalReceipt
+        return null
+      }
+      if (channel === 'db:import-run-list-chapters') {
+        const after = args[1] as number
+        return childChapters.filter(chapter => chapter.number > after)
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...child, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const resetCapturedContext = () => {
+      commandMocks.blueprintContext = undefined
+    }
+    const readCapturedChapters = () => commandMocks.blueprintContext?.data.chapters as Array<{ number: number }> | undefined
+
+    const workflowWithoutPrior = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: child,
+      executionOwner,
+    })
+    const stepWithoutPrior = workflowWithoutPrior.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+    await expect(stepWithoutPrior.executor({} as never, context(), callbacks))
+      .rejects.toThrow('stop-after-blueprint-prompt-context')
+    expect(readCapturedChapters()?.map(item => item.number)).toEqual([51, 52])
+
+    resetCapturedContext()
+    listedReceiptRunIds.length = 0
+    globalReceiptRunIds.length = 0
+    includeParentBlueprints = true
+    const workflowWithPrior = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: child,
+      executionOwner,
+    })
+    const stepWithPrior = workflowWithPrior.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+    await expect(stepWithPrior.executor({} as never, context(), callbacks))
+      .rejects.toThrow('stop-after-blueprint-prompt-context')
+
+    expect(listedReceiptRunIds).toEqual([parent.id])
+    expect(globalReceiptRunIds).toEqual([grandparent.id])
+    expect(readCapturedChapters()?.map(item => item.number)).toEqual([51])
+    expect(ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:blueprint-get-all')).toBe(false)
+    expect(ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:project-core-get')).toBe(false)
+  })
+
+  it('releases the execution lease via db:import-run-fail when loading blueprint planning budget throws', async () => {
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const snapshot = run({
+      id: 'budget-load-fail-run',
+      purpose: 'author-manuscript',
+      authorInference: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      totalChapters: 2,
+      manifestChapterCount: 2,
+      authorityFingerprint: 'd'.repeat(64),
+    })
+    const chapters = [1, 2].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: '正常章节正文。',
+      contentFingerprint: String(number).padStart(64, '0'),
+      contentSize: 21,
+    }))
+    let leaseActive = false
+    const failCalls: unknown[][] = []
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return snapshot
+      if (channel === 'db:import-run-start-resume') {
+        leaseActive = true
+        return { success: true, start: { run: snapshot, execution } }
+      }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:blueprint-get-all') return []
+      if (channel === 'db:import-run-list-chapters') {
+        const after = args[1] as number
+        return chapters.filter(chapter => chapter.number > after)
+      }
+      if (channel === 'db:project-core-get') throw new Error('core-read-io-error')
+      if (channel === 'db:import-run-fail') {
+        leaseActive = false
+        failCalls.push(args)
+        return { success: true, run: { ...snapshot, status: 'failed' } }
+      }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: snapshot,
+      executionOwner,
+      authorChapterNumbers: [1, 2],
+    })
+    const blueprintStep = workflow.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+
+    await expect(blueprintStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow('core-read-io-error')
+    expect(leaseActive).toBe(false)
+    expect(failCalls).toHaveLength(1)
+    expect(failCalls[0]?.[0]).toBe(snapshot.id)
+    expect(failCalls[0]?.[1]).toBe('blueprints')
+    expect(commandMocks.blueprintContext).toBeUndefined()
+  })
+
+  it('excludes chapters skipped by blueprintChapterFilter and existing blank book blueprints from planned prior-summary byte reservations', async () => {
+    const model16k: ModelProfile = {
+      id: 'model-16k-tight',
+      name: 'Tight 16K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-16k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 4096,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const tightChapter6Body = '紧贴窗口上限的正文。'.repeat(1100)
+    const chapters = Array.from({ length: 6 }, (_, index) => {
+      const content = index === 5 ? tightChapter6Body : '前五章短正文。'
+      return {
+        number: index + 1,
+        title: `第${index + 1}章`,
+        content,
+        contentFingerprint: String(index + 1).padStart(64, '0'),
+        contentSize: Buffer.byteLength(content, 'utf8'),
+      }
+    })
+    const compactCore = {
+      projectName: '紧凑书',
+      writingLanguage: 'zh-CN',
+      creativeStrategy: 'auto',
+      narrativeThreadDormantChapterThreshold: 5,
+      genre: '悬疑',
+      subGenre: '',
+      targetAudience: '',
+      totalChapters: 6,
+      wordsPerChapter: 2000,
+      plotStructure: 'three_act',
+      narrativePov: 'third_limited',
+      writingStyle: '',
+      referenceWorks: '',
+      globalGuidance: '',
+      goldenFinger: '',
+      coreOutline: '',
+      worldSetting: '',
+      protagonistProfile: '',
+      premise: '',
+      worldbuilding: '',
+      charactersArch: '',
+      synopsis: '',
+      characterStates: '',
+    }
+
+    const negativeControl = run({
+      id: 'negative-control-unskipped-run',
+      purpose: 'reference',
+      referenceIsolated: false,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      totalChapters: 6,
+      manifestChapterCount: 6,
+    })
+    const negativeExec = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return negativeControl
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: negativeControl, execution: negativeExec } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution: negativeExec }
+      if (channel === 'db:project-core-get') return compactCore
+      if (channel === 'db:blueprint-get-all') return []
+      if (channel === 'db:import-run-list-chapters') {
+        const after = args[1] as number
+        return chapters.filter(chapter => chapter.number > after)
+      }
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...negativeControl, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    const negativeStep = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: negativeControl,
+      executionOwner,
+    }).steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+    await expect(negativeStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow(/第 6 章超模型上限/u)
+
+    const scenarios: Array<{
+      label: string
+      snapshot: ImportRunSnapshot
+      existingBookBlueprints: Array<{ chapterNumber: number; title: string; keyEvents: string; purpose: string; endState: string }>
+      authorChapterNumbers?: number[]
+    }> = [
+      {
+        label: 'non-isolated reference skipping existing book chapters 1-5',
+        snapshot: run({
+          id: 'ref-skip-existing-run',
+          purpose: 'reference',
+          referenceIsolated: false,
+          skipKnowledge: true,
+          skipStyle: true,
+          skipGlobal: true,
+          skipBlueprints: false,
+          stage: 'blueprints',
+          status: 'running',
+          totalChapters: 6,
+          manifestChapterCount: 6,
+        }),
+        existingBookBlueprints: [1, 2, 3, 4, 5].map(number => ({
+          chapterNumber: number,
+          title: `本书第${number}章`,
+          keyEvents: '本书已有剧情摘要不应被参考书预留。',
+          purpose: '目标',
+          endState: '结尾',
+        })),
+      },
+      {
+        label: 'author manuscript skipping existing blank-summary book chapters 1-5',
+        snapshot: run({
+          id: 'author-blank-existing-run',
+          purpose: 'author-manuscript',
+          authorInference: true,
+          skipStyle: true,
+          skipGlobal: true,
+          skipBlueprints: false,
+          stage: 'blueprints',
+          status: 'running',
+          totalChapters: 6,
+          manifestChapterCount: 6,
+          authorityFingerprint: 'e'.repeat(64),
+        }),
+        existingBookBlueprints: [1, 2, 3, 4, 5].map(number => ({
+          chapterNumber: number,
+          title: `空摘要第${number}章`,
+          keyEvents: '',
+          purpose: '',
+          endState: '',
+        })),
+        authorChapterNumbers: [1, 2, 3, 4, 5, 6],
+      },
+    ]
+
+    const resetCapturedContext = () => {
+      commandMocks.blueprintContext = undefined
+    }
+    const readCapturedChapters = () => commandMocks.blueprintContext?.data.chapters as Array<{ number: number }> | undefined
+
+    for (const scenario of scenarios) {
+      resetCapturedContext()
+      const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+      ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+        if (channel === 'db:import-run-get') return scenario.snapshot
+        if (channel === 'db:import-run-start-resume') return { success: true, start: { run: scenario.snapshot, execution } }
+        if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+        if (channel === 'db:project-core-get') return compactCore
+        if (channel === 'db:blueprint-get-all') return scenario.existingBookBlueprints
+        if (channel === 'db:import-run-list-chapters') {
+          const after = args[1] as number
+          return chapters.filter(chapter => chapter.number > after)
+        }
+        if (channel === 'db:import-run-effect-receipt-get') return null
+        if (channel === 'db:import-run-fail') return { success: true, run: { ...scenario.snapshot, status: 'failed' } }
+        throw new Error(`Unexpected channel ${channel}`)
+      })
+
+      const workflow = createImportWorkflow({
+        projectPath: session.projectPath,
+        projectSession: session,
+        run: scenario.snapshot,
+        executionOwner,
+        ...(scenario.authorChapterNumbers ? { authorChapterNumbers: scenario.authorChapterNumbers } : {}),
+      })
+      const blueprintStep = workflow.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+
+      await expect(blueprintStep.executor({} as never, context(), callbacks), scenario.label)
+        .rejects.toThrow('stop-after-blueprint-prompt-context')
+
+      const capturedChapters = readCapturedChapters()
+      expect(capturedChapters, scenario.label).toHaveLength(1)
+      expect(capturedChapters?.[0]?.number, scenario.label).toBe(6)
+    }
+  })
+
+  it('early-stops at chapter 101 across pages with zero ancestor receipt IPC calls when 1-100 are already replayed on an isolated run', async () => {
+    const model16k: ModelProfile = {
+      id: 'model-16k-page2',
+      name: 'Page2 16K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-16k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 4096,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const chapterBody = '百章续跑正文内容。'.repeat(320)
+    const allChapters = Array.from({ length: 102 }, (_, index) => ({
+      number: index + 1,
+      title: `第${index + 1}章`,
+      content: chapterBody,
+      contentFingerprint: String(index + 1).padStart(64, '0'),
+      contentSize: Buffer.byteLength(chapterBody, 'utf8'),
+    }))
+    const checkpoint1To100 = createImportRunChapterBatchCheckpointId(allChapters.slice(0, 100))
+    const isolatedGrandparent = run({
+      id: 'page2-isolated-gp',
+      rootRunId: 'page2-isolated-gp',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: { global: ['done'] },
+      totalChapters: 10,
+      manifestChapterCount: 10,
+    })
+    const legacyNonIsolatedAncestor = run({
+      id: 'page2-legacy-ancestor',
+      baseRunId: isolatedGrandparent.id,
+      rootRunId: isolatedGrandparent.id,
+      purpose: 'reference',
+      referenceIsolated: false,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: { global: ['done'] },
+      totalChapters: 10,
+      manifestChapterCount: 20,
+    })
+    const child = run({
+      id: 'page2-isolated-child',
+      baseRunId: legacyNonIsolatedAncestor.id,
+      rootRunId: isolatedGrandparent.id,
+      effectNamespace: 'import:reference:page2-isolated-child',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: { blueprints: [checkpoint1To100] },
+      totalChapters: 102,
+      manifestChapterCount: 122,
+    })
+    const replayedReceipt: ImportRunEffectReceipt = {
+      schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+      runId: child.id,
+      effectNamespace: child.effectNamespace,
+      effectKey: `blueprints:${checkpoint1To100}`,
+      stage: 'blueprints',
+      batchId: checkpoint1To100,
+      kind: 'chapter-blueprint-range',
+      payloadHash: 'a'.repeat(64),
+      state: 'committed',
+      payload: {},
+      effectReceipt: {
+        mode: 'reference-isolated',
+        startChapter: 1,
+        endChapter: 100,
+        blueprints: [96, 97, 98, 99, 100].map(chapterNumber => ({
+          chapterNumber,
+          title: `已提交第${chapterNumber}章`,
+          role: 'setup',
+          purpose: `目标${chapterNumber}`,
+          keyEvents: '百章已提交前导蓝图核心事件与伏笔。'.repeat(28),
+          characters: ['林岚'],
+          relationshipHints: [],
+          suspenseHook: '悬念',
+          userGuidance: '',
+          notes: '',
+          notesUpdatedAt: '',
+        })),
+      },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    }
+    const gpGlobalReceipt: ImportRunEffectReceipt = {
+      schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+      runId: isolatedGrandparent.id,
+      effectNamespace: isolatedGrandparent.effectNamespace,
+      effectKey: 'global-facts',
+      stage: 'global',
+      batchId: 'done',
+      kind: 'project-global-facts',
+      payloadHash: 'b'.repeat(64),
+      state: 'committed',
+      payload: {},
+      effectReceipt: {
+        mode: 'reference-isolated',
+        core: {
+          genre: '悬疑',
+          subGenre: '',
+          targetAudience: '',
+          totalChapters: 122,
+          wordsPerChapter: 2000,
+          plotStructure: 'three_act',
+          narrativePov: 'third_limited',
+          goldenFinger: '',
+          globalGuidance: '',
+          coreOutline: '祖先隔离全局核心设定。'.repeat(300),
+          worldSetting: '',
+          protagonistProfile: '',
+          premise: '',
+          worldbuilding: '',
+          synopsis: '',
+        },
+        characterEntries: [],
+      },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    }
+
+    const runsById = new Map([
+      [isolatedGrandparent.id, isolatedGrandparent],
+      [legacyNonIsolatedAncestor.id, legacyNonIsolatedAncestor],
+      [child.id, child],
+    ])
+    const listedReceiptRunIds: string[] = []
+    const globalReceiptRunIds: string[] = []
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') return runsById.get(args[0] as string) ?? null
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: child, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-effect-receipt-get') {
+        const [targetRunId, targetStage, targetBatchId] = args as [string, string, string]
+        if (targetStage === 'global') globalReceiptRunIds.push(targetRunId)
+        if (targetRunId === child.id && targetStage === 'blueprints' && targetBatchId === checkpoint1To100) return replayedReceipt
+        if (targetRunId === isolatedGrandparent.id && targetStage === 'global') return gpGlobalReceipt
+        return null
+      }
+      if (channel === 'db:import-run-effect-receipt-commit') {
+        return { success: true, result: { receipt: replayedReceipt, run: child } }
+      }
+      if (channel === 'db:import-run-list-effect-receipts') {
+        listedReceiptRunIds.push(args[0] as string)
+        throw new Error("Error invoking remote method 'db:import-run-list-effect-receipts': Error: IMPORT_RUN_RECEIPT_CORRUPT")
+      }
+      if (channel === 'db:import-run-list-chapters') {
+        const [, after, limit] = args as [string, number, number]
+        return allChapters.filter(chapter => chapter.number > after).slice(0, limit)
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...child, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const workflow = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: child,
+      executionOwner,
+    })
+    const blueprintStep = workflow.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+
+    await expect(blueprintStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow('stop-after-blueprint-prompt-context')
+
+    expect(listedReceiptRunIds).toEqual([])
+    expect(globalReceiptRunIds).toEqual([isolatedGrandparent.id])
+    expect((commandMocks.blueprintContext?.data.chapters as Array<{ number: number }>).map(item => item.number)).toEqual([101])
+    expect(ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:blueprint-get-all')).toBe(false)
+  })
+
+  it('tolerates IMPORT_RUN_RECEIPT_CORRUPT from a cleared legacy non-isolated ancestor and reserves conservative prior slots without reading book blueprints', async () => {
+    const model16k: ModelProfile = {
+      id: 'model-16k-corrupt-ancestor',
+      name: 'CorruptAncestor 16K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-16k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 4096,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const tightBody = '单批紧贴上限正文。'.repeat(570)
+    const compactCore = {
+      projectName: '本书',
+      writingLanguage: 'zh-CN',
+      creativeStrategy: 'auto',
+      narrativeThreadDormantChapterThreshold: 5,
+      genre: '悬疑',
+      subGenre: '',
+      targetAudience: '',
+      totalChapters: 20,
+      wordsPerChapter: 2000,
+      plotStructure: 'three_act',
+      narrativePov: 'third_limited',
+      writingStyle: '',
+      referenceWorks: '',
+      globalGuidance: '',
+      goldenFinger: '',
+      coreOutline: '',
+      worldSetting: '',
+      protagonistProfile: '',
+      premise: '',
+      worldbuilding: '',
+      charactersArch: '',
+      synopsis: '',
+      characterStates: '',
+    }
+    const legacyClearedAncestor = run({
+      id: 'legacy-cleared-ancestor',
+      rootRunId: 'legacy-cleared-ancestor',
+      purpose: 'reference',
+      referenceIsolated: false,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: { global: ['done'] },
+      totalChapters: 100,
+      manifestChapterCount: 100,
+    })
+
+    const isolatedChild = run({
+      id: 'isolated-child-after-cleared-legacy',
+      baseRunId: legacyClearedAncestor.id,
+      rootRunId: legacyClearedAncestor.id,
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: {},
+      totalChapters: 2,
+      manifestChapterCount: 102,
+    })
+    const isolatedChapters = [101, 102].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: tightBody,
+      contentFingerprint: String(number).padStart(64, '0'),
+      contentSize: Buffer.byteLength(tightBody, 'utf8'),
+    }))
+    const nonIsolatedChild = run({
+      id: 'non-isolated-child-after-cleared-legacy',
+      baseRunId: legacyClearedAncestor.id,
+      rootRunId: legacyClearedAncestor.id,
+      purpose: 'reference',
+      referenceIsolated: false,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: {},
+      totalChapters: 2,
+      manifestChapterCount: 7,
+    })
+    const nonIsolatedChapters = [6, 7].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: tightBody,
+      contentFingerprint: String(number).padStart(64, '0'),
+      contentSize: Buffer.byteLength(tightBody, 'utf8'),
+    }))
+
+    const cases = [
+      {
+        label: 'baseline healthy empty ancestor packs [101, 102] together without conservative prior reservation',
+        snapshot: isolatedChild,
+        chapters: isolatedChapters,
+        expectedFirstBatch: [101, 102],
+        expectBookBlueprintRead: false,
+        corruptError: undefined as Error | undefined,
+      },
+      {
+        label: 'isolated reference >100 continuation after cleared legacy ancestor',
+        snapshot: isolatedChild,
+        chapters: isolatedChapters,
+        expectedFirstBatch: [101],
+        expectBookBlueprintRead: false,
+        corruptError: new Error("Error invoking remote method 'db:import-run-list-effect-receipts': Error: IMPORT_RUN_RECEIPT_CORRUPT"),
+      },
+      {
+        label: 'non-isolated reference ch 6 continuation after cleared legacy ancestor',
+        snapshot: nonIsolatedChild,
+        chapters: nonIsolatedChapters,
+        expectedFirstBatch: [6],
+        expectBookBlueprintRead: true,
+        corruptError: new Error('IMPORT_RUN_RECEIPT_CORRUPT'),
+      },
+    ]
+
+    const resetCapturedContext = () => {
+      commandMocks.blueprintContext = undefined
+    }
+    const readCapturedChapters = () => commandMocks.blueprintContext?.data.chapters as Array<{ number: number }> | undefined
+
+    for (const testCase of cases) {
+      resetCapturedContext()
+      ipcMocks.invoke.mockClear()
+      const runsById = new Map([
+        [legacyClearedAncestor.id, legacyClearedAncestor],
+        [testCase.snapshot.id, testCase.snapshot],
+      ])
+      ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+        if (channel === 'db:import-run-get') return runsById.get(args[0] as string) ?? null
+        if (channel === 'db:import-run-start-resume') return { success: true, start: { run: testCase.snapshot, execution } }
+        if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+        if (channel === 'db:project-core-get') return compactCore
+        if (channel === 'db:blueprint-get-all') return []
+        if (channel === 'db:import-run-effect-receipt-get') {
+          expect(args[0]).not.toBe(legacyClearedAncestor.id)
+          return null
+        }
+        if (channel === 'db:import-run-list-effect-receipts') {
+          if (testCase.corruptError) throw testCase.corruptError
+          return []
+        }
+        if (channel === 'db:import-run-list-chapters') {
+          const [, after, limit] = args as [string, number, number]
+          return testCase.chapters.filter(chapter => chapter.number > after).slice(0, limit)
+        }
+        if (channel === 'db:import-run-fail') return { success: true, run: { ...testCase.snapshot, status: 'failed' } }
+        throw new Error(`Unexpected channel ${channel}`)
+      })
+
+      const workflow = createImportWorkflow({
+        projectPath: session.projectPath,
+        projectSession: session,
+        run: testCase.snapshot,
+        executionOwner,
+      })
+      const blueprintStep = workflow.steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+
+      await expect(blueprintStep.executor({} as never, context(), callbacks), testCase.label)
+        .rejects.toThrow('stop-after-blueprint-prompt-context')
+
+      expect(
+        readCapturedChapters()?.map(item => item.number),
+        testCase.label,
+      ).toEqual(testCase.expectedFirstBatch)
+      expect(
+        ipcMocks.invoke.mock.calls.some(call => call[1] === 'db:blueprint-get-all'),
+        testCase.label,
+      ).toBe(testCase.expectBookBlueprintRead)
+    }
+
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') {
+        return args[0] === legacyClearedAncestor.id ? legacyClearedAncestor : isolatedChild
+      }
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: isolatedChild, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-list-effect-receipts') throw new Error('PROJECT_SESSION_STALE')
+      if (channel === 'db:import-run-list-chapters') {
+        const [, after, limit] = args as [string, number, number]
+        return isolatedChapters.filter(chapter => chapter.number > after).slice(0, limit)
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...isolatedChild, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    const staleSessionStep = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: isolatedChild,
+      executionOwner,
+    }).steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+    await expect(staleSessionStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow('PROJECT_SESSION_STALE')
+
+    const isolatedCorruptAncestor = run({
+      id: 'isolated-corrupt-ancestor',
+      rootRunId: 'isolated-corrupt-ancestor',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: {},
+      totalChapters: 5,
+      manifestChapterCount: 5,
+    })
+    const failClosedChild = run({
+      id: 'fail-closed-child',
+      baseRunId: isolatedCorruptAncestor.id,
+      rootRunId: isolatedCorruptAncestor.id,
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: {},
+      totalChapters: 1,
+      manifestChapterCount: 6,
+    })
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') {
+        return args[0] === isolatedCorruptAncestor.id ? isolatedCorruptAncestor : failClosedChild
+      }
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: failClosedChild, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-list-effect-receipts') throw new Error('IMPORT_RUN_RECEIPT_CORRUPT')
+      if (channel === 'db:import-run-list-chapters') {
+        const [, after, limit] = args as [string, number, number]
+        return nonIsolatedChapters.filter(chapter => chapter.number > after).slice(0, limit)
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...failClosedChild, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    const failClosedStep = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: failClosedChild,
+      executionOwner,
+    }).steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+    await expect(failClosedStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow('IMPORT_RUN_RECEIPT_CORRUPT')
+  })
+
+  it('walks base_run_id chains deeper than 64 hops and terminates cleanly on cyclic base_run_id references', async () => {
+    const model16k: ModelProfile = {
+      id: 'model-16k-deep-chain',
+      name: 'DeepChain 16K',
+      provider: 'openai',
+      protocol: 'openai',
+      modelName: 'model-16k',
+      apiKey: 'sk-test',
+      baseUrl: 'https://api.example.com/v1',
+      temperature: 0.7,
+      maxTokens: 4096,
+      purposes: ['generation'],
+      capabilities: { contextWindowTokens: 16_384, maxOutputTokens: 4096, reasoning: false, structuredOutput: true, usage: true },
+    }
+    useLLMStore.setState({
+      models: [model16k],
+      defaultModelId: model16k.id,
+      stageModelIds: { planning: model16k.id },
+    })
+
+    const execution = { owner: executionOwner, epoch: 1, expiresAt: Number.MAX_SAFE_INTEGER - 1 }
+    const runsById = new Map<string, ImportRunSnapshot>()
+    const rootId = 'deep-run-0'
+    runsById.set(rootId, run({
+      id: rootId,
+      rootRunId: rootId,
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: false,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: { global: ['done'] },
+      totalChapters: 1,
+      manifestChapterCount: 1,
+    }))
+    for (let hop = 1; hop <= 70; hop += 1) {
+      const id = `deep-run-${hop}`
+      runsById.set(id, run({
+        id,
+        baseRunId: `deep-run-${hop - 1}`,
+        rootRunId: rootId,
+        purpose: 'reference',
+        referenceIsolated: true,
+        skipKnowledge: true,
+        skipStyle: true,
+        skipGlobal: true,
+        skipBlueprints: false,
+        stage: hop === 70 ? 'blueprints' : 'completed',
+        status: hop === 70 ? 'running' : 'completed',
+        completedBatches: {},
+        totalChapters: 1,
+        manifestChapterCount: hop + 1,
+      }))
+    }
+    const leaf = runsById.get('deep-run-70')!
+    const rootGlobalReceipt: ImportRunEffectReceipt = {
+      schemaVersion: IMPORT_RUN_EFFECT_RECEIPT_SCHEMA_VERSION,
+      runId: rootId,
+      effectNamespace: leaf.effectNamespace,
+      effectKey: 'global-facts',
+      stage: 'global',
+      batchId: 'done',
+      kind: 'project-global-facts',
+      payloadHash: 'c'.repeat(64),
+      state: 'committed',
+      payload: {},
+      effectReceipt: {
+        mode: 'reference-isolated',
+        core: {
+          genre: '悬疑',
+          subGenre: '',
+          targetAudience: '',
+          totalChapters: 71,
+          wordsPerChapter: 2000,
+          plotStructure: 'three_act',
+          narrativePov: 'third_limited',
+          goldenFinger: '',
+          globalGuidance: '',
+          coreOutline: '深链根祖先全局设定。'.repeat(620),
+          worldSetting: '',
+          protagonistProfile: '',
+          premise: '',
+          worldbuilding: '',
+          synopsis: '',
+        },
+        characterEntries: [],
+      },
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    }
+    const deepChapterBody = '深链续导正文。'.repeat(360)
+    const leafChapters = [71, 72].map(number => ({
+      number,
+      title: `第${number}章`,
+      content: deepChapterBody,
+      contentFingerprint: String(number).padStart(64, '0'),
+      contentSize: Buffer.byteLength(deepChapterBody, 'utf8'),
+    }))
+    const visitedRunIds: string[] = []
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') {
+        const id = args[0] as string
+        visitedRunIds.push(id)
+        return runsById.get(id) ?? null
+      }
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: leaf, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') {
+        return args[0] === rootId ? [rootGlobalReceipt] : []
+      }
+      if (channel === 'db:import-run-list-chapters') {
+        const [, after, limit] = args as [string, number, number]
+        return leafChapters.filter(chapter => chapter.number > after).slice(0, limit)
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...leaf, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+
+    const deepStep = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: leaf,
+      executionOwner,
+    }).steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+
+    await expect(deepStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow('stop-after-blueprint-prompt-context')
+    expect(visitedRunIds).toContain(rootId)
+    expect((commandMocks.blueprintContext?.data.chapters as Array<{ number: number }>).map(item => item.number)).toEqual([71])
+
+    const cycleA = run({
+      id: 'cycle-a',
+      baseRunId: 'cycle-b',
+      rootRunId: 'cycle-a',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'blueprints',
+      status: 'running',
+      completedBatches: {},
+      totalChapters: 1,
+      manifestChapterCount: 2,
+    })
+    const cycleB = run({
+      id: 'cycle-b',
+      baseRunId: 'cycle-a',
+      rootRunId: 'cycle-a',
+      purpose: 'reference',
+      referenceIsolated: true,
+      skipKnowledge: true,
+      skipStyle: true,
+      skipGlobal: true,
+      skipBlueprints: false,
+      stage: 'completed',
+      status: 'completed',
+      completedBatches: {},
+      totalChapters: 1,
+      manifestChapterCount: 1,
+    })
+    const cycleVisited: string[] = []
+    ipcMocks.invoke.mockImplementation(async (_session, channel: string, ...args: unknown[]) => {
+      if (channel === 'db:import-run-get') {
+        const id = args[0] as string
+        cycleVisited.push(id)
+        return id === 'cycle-b' ? cycleB : cycleA
+      }
+      if (channel === 'db:import-run-start-resume') return { success: true, start: { run: cycleA, execution } }
+      if (channel === 'db:import-run-renew-execution') return { success: true, execution }
+      if (channel === 'db:import-run-effect-receipt-get') return null
+      if (channel === 'db:import-run-list-effect-receipts') return []
+      if (channel === 'db:import-run-list-chapters') {
+        const [, after, limit] = args as [string, number, number]
+        return [{ number: 2, title: '第2章', content: '短正文。', contentFingerprint: '2'.repeat(64), contentSize: 12 }]
+          .filter(chapter => chapter.number > after)
+          .slice(0, limit)
+      }
+      if (channel === 'db:import-run-fail') return { success: true, run: { ...cycleA, status: 'failed' } }
+      throw new Error(`Unexpected channel ${channel}`)
+    })
+    const cycleStep = createImportWorkflow({
+      projectPath: session.projectPath,
+      projectSession: session,
+      run: cycleA,
+      executionOwner,
+    }).steps.find(step => typeof step.name === 'object' && 'key' in step.name && step.name.key === 'import.blueprints')!
+    await expect(cycleStep.executor({} as never, context(), callbacks))
+      .rejects.toThrow('stop-after-blueprint-prompt-context')
+    expect(cycleVisited.filter(id => id === 'cycle-b')).toHaveLength(1)
   })
 })
