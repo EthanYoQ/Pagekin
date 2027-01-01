@@ -5,7 +5,13 @@ import type { ImportGenerationContext, ImportGenerationSlot } from '../../src/sh
 import type { ModelProfile } from '../../src/shared/ipc-channels'
 import { isGenerationModel } from '../../src/shared/model-stage-routing'
 import { sameProviderDirective } from '../../src/shared/reasoning-policy'
-import { REASONING_STAGES, type CreativeStrategy, type GenerationReasoningStage, type ProviderReasoningDirective } from '../../src/shared/reasoning-types'
+import {
+  isGeminiThinkingLevel,
+  REASONING_STAGES,
+  type CreativeStrategy,
+  type GenerationReasoningStage,
+  type ProviderReasoningDirective,
+} from '../../src/shared/reasoning-types'
 import { GenerationRunRepository, type DurableGenerationRun, type GenerationBudgetReceipt } from '../repositories/generation-run-repository'
 import { clickOfRootKey, runIndexOf, type GenerationClick } from '../repositories/generation-run-index'
 import { ImportRunRepository } from '../repositories/import-run-repository'
@@ -46,8 +52,81 @@ function parseJson(raw: string | null | undefined): unknown {
   try { return JSON.parse(raw) } catch { return undefined }
 }
 
+const SILICONFLOW_EFFORTS: ReadonlySet<unknown> = new Set(['off', 'high', 'max'])
+const DEEPSEEK_EFFORTS: ReadonlySet<unknown> = new Set(['low', 'high', 'max'])
+
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(record).every(key => allowed.includes(key))
+}
+
+const DIRECTIVE_VALIDATORS: Readonly<Record<ProviderReasoningDirective['adapter'], (record: Record<string, unknown>) => boolean>> = {
+  'openai-reasoning-effort': record =>
+    hasOnlyKeys(record, ['adapter', 'reasoningEffort'])
+    && typeof record.reasoningEffort === 'string'
+    && record.reasoningEffort.trim().length > 0,
+  'siliconflow-v4-thinking': record =>
+    hasOnlyKeys(record, ['adapter', 'reasoningEffort'])
+    && SILICONFLOW_EFFORTS.has(record.reasoningEffort),
+  'gemini-thinking-budget': record =>
+    hasOnlyKeys(record, ['adapter', 'thinkingBudget'])
+    && isNonNegativeSafeInt(record.thinkingBudget),
+  'openai-thinking-budget': record =>
+    hasOnlyKeys(record, ['adapter', 'thinkingBudget'])
+    && isNonNegativeSafeInt(record.thinkingBudget),
+  'gemini-thinking-level': record =>
+    hasOnlyKeys(record, ['adapter', 'thinkingLevel'])
+    && isGeminiThinkingLevel(record.thinkingLevel),
+  'deepseek-v4-thinking': record => {
+    if (record.thinking === 'disabled') return hasOnlyKeys(record, ['adapter', 'thinking'])
+    return record.thinking === 'enabled'
+      && hasOnlyKeys(record, ['adapter', 'thinking', 'reasoningEffort'])
+      && (record.reasoningEffort === undefined || DEEPSEEK_EFFORTS.has(record.reasoningEffort))
+  },
+}
+
 function isDirectiveRecord(value: unknown): value is ProviderReasoningDirective {
-  return typeof value === 'object' && value !== null && 'adapter' in value && typeof value.adapter === 'string'
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (typeof record.adapter !== 'string' || !Object.hasOwn(DIRECTIVE_VALIDATORS, record.adapter)) return false
+  return DIRECTIVE_VALIDATORS[record.adapter as ProviderReasoningDirective['adapter']](record)
+}
+
+function parsePersistedReasoning(rawUsage: unknown): {
+  reasoning: ProviderReasoningDirective | null
+  omitted: ProviderReasoningDirective[]
+  stage?: GenerationReasoningStage
+  unreadable: boolean
+} {
+  const parsed = typeof rawUsage === 'string' ? parseJson(rawUsage) : undefined
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { reasoning: null, omitted: [], unreadable: true }
+  }
+  const usage = parsed as Record<string, unknown>
+  let reasoning: ProviderReasoningDirective | null = null
+  if (usage.reasoning !== undefined && usage.reasoning !== null) {
+    if (!isDirectiveRecord(usage.reasoning)) return { reasoning: null, omitted: [], unreadable: true }
+    reasoning = usage.reasoning
+  }
+  const omitted: ProviderReasoningDirective[] = []
+  if (usage.omittedReasoning !== undefined) {
+    if (!Array.isArray(usage.omittedReasoning)) return { reasoning: null, omitted: [], unreadable: true }
+    for (const directive of usage.omittedReasoning) {
+      if (!isDirectiveRecord(directive)) return { reasoning: null, omitted: [], unreadable: true }
+      pushUniqueDirective(omitted, directive)
+    }
+  }
+  const replayTask = usage.replayTask
+  const rawStage = replayTask && typeof replayTask === 'object' && !Array.isArray(replayTask)
+    ? (replayTask as Record<string, unknown>).reasoningStage
+    : undefined
+  const stage = typeof rawStage === 'string' && REASONING_STAGES.includes(rawStage as GenerationReasoningStage)
+    ? rawStage as GenerationReasoningStage
+    : undefined
+  return { reasoning, omitted, stage, unreadable: false }
 }
 
 export class ImportGeneration {
@@ -77,7 +156,9 @@ export class ImportGeneration {
     const parsed = parseJson(this.db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(attemptId) as string | undefined)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
     const usage = parsed as Record<string, unknown>
+    if (usage.omittedReasoning !== undefined && !Array.isArray(usage.omittedReasoning)) return
     const existing = Array.isArray(usage.omittedReasoning) ? usage.omittedReasoning.filter(isDirectiveRecord) : []
+    if (Array.isArray(usage.omittedReasoning) && existing.length !== usage.omittedReasoning.length) return
     const merged: ProviderReasoningDirective[] = [...existing]
     for (const directive of directives) pushUniqueDirective(merged, directive)
     if (Array.isArray(usage.omittedReasoning) && merged.length === existing.length) return
@@ -105,23 +186,21 @@ export class ImportGeneration {
     let observedRejected = false
     let observedRejectedStage: GenerationReasoningStage | undefined
     let unreadable = false
+    let corruptDirective = false
     for (let index = attemptIds.length - 1; index >= 0; index -= 1) {
       const attemptId = attemptIds[index]!
       let receipt
       try { receipt = this.runs.receipt(attemptId, budget) } catch { unreadable = true; continue }
-      const row = this.db.prepare(
-        "SELECT json_extract(usage_receipt_json,'$.reasoning') AS reasoning, json_extract(usage_receipt_json,'$.omittedReasoning') AS omitted, json_extract(usage_receipt_json,'$.replayTask.reasoningStage') AS stage FROM generation_attempts WHERE attempt_id=?",
-      ).get(attemptId) as { reasoning: string | null; omitted: string | null; stage: string | null } | undefined
-      const parsedRaw = parseJson(row?.reasoning)
-      const parsedReasoning = isDirectiveRecord(parsedRaw) ? parsedRaw : null
-      const parsedOmitted = parseJson(row?.omitted)
-      if (Array.isArray(parsedOmitted)) {
-        for (const directive of parsedOmitted) {
-          if (isDirectiveRecord(directive)) pushUniqueDirective(rejectedDirectives, directive)
-        }
+      const rawUsage = this.db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(attemptId)
+      const persisted = parsePersistedReasoning(rawUsage)
+      if (persisted.unreadable) {
+        unreadable = true
+        corruptDirective = true
+        continue
       }
-      const parsedStage = row?.stage && REASONING_STAGES.includes(row.stage as GenerationReasoningStage)
-        ? row.stage as GenerationReasoningStage : undefined
+      for (const directive of persisted.omitted) pushUniqueDirective(rejectedDirectives, directive)
+      const parsedReasoning = persisted.reasoning
+      const parsedStage = persisted.stage
       if (receipt.failureCode === REASONING_REJECTED) {
         observedRejected = true
         observedRejectedStage ??= parsedStage
@@ -141,7 +220,17 @@ export class ImportGeneration {
         latest = { reasoning: parsedReasoning, reasoningStage: parsedStage, reasoningTokens }
       }
     }
-    return { latest, executedDirectives, observedNullReasoning, maxReasoningTokens, rejectedDirectives, observedRejected, observedRejectedStage, unreadable }
+    return {
+      latest,
+      executedDirectives,
+      observedNullReasoning,
+      maxReasoningTokens,
+      rejectedDirectives,
+      observedRejected,
+      observedRejectedStage,
+      unreadable,
+      corruptDirective,
+    }
   }
   private reasoningEvidenceFor(run: DurableGenerationRun) {
     const slot = this.context(run).slot
@@ -179,6 +268,7 @@ export class ImportGeneration {
     }
     const direct = this.readRunAttemptReasoning(attemptIdsByRun.get(run.runId) ?? [], budget)
     let unreadable = direct.unreadable
+    let corruptDirective = direct.corruptDirective
     mergeRejected(direct.rejectedDirectives)
     mergeExecuted(direct.executedDirectives, direct.observedNullReasoning)
     let maxReasoningTokens = direct.maxReasoningTokens
@@ -203,11 +293,8 @@ export class ImportGeneration {
       if (!priorAttemptIds?.length) continue
       const found = this.readRunAttemptReasoning(priorAttemptIds, budget)
       if (found.unreadable) unreadable = true
+      if (found.corruptDirective) corruptDirective = true
       mergeRejected(found.rejectedDirectives)
-      if (found.observedRejected) {
-        observedRejected = true
-        rejectedStage ??= found.observedRejectedStage
-      }
       const sameSlot = prior.binding.sourceManifest.importSlotKey === slotKey
       const sameStage = sameSlot || (
         IMPORT_OPERATIONS.has(String(prior.binding.sourceManifest.operation))
@@ -219,6 +306,10 @@ export class ImportGeneration {
         })()
       )
       if (!sameStage) continue
+      if (found.observedRejected) {
+        observedRejected = true
+        rejectedStage ??= found.observedRejectedStage
+      }
       mergeExecuted(found.executedDirectives, found.observedNullReasoning)
       if (found.maxReasoningTokens !== null) {
         maxReasoningTokens = maxReasoningTokens === null ? found.maxReasoningTokens : Math.max(maxReasoningTokens, found.maxReasoningTokens)
@@ -238,6 +329,7 @@ export class ImportGeneration {
         rejectedDirectives,
         reasoningStage: resolved.reasoningStage ?? defaultStage,
         unreadable,
+        corruptDirective,
       }
     }
     return {
@@ -249,6 +341,7 @@ export class ImportGeneration {
       rejectedDirectives,
       reasoningStage: rejectedStage ?? defaultStage,
       unreadable,
+      corruptDirective,
     }
   }
   modelTransition(
@@ -260,6 +353,9 @@ export class ImportGeneration {
       return this.modelRemoved(run) ? { kind: 'previous-model-removed' } : { kind: 'unchanged' }
     }
     const evidence = this.reasoningEvidenceFor(run)
+    if (evidence.corruptDirective) {
+      throw new Error('GENERATION_LEDGER_UNREADABLE')
+    }
     const rejectedReasoningDirectives = [...evidence.rejectedDirectives]
     if (this.rejectedDirectivesForModel) {
       const previousModelId = (run.binding.sourceManifest.modelReceipt as { modelId?: string } | undefined)?.modelId
@@ -331,7 +427,9 @@ export class ImportGeneration {
       && budget.attempts.every(attempt => this.readable(attempt.attemptId, budget))
   }
   private readable(attemptId: string, budget: GenerationBudgetReceipt): boolean {
-    try { this.runs.receipt(attemptId, budget); return true } catch { return false }
+    try { this.runs.receipt(attemptId, budget) } catch { return false }
+    const rawUsage = this.db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?').pluck().get(attemptId)
+    return !parsePersistedReasoning(rawUsage).unreadable
   }
   private attemptIds(run: DurableGenerationRun): string[] {
     return this.db.prepare('SELECT attempt_id FROM generation_attempts WHERE run_id=? ORDER BY rowid').pluck().all(run.runId) as string[]

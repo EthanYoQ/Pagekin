@@ -18,6 +18,7 @@ import {
   blueprintEffect,
   blueprintSlot,
   commitSlot,
+  globalEffect,
   importGenerationFixture,
   model,
   openSlot,
@@ -26,6 +27,7 @@ import {
   runStyle,
   stageSelection,
   stop,
+  styleEffect,
   type ImportGenerationFixture,
 } from './import-generation-fixture'
 
@@ -3033,4 +3035,221 @@ it('#1651 CodeRabbit r5115578719 有预算蓝图 length 槽位先 read 再 begin
   })
   expect(replayed.outcome.status).toBe('completed')
   expect(fStopControl.spy).not.toHaveBeenCalled()
+}, 60_000)
+
+it('#1651 R7 P2-1 同根 global 阶段的 REASONING_REJECTED 不污染未派发 blueprints 的观察基线与阶段，但仍保留跨阶段拒收黑名单', async () => {
+  const f = importGenerationFixture(cleanup, 1, stop, {
+    ensureReady: vi.fn(async () => ({
+      kind: 'verified' as const,
+      mapping: {
+        adapter: 'openai-reasoning-effort' as const,
+        supportedEfforts: ['off', 'low', 'medium', 'high'] as const,
+        providerValues: { off: 'off', low: 'low', medium: 'medium', high: 'high' },
+      },
+    })),
+    quarantineDirective: vi.fn(),
+    invalidateNegativeCache: vi.fn(),
+  })
+  const thinker: ModelProfile = {
+    ...model,
+    id: 'thinker-r7-cross-stage-reject',
+    name: '跨阶段拒收隔离思考模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-r7-cross-stage',
+    baseUrl: 'https://relay-r7-stage.invalid/v1',
+    maxTokens: 4096,
+    temperature: 0.7,
+    reasoningOverride: 'low',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'medium', 'high'],
+      providerValues: { off: 'off', low: 'low', medium: 'medium', high: 'high' },
+    },
+    capabilities: {
+      contextWindowTokens: 65536,
+      maxOutputTokens: 4096,
+      reasoning: true,
+      structuredOutput: true,
+      usage: true,
+    },
+  }
+  const owner = f.openOwner('epoch-r7-cross-stage-reject', only(thinker))
+  const exec1 = ImportRunRepository.startOrResume(RUN, '跨阶段拒收执行器').execution
+
+  let globalCalls = 0
+  f.current.dispatch = async (request, options) => {
+    globalCalls += 1
+    if (globalCalls === 1) throw new Error('GENERATION_REASONING_REJECTED')
+    return stop(request, options)
+  }
+  const globalSlot: ImportGenerationSlot = { runId: RUN, stage: 'global', batchId: 'done' }
+  const globalRun = beginImport(owner, globalSlot, exec1, thinker.id)
+  const globalDone = await owner.executeImportGeneration({
+    execution: exec1,
+    handle: globalRun.handle,
+    ordinal: 0,
+    task: {
+      purpose: 'import-global',
+      output: 'structured-data',
+      reasoningStage: 'planning',
+      messages: [{ role: 'user', content: '全局设定' }],
+    },
+  })
+  expect(globalDone.outcome.status).toBe('completed')
+  expect(globalCalls).toBe(2)
+  commitSlot(f, globalSlot, exec1, globalEffect(f, RUN)(globalRun.handle), owner)
+  ImportRunRepository.advanceStage(RUN, 'global', 'style', exec1)
+
+  f.current.dispatch = stop
+  const styleSlot: ImportGenerationSlot = { runId: RUN, stage: 'style', batchId: 'done' }
+  const styleRun = beginImport(owner, styleSlot, exec1, thinker.id, {
+    parentRootActionId: globalRun.handle.rootActionId,
+  })
+  await owner.executeImportGeneration({
+    execution: exec1,
+    handle: styleRun.handle,
+    ordinal: 0,
+    task: {
+      purpose: 'import-style',
+      output: 'visible-text',
+      reasoningStage: 'review',
+      messages: [{ role: 'user', content: '文风分析' }],
+    },
+  })
+  commitSlot(f, styleSlot, exec1, styleEffect(styleRun.handle), owner)
+  ImportRunRepository.advanceStage(RUN, 'style', 'blueprints', exec1)
+
+  thinker.reasoningOverride = 'high'
+  const singleSlot = blueprintSlot(RUN, f.chapters)
+  const bpRun = beginImport(owner, singleSlot, exec1, thinker.id, {
+    parentRootActionId: globalRun.handle.rootActionId,
+  })
+  expect(bpRun.handle.rootActionId).toBe(globalRun.handle.rootActionId)
+  expect(f.db.prepare('SELECT COUNT(*) FROM generation_attempts WHERE run_id=?').pluck().get(bpRun.handle.runId)).toBe(0)
+
+  const repo = new GenerationRunRepository(() => f.db)
+  const storedBp = repo.get(bpRun.handle.runId)
+  const imports = new ImportGeneration(f.db, repo, storedBp.binding.projectId, () => true, () => false, only(thinker))
+
+  thinker.temperature = 0.5
+  thinker.reasoningOverride = 'off'
+  expect(imports.modelTransition(storedBp, thinker.id, true)).toEqual({ kind: 'unchanged' })
+  const sameRootRetry = beginImport(owner, singleSlot, exec1, thinker.id)
+  expect(sameRootRetry.handle.rootActionId).toBe(globalRun.handle.rootActionId)
+
+  f.db.prepare("UPDATE project_core SET creative_strategy='fluent-drafting' WHERE id='main'").run()
+  thinker.reasoningOverride = 'auto'
+  expect(imports.modelTransition(repo.get(sameRootRetry.handle.runId), thinker.id, true)).toEqual({ kind: 'unchanged' })
+
+  thinker.temperature = 0.7
+  thinker.reasoningOverride = 'high'
+  const bpHighRun = beginImport(owner, singleSlot, exec1, thinker.id)
+  expect(bpHighRun.handle.rootActionId).toBe(globalRun.handle.rootActionId)
+  f.current.dispatch = lengthTruncated
+  await owner.executeImportGeneration({ execution: exec1, handle: bpHighRun.handle, ordinal: 0, task: blueprintTask })
+
+  const storedBpHigh = repo.get(bpHighRun.handle.runId)
+  thinker.reasoningOverride = 'low'
+  expect(imports.modelTransition(storedBpHigh, thinker.id, true)).toEqual({ kind: 'unchanged' })
+
+  thinker.reasoningOverride = 'off'
+  expect(imports.modelTransition(storedBpHigh, thinker.id, true)).toEqual({
+    kind: 'capacity-upgraded',
+    modelId: thinker.id,
+    reason: 'reasoning-reduced',
+  })
+}, 60_000)
+
+it('#1651 R7 P2-2 持久化账本中损坏的 reasoning 或 omittedReasoning 指令 fail-closed 抛 GENERATION_LEDGER_UNREADABLE，不崩溃也不放行', async () => {
+  const f = importGenerationFixture(cleanup, 1)
+  const thinker: ModelProfile = {
+    ...model,
+    id: 'thinker-r7-corrupt-directive',
+    name: '损坏指令思考模型',
+    provider: 'custom',
+    protocol: 'openai',
+    modelName: 'thinker-r7-corrupt',
+    baseUrl: 'https://relay-r7-corrupt.invalid/v1',
+    maxTokens: 4096,
+    reasoningOverride: 'high',
+    reasoningMapping: {
+      adapter: 'openai-reasoning-effort',
+      supportedEfforts: ['off', 'low', 'medium', 'high'],
+      providerValues: { off: 'off', low: 'low', medium: 'medium', high: 'high' },
+    },
+    capabilities: {
+      contextWindowTokens: 65536,
+      maxOutputTokens: 4096,
+      reasoning: true,
+      structuredOutput: true,
+      usage: true,
+    },
+  }
+  const large = makeLargeModel({ id: 'large-r7-corrupt-directive' })
+  const owner = f.openOwner('epoch-r7-corrupt-directive', only(thinker, large))
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const singleSlot = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+
+  const exec1 = ImportRunRepository.startOrResume(RUN, '损坏指令测试执行器').execution
+  const firstRun = beginImport(owner, singleSlot, exec1, thinker.id)
+  await owner.executeImportGeneration({ execution: exec1, handle: firstRun.handle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+
+  const attemptId = f.db.prepare('SELECT attempt_id FROM generation_attempts WHERE run_id=?')
+    .pluck().get(firstRun.handle.runId) as string
+  const originalUsageJson = f.db.prepare('SELECT usage_receipt_json FROM generation_attempts WHERE attempt_id=?')
+    .pluck().get(attemptId) as string
+  const originalUsage = JSON.parse(originalUsageJson) as Record<string, unknown>
+
+  const repo = new GenerationRunRepository(() => f.db)
+  const storedRun = repo.get(firstRun.handle.runId)
+  const imports = new ImportGeneration(f.db, repo, storedRun.binding.projectId, () => true, () => false, only(thinker, large))
+
+  const exec2 = ImportRunRepository.startOrResume(RUN, '损坏指令续跑').execution
+  thinker.reasoningOverride = 'off'
+
+  const setUsage = (patch: Record<string, unknown>) => {
+    const next = { ...originalUsage, ...patch }
+    f.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?')
+      .run(JSON.stringify(next), attemptId)
+  }
+
+  const corruptReasoningCases: unknown[] = [
+    { adapter: 'openai-reasoning-effort' },
+    { adapter: 'openai-reasoning-effort', reasoningEffort: '   ' },
+    { adapter: 'unknown-adapter', reasoningEffort: 'high' },
+    { adapter: 'openai-thinking-budget', thinkingBudget: -1 },
+    { adapter: 'gemini-thinking-level', thinkingLevel: 'ultra' },
+    { adapter: 'siliconflow-v4-thinking', reasoningEffort: 'low' },
+    { adapter: 'deepseek-v4-thinking', thinking: 'disabled', reasoningEffort: 'high' },
+    'invalid-scalar',
+  ]
+  for (const badReasoning of corruptReasoningCases) {
+    setUsage({ reasoning: badReasoning })
+    expect(() => imports.modelTransition(storedRun, thinker.id, true)).toThrow('GENERATION_LEDGER_UNREADABLE')
+    expect(() => beginImport(owner, singleSlot, exec2, thinker.id)).toThrow('GENERATION_LEDGER_UNREADABLE')
+    expect(() => beginImport(owner, singleSlot, exec2, large.id)).toThrow('GENERATION_LEDGER_UNREADABLE')
+  }
+
+  const corruptOmittedCases: unknown[] = [
+    [{ adapter: 'openai-reasoning-effort' }],
+    [{ adapter: 'unknown-adapter' }],
+    'not-an-array',
+    null,
+  ]
+  for (const badOmitted of corruptOmittedCases) {
+    setUsage({ omittedReasoning: badOmitted })
+    expect(() => imports.modelTransition(storedRun, thinker.id, true)).toThrow('GENERATION_LEDGER_UNREADABLE')
+    expect(() => beginImport(owner, singleSlot, exec2, thinker.id)).toThrow('GENERATION_LEDGER_UNREADABLE')
+  }
+
+  f.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?')
+    .run(originalUsageJson, attemptId)
+  expect(imports.modelTransition(storedRun, thinker.id, true)).toEqual({
+    kind: 'capacity-upgraded',
+    modelId: thinker.id,
+    reason: 'reasoning-reduced',
+  })
 }, 60_000)
