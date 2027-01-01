@@ -106,14 +106,25 @@ export function formatDifferingFieldsLabel(
   )
 }
 
+export function identityShortId(characterId: string): string {
+  return characterId.slice(-8)
+}
+
 function formatMatchIdentityLabels(
   matches: MaterialGroupMatchClues,
   text: LocalizedText,
+  allIdentities?: readonly MaterialGroupMatchIdentity[],
 ): { resolvedNames: string[]; candidateNames: string[] } {
-  const all = [...matches.resolved, ...matches.candidates]
+  const scopeById = new Map<string, MaterialGroupMatchIdentity>()
+  for (const entry of allIdentities ?? []) {
+    if (entry.name.trim()) scopeById.set(entry.characterId, entry)
+  }
+  for (const entry of [...matches.resolved, ...matches.candidates]) {
+    if (entry.name.trim()) scopeById.set(entry.characterId, entry)
+  }
   const nameCounts = new Map<string, number>()
   const nameRoleCounts = new Map<string, number>()
-  for (const entry of all) {
+  for (const entry of scopeById.values()) {
     const nameKey = entry.name.trim()
     nameCounts.set(nameKey, (nameCounts.get(nameKey) ?? 0) + 1)
     const roleKey = tryNormalizeCharacterRole(entry.role) ?? ''
@@ -121,35 +132,29 @@ function formatMatchIdentityLabels(
     nameRoleCounts.set(compositeKey, (nameRoleCounts.get(compositeKey) ?? 0) + 1)
   }
 
-  const nameSeen = new Map<string, number>()
-  const nameRoleSeen = new Map<string, number>()
   const formatEntry = (entry: MaterialGroupMatchIdentity): string => {
     const name = entry.name.trim()
-    const nameOrdinal = (nameSeen.get(name) ?? 0) + 1
-    nameSeen.set(name, nameOrdinal)
     if ((nameCounts.get(name) ?? 0) <= 1) return name
 
     const normalizedRole = tryNormalizeCharacterRole(entry.role)
-    const compositeKey = `${name}\0${normalizedRole ?? ''}`
-    const roleOrdinal = (nameRoleSeen.get(compositeKey) ?? 0) + 1
-    nameRoleSeen.set(compositeKey, roleOrdinal)
-
+    const shortId = identityShortId(entry.characterId)
     if (!normalizedRole) {
       return text(
-        `${name}（第 ${nameOrdinal} 位）`,
-        `${name} (#${nameOrdinal})`,
-        `${name}（${nameOrdinal}人目）`,
+        `${name}（${shortId}）`,
+        `${name} (${shortId})`,
+        `${name}（${shortId}）`,
       )
     }
     const { zhCN, enUS, jaJP } = CHARACTER_ROLE_LABELS[normalizedRole]
     const role = text(zhCN, enUS, jaJP)
+    const compositeKey = `${name}\0${normalizedRole}`
     if ((nameRoleCounts.get(compositeKey) ?? 0) === 1) {
       return text(`${name}（${role}）`, `${name} (${role})`, `${name}（${role}）`)
     }
     return text(
-      `${name}（${role} · 第 ${roleOrdinal} 位）`,
-      `${name} (${role} #${roleOrdinal})`,
-      `${name}（${role}・${roleOrdinal}人目）`,
+      `${name}（${role} · ${shortId}）`,
+      `${name} (${role} · ${shortId})`,
+      `${name}（${role}・${shortId}）`,
     )
   }
 
@@ -162,8 +167,9 @@ function formatMatchIdentityLabels(
 export function formatExistingMatchClue(
   matches: MaterialGroupMatchClues,
   text: LocalizedText,
+  allIdentities?: readonly MaterialGroupMatchIdentity[],
 ): string {
-  const { resolvedNames, candidateNames } = formatMatchIdentityLabels(matches, text)
+  const { resolvedNames, candidateNames } = formatMatchIdentityLabels(matches, text, allIdentities)
   if (resolvedNames.length > 0 && candidateNames.length > 0) {
     return text(
       `匹配已有角色：${resolvedNames.join('、')}；可能匹配：${candidateNames.join('、')}`,

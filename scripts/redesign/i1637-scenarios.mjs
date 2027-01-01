@@ -109,7 +109,7 @@ export const I1637_SCENARIOS = {
       await toolbar.waitFor({ state: 'visible', timeout: 15_000 })
       const initialToolbarText = await toolbar.innerText()
       assert.match(initialToolbarText, /同名角色共 6 组 · 已选 1 组，待决定 5 组/u)
-      assert.match(initialToolbarText, /1 组匹配已有角色/u)
+      assert.match(initialToolbarText, /1 组可能匹配已有角色/u)
       assert.match(initialToolbarText, /5 组有内容差异/u)
 
       const primaryCount = await card.locator('.pi-btn--primary').count()

@@ -76,32 +76,48 @@ describe('material-group-clues', () => {
       identical: false,
       hasMatch: true,
       items: [
-        item({ selectionKey: '1:1:c2', resolution: { status: 'ambiguous', candidateIds: ['id-1', 'id-2'] } }),
-        item({ selectionKey: '1:2:c2', resolution: { status: 'ambiguous', candidateIds: ['id-2'] } }),
+        item({ selectionKey: '1:1:c2', resolution: { status: 'ambiguous', candidateIds: ['char-0000-bbbb2222', 'char-0000-aaaa1111'] } }),
+        item({ selectionKey: '1:2:c2', resolution: { status: 'ambiguous', candidateIds: ['char-0000-aaaa1111'] } }),
       ],
     }
-    const sameRoleMatches = groupExistingMatches(allAmbiguousSameRoleGroup, [
-      { characterId: 'id-1', name: '林岚', role: 'supporting' },
-      { characterId: 'id-2', name: '林岚', role: 'supporting' },
-    ])
+    const sameRoleIdentities = [
+      { characterId: 'char-0000-aaaa1111', name: '林岚', role: 'supporting' },
+      { characterId: 'char-0000-bbbb2222', name: '林岚', role: 'supporting' },
+    ]
+    const sameRoleMatches = groupExistingMatches(allAmbiguousSameRoleGroup, sameRoleIdentities)
     expect(sameRoleMatches).toEqual({
       resolved: [],
       candidates: [
-        { characterId: 'id-1', name: '林岚', role: 'supporting' },
-        { characterId: 'id-2', name: '林岚', role: 'supporting' },
+        { characterId: 'char-0000-bbbb2222', name: '林岚', role: 'supporting' },
+        { characterId: 'char-0000-aaaa1111', name: '林岚', role: 'supporting' },
       ],
     })
-    expect(formatExistingMatchClue(sameRoleMatches, zhText)).toBe('可能匹配已有角色：林岚（配角 · 第 1 位）、林岚（配角 · 第 2 位）')
-    expect(formatExistingMatchClue(sameRoleMatches, enText)).toBe('Possible existing match: 林岚 (Supporting character #1), 林岚 (Supporting character #2)')
-    expect(formatExistingMatchClue(sameRoleMatches, jaText)).toBe('既存の人物候補：林岚（脇役・1人目）、林岚（脇役・2人目）')
+    expect(formatExistingMatchClue(sameRoleMatches, zhText, sameRoleIdentities)).toBe('可能匹配已有角色：林岚（配角 · bbbb2222）、林岚（配角 · aaaa1111）')
+    expect(formatExistingMatchClue(sameRoleMatches, enText, sameRoleIdentities)).toBe('Possible existing match: 林岚 (Supporting character · bbbb2222), 林岚 (Supporting character · aaaa1111)')
+    expect(formatExistingMatchClue(sameRoleMatches, jaText, sameRoleIdentities)).toBe('既存の人物候補：林岚（脇役・bbbb2222）、林岚（脇役・aaaa1111）')
 
-    const noRoleMatches = groupExistingMatches(allAmbiguousSameRoleGroup, [
-      { characterId: 'id-1', name: '林岚' },
-      { characterId: 'id-2', name: '林岚' },
-    ])
-    expect(formatExistingMatchClue(noRoleMatches, zhText)).toBe('可能匹配已有角色：林岚（第 1 位）、林岚（第 2 位）')
-    expect(formatExistingMatchClue(noRoleMatches, enText)).toBe('Possible existing match: 林岚 (#1), 林岚 (#2)')
-    expect(formatExistingMatchClue(noRoleMatches, jaText)).toBe('既存の人物候補：林岚（1人目）、林岚（2人目）')
+    const singleMatchedSameRole: MaterialCharacterGroup = {
+      selectionKey: '1:1:c4',
+      identical: false,
+      hasMatch: true,
+      items: [
+        item({ selectionKey: '1:1:c4', resolution: { status: 'resolved', characterId: 'char-0000-bbbb2222' } }),
+        item({ selectionKey: '1:2:c4', resolution: { status: 'unresolved', candidateIds: [] } }),
+      ],
+    }
+    const singleMatched = groupExistingMatches(singleMatchedSameRole, sameRoleIdentities)
+    expect(formatExistingMatchClue(singleMatched, zhText, sameRoleIdentities)).toBe('匹配已有角色：林岚（配角 · bbbb2222）')
+    expect(formatExistingMatchClue(singleMatched, enText, sameRoleIdentities)).toBe('Matches existing: 林岚 (Supporting character · bbbb2222)')
+    expect(formatExistingMatchClue(singleMatched, jaText, sameRoleIdentities)).toBe('既存の人物に一致：林岚（脇役・bbbb2222）')
+
+    const noRoleIdentities = [
+      { characterId: 'char-0000-aaaa1111', name: '林岚' },
+      { characterId: 'char-0000-bbbb2222', name: '林岚' },
+    ]
+    const noRoleMatches = groupExistingMatches(allAmbiguousSameRoleGroup, noRoleIdentities)
+    expect(formatExistingMatchClue(noRoleMatches, zhText, noRoleIdentities)).toBe('可能匹配已有角色：林岚（bbbb2222）、林岚（aaaa1111）')
+    expect(formatExistingMatchClue(noRoleMatches, enText, noRoleIdentities)).toBe('Possible existing match: 林岚 (bbbb2222), 林岚 (aaaa1111)')
+    expect(formatExistingMatchClue(noRoleMatches, jaText, noRoleIdentities)).toBe('既存の人物候補：林岚（bbbb2222）、林岚（aaaa1111）')
 
     const twoResolvedSameNameGroup: MaterialCharacterGroup = {
       selectionKey: '1:1:c3',

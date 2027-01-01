@@ -330,6 +330,8 @@ describe('materialCharacterGroups single-chunk and mixed-chunk aggregation', () 
       decidedCount: 1,
       pendingCount: 5,
       pendingWithMatchCount: 1,
+      pendingWithConfirmedMatchCount: 1,
+      pendingWithPossibleMatchCount: 0,
       pendingWithDiffCount: 5,
     })
     expect(pendingMaterialGroups(batch, initial, groups).map(group => group.items[0]!.fields.name)).toEqual([
@@ -394,6 +396,8 @@ describe('materialCharacterGroups single-chunk and mixed-chunk aggregation', () 
       decidedCount: 3,
       pendingCount: 3,
       pendingWithMatchCount: 1,
+      pendingWithConfirmedMatchCount: 1,
+      pendingWithPossibleMatchCount: 0,
       pendingWithDiffCount: 3,
     })
 
@@ -404,6 +408,8 @@ describe('materialCharacterGroups single-chunk and mixed-chunk aggregation', () 
       decidedCount: 6,
       pendingCount: 0,
       pendingWithMatchCount: 0,
+      pendingWithConfirmedMatchCount: 0,
+      pendingWithPossibleMatchCount: 0,
       pendingWithDiffCount: 0,
     })
     expect(batchMerged.materialGroups?.find(item => item.selectionKey === chenGroup.selectionKey)?.mode).toBe('separate')

@@ -1195,3 +1195,111 @@ it('同名已有角色按 characterId 区分展示，不因显示名相同隐藏
   ])
   expect(host.querySelector('.proposal-group-clue[data-kind="match"]')?.textContent).toBe('匹配已有角色：林岚（主角）；可能匹配：林岚（配角）')
 })
+
+it('同名同定位已有角色按采纳下拉框一致的 ID 后缀区分，不随候选顺序错位', async () => {
+  const batch: CharacterProposalBatch = {
+    proposalBatchId: 'cpb:same-name-same-role-id-suffix',
+    revision: 1,
+    status: 'pending-approval',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run-same-role-id' },
+      artifacts: [{ artifactId: 'a', revision: 1, textHash: 'h' }],
+    },
+    items: [
+      {
+        selectionKey: '1:1:c1',
+        sourceId: '1:1',
+        fields: { name: '林岚', role: 'supporting', background: '旧港调查员' },
+        relationships: [],
+        resolution: { status: 'ambiguous', candidateIds: ['char-0000-bbbb2222', 'char-0000-aaaa1111'] },
+      },
+      {
+        selectionKey: '1:2:c1',
+        sourceId: '1:2',
+        fields: { name: '林岚', role: 'supporting', background: '北堤记录员' },
+        relationships: [],
+        resolution: { status: 'ambiguous', candidateIds: ['char-0000-aaaa1111'] },
+      },
+    ],
+  }
+  await renderMaterial(batch, [
+    { characterId: 'char-0000-aaaa1111', name: '林岚', role: 'supporting' },
+    { characterId: 'char-0000-bbbb2222', name: '林岚', role: 'supporting' },
+  ])
+  expect(host.querySelector('.proposal-group-clue[data-kind="match"]')?.textContent)
+    .toBe('可能匹配已有角色：林岚（配角 · bbbb2222）、林岚（配角 · aaaa1111）')
+
+  await changeMaterialMode('merge')
+  const adoptSelect = host.querySelector<HTMLSelectElement>('select[aria-label^="采用方式"]')!
+  const optionTexts = [...adoptSelect.options].map(option => option.textContent)
+  expect(optionTexts).toContain('林岚 · 配角 · aaaa1111')
+  expect(optionTexts).toContain('林岚 · 配角 · bbbb2222')
+})
+
+it('工具栏在中英日三语准确区分可能匹配与确定匹配已有角色', async () => {
+  const possibleOnlyBatch: CharacterProposalBatch = {
+    proposalBatchId: 'cpb:possible-match-toolbar',
+    revision: 1,
+    status: 'pending-approval',
+    source: {
+      kind: 'generation',
+      inputKind: 'planning-material',
+      handle: { projectId: 'p', epoch: 'e', rootActionId: 'r', runId: 'run-possible-only' },
+      artifacts: [{ artifactId: 'a', revision: 1, textHash: 'h' }],
+    },
+    items: [
+      { selectionKey: '1:1:c1', sourceId: '1:1', fields: { name: '林岚', role: 'protagonist', background: '旧港调查员' }, relationships: [], resolution: { status: 'unresolved', candidateIds: ['heroine'] } },
+      { selectionKey: '1:2:c1', sourceId: '1:2', fields: { name: '林岚', role: 'protagonist', background: '灯塔夜访者' }, relationships: [], resolution: { status: 'unresolved', candidateIds: ['heroine'] } },
+      { selectionKey: '1:1:c2', sourceId: '1:1', fields: { name: '陈九', role: 'supporting', background: '当铺掌柜' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+      { selectionKey: '1:2:c2', sourceId: '1:2', fields: { name: '陈九', role: 'antagonist', background: '码头暗桩' }, relationships: [], resolution: { status: 'unresolved', candidateIds: [] } },
+    ],
+  }
+  await renderMaterial(possibleOnlyBatch)
+  const readClue = () => host.querySelector('.proposal-group-toolbar-clue')?.textContent ?? ''
+  expect(readClue()).toBe('待决定组中 1 组可能匹配已有角色、2 组有内容差异，建议重点核对')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={possibleOnlyBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(readClue()).toBe('1 pending group may match existing characters and 2 have differing details. Review carefully.')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={possibleOnlyBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(readClue()).toBe('未決定のうち既存の人物候補がある組が1件、内容に差分がある組が2件あります。重点的に確認してください')
+
+  const mixedMatchBatch: CharacterProposalBatch = {
+    ...possibleOnlyBatch,
+    proposalBatchId: 'cpb:mixed-match-toolbar',
+    items: [
+      { selectionKey: '1:1:c1', sourceId: '1:1', fields: { name: '林岚', role: 'protagonist', background: '旧港调查员' }, relationships: [], resolution: { status: 'resolved', characterId: 'heroine' } },
+      { selectionKey: '1:2:c1', sourceId: '1:2', fields: { name: '林岚', role: 'protagonist', background: '旧港调查员' }, relationships: [], resolution: { status: 'resolved', characterId: 'heroine' } },
+      { selectionKey: '1:1:c2', sourceId: '1:1', fields: { name: '小岚', role: 'supporting', background: '灯塔守夜人' }, relationships: [], resolution: { status: 'unresolved', candidateIds: ['sidekick'] } },
+      { selectionKey: '1:2:c2', sourceId: '1:2', fields: { name: '小岚', role: 'supporting', background: '灯塔守夜人' }, relationships: [], resolution: { status: 'unresolved', candidateIds: ['sidekick'] } },
+    ],
+  }
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'zh-CN', interfaceLocale: 'zh-CN' })
+  })
+  await renderMaterial(mixedMatchBatch, [
+    ...identities,
+    { characterId: 'sidekick', name: '小岚', role: 'supporting' },
+  ])
+  expect(readClue()).toBe('待决定组中 1 组匹配已有角色、1 组可能匹配已有角色，建议先核对再合并')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'en-US' })
+    root.render(<CharacterProposalSelectionPanel batch={mixedMatchBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(readClue()).toBe('1 pending group matches existing characters and 1 may match existing characters. Review before merging.')
+
+  await act(async () => {
+    useLocaleStore.setState({ locale: 'en-US', interfaceLocale: 'ja-JP' })
+    root.render(<CharacterProposalSelectionPanel batch={mixedMatchBatch} choices={latest} onChange={next => { latest = next }} />)
+  })
+  expect(readClue()).toBe('未決定のうち既存の人物に一致する組が1件、候補がある組が1件あります。統合前に確認してください')
+})

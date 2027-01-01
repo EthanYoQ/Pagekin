@@ -29,6 +29,7 @@ import {
   formatExistingMatchClue,
   groupDifferingFields,
   groupExistingMatches,
+  identityShortId,
 } from './material-group-clues'
 import { STATE_FIELD_LABELS } from './use-pending-state-candidates'
 import './character-proposal-selection.css'
@@ -202,25 +203,55 @@ function batchToolbarClue(summary: MaterialGroupBatchSummary, text: LocalizedTex
       '確定前に下の各組からいつでも変更できます',
     )
   }
-  if (summary.pendingWithMatchCount > 0 && summary.pendingWithDiffCount > 0) {
-    return text(
-      `待决定组中 ${summary.pendingWithMatchCount} 组匹配已有角色、${summary.pendingWithDiffCount} 组有内容差异，建议重点核对`,
-      `${summary.pendingWithMatchCount} pending ${pluralEn(summary.pendingWithMatchCount, 'group')} ${pluralEn(summary.pendingWithMatchCount, 'matches', 'match')} existing characters and ${summary.pendingWithDiffCount} ${pluralEn(summary.pendingWithDiffCount, 'has', 'have')} differing details. Review carefully.`,
-      `未決定のうち既存の人物に一致する組が${summary.pendingWithMatchCount}件、内容に差分がある組が${summary.pendingWithDiffCount}件あります。重点的に確認してください`,
-    )
+  const {
+    pendingWithConfirmedMatchCount: confirmed,
+    pendingWithPossibleMatchCount: possible,
+    pendingWithDiffCount: diff,
+  } = summary
+  if (confirmed > 0 && possible > 0) {
+    return diff > 0
+      ? text(
+          `待决定组中 ${confirmed} 组匹配已有角色、${possible} 组可能匹配已有角色、${diff} 组有内容差异，建议重点核对`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters, ${possible} may match existing characters, and ${diff} ${pluralEn(diff, 'has', 'have')} differing details. Review carefully.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件、候補がある組が${possible}件、内容に差分がある組が${diff}件あります。重点的に確認してください`,
+        )
+      : text(
+          `待决定组中 ${confirmed} 组匹配已有角色、${possible} 组可能匹配已有角色，建议先核对再合并`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters and ${possible} may match existing characters. Review before merging.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件、候補がある組が${possible}件あります。統合前に確認してください`,
+        )
   }
-  if (summary.pendingWithMatchCount > 0) {
-    return text(
-      `待决定组中 ${summary.pendingWithMatchCount} 组匹配已有角色，建议先核对再合并`,
-      `${summary.pendingWithMatchCount} pending ${pluralEn(summary.pendingWithMatchCount, 'group')} ${pluralEn(summary.pendingWithMatchCount, 'matches', 'match')} existing characters. Review before merging.`,
-      `未決定のうち既存の人物に一致する組が${summary.pendingWithMatchCount}件あります。統合前に確認してください`,
-    )
+  if (confirmed > 0) {
+    return diff > 0
+      ? text(
+          `待决定组中 ${confirmed} 组匹配已有角色、${diff} 组有内容差异，建议重点核对`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters and ${diff} ${pluralEn(diff, 'has', 'have')} differing details. Review carefully.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件、内容に差分がある組が${diff}件あります。重点的に確認してください`,
+        )
+      : text(
+          `待决定组中 ${confirmed} 组匹配已有角色，建议先核对再合并`,
+          `${confirmed} pending ${pluralEn(confirmed, 'group')} ${pluralEn(confirmed, 'matches', 'match')} existing characters. Review before merging.`,
+          `未決定のうち既存の人物に一致する組が${confirmed}件あります。統合前に確認してください`,
+        )
   }
-  if (summary.pendingWithDiffCount > 0) {
+  if (possible > 0) {
+    return diff > 0
+      ? text(
+          `待决定组中 ${possible} 组可能匹配已有角色、${diff} 组有内容差异，建议重点核对`,
+          `${possible} pending ${pluralEn(possible, 'group')} may match existing characters and ${diff} ${pluralEn(diff, 'has', 'have')} differing details. Review carefully.`,
+          `未決定のうち既存の人物候補がある組が${possible}件、内容に差分がある組が${diff}件あります。重点的に確認してください`,
+        )
+      : text(
+          `待决定组中 ${possible} 组可能匹配已有角色，建议先核对再合并`,
+          `${possible} pending ${pluralEn(possible, 'group')} may match existing characters. Review before merging.`,
+          `未決定のうち既存の人物候補がある組が${possible}件あります。統合前に確認してください`,
+        )
+  }
+  if (diff > 0) {
     return text(
-      `${summary.pendingWithDiffCount} 组有内容差异；合并保留各段不同内容（定位沿用第一条），可在下方核对编辑`,
-      `${summary.pendingWithDiffCount} ${pluralEn(summary.pendingWithDiffCount, 'group')} ${pluralEn(summary.pendingWithDiffCount, 'has', 'have')} differing details. Merging keeps distinct details (the first role is used) for editing below.`,
-      `${summary.pendingWithDiffCount}組に内容の差分があります。統合すると各箇所の異なる記述を残し（役割は最初のものを使用）、下で編集できます`,
+      `${diff} 组有内容差异；合并保留各段不同内容（定位沿用第一条），可在下方核对编辑`,
+      `${diff} ${pluralEn(diff, 'group')} ${pluralEn(diff, 'has', 'have')} differing details. Merging keeps distinct details (the first role is used) for editing below.`,
+      `${diff}組に内容の差分があります。統合すると各箇所の異なる記述を残し（役割は最初のものを使用）、下で編集できます`,
     )
   }
   return undefined
@@ -407,7 +438,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
             {group.hasMatch && (
               <p className="proposal-group-clue" data-kind="match">
                 <TriangleAlert size={13} className="proposal-group-clue-icon" aria-hidden />
-                <span>{formatExistingMatchClue(groupExistingMatches(group, identities), text)}</span>
+                <span>{formatExistingMatchClue(groupExistingMatches(group, identities), text, identities)}</span>
               </p>
             )}
             {!group.identical && (
@@ -508,7 +539,7 @@ export function CharacterProposalSelectionPanel({ batch, choices, sourceChapter,
           }}>
           <option value="keep-unresolved">{text('暂不采用，保留候选', 'Keep unresolved', '採用を保留')}</option>
           <option value="create">{text('新建独立角色', 'Create a separate character', '新しい人物として追加')}</option>
-          {identities.map(identity => <option key={identity.characterId} value={`map:${identity.characterId}`}>{identity.name} · {roleLabel(identity.role) ?? ''} · {identity.characterId.slice(-8)}</option>)}
+          {identities.map(identity => <option key={identity.characterId} value={`map:${identity.characterId}`}>{identity.name} · {roleLabel(identity.role) ?? ''} · {identityShortId(identity.characterId)}</option>)}
         </NativeSelect>
         {editable && choice?.action !== 'keep-unresolved' && <details className="text-xs" onClick={event => event.stopPropagation()}>
           <summary className="cursor-pointer">{text('编辑导入候选', 'Edit imported candidate', '取り込んだ候補を編集')}</summary>
