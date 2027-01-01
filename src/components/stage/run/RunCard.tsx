@@ -161,12 +161,7 @@ function RunConfirmation({ confirmation, primary, text }: { confirmation: Workfl
   )
 }
 
-function RunSteps({ run, live, confirmationActive, text }: {
-  run: WorkflowRun
-  live: boolean
-  confirmationActive: boolean
-  text: LocalizedText
-}) {
+function RunSteps({ run, live, confirmationActive, text }: { run: WorkflowRun; live: boolean; confirmationActive: boolean; text: LocalizedText }) {
   const reasoning = useWorkflowReasoningStore(s => live ? s.entries[run.id]?.text ?? '' : '')
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const gap = finalizationGap(run) !== null

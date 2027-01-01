@@ -5,11 +5,7 @@ import type { ConfirmationPauseDetail } from '../../../services/workflows/workfl
 import { globalEventBus } from '../../../shared/event-bus'
 import type { GenerationBatchHistory } from '../../../shared/generation-owner-contract'
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
-import {
-  projectSessionContextFromProject,
-  sameProjectPathKey,
-  sameProjectSessionContext,
-} from '../../../shared/project-session-context'
+import { projectSessionContextFromProject, sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { useDraftStore } from '../../../stores/draft-store'
 import { useEditorStore, type EditorTab } from '../../../stores/editor-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -18,10 +14,7 @@ import type { WorkflowRun } from '../../../stores/workflow-store'
 export type ConfirmationRecoveryState = 'idle' | 'loading' | 'active' | 'inactive'
 
 type TrackedPause = Pick<ConfirmationPauseDetail, 'chapterNumber' | 'batchId' | 'draftId'>
-
-type ShortDraftRecoveryBatch = Pick<GenerationBatchHistory, 'batchId' | 'shortDraftChapter'> & {
-  rootHandle?: MainGenerationRunHandle
-}
+type ShortDraftRecoveryBatch = Pick<GenerationBatchHistory, 'batchId' | 'shortDraftChapter'> & { rootHandle?: MainGenerationRunHandle }
 
 interface TrackedTarget {
   readonly key: string
@@ -29,60 +22,29 @@ interface TrackedTarget {
   readonly pause: TrackedPause | undefined
 }
 
-function findMatchingShortDraftRecovery(
-  batches: readonly ShortDraftRecoveryBatch[],
-  pause: TrackedPause | undefined,
-): ShortDraftRecoveryBatch | undefined {
+function findMatchingShortDraftRecovery(batches: readonly ShortDraftRecoveryBatch[], pause: TrackedPause | undefined): ShortDraftRecoveryBatch | undefined {
   if (!pause) return batches.find(batch => batch.shortDraftChapter !== undefined)
-  return batches.find(batch =>
-    batch.shortDraftChapter === pause.chapterNumber
-    && (pause.batchId === undefined || batch.batchId === pause.batchId),
-  )
+  return batches.find(batch => batch.shortDraftChapter === pause.chapterNumber && (pause.batchId === undefined || batch.batchId === pause.batchId))
 }
 
-export function hasMatchingShortDraftRecovery(
-  batches: readonly ShortDraftRecoveryBatch[],
-  pause: TrackedPause | undefined,
-): boolean {
-  return findMatchingShortDraftRecovery(batches, pause) !== undefined
-}
-
-function sameRunHandle(
-  left: MainGenerationRunHandle | null | undefined,
-  right: MainGenerationRunHandle | null | undefined,
-): boolean {
-  return !!left
-    && !!right
-    && left.projectId === right.projectId
-    && left.epoch === right.epoch
-    && left.rootActionId === right.rootActionId
-    && left.runId === right.runId
+function sameRunHandle(left: MainGenerationRunHandle | null | undefined, right: MainGenerationRunHandle | null | undefined): boolean {
+  return !!left && !!right && left.projectId === right.projectId && left.epoch === right.epoch && left.rootActionId === right.rootActionId && left.runId === right.runId
 }
 
 function tabMatchesPause(tab: EditorTab, projectPath: string, pause: TrackedPause | undefined): boolean {
   if (tab.type !== 'chapter' || !sameProjectPathKey(tab.projectKey, projectPath)) return false
   if (!pause) return true
-  if (pause.draftId !== undefined && (tab.draftId === pause.draftId || tab.filePath === `ai-novel://draft/${pause.draftId}`)) {
-    return true
-  }
-  if (tab.chapterNumber === pause.chapterNumber) return true
-  return tab.chapterNumber === undefined && tab.draftId === undefined
+  if (pause.draftId !== undefined && (tab.draftId === pause.draftId || tab.filePath === `ai-novel://draft/${pause.draftId}`)) return true
+  return tab.chapterNumber === pause.chapterNumber || (tab.chapterNumber === undefined && tab.draftId === undefined)
 }
 
 function savedTabsSignature(tabs: readonly EditorTab[], projectPath: string, pause: TrackedPause | undefined): string {
-  return tabs
-    .filter(tab => tabMatchesPause(tab, projectPath, pause))
-    .map(tab => `${tab.id}:${tab.draftId ?? ''}:${tab.filePath ?? ''}:${tab.savedContent ?? ''}`)
-    .join('\0')
+  return tabs.filter(tab => tabMatchesPause(tab, projectPath, pause)).map(tab => `${tab.id}:${tab.draftId ?? ''}:${tab.filePath ?? ''}:${tab.savedContent ?? ''}`).join('\0')
 }
 
-function chapterDraftsSignature(
-  draftsByChapter: Record<number, readonly { id: number; version: number; status: string; wordCount?: number }[]>,
-  pause: TrackedPause | undefined,
-): string {
+function chapterDraftsSignature(draftsByChapter: Record<number, readonly { id: number; version: number; status: string; wordCount?: number }[]>, pause: TrackedPause | undefined): string {
   if (!pause) return ''
-  const drafts = draftsByChapter[pause.chapterNumber] ?? []
-  return drafts.map(draft => `${draft.id}:${draft.version}:${draft.status}:${draft.wordCount ?? ''}`).join('\0')
+  return (draftsByChapter[pause.chapterNumber] ?? []).map(draft => `${draft.id}:${draft.version}:${draft.status}:${draft.wordCount ?? ''}`).join('\0')
 }
 
 let trackedTarget: TrackedTarget | null = null
@@ -153,9 +115,7 @@ function handleRecoveryAbandonment(target: TrackedTarget, change: RecoveryAbando
     requestSeq += 1
     setTrackedState('inactive')
     scheduleFetch(false)
-    return
-  }
-  if (matchesTrackedBatchHandle(change.handle) || trackedState === 'inactive') {
+  } else if (matchesTrackedBatchHandle(change.handle) || trackedState === 'inactive') {
     requestSeq += 1
     scheduleFetch(false)
   }
@@ -168,86 +128,48 @@ function fetchRecoveryState(notifyRecoveryOnChange: boolean): void {
   void ipc.invokeWithProjectSession(target.session, 'generation:list-recovery')
     .then(list => {
       if (seq !== requestSeq || trackedTarget?.key !== target.key) return
-      const liveSession = projectSessionContextFromProject(useProjectStore.getState().currentProject)
-      if (!sameProjectSessionContext(target.session, liveSession)) return
+      if (!sameProjectSessionContext(target.session, projectSessionContextFromProject(useProjectStore.getState().currentProject))) return
       const previous = trackedState
       const matched = findMatchingShortDraftRecovery(list.batches, target.pause)
       if (matched) {
         trackedBatchId = matched.batchId
         if (matched.rootHandle) trackedBatchHandle = matched.rootHandle
         setTrackedState('active')
-        if (previous === 'inactive' && notifyRecoveryOnChange) {
-          notifyRecoveryChanged(target.session)
-        }
+        if (previous === 'inactive' && notifyRecoveryOnChange) notifyRecoveryChanged(target.session)
       } else if (!list.partial) {
         setTrackedState('inactive')
-        if (previous === 'active' && notifyRecoveryOnChange) {
-          notifyRecoveryChanged(target.session)
-        }
+        if (previous === 'active' && notifyRecoveryOnChange) notifyRecoveryChanged(target.session)
       } else if (previous === 'loading') {
         setTrackedState('inactive')
       }
     })
     .catch(() => {
-      if (seq !== requestSeq || trackedTarget?.key !== target.key) return
-      if (trackedState === 'loading') setTrackedState('inactive')
+      if (seq === requestSeq && trackedTarget?.key === target.key && trackedState === 'loading') setTrackedState('inactive')
     })
 }
 
 function attachExternalWatchers(target: TrackedTarget): () => void {
   let lastSavedSig = savedTabsSignature(useEditorStore.getState().tabs, target.session.projectPath, target.pause)
   let lastDraftsSig = chapterDraftsSignature(useDraftStore.getState().draftsByChapter, target.pause)
-
-  const offAbandonment = onRecoveryAbandonmentChanged(change => {
-    handleRecoveryAbandonment(target, change)
-  })
-  const offPlanning = globalEventBus.on('PLANNING_RECOVERY_CHANGED', ({ projectSession }) => {
-    if (!emittingPlanningRecoveryChanged && sameProjectSessionContext(projectSession, target.session)) {
-      scheduleFetch(false)
-    }
-  })
-  const offEditor = globalEventBus.on('EDITOR_RECOVERY_DELIVERED', ({ projectSession }) => {
-    if (sameProjectSessionContext(projectSession, target.session)) scheduleFetch(false)
-  })
-  const offFinalize = globalEventBus.on('FINALIZE_COMPLETE', ({ projectSession, chapterNumber }) => {
-    if (sameProjectSessionContext(projectSession, target.session) && (!target.pause || target.pause.chapterNumber === chapterNumber)) {
-      scheduleFetch(true)
-    }
-  })
-  const offDelete = globalEventBus.on('CHAPTER_DELETION_UPDATED', ({ projectSession }) => {
-    if (sameProjectSessionContext(projectSession, target.session)) scheduleFetch(true)
-  })
-  const offRefresh = globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => {
-    if (sameProjectSessionContext(projectSession, target.session) && (resources.includes('drafts') || resources.includes('all'))) {
-      scheduleFetch(true)
-    }
-  })
-  const offTabs = useEditorStore.subscribe(state => {
-    const nextSig = savedTabsSignature(state.tabs, target.session.projectPath, target.pause)
-    if (nextSig !== lastSavedSig) {
-      lastSavedSig = nextSig
-      scheduleFetch(true)
-    }
-  })
-  const offDrafts = useDraftStore.subscribe(state => {
-    if (!sameProjectSessionContext(state.dataProjectSession, target.session)) return
-    const nextSig = chapterDraftsSignature(state.draftsByChapter, target.pause)
-    if (nextSig !== lastDraftsSig) {
-      lastDraftsSig = nextSig
-      scheduleFetch(true)
-    }
-  })
-
-  return () => {
-    offAbandonment()
-    offPlanning()
-    offEditor()
-    offFinalize()
-    offDelete()
-    offRefresh()
-    offTabs()
-    offDrafts()
-  }
+  const sameSession = (session: ProjectSessionContext) => sameProjectSessionContext(session, target.session)
+  const stops = [
+    onRecoveryAbandonmentChanged(change => handleRecoveryAbandonment(target, change)),
+    globalEventBus.on('PLANNING_RECOVERY_CHANGED', ({ projectSession }) => { if (!emittingPlanningRecoveryChanged && sameSession(projectSession)) scheduleFetch(false) }),
+    globalEventBus.on('EDITOR_RECOVERY_DELIVERED', ({ projectSession }) => { if (sameSession(projectSession)) scheduleFetch(false) }),
+    globalEventBus.on('FINALIZE_COMPLETE', ({ projectSession, chapterNumber }) => { if (sameSession(projectSession) && (!target.pause || target.pause.chapterNumber === chapterNumber)) scheduleFetch(true) }),
+    globalEventBus.on('CHAPTER_DELETION_UPDATED', ({ projectSession }) => { if (sameSession(projectSession)) scheduleFetch(true) }),
+    globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => { if (sameSession(projectSession) && (resources.includes('drafts') || resources.includes('all'))) scheduleFetch(true) }),
+    useEditorStore.subscribe(state => {
+      const nextSig = savedTabsSignature(state.tabs, target.session.projectPath, target.pause)
+      if (nextSig !== lastSavedSig) { lastSavedSig = nextSig; scheduleFetch(true) }
+    }),
+    useDraftStore.subscribe(state => {
+      if (!sameProjectSessionContext(state.dataProjectSession, target.session)) return
+      const nextSig = chapterDraftsSignature(state.draftsByChapter, target.pause)
+      if (nextSig !== lastDraftsSig) { lastDraftsSig = nextSig; scheduleFetch(true) }
+    }),
+  ]
+  return () => { for (const stop of stops) stop() }
 }
 
 function resetTracker(): void {
@@ -290,28 +212,19 @@ export function useShortDraftConfirmationState(run: WorkflowRun | undefined): Co
   const pauseBatchId = awaiting ? run.confirmationPause?.batchId : undefined
   const pauseDraftId = awaiting ? run.confirmationPause?.draftId : undefined
 
-  const session = useMemo<ProjectSessionContext | null>(() => (
-    projectId && leaseId && projectPath
-      ? Object.freeze({ projectId, leaseId, projectPath })
-      : null
-  ), [projectId, leaseId, projectPath])
-
   const target = useMemo<TrackedTarget | null>(() => {
-    if (!runId || !runProjectPath || !session) return null
-    if (!sameProjectPathKey(runProjectPath, session.projectPath)) return null
+    if (!projectId || !leaseId || !projectPath || !runId || !runProjectPath) return null
+    if (!sameProjectPathKey(runProjectPath, projectPath)) return null
+    const session = Object.freeze({ projectId, leaseId, projectPath })
     const pause: TrackedPause | undefined = pauseChapterNumber !== undefined
-      ? {
-          chapterNumber: pauseChapterNumber,
-          ...(pauseBatchId !== undefined ? { batchId: pauseBatchId } : {}),
-          ...(pauseDraftId !== undefined ? { draftId: pauseDraftId } : {}),
-        }
+      ? { chapterNumber: pauseChapterNumber, ...(pauseBatchId !== undefined ? { batchId: pauseBatchId } : {}), ...(pauseDraftId !== undefined ? { draftId: pauseDraftId } : {}) }
       : undefined
     return {
-      key: `${session.projectId}:${session.leaseId}:${session.projectPath}:${runId}:${runCompletedAt ?? ''}:${pauseBatchId ?? ''}:${pauseChapterNumber ?? ''}:${pauseDraftId ?? ''}`,
+      key: `${projectId}:${leaseId}:${projectPath}:${runId}:${runCompletedAt ?? ''}:${pauseBatchId ?? ''}:${pauseChapterNumber ?? ''}:${pauseDraftId ?? ''}`,
       session,
       pause,
     }
-  }, [session, runId, runProjectPath, runCompletedAt, pauseChapterNumber, pauseBatchId, pauseDraftId])
+  }, [projectId, leaseId, projectPath, runId, runProjectPath, runCompletedAt, pauseChapterNumber, pauseBatchId, pauseDraftId])
 
   const [, setTick] = useState(0)
 

@@ -86,13 +86,9 @@ export interface RecoveryAbandonmentChange {
 
 const recoveryAbandonmentListeners = new Set<(change: RecoveryAbandonmentChange) => void>()
 
-export function onRecoveryAbandonmentChanged(
-  listener: (change: RecoveryAbandonmentChange) => void,
-): () => void {
+export function onRecoveryAbandonmentChanged(listener: (change: RecoveryAbandonmentChange) => void): () => void {
   recoveryAbandonmentListeners.add(listener)
-  return () => {
-    recoveryAbandonmentListeners.delete(listener)
-  }
+  return () => { recoveryAbandonmentListeners.delete(listener) }
 }
 
 async function invokeWithSession<C extends InvokeChannel>(
@@ -111,14 +107,8 @@ async function invokeWithSession<C extends InvokeChannel>(
   if (channel === 'generation:set-recovery-abandoned') {
     const request = args[0] as AllInvokeChannels['generation:set-recovery-abandoned']['args'][0] | undefined
     if (request) {
-      const change: RecoveryAbandonmentChange = {
-        projectSession,
-        handle: request.handle,
-        abandoned: request.abandoned,
-      }
-      for (const listener of [...recoveryAbandonmentListeners]) {
-        listener(change)
-      }
+      const change: RecoveryAbandonmentChange = { projectSession, handle: request.handle, abandoned: request.abandoned }
+      for (const listener of [...recoveryAbandonmentListeners]) listener(change)
     }
   }
   return result
