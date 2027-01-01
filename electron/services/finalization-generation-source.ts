@@ -139,6 +139,12 @@ function describeFieldInvalidIssue(fieldPath: string, target: string, item: Fina
       ? `${head} puts a numeric consumption amount in detail without quantity or delta; move the consumed amount to numeric quantity or delta (with a plain unit if applicable) instead of putting a number in detail.`
       : `${head}在 consume 上将消耗数量写进了 detail；请将消耗数值改写至纯数字 quantity 或 delta（可配纯 unit），不要把消耗数量写进 detail。`
   }
+  if (detail.includes('lose/drop')) {
+    return english ? `${head} uses lose/drop with a quantity, delta, or numeric detail; for partial deduction change op to "consume" with numeric quantity/delta (and plain unit if applicable), or for full item removal omit quantity, delta, and numeric detail.` : `${head}在 lose/drop 上附带了数量或数字描述；部分扣减请将 op 改为 "consume" 并填纯数字 quantity/delta（可配纯 unit），整项移除则不要带 quantity、delta 或数字描述。`
+  }
+  if (detail.includes('unknown field')) {
+    return english ? `${head} is an unsupported key on keyItemsDelta; remove unknown fields and use only op, item, detail, quantity, delta, and unit.` : `${head}不是 keyItemsDelta 支持的键，请移除未知字段，仅使用 op / item / detail / quantity / delta / unit。`
+  }
   if (field.startsWith('keyItemsDelta') && (field.endsWith('.unit') || detail.includes('unit'))) {
     return english ? `${head} has an invalid unit; use a plain unit without digits, forbidden separators, or unbalanced delimiters (put extra notes in detail).` : `${head}的 unit 不合法，请填写不含数字、禁止分隔符或未闭合括号的纯单位（补充说明放进 detail）。`
   }

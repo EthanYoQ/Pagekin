@@ -760,4 +760,39 @@ describe('character-key-items-merge', () => {
     expect(parseKeyItemsDelta([{ op: 'Consume', item: 'coins', count: 2 }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'consume', item: 'coins' }])
   })
+
+  it('lose/drop 带数字或带单位 detail 以及数字括号附注 unit 一律在严格路径拒收并保留 legacySealedReplay 兼容', () => {
+    for (const [entry, expectedField] of [
+      [{ op: 'lose', item: 'coins', detail: '2' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'lose', item: 'coins', detail: 2 }, 'keyItemsDelta[0].detail'],
+      [{ op: 'drop', item: 'coins', detail: '2枚' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'drop', item: 'coins', detail: '(2)' }, 'keyItemsDelta[0].detail'],
+      [{ op: 'lose', item: 'coins', unit: '枚（2）' }, 'keyItemsDelta[0].unit'],
+    ] as const) {
+      let caught: unknown
+      try {
+        parseKeyItemsDelta([entry], 0)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, JSON.stringify(entry)).toBeInstanceOf(FinalizedKeyItemFieldError)
+      expect(caught, JSON.stringify(entry)).toMatchObject({
+        updateIndex: 0,
+        itemIndex: 0,
+        field: expectedField,
+        detail: 'lose/drop alias cannot carry numeric detail; use consume with quantity or delta',
+      })
+    }
+
+    expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', detail: '2' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '2' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', detail: 2 }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '2' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', unit: '枚（2）' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: 'coins', unit: '枚', detail: '(2)' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: 'coins', detail: '遗失于北塔' }], 0))
+      .toEqual([{ op: 'remove', item: 'coins', detail: '遗失于北塔' }])
+    expect(parseKeyItemsDelta([{ op: 'drop', item: 'coins', unit: '枚（旧铸）' }], 0))
+      .toEqual([{ op: 'remove', item: 'coins', unit: '枚', detail: '旧铸' }])
+  })
 })

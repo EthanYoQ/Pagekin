@@ -373,20 +373,19 @@ export function parseKeyItemsDelta(
       delta = Number(formatScaledQuantity(scaledDelta))
     }
     const hasNumericAmount = quantity !== undefined || delta !== undefined
-    if ((rawOp === 'lose' || rawOp === 'drop') && hasNumericAmount && !options?.legacySealedReplay) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'lose/drop alias cannot carry quantity or delta; use consume instead')
+    const isLoseDrop = rawOp === 'lose' || rawOp === 'drop'
+    const rejectAmbiguousNumericLoss = (op === 'consume' || isLoseDrop) && !hasNumericAmount && !options?.legacySealedReplay
+    const numericLossDetail = isLoseDrop ? 'lose/drop alias cannot carry numeric detail; use consume with quantity or delta' : 'consume numeric detail requires explicit quantity or delta'
+    if (isLoseDrop && hasNumericAmount && !options?.legacySealedReplay) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].op`, 'lose/drop alias cannot carry quantity or delta; use consume instead')
     let detail: string | undefined
     if (entry.detail !== undefined && entry.detail !== null) {
       if (typeof entry.detail === 'number' && Number.isFinite(entry.detail)) {
-        if (op === 'consume' && !hasNumericAmount) {
-          failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'consume numeric detail requires explicit quantity or delta')
-        }
+        if (rejectAmbiguousNumericLoss) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
         detail = String(entry.detail)
       } else if (typeof entry.detail === 'string') {
         const trimmed = entry.detail.trim()
         if (trimmed) {
-          if (op === 'consume' && !hasNumericAmount && !options?.legacySealedReplay && isNumericDetail(trimmed)) {
-            failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, 'consume numeric detail requires explicit quantity or delta')
-          }
+          if (rejectAmbiguousNumericLoss && isNumericDetail(trimmed)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
           detail = trimmed
         }
       } else {
@@ -403,9 +402,7 @@ export function parseKeyItemsDelta(
         } else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
           const annotated = splitAnnotatedUnit(canonical)
           if (annotated) {
-            if (op === 'consume' && !hasNumericAmount && !options?.legacySealedReplay && annotated.numericNote) {
-              failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'consume numeric detail requires explicit quantity or delta')
-            }
+            if (rejectAmbiguousNumericLoss && annotated.numericNote) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
             unit = annotated.unit
             detail = mergeDegradedUnit(detail, annotated.note)
           } else if (!hasNumericAmount) {

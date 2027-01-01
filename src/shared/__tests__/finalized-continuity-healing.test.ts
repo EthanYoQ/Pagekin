@@ -1559,6 +1559,78 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     const interleaved = `${'</think><think>note</think>'.repeat(200)}${envelope}`
     expect(parseFinalizedCharacterStateResponse(interleaved, ctx).updates).toHaveLength(1)
   })
+
+  it('带首尾空白的 characterId 与别名在严格路径下 trim 归一化并正确命中名单、合并与隔离，同时保留 legacySealedReplay 原语义', () => {
+    const content = '林岚进入北塔。林岚巡查高台。周研守在渡口。'
+    const ctx = makeContext(content)
+
+    const mergedPayload = JSON.stringify({
+      updates: [
+        { characterId: ' char-lin ', id: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } },
+        { characterId: 'char-lin', currentState: { recentEvents: '巡查高台' }, evidence: { text: '林岚巡查高台。' } },
+      ],
+    })
+    const merged = parseFinalizedCharacterStateResponse(mergedPayload, ctx)
+    expect(merged.updates).toHaveLength(1)
+    expect(merged.updates[0]).toMatchObject({
+      characterId: 'char-lin',
+      currentState: { location: '北塔', recentEvents: '巡查高台' },
+    })
+
+    const isolatedPayload = JSON.stringify({
+      updates: [
+        { characterId: ' char-lin ', id: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } },
+        { characterId: 'char-lin', currentState: { location: { bad: true } }, evidence: { text: '林岚巡查高台。' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研守在渡口。' } },
+      ],
+    })
+    const isolated = parseFinalizedCharacterStateResponseWithDiagnostics(isolatedPayload, ctx)
+    expect(isolated.updates.map(item => item.characterId)).toEqual(['char-zhou'])
+    expect(isolated.rejected).toHaveLength(1)
+    expect(isolated.rejected[0]).toMatchObject({ updateIndex: 1, characterId: 'char-lin', code: 'FINALIZED_CHARACTER_FIELD_INVALID' })
+
+    const blankIdPayload = JSON.stringify({
+      updates: [{ characterId: '   ', name: ' 黑衣人 ', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } }],
+    })
+    const blankIdParsed = parseFinalizedCharacterStateResponse(blankIdPayload, ctx)
+    expect(blankIdParsed.unresolved).toEqual([
+      expect.objectContaining({ displayName: ' 黑衣人 ', originalText: ' 黑衣人 ', reason: 'name-only' }),
+    ])
+
+    const legacyPayload = JSON.stringify({
+      updates: [{ characterId: ' char-lin ', name: '林岚', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } }],
+    })
+    const legacy = parseFinalizedCharacterStateResponse(legacyPayload, ctx, { legacySealedReplay: true })
+    expect(legacy.updates).toEqual([])
+    expect(legacy.unresolved).toEqual([
+      expect.objectContaining({ displayName: '林岚', reason: 'unknown-id' }),
+    ])
+  })
+
+  it('scanLooseJsonValues 对数千短方括号注解 [1] 后接合法信封保持单调游标线性 O(n) 扫描', () => {
+    const content = '林岚站在北塔门前。'
+    const ctx = makeContext(content)
+    const envelope = JSON.stringify({
+      updates: [{ characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: content } }],
+    })
+    const payload = `${'[1]'.repeat(5_000)} ${envelope}`
+
+    let braceIndexOfCalls = 0
+    const origIndexOf = String.prototype.indexOf
+    const indexOfSpy = vi.spyOn(String.prototype, 'indexOf').mockImplementation(function (this: string, search: string, position?: number) {
+      if (this === payload && search === '{') braceIndexOfCalls += 1
+      return origIndexOf.call(this, search, position)
+    })
+    let parsed: ReturnType<typeof parseFinalizedCharacterStateResponse>
+    try {
+      parsed = parseFinalizedCharacterStateResponse(payload, ctx)
+    } finally {
+      indexOfSpy.mockRestore()
+    }
+    expect(braceIndexOfCalls).toBeLessThanOrEqual(2)
+    expect(parsed.updates).toHaveLength(1)
+    expect(parsed.updates[0]!.currentState).toEqual({ location: '北塔' })
+  })
 })
 
 describe('#1642 目标 3：7 类校验错误人话拆分、细分诊断与 MANUAL_ONLY_RETRY_CODES', () => {

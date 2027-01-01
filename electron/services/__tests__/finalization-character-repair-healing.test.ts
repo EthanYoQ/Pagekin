@@ -402,6 +402,8 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       payload: unknown
       zhMustContain: string[]
       enMustContain: string[]
+      zhMustNotContain?: string[]
+      enMustNotContain?: string[]
     }> = [
       {
         label: 'unknown-state-field',
@@ -459,6 +461,40 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
         zhMustContain: ['keyItemsDelta[0].delta', '不留空数字串'],
         enMustContain: ['keyItemsDelta[0].delta', 'never leave a blank numeric string'],
       },
+      {
+        label: 'lose-drop-with-quantity',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'lose', item: '银票', quantity: 2 }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].op', 'lose/drop', '"consume"', 'quantity/delta', '整项移除'],
+        enMustContain: ['keyItemsDelta[0].op', 'lose/drop', '"consume"', 'quantity/delta', 'full item removal'],
+        zhMustNotContain: ['至多 6 位小数'],
+        enMustNotContain: ['at most 6 decimal places'],
+      },
+      {
+        label: 'lose-drop-with-numeric-detail',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'drop', item: '银票', detail: '2两' }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].detail', 'lose/drop', '"consume"', 'quantity/delta', '整项移除'],
+        enMustContain: ['keyItemsDelta[0].detail', 'lose/drop', '"consume"', 'quantity/delta', 'full item removal'],
+      },
+      {
+        label: 'lose-drop-with-numeric-unit',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'lose', item: '回春丹', unit: '颗（2）' }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].unit', 'lose/drop', '"consume"', 'quantity/delta'],
+        enMustContain: ['keyItemsDelta[0].unit', 'lose/drop', '"consume"', 'quantity/delta'],
+      },
+      {
+        label: 'key-items-delta-unknown-field',
+        payload: {
+          updates: [{ characterId: 'char-lin', keyItemsDelta: [{ op: 'consume', item: '银票', count: 2 }], evidence: { text: quote } }],
+        },
+        zhMustContain: ['keyItemsDelta[0].count', '移除未知字段', 'op / item / detail / quantity / delta / unit'],
+        enMustContain: ['keyItemsDelta[0].count', 'remove unknown fields', 'op, item, detail, quantity, delta, and unit'],
+      },
     ]
 
     for (const item of cases) {
@@ -468,8 +504,10 @@ describe('#1642 目标 4：主进程手术刀定向修复与降耗止损', () =>
       expect(err, item.label).toBeDefined()
       const zhPrompt = buildFinalizationRepairTask(initialTask, 'zh-CN', json, 1, err).messages.at(-1)!.content
       for (const token of item.zhMustContain) expect(zhPrompt, `${item.label} zh`).toContain(token)
+      for (const token of item.zhMustNotContain ?? []) expect(zhPrompt, `${item.label} zh exclude`).not.toContain(token)
       const enPrompt = buildFinalizationRepairTask(initialTask, 'en-US', json, 1, err).messages.at(-1)!.content
       for (const token of item.enMustContain) expect(enPrompt, `${item.label} en`).toContain(token)
+      for (const token of item.enMustNotContain ?? []) expect(enPrompt, `${item.label} en exclude`).not.toContain(token)
       expect(enPrompt, `${item.label} en zero Han`).not.toMatch(/\p{Script=Han}/u)
     }
   })

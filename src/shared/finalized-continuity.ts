@@ -677,10 +677,12 @@ function scanLooseJsonValues(source: string, budget: ScanWorkBudget): LooseJsonS
     while (i < source.length && /\s/u.test(source[i]!)) i += 1
     return source[i] === '{' || source[i] === '['
   }
+  let nextObj = -2, nextArr = -2
   for (let from = 0; from < source.length;) {
     if (budget.exceeded || budget.remaining <= 0) { budget.exceeded = true; return { ok: false } }
-    const o = source.indexOf('{', from), a = source.indexOf('[', from)
-    const start = a === -1 ? o : o === -1 ? a : Math.min(o, a)
+    if (nextObj !== -1 && nextObj < from) nextObj = source.indexOf('{', from)
+    if (nextArr !== -1 && nextArr < from) nextArr = source.indexOf('[', from)
+    const start = nextArr === -1 ? nextObj : nextObj === -1 ? nextArr : Math.min(nextObj, nextArr)
     if (start === -1) break
     const end = findBalancedJsonEnd(source, start, budget)
     if (budget.exceeded) return { ok: false }
@@ -1050,7 +1052,7 @@ export function parseFinalizedCharacterStateResponseWithDiagnostics(
         pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(hintName ? { characterName: hintName } : {}), field: 'characterId', detail: 'conflicting character identity aliases' })
         continue
       }
-      characterId = idResult.value
+      characterId = idResult.value.trim()
       if (!nameResult.ok) {
         pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(characterId ? { characterId } : {}), field: 'name', detail: 'conflicting character name aliases' })
         continue
