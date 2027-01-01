@@ -99,14 +99,14 @@ async function createBook(app, page, roots, invoke, name) {
     parentGrantId: grant.grantId, name, genre: SOURCE_BOOK.genre, targetAudience: SOURCE_BOOK.targetAudience, writingLanguage: 'zh-CN',
   }, randomUUID(), null)
   assert.equal(created.success, true, created.error)
-  return created
+  const opened = await invoke(page, 'project:open', created.projectPath, randomUUID(), null)
+  assert.equal(opened.success, true, opened.error)
+  return { ...created, leaseId: opened.project.sessionLease }
 }
 
 async function seedExportAndTargetBooks({ app, page, roots, invoke, reload }) {
   const created = await createBook(app, page, roots, invoke, SOURCE_BOOK.name)
-  const opened = await invoke(page, 'project:open', created.projectPath, randomUUID(), null)
-  assert.equal(opened.success, true, opened.error)
-  const session = { projectId: created.projectId, projectPath: created.projectPath, leaseId: opened.project.sessionLease }
+  const session = { projectId: created.projectId, projectPath: created.projectPath, leaseId: created.leaseId }
   assert.equal((await invoke(page, 'db:project-core-update', {
     coreOutline: '雨夜断碑引发十年旧案。', premise: '半块断碑拓片牵出沉船名录。', worldbuilding: '旧港潮汐与青铜闸口。',
     synopsis: SOURCE_BOOK.synopsis, totalChapters: 12, wordsPerChapter: 2000,
@@ -132,8 +132,9 @@ async function seedExportAndTargetBooks({ app, page, roots, invoke, reload }) {
   await stage.stageButton(page, '正文').waitFor({ state: 'visible' })
 }
 
-async function verifyReferenceFormat({ app, page, shoot, targetName, targetPath, filePath, shotName, expectedChapters }) {
-  await stage.openFromPalette(page, targetName)
+async function verifyReferenceFormat({ app, page, shoot, previousName, targetName, targetPath, filePath, shotName, expectedChapters }) {
+  await stage.backToLibrary(page, previousName)
+  await stage.openFromLibrary(page, targetName)
   const dialog = await openImportDialog(page)
   await dialog.getByTestId('import-purpose-reference').click()
   await dialog.getByTestId('import-step-next').click()
@@ -224,9 +225,9 @@ export const I1593_SCENARIOS = {
       buildStandardEpubFile(epubPath)
 
       return {
-        txt: await verifyReferenceFormat({ app, page, shoot, targetName: TARGET_BOOKS.txt, targetPath: targets.txt, filePath: txtPath, shotName: 'i1593-ref-txt', expectedChapters: SOURCE_BOOK.chapters }),
-        mergedMdWithOutline: await verifyReferenceFormat({ app, page, shoot, targetName: TARGET_BOOKS.md, targetPath: targets.md, filePath: mdPath, shotName: 'i1593-ref-md-outline', expectedChapters: SOURCE_BOOK.chapters }),
-        standardEpub: await verifyReferenceFormat({ app, page, shoot, targetName: TARGET_BOOKS.epub, targetPath: targets.epub, filePath: epubPath, shotName: 'i1593-ref-epub', expectedChapters: EPUB_CHAPTERS }),
+        txt: await verifyReferenceFormat({ app, page, shoot, previousName: SOURCE_BOOK.name, targetName: TARGET_BOOKS.txt, targetPath: targets.txt, filePath: txtPath, shotName: 'i1593-ref-txt', expectedChapters: SOURCE_BOOK.chapters }),
+        mergedMdWithOutline: await verifyReferenceFormat({ app, page, shoot, previousName: TARGET_BOOKS.txt, targetName: TARGET_BOOKS.md, targetPath: targets.md, filePath: mdPath, shotName: 'i1593-ref-md-outline', expectedChapters: SOURCE_BOOK.chapters }),
+        standardEpub: await verifyReferenceFormat({ app, page, shoot, previousName: TARGET_BOOKS.md, targetName: TARGET_BOOKS.epub, targetPath: targets.epub, filePath: epubPath, shotName: 'i1593-ref-epub', expectedChapters: EPUB_CHAPTERS }),
       }
     },
   },
