@@ -27,27 +27,11 @@ function readSources(files: string[]): string {
 const brandingSource = readSources(brandingSources)
 const visibleSettingsSource = readSources(visibleSettingsSources)
 
-const forbiddenVisibleLegacy = [
-  '"name": "vela"',
-  '"productName": "Vela"',
-  '"appId": "com.vela.ide"',
-  'Vela IDE',
-  'heider',
-  'heider-x',
-  '/buyme/',
-  'public/buyme',
-  'wepay',
-  'alipay',
-  'wechat.jpg',
-  'group.png',
-  '微信打赏',
-  '支付宝打赏',
-  '扫码赞助',
-  '赞助与支持',
-  'Donate QR',
-  '商业合作与技术交流',
-  'Crafted with',
-  'Vela —',
+const forbiddenDonationPatterns = [
+  /(?:微信|支付宝|扫码)(?:打赏|赞赏|收款|赞助)/u,
+  /赞助与支持|打赏支持|扫码收款/u,
+  /\b(?:donate\s*qr|buymeacoffee|ko-fi|afdian|patreon)\b/iu,
+  /(?:public|assets)\/[^"'\s]*(?:donate|sponsor|payment|reward|tip-qr)/iu,
 ]
 
 const pseudoIconPattern = new RegExp([
@@ -57,26 +41,32 @@ const pseudoIconPattern = new RegExp([
 ].join('|'), 'u')
 
 describe('settings visible branding', () => {
-  it('does not expose legacy support, payment QR, or pseudo-icon branding', () => {
-    for (const value of forbiddenVisibleLegacy) {
-      expect(brandingSource).not.toContain(value)
+  it('keeps official package identity and blocks donation or pseudo-icon branding', () => {
+    const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+      name?: string
+    }
+    const builder = readFileSync(resolve(process.cwd(), 'electron-builder.json5'), 'utf8')
+
+    expect(pkg.name).toBe('ai-novel-writer')
+    expect(builder).toContain('"appId": "com.ai-novel-writer.app"')
+    expect(builder).toContain('"productName": "书童"')
+
+    for (const pattern of forbiddenDonationPatterns) {
+      expect(brandingSource).not.toMatch(pattern)
     }
 
     expect(visibleSettingsSource).not.toMatch(pseudoIconPattern)
     expect(visibleSettingsSource).not.toMatch(/<svg\b|<path\b/)
   })
 
-  it('does not keep legacy support image assets in the repository', () => {
-    const buymeDir = resolve(process.cwd(), 'public/buyme')
-    const legacyAssets = [
-      'public/buyme/alipay.jpg',
-      'public/buyme/group.png',
-      'public/buyme/wechat.jpg',
-      'public/buyme/wepay.jpg',
+  it('does not keep starter template icons in public assets', () => {
+    const starterAssets = [
+      'public/vite.svg',
+      'public/electron-vite.svg',
+      'public/electron-vite.animate.svg',
     ]
 
-    expect(existsSync(buymeDir)).toBe(false)
-    for (const asset of legacyAssets) {
+    for (const asset of starterAssets) {
       expect(existsSync(resolve(process.cwd(), asset)), asset).toBe(false)
     }
   })

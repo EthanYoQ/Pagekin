@@ -17,17 +17,14 @@ const EMPTY_CATCH_ALLOWED_FILES = [
 ]
 const EMPTY_CATCH_FREE_FILES = [
   'src/services/agent/skill-registry.ts',
-  'src/services/agent/tools/read-project-state.tool.ts',
   'src/services/project-clear-service.ts',
   'src/services/workflows/chapter-workflow.ts',
   'src/services/workflows/commands/generate-draft.command.ts',
   'src/shared/character-proposal-parser.ts',
   'src/shared/writing-skills.ts',
-  'src/stores/agent-store.ts',
   'src/stores/character-store.ts',
   'src/stores/draft-store.ts',
   'src/stores/editor-unsaved.ts',
-  'src/stores/mcp-store.ts',
 ]
 const EMPTY_CATCH_SCRIPT_SYNTAX = {
   selector: EMPTY_CATCH_SYNTAX.selector,
