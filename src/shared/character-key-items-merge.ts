@@ -310,6 +310,69 @@ function parseDeltaScaled(raw: unknown): bigint | undefined | null {
 
 const ALLOWED_KEY_ITEM_DELTA_KEYS = new Set(['op', 'item', 'detail', 'quantity', 'delta', 'unit'])
 const UNICODE_DIGIT_PATTERN = /\p{Nd}/u
+const CN_NUMERAL_CHARS = '一二两俩三四五六七八九十百千万亿零〇壹贰叁肆伍陆柒捌玖拾'
+const CN_UNIT_CLASSIFIERS = [
+  '枚', '颗', '粒', '瓶', '罐', '盒', '袋', '包', '箱', '桶', '匣', '坛', '壶', '碗', '杯',
+  '张', '页', '卷', '册', '本', '帖', '把(?!火|夺|抢|抓|扯|捏|拍|推|拉|掀|撕)', '根', '支',
+  '条', '块', '片', '件', '个', '副', '双', '对', '只', '口(?!气)', '滴', '剂', '丸', '朵',
+  '份', '组', '套', '串', '束', '捆', '摞', '叠', '锭', '株', '棵', '发', '段', '截', '节',
+  '两', '斤', '克', '钱', '贯', '文', '吊', '次(?!性)', '层', '道', '缕', '丝', '成', '分',
+].join('|')
+const CN_HALF_NOUN_SUFFIXES = '银|灵石|符|丹|药'
+const CN_LOSS_PREFIX_SOURCE = '(?:大约|大概|约莫|约|近|共|共计|总共|一共|余|剩|剩余|仅剩|仅余|损失|损耗|消耗|耗去|耗掉|用掉|用去|使用|服下|服用|吃掉|喝掉|失去|失掉|丢了|丢失|遗失|掉了|掉落|给出|送出|交付|交出|付了|支付|花了|花费|扣了|扣除|减少|少了|缺了)'
+const CN_STANDALONE_QUANTITY_PATTERN = new RegExp(
+  `^${CN_LOSS_PREFIX_SOURCE}?\\s*(?:[${CN_NUMERAL_CHARS}]+(?:[余多来几])?|半|几|数)[。；;]?$`,
+  'u',
+)
+const CN_PARTIAL_WORD_PATTERN = /(?:一半|半数|大半|小半|过半|多半|部分|少量|少许|若干|些许|少数)/u
+const CN_FRACTION_PATTERN = new RegExp(
+  `(?<![第${CN_NUMERAL_CHARS}])[${CN_NUMERAL_CHARS}]+分之[${CN_NUMERAL_CHARS}]+`,
+  'u',
+)
+const CN_HALF_MEASURE_PATTERN = new RegExp(
+  `(?<![第${CN_NUMERAL_CHARS}大一小过多])半\\s*(?:${CN_UNIT_CLASSIFIERS}|${CN_HALF_NOUN_SUFFIXES})`,
+  'gu',
+)
+const CN_NUMERAL_MEASURE_PATTERN = new RegExp(
+  `(?:(?<![第${CN_NUMERAL_CHARS}])([${CN_NUMERAL_CHARS}]+(?:[余多来几])?|几(?:[十百千万亿][余多来]?)?)|(?<![第全尽悉如无${CN_NUMERAL_CHARS}])(数(?:[十百千万亿][余多来]?)?))\\s*(${CN_UNIT_CLASSIFIERS})`,
+  'gu',
+)
+const CN_DESTRUCTION_PREFIX = /(?:断|折|碎|裂|劈|斩|砍|摔|砸|撕|破|崩)[裂碎断折]?[成为作]$/u
+const CN_TOTAL_EXHAUSTION_SUFFIX = /^(?:不剩|不留|无存|全无|皆无|都无|不存|尽失)/u
+
+export function hasAmbiguousLossQuantity(text: string): boolean {
+  if (UNICODE_DIGIT_PATTERN.test(text)) return true
+  let unwrapped = text.trim()
+  while (unwrapped) {
+    const inner = extractSingleBalancedParenGroup(unwrapped)
+    if (inner === null || inner === unwrapped) break
+    unwrapped = inner
+  }
+  if (!unwrapped) return false
+  if (CN_STANDALONE_QUANTITY_PATTERN.test(unwrapped)) return true
+  if (CN_PARTIAL_WORD_PATTERN.test(unwrapped)) return true
+  if (CN_FRACTION_PATTERN.test(unwrapped)) return true
+  for (const match of unwrapped.matchAll(CN_HALF_MEASURE_PATTERN)) {
+    const prefix = unwrapped.slice(0, match.index)
+    const suffix = unwrapped.slice(match.index + match[0].length)
+    if (CN_DESTRUCTION_PREFIX.test(prefix) || CN_TOTAL_EXHAUSTION_SUFFIX.test(suffix)) continue
+    return true
+  }
+  for (const match of unwrapped.matchAll(CN_NUMERAL_MEASURE_PATTERN)) {
+    const numeral = match[1] ?? match[2] ?? ''
+    const classifier = match[3] ?? ''
+    const prefix = unwrapped.slice(0, match.index)
+    const suffix = unwrapped.slice(match.index + match[0].length)
+    if (CN_DESTRUCTION_PREFIX.test(prefix) || CN_TOTAL_EXHAUSTION_SUFFIX.test(suffix)) continue
+    if (classifier === '两' && /^[百千万亿年天日月周岁步里丈尺寸]/u.test(suffix)) continue
+    if (classifier === '分') {
+      if ((numeral === '十' || numeral === '万' || numeral === '百') && /^[\u3400-\u9fff]/u.test(suffix) && !suffix.startsWith('之')) continue
+      if (numeral === '一' && suffix.startsWith('为')) continue
+    }
+    return true
+  }
+  return false
+}
 const isPopulatedUnknown = (value: unknown): boolean => value != null && (typeof value !== 'string' || value.trim() !== '')
 const isLegacyValidUnit = (canonical: string): boolean => [...canonical].length <= MAX_UNIT_LENGTH && LEGACY_VALID_UNIT_PATTERN.test(canonical)
 
@@ -377,7 +440,7 @@ export function parseKeyItemsDelta(
       } else if (typeof entry.detail === 'string') {
         const trimmed = entry.detail.trim()
         if (trimmed) {
-          if (rejectAmbiguousNumericLoss && UNICODE_DIGIT_PATTERN.test(trimmed)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
+          if (rejectAmbiguousNumericLoss && hasAmbiguousLossQuantity(trimmed)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
           detail = trimmed
         }
       } else {
@@ -394,12 +457,12 @@ export function parseKeyItemsDelta(
         } else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
           const annotated = splitAnnotatedUnit(canonical)
           if (annotated) {
-            if (rejectAmbiguousNumericLoss && UNICODE_DIGIT_PATTERN.test(annotated.note)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
+            if (rejectAmbiguousNumericLoss && hasAmbiguousLossQuantity(annotated.note)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
             unit = annotated.unit
             detail = mergeDegradedUnit(detail, annotated.note)
           } else if (!hasNumericAmount) {
             const degraded = sanitizeDetail(canonical)
-            if (rejectAmbiguousNumericLoss && degraded && UNICODE_DIGIT_PATTERN.test(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
+            if (rejectAmbiguousNumericLoss && degraded && hasAmbiguousLossQuantity(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
             if (!degraded || isNumericDetail(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit cannot be safely downgraded')
             detail = mergeDegradedUnit(detail, degraded)
           } else {

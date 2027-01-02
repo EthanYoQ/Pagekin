@@ -918,4 +918,75 @@ describe('character-key-items-merge', () => {
     expect(() => parseKeyItemsDelta([{ op: 'acquire', item: '灵石', quantity: 5, unit: '２'.repeat(49) }], 0, { legacySealedReplay: true }))
       .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
   })
+
+  it('中文数量词与模糊部分损耗在严格路径拒收整项删除，非数量完整遗失与 legacySealedReplay 保持放行', () => {
+    const ambiguousDetails = [
+      '两枚', '三颗', '半瓶', '十两', '一半', '几张', '数块', '少许', '部分', '若干',
+      '少量', '半数', '大半', '小半', '两', '三', '（两枚）', '三分之一', '耗去三成',
+      '用掉半灵石', '损失两枚气血丹', '十余枚', '几十颗', '贰两',
+    ] as const
+    for (const detail of ambiguousDetails) {
+      for (const [op, expectedDetail] of [
+        ['lose', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+        ['drop', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+        ['remove', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+        ['consume', 'consume numeric detail requires explicit quantity or delta'],
+      ] as const) {
+        let caught: unknown
+        try {
+          parseKeyItemsDelta([{ op, item: '丹药', detail }], 0)
+        } catch (error) {
+          caught = error
+        }
+        expect(caught, `${op}:${detail}`).toBeInstanceOf(FinalizedKeyItemFieldError)
+        expect(caught, `${op}:${detail}`).toMatchObject({
+          updateIndex: 0,
+          itemIndex: 0,
+          field: 'keyItemsDelta[0].detail',
+          detail: expectedDetail,
+        })
+      }
+    }
+
+    for (const [entry, expectedDetail] of [
+      [{ op: 'lose', item: '丹药', unit: '枚（两枚）' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'consume', item: '丹药', unit: '瓶（半瓶）' }, 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'lose', item: '丹药', unit: '（两枚）' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'consume', item: '丹药', unit: '（一半）' }, 'consume numeric detail requires explicit quantity or delta'],
+    ] as const) {
+      expect(() => parseKeyItemsDelta([entry], 0), JSON.stringify(entry))
+        .toThrow(expect.objectContaining({
+          updateIndex: 0,
+          itemIndex: 0,
+          field: 'keyItemsDelta[0].unit',
+          detail: expectedDetail,
+        }))
+    }
+
+    const allowedFullLossDetails = [
+      '被二师兄夺走', '第一战中折断', '在第一战中折断', '落入万剑宗手中', '遗失于北塔',
+      '全部耗尽', '彻底碎裂', '完全失落', '在三岔口遗失', '被九幽殿抢走', '沉入三江底',
+      '在第十一层遗失', '断成两截', '碎成数块', '一分为二', '十分破损后弃置',
+      '一次性用尽', '一颗不剩', '被一把火烧光', '尽数耗尽',
+    ] as const
+    for (const detail of allowedFullLossDetails) {
+      expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', detail }], 0), detail)
+        .toEqual([{ op: 'remove', item: '丹药', detail }])
+      expect(parseKeyItemsDelta([{ op: 'consume', item: '丹药', detail }], 0), detail)
+        .toEqual([{ op: 'consume', item: '丹药', detail }])
+    }
+    expect(applyKeyItemsDelta('青霜剑、钥匙', parseKeyItemsDelta([{ op: 'lose', item: '青霜剑', detail: '第一战中折断' }], 0)!))
+      .toBe('钥匙')
+
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '丹药', delta: -2, detail: '两枚' }], 0))
+      .toEqual([{ op: 'consume', item: '丹药', delta: -2, detail: '两枚' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', detail: '两枚' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: '丹药', detail: '两枚' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '丹药', detail: '半瓶' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'consume', item: '丹药', detail: '半瓶' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', unit: '枚（两枚）' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: '丹药', unit: '枚', detail: '两枚' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '丹药', unit: '（一半）' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'consume', item: '丹药', detail: '（一半）' }])
+  })
 })
