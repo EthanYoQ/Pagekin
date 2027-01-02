@@ -638,7 +638,9 @@ function bodyLinesExcludingHeadings(
   text: string,
   headings: ReadonlyArray<{ title: string; level: number }>,
 ): string[] {
-  const headingTexts = new Set(headings.map(heading => heading.title.replace(/\s+/gu, ' ').trim()))
+  const headingTexts = new Set(
+    headings.flatMap(heading => heading.title.split(/\n+/u).map(line => line.replace(/\s+/gu, ' ').trim())).filter(Boolean),
+  )
   return text.split(/\n+/u).map(part => part.replace(/\s+/gu, ' ').trim()).filter(part => part.length > 0 && !headingTexts.has(part))
 }
 

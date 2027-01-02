@@ -1085,4 +1085,35 @@ describe('EPUB chapter extraction', () => {
     expect(leadingAnchorProseResult).toHaveLength(2)
     expect(leadingAnchorProseResult[0]?.content).toContain('夜雨初歇。')
   })
+
+  it('skips a toc.xhtml with a multiline heading before nav epub:type="toc" while preserving prose outside the toc', async () => {
+    const multilineHeadingToc = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch1"/><itemref idref="ch2"/></spine><guide><reference type="toc" href="toc.xhtml"/></guide></package>`,
+      'toc.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><h1>Table of<br/>Contents</h1><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Chapter 1 Dawn</a></li><li><a href="ch2.xhtml">Chapter 2 Tide</a></li></ol></nav></body></html>',
+      'ch1.xhtml': '<html><body><h1>Chapter 1 Dawn</h1><p>First chapter body.</p></body></html>',
+      'ch2.xhtml': '<html><body><h1>Chapter 2 Tide</h1><p>Second chapter body.</p></body></html>',
+    })
+    await expect(extractEpubChapters(multilineHeadingToc)).resolves.toEqual([
+      { title: 'Chapter 1 Dawn', content: 'Chapter 1 Dawn\n\nFirst chapter body.' },
+      { title: 'Chapter 2 Tide', content: 'Chapter 2 Tide\n\nSecond chapter body.' },
+    ])
+
+    const multilineHeadingTocWithProse = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="toc"/><itemref idref="ch1"/></spine><guide><reference type="toc" href="toc.xhtml"/></guide></package>`,
+      'toc.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><h1>Table of<br/>Contents</h1><p>Rain began to fall before dawn.</p><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Chapter 1 Dawn</a></li><li><a href="ch2.xhtml">Chapter 2 Tide</a></li></ol></nav></body></html>',
+      'ch1.xhtml': '<html><body><h1>Chapter 1 Dawn</h1><p>First chapter body.</p></body></html>',
+    })
+    const mixedResult = await extractEpubChapters(multilineHeadingTocWithProse)
+    expect(mixedResult).toHaveLength(2)
+    expect(mixedResult[0]?.content).toContain('Rain began to fall before dawn.')
+  })
 })
