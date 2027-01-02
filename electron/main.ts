@@ -3,7 +3,6 @@ import { storedInterfaceLocale } from '../src/i18n/core'
 import { fileHelperGuideUrl } from '../src/shared/file-helper'
 import { missingFileHelper } from './security/windows-safe-file-system'
 import { registerIPCHandlers } from './ipc-handlers'
-import { registerMCPHandlers } from './mcp/mcp-ipc-bridge'
 import { mainT } from './i18n'
 import { registerUpdateController } from './controllers/update-controller'
 import { createElectronUpdaterBackend } from './services/electron-updater-adapter'
@@ -258,7 +257,6 @@ app.whenReady().then(async () => {
   applySavedNetworkProxy()
   const { cancelAllAutoProbes } = registerIPCHandlers()
   app.on('before-quit', cancelAllAutoProbes)
-  registerMCPHandlers()
   startupHasSettled = true
   createWindow()
   const windowsUpdateEnabled = isWindowsUpdateRuntimeEnabled(app.isPackaged, VITE_DEV_SERVER_URL)

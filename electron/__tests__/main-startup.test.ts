@@ -35,7 +35,6 @@ const mocks = vi.hoisted(() => {
     ipcHandle,
     ipcMain: { removeHandler: vi.fn(), handle: ipcHandle as unknown, handleOnce: vi.fn() as unknown },
     registerIPCHandlers: vi.fn(() => calls.push('ipc')),
-    registerMCPHandlers: vi.fn(() => calls.push('mcp')),
     startUpdateRuntime: vi.fn((options: unknown) => {
       void options
       calls.push('update-runtime')
@@ -70,7 +69,6 @@ vi.mock('electron', () => ({
   shell: { openExternal: mocks.openExternal },
 }))
 vi.mock('../ipc-handlers', () => ({ registerIPCHandlers: mocks.registerIPCHandlers }))
-vi.mock('../mcp/mcp-ipc-bridge', () => ({ registerMCPHandlers: mocks.registerMCPHandlers }))
 vi.mock('../controllers/update-controller', () => ({ registerUpdateController: vi.fn() }))
 vi.mock('../services/electron-updater-adapter', () => ({ createElectronUpdaterBackend: vi.fn() }))
 vi.mock('../services/github-release-update-backend', () => ({
@@ -114,7 +112,6 @@ describe('interactive Electron startup', () => {
     mocks.calls.splice(0)
     mocks.windows.splice(0)
     mocks.registerIPCHandlers.mockClear()
-    mocks.registerMCPHandlers.mockClear()
     mocks.ipcHandle.mockClear()
     mocks.ipcMain.handle = mocks.ipcHandle
     mocks.ipcMain.handleOnce = vi.fn()
@@ -149,7 +146,6 @@ describe('interactive Electron startup', () => {
     await vi.waitFor(() => expect(mocks.calls).toContain('update-runtime'))
 
     expect(mocks.calls.indexOf('ipc')).toBeLessThan(mocks.calls.indexOf('create-window'))
-    expect(mocks.calls.indexOf('mcp')).toBeLessThan(mocks.calls.indexOf('create-window'))
     expect(JSON.parse(fs.readFileSync(path.join(canonical, '.migration/receipt.json'), 'utf8')).completed).toBe(true)
     expect(fs.readFileSync(path.join(legacy, 'config.json'), 'utf8')).toBe('{}')
     expect(fs.readFileSync(path.join(mocks.userData, 'retained.json'), 'utf8')).toBe('original Chromium profile')
@@ -236,7 +232,6 @@ describe('interactive Electron startup', () => {
     await import('../main')
     await vi.waitFor(() => expect(mocks.BrowserWindow).toHaveBeenCalledOnce())
     expect(mocks.registerIPCHandlers).not.toHaveBeenCalled()
-    expect(mocks.registerMCPHandlers).not.toHaveBeenCalled()
     expect(mocks.startUpdateRuntime).not.toHaveBeenCalled()
     expect(fs.existsSync(canonical)).toBe(false)
     expect(fs.readFileSync(path.join(legacy, 'config.json'), 'utf8')).toBe('{corrupt')
