@@ -183,9 +183,13 @@ function readPersistedFinalizedProposalProof(
   return { canonicalSource: parsed.batch.source as FinalizedProposalSource, sourceHash: parsed.proof.sourceHash }
 }
 
+export type ProveFinalizedCharacterGenerationOptions =
+  | { allowLegacySealedReplay: true; allowPartial?: false }
+  | { allowLegacySealedReplay?: false; allowPartial?: boolean }
+
 export function proveFinalizedCharacterGeneration(db: Database.Database, runs: GenerationRunRepository,
   projectId: string, handle: MainGenerationRunHandle, reference: FinalizedCharacterArtifact,
-  options?: { allowLegacySealedReplay?: boolean; allowPartial?: boolean }) {
+  options?: ProveFinalizedCharacterGenerationOptions) {
   if (!handle || Object.keys(handle).some(key => !['projectId', 'epoch', 'rootActionId', 'runId'].includes(key)))
     throw new Error('CHARACTER_PROPOSAL_SOURCE_INVALID')
   const run = runs.get(handle.runId)
@@ -234,6 +238,9 @@ export function proveFinalizedCharacterGeneration(db: Database.Database, runs: G
     || (options?.allowPartial === undefined
       && (isInActivePartialCommitScope(db, run.runId, reference)
         || hasSealedPartialFinalizationEffect(db, row.attempt_id, reference, manifest, dedicated)))
+  if (allowPartial && options?.allowLegacySealedReplay === true) {
+    throw new Error('CHARACTER_PROPOSAL_SOURCE_INVALID')
+  }
   let response: FinalizedCharacterStateResponse
   let rejected: FinalizedCharacterRejectedItem[] = []
   if (allowPartial) {

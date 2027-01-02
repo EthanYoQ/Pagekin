@@ -1105,22 +1105,41 @@ function parseFinalizedCharacterStateCore(
       const nameResult = readAliasedString(input, 'name', ['characterName', 'character_name'])
       if (!idResult.ok) {
         const hintName = nameResult.ok ? nameResult.value.trim() || undefined : undefined
-        const matchedIds = hintName && context.identityStatus === 'bound'
-          ? idResult.values.filter(id => {
+        const knownConflicting = context.identityStatus === 'bound'
+          ? idResult.values.flatMap(id => {
             const candidate = context.characters.find(item => item.characterId === id)
-            return candidate !== undefined && (candidate.displayNameSnapshot === hintName || candidate.aliases.includes(hintName))
+            return candidate ? [candidate] : []
           })
           : []
-        if (matchedIds.length === 1) {
+        const matchedCandidates = hintName
+          ? knownConflicting.filter(candidate => candidate.displayNameSnapshot === hintName || candidate.aliases.includes(hintName))
+          : []
+        if (matchedCandidates.length === 1) {
           pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', {
-            characterId: matchedIds[0],
+            characterId: matchedCandidates[0]!.characterId,
             ...(hintName ? { characterName: hintName } : {}),
             field: 'characterId',
             detail: 'conflicting character identity aliases',
           })
         } else {
           for (const conflictingId of idResult.values) updateQuarantinedIds.add(conflictingId)
-          pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(hintName ? { characterName: hintName } : {}), field: 'characterId', detail: 'conflicting character identity aliases' })
+          if (knownConflicting.length > 0) {
+            const rawSnippet = rejectedSnippetOf(input)
+            for (const conflicting of knownConflicting) {
+              result.rejected.push({
+                updateIndex: index,
+                code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+                reasonKind: 'field-invalid',
+                characterId: conflicting.characterId,
+                characterName: conflicting.displayNameSnapshot,
+                field: 'characterId',
+                detail: 'conflicting character identity aliases',
+                rawSnippet,
+              })
+            }
+          } else {
+            pushRejected('FINALIZED_CHARACTER_FIELD_INVALID', 'field-invalid', { ...(hintName ? { characterName: hintName } : {}), field: 'characterId', detail: 'conflicting character identity aliases' })
+          }
         }
         continue
       }

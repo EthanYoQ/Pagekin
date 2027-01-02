@@ -14,6 +14,12 @@ import { resolveReasoningRequestFingerprint } from '../../../src/shared/openai-c
 import { resolveAutoProbeFingerprint } from '../../../src/shared/reasoning-auto-probe'
 import { createAutoReasoningProbeCoordinator } from '../../llm/auto-reasoning-probe'
 import { GenerationRunRepository } from '../../repositories/generation-run-repository'
+import { InferBlueprintsPerChapterCommand } from '../../../src/services/workflows/commands/import-novel.command'
+import { shown } from '../../../src/i18n/__tests__/shown-locale'
+import { useLLMStore } from '../../../src/stores/llm-store'
+import { useProjectStore } from '../../../src/stores/project-store'
+import type { WorkflowContext } from '../../../src/stores/workflow-store'
+import type { BlueprintRangeCommitReceipt, BlueprintRangeCommitRequest } from '../../repositories/blueprint-repository'
 import {
   blueprintEffect,
   blueprintSlot,
@@ -3365,4 +3371,308 @@ it('#1651 R8 P1 deepseek-v4-thinking 未指定 reasoningEffort 按映射/有效�
   expect(owner.readImportGeneration(singleSlot, unlocked.handle.runId)?.blueprintRetryMode).toBeUndefined()
   await owner.executeImportGeneration({ execution: exec3, handle: unlocked.handle, ordinal: 0, task: blueprintTask })
   expect(providerCalls(f)[0]!.plan.options.reasoning).toEqual(disabledDirective)
+}, 60_000)
+
+it('#1651 OCR #19 退役最新运行（blueprints-cleared / legacy-batch-resized）解锁时仍校验账本可读性与非预算阻断码', async () => {
+  const small: ModelProfile = structuredClone(model)
+  const large = makeLargeModel({ id: 'retired-unlock-large' })
+
+  const fBlocked = importGenerationFixture(cleanup, 1)
+  const ownerBlocked = fBlocked.openOwner('epoch-ocr19-blocked', only(small, large))
+  await runGlobal(fBlocked)
+  await runStyle(fBlocked)
+  const exec1 = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot1 = blueprintSlot(RUN, fBlocked.chapters)
+  fBlocked.current.dispatch = lengthTruncated
+  const bpRun = openSlot(fBlocked, slot1, exec1, ownerBlocked)
+  await ownerBlocked.executeImportGeneration({ execution: exec1, handle: bpRun, ordinal: 0, task: blueprintTask })
+  fBlocked.db.prepare(
+    `UPDATE generation_runs SET binding_json=json_remove(json_set(binding_json,'$."$importRetirement"','blueprints-cleared'),'$."$importSplitAt"') WHERE run_id=?`,
+  ).run(bpRun.runId)
+  fBlocked.db.prepare('UPDATE generation_roots SET blocked_code=? WHERE root_action_id=?').run(
+    'GENERATION_STORAGE_FAILED',
+    bpRun.rootActionId,
+  )
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec1)
+  const exec2 = ImportRunRepository.startOrResume(RUN, 'ocr19-换模型解锁').execution
+  expect(() => beginImport(ownerBlocked, slot1, exec2, large.id)).toThrow('GENERATION_STORAGE_FAILED')
+
+  const fCorrupt = importGenerationFixture(cleanup, 1)
+  const ownerCorrupt = fCorrupt.openOwner('epoch-ocr19-corrupt', only(small, large))
+  await runGlobal(fCorrupt)
+  await runStyle(fCorrupt)
+  const exec3 = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slot2 = blueprintSlot(RUN, fCorrupt.chapters)
+  fCorrupt.current.dispatch = lengthTruncated
+  const bpRun2 = openSlot(fCorrupt, slot2, exec3, ownerCorrupt)
+  await ownerCorrupt.executeImportGeneration({ execution: exec3, handle: bpRun2, ordinal: 0, task: blueprintTask })
+  fCorrupt.db.prepare(
+    `UPDATE generation_runs SET binding_json=json_set(binding_json,'$."$importRetirement"','legacy-batch-resized') WHERE run_id=?`,
+  ).run(bpRun2.runId)
+  fCorrupt.db.prepare(
+    `UPDATE generation_attempts SET usage_receipt_json='{bad' WHERE run_id=?`,
+  ).run(bpRun2.runId)
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, exec3)
+  const exec4 = ImportRunRepository.startOrResume(RUN, 'ocr19-换模型解锁损坏').execution
+  expect(() => beginImport(ownerCorrupt, slot2, exec4, large.id)).toThrow('GENERATION_LEDGER_UNREADABLE')
+}, 60_000)
+
+it('#1651 OCR #6 previous-model-removed 在 ImportGeneration.admit 边界直接拒绝缺失或空替换模型 ID', async () => {
+  const f = importGenerationFixture(cleanup, 1)
+  const embeddingOnly: ModelProfile = {
+    ...makeLargeModel({ id: 'ocr6-embed-only' }),
+    purposes: ['embedding'],
+  }
+  await runGlobal(f)
+  await runStyle(f)
+  const exec1 = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'IMPORT_RUN_FAILED' }, exec1)
+  const exec2 = ImportRunRepository.startOrResume(RUN, 'ocr6-删旧续跑').execution
+  const slot = blueprintSlot(RUN, f.chapters)
+  const repo = new GenerationRunRepository(() => f.db)
+  const latestRunId = f.db.prepare('SELECT run_id FROM generation_runs ORDER BY rowid DESC LIMIT 1').pluck().get() as string
+  const projectId = repo.get(latestRunId).binding.projectId
+
+  const importsNull = new ImportGeneration(f.db, repo, projectId, () => true, () => true, () => null)
+  const baseSelection = {
+    ...stageSelection.blueprints,
+    uiActionNonce: 'ocr6-nonce',
+    selectedDraftIds: [],
+    selectedFinalizedDraftIds: [],
+    importSlot: slot,
+    importExecution: { owner: exec2.owner, epoch: exec2.epoch },
+  }
+
+  expect(() => importsNull.admit({
+    ...baseSelection,
+    modelId: 'missing-replacement',
+  } as BeginGenerationRequest)).toThrow('MODEL_NOT_FOUND')
+
+  expect(() => importsNull.admit({
+    ...baseSelection,
+    modelId: '   ',
+  } as BeginGenerationRequest)).toThrow('MODEL_NOT_FOUND')
+
+  const withoutModelId = JSON.parse(JSON.stringify(baseSelection)) as BeginGenerationRequest
+  expect(() => importsNull.admit(withoutModelId)).toThrow('MODEL_NOT_FOUND')
+
+  const importsEmbed = new ImportGeneration(f.db, repo, projectId, () => true, () => true, only(embeddingOnly))
+  expect(() => importsEmbed.admit({
+    ...baseSelection,
+    modelId: embeddingOnly.id,
+  } as BeginGenerationRequest)).toThrow('GENERATION_MODEL_MISSING')
+}, 60_000)
+
+it('#1651 OCR #5 userMaxOutputTokens 为 null 时 evaluateImportModelTransition 保守返回 unchanged', async () => {
+  const f = importGenerationFixture(cleanup, 1)
+  const thinker: ModelProfile = {
+    ...model,
+    id: 'ocr5-thinker',
+    provider: 'deepseek',
+    protocol: 'openai',
+    modelName: 'deepseek-v4-flash',
+    baseUrl: 'https://api.deepseek.com',
+    maxTokens: 4096,
+    reasoningOverride: 'high',
+    capabilities: {
+      contextWindowTokens: 131_072,
+      maxOutputTokens: 4096,
+      reasoning: true,
+      structuredOutput: true,
+      usage: true,
+    },
+  }
+  const owner = f.openOwner('epoch-ocr5', only(thinker))
+  f.db.prepare("UPDATE import_runs SET stage='blueprints' WHERE id=?").run(RUN)
+  const exec = ImportRunRepository.startOrResume(RUN, 'ocr5-基线').execution
+  const slot = blueprintSlot(RUN, f.chapters)
+  f.current.dispatch = lengthTruncated
+  const run = beginImport(owner, slot, exec, thinker.id)
+  await owner.executeImportGeneration({ execution: exec, handle: run.handle, ordinal: 0, task: blueprintTask })
+
+  const stored = new GenerationRunRepository(() => f.db).get(run.handle.runId)
+  const invalidBudgetModel: ModelProfile = {
+    ...thinker,
+    maxTokens: 0,
+    reasoningOverride: 'off',
+    capabilities: { ...thinker.capabilities!, maxOutputTokens: 0 },
+  }
+  expect(evaluateImportModelTransition({
+    previousRun: stored,
+    candidateModelId: invalidBudgetModel.id,
+    allowModelSwitch: true,
+    loadModel: only(invalidBudgetModel),
+    previousReasoning: { adapter: 'deepseek-v4-thinking', thinking: 'enabled', reasoningEffort: 'high' },
+    reasoningStage: 'extraction',
+  })).toEqual({ kind: 'unchanged' })
+}, 60_000)
+
+it('#1651 OCR #18 单章 length 同模型在线与崩溃重附均直接进入 compact-single，零白烧普通契约调用', async () => {
+  const originalLLM = useLLMStore.getState()
+  const originalProject = useProjectStore.getState().currentProject
+  cleanup.push(() => {
+    vi.unstubAllGlobals()
+    useLLMStore.setState(originalLLM)
+    useProjectStore.setState({ currentProject: originalProject })
+  })
+
+  const makeBlueprintReply = () => JSON.stringify({
+    blueprints: [{
+      chapterNumber: 1,
+      title: '第1章',
+      role: 'setup',
+      purpose: '推进主线',
+      keyEvents: '主角在旧港发现异常信号',
+      characters: ['林岚'],
+      relationships: [],
+      suspenseHook: '灯塔熄灭',
+    }],
+  })
+
+  const wireBridge = (
+    owner: ImportGenerationFixture['owner'],
+    slot: ImportGenerationSlot,
+    execution: ImportRunExecutionLease,
+    activeModel: ModelProfile,
+    projectId: string,
+    epoch: string,
+    prompts: string[],
+  ) => {
+    useLLMStore.setState({ models: [activeModel], defaultModelId: activeModel.id, stageModelIds: {} })
+    useProjectStore.setState({
+      currentProject: {
+        id: projectId,
+        name: 'ocr18',
+        path: 'C:/ocr18',
+        sessionLease: epoch,
+      } as NonNullable<ReturnType<typeof useProjectStore.getState>['currentProject']>,
+    })
+    vi.stubGlobal('window', {
+      aiNovelAPI: {
+        on: () => () => {},
+        invoke: vi.fn(async (channel: string, request: unknown) => {
+          if (channel === 'import-generation:read') {
+            const req = request as {
+              slot: ImportGenerationSlot
+              runId?: string
+              recoverPendingBlueprintSplit?: boolean
+              preferredModelId?: string
+            }
+            return owner.readImportGeneration(req.slot, req.runId, {
+              ...(req.recoverPendingBlueprintSplit ? { recoverPendingBlueprintSplit: true } : {}),
+              ...(typeof req.preferredModelId === 'string' ? { preferredModelId: req.preferredModelId } : {}),
+            })
+          }
+          if (channel === 'generation:begin') {
+            return owner.begin(request as BeginGenerationRequest)
+          }
+          if (channel === 'generation:read') {
+            return owner.read(request as Parameters<ImportGenerationFixture['owner']['read']>[0])
+          }
+          if (channel === 'import-generation:execute') {
+            const req = request as Parameters<ImportGenerationFixture['owner']['executeImportGeneration']>[0]
+            prompts.push(req.task.messages.map(m => m.content).join('\n'))
+            return owner.executeImportGeneration(req)
+          }
+          if (channel === 'db:blueprint-character-sync-get') {
+            return { status: 'completed', completionReceipt: { operationId: 'sync-ocr18', status: 'committed' } }
+          }
+          throw new Error(`unexpected channel: ${channel}`)
+        }),
+      },
+    })
+    const context: WorkflowContext = {
+      runId: 'workflow-ocr18',
+      cancelled: false,
+      projectPath: 'C:/ocr18',
+      projectSession: {
+        projectId,
+        leaseId: epoch,
+        projectPath: 'C:/ocr18',
+      },
+      writingLanguage: 'zh-CN',
+      uiLocale: 'zh-CN',
+      interfaceLocale: shown('zh-CN'),
+      writingSkills: {},
+      data: {
+        importRunPurpose: 'reference',
+        importGenerationSlot: slot,
+        importRunExecution: { owner: execution.owner, epoch: execution.epoch },
+      },
+    }
+    return context
+  }
+
+  const fOnline = importGenerationFixture(cleanup, 1)
+  const activeModel: ModelProfile = structuredClone(model)
+  const ownerOnline = fOnline.openOwner('epoch-ocr18-online', only(activeModel))
+  await runGlobal(fOnline)
+  await runStyle(fOnline)
+  const execOnline = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slotOnline = blueprintSlot(RUN, fOnline.chapters)
+  const onlinePrompts: string[] = []
+  let onlineCalls = 0
+  fOnline.current.dispatch = async (_request, options) => {
+    onlineCalls += 1
+    if (onlineCalls === 1) {
+      options.onVisible({ kind: 'delta', text: '{"blueprints":[{"chapterNumber":1' })
+      return { finishReason: 'length', usage: null }
+    }
+    options.onVisible({ kind: 'delta', text: makeBlueprintReply() })
+    return { finishReason: 'stop', usage: null }
+  }
+  const makeCommitReceipt = (operationId: string) => vi.fn(async (payload: BlueprintRangeCommitRequest) => ({
+    operationId,
+    idempotent: false,
+    startChapter: payload.startChapter,
+    endChapter: payload.endChapter,
+    snapshot: payload.blueprints.map(blueprint => ({ ...blueprint })),
+    characterSyncOperation: { operationId: 'sync-ocr18', status: 'already-satisfied' },
+  }) as unknown as BlueprintRangeCommitReceipt)
+  const commitOnline = makeCommitReceipt('op-online')
+  const onlineLatestId = fOnline.db.prepare('SELECT run_id FROM generation_runs ORDER BY rowid DESC LIMIT 1').pluck().get() as string
+  const onlineProjectId = new GenerationRunRepository(() => fOnline.db).get(onlineLatestId).binding.projectId
+  await new InferBlueprintsPerChapterCommand(undefined, commitOnline, false, true).execute({
+    step: {},
+    context: wireBridge(ownerOnline, slotOnline, execOnline, activeModel, onlineProjectId, 'epoch-ocr18-online', onlinePrompts),
+    callbacks: { log: vi.fn(), appendText: vi.fn(), setProgress: vi.fn() },
+  })
+  expect(onlineCalls).toBe(2)
+  expect(onlinePrompts[0]).not.toContain('【精简输出要求】')
+  expect(onlinePrompts[1]).toContain('【精简输出要求】')
+  expect(commitOnline).toHaveBeenCalledOnce()
+
+  const fResume = importGenerationFixture(cleanup, 1)
+  const ownerResume = fResume.openOwner('epoch-ocr18-resume', only(activeModel))
+  await runGlobal(fResume)
+  await runStyle(fResume)
+  const execResume1 = ImportRunRepository.startOrResume(RUN, '合成执行器').execution
+  const slotResume = blueprintSlot(RUN, fResume.chapters)
+  fResume.current.dispatch = lengthTruncated
+  const preCrashHandle = openSlot(fResume, slotResume, execResume1, ownerResume)
+  await ownerResume.executeImportGeneration({ execution: execResume1, handle: preCrashHandle, ordinal: 0, task: blueprintTask })
+  ImportRunRepository.fail(RUN, 'blueprints', { code: 'OUTPUT_TOO_LONG' }, execResume1)
+  const execResume2 = ImportRunRepository.startOrResume(RUN, 'ocr18-崩溃续跑').execution
+
+  const resumePrompts: string[] = []
+  let resumeCalls = 0
+  let dispatchedResumePrompt = ''
+  fResume.current.dispatch = async (_request, options) => {
+    resumeCalls += 1
+    dispatchedResumePrompt = resumePrompts.at(-1) ?? ''
+    options.onVisible({ kind: 'delta', text: makeBlueprintReply() })
+    return { finishReason: 'stop', usage: null }
+  }
+  const commitResume = makeCommitReceipt('op-resume')
+  const resumeLatestId = fResume.db.prepare('SELECT run_id FROM generation_runs ORDER BY rowid DESC LIMIT 1').pluck().get() as string
+  const resumeProjectId = new GenerationRunRepository(() => fResume.db).get(resumeLatestId).binding.projectId
+  await new InferBlueprintsPerChapterCommand(undefined, commitResume, false, true).execute({
+    step: {},
+    context: wireBridge(ownerResume, slotResume, execResume2, activeModel, resumeProjectId, 'epoch-ocr18-resume', resumePrompts),
+    callbacks: { log: vi.fn(), appendText: vi.fn(), setProgress: vi.fn() },
+  })
+  expect(resumeCalls).toBe(1)
+  expect(resumePrompts).toHaveLength(2)
+  expect(dispatchedResumePrompt).toContain('【精简输出要求】')
+  expect(commitResume).toHaveBeenCalledOnce()
 }, 60_000)

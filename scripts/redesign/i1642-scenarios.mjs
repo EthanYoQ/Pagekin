@@ -201,9 +201,12 @@ export const I1642_SCENARIOS = {
       assert.notEqual(linLanBefore?.currentState?.location, '旧港石阶')
 
       await card.locator('select').selectOption(context.i1642BackupModel.id)
-      await card.locator('.run-repair-item').first().getByRole('button', { name: '补修此章', exact: true }).click()
-      await card.locator('.run-repair-item').nth(1).waitFor({ state: 'detached', timeout: 30_000 })
+      const chapter1Row = card.locator('.run-repair-item[data-chapter="1"]')
+      await chapter1Row.waitFor({ state: 'visible', timeout: 5_000 })
+      await chapter1Row.getByRole('button', { name: '补修此章', exact: true }).click()
+      await chapter1Row.waitFor({ state: 'detached', timeout: 30_000 })
       assert.equal(await card.locator('.run-repair-item').count(), 1)
+      await card.locator('.run-repair-item[data-chapter="2"]').waitFor({ state: 'visible', timeout: 5_000 })
       assert.ok(fake.chats.some(chat => chat.kind === 'character-state' && chat.model === context.i1642BackupModel.modelName), '应使用临时切换的备用模型完成单章补修')
 
       const rosterAfter = await invoke(page, 'db:character-roster-read', context.samplePath, session)
@@ -241,6 +244,7 @@ export const I1642_SCENARIOS = {
       }))
       await stage.stageButton(page, '正文').click()
       await chapterView.open(page, 2)
+      await stage.chapterButton(page, 2).and(page.locator('[aria-current="page"]')).waitFor({ state: 'visible', timeout: 15_000 })
       await page.locator('.stage-ch-post:not([aria-busy="true"])').waitFor({ state: 'visible', timeout: 15_000 })
       const regenAttempt = await runsStarted(page)
       await chapterView.more(page, '重新生成角色状态更新…')
