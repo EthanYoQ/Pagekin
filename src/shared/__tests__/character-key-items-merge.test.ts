@@ -1026,4 +1026,48 @@ describe('character-key-items-merge', () => {
     expect(parseKeyItemsDelta([{ op: 'consume', item: '丹药', unit: '（一半）' }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'consume', item: '丹药', detail: '（一半）' }])
   })
+
+  it('放行一口气完整消耗表达，同时继续拦截一口气部分损耗与单口消耗', () => {
+    for (const detail of ['一口气吃完', '一口气喝光', '一口气服下', '一口气吃掉了所有丹药'] as const) {
+      expect(parseKeyItemsDelta([{ op: 'consume', item: '丹药', detail }], 0), detail)
+        .toEqual([{ op: 'consume', item: '丹药', detail }])
+      expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', detail }], 0), detail)
+        .toEqual([{ op: 'remove', item: '丹药', detail }])
+    }
+
+    for (const detail of ['一口气吃掉两枚', '一口气喝下半瓶', '喝了一口', '两口', '半口'] as const) {
+      for (const [op, expectedDetail] of [
+        ['lose', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+        ['drop', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+        ['remove', 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+        ['consume', 'consume numeric detail requires explicit quantity or delta'],
+      ] as const) {
+        let caught: unknown
+        try {
+          parseKeyItemsDelta([{ op, item: '丹药', detail }], 0)
+        } catch (error) {
+          caught = error
+        }
+        expect(caught, `${op}:${detail}`).toBeInstanceOf(FinalizedKeyItemFieldError)
+        expect(caught, `${op}:${detail}`).toMatchObject({
+          updateIndex: 0,
+          itemIndex: 0,
+          field: 'keyItemsDelta[0].detail',
+          detail: expectedDetail,
+        })
+      }
+    }
+  })
+
+  it('放行合法国际单位千克，同时继续拦截含内嵌数量的千克单位', () => {
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '粮食', unit: '千克' }], 0))
+      .toEqual([{ op: 'consume', item: '粮食', unit: '千克' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: '粮食', unit: '千克' }], 0))
+      .toEqual([{ op: 'remove', item: '粮食', unit: '千克' }])
+    expect(() => parseKeyItemsDelta([{ op: 'consume', item: '粮食', unit: '两千克' }], 0))
+      .toThrow(expect.objectContaining({
+        field: 'keyItemsDelta[0].unit',
+        detail: 'consume numeric detail requires explicit quantity or delta',
+      }))
+  })
 })

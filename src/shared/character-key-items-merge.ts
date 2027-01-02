@@ -317,7 +317,7 @@ const CN_NUMERAL_BODY_CHARS = `${CN_NUMERAL_LEAD_CHARS}零〇`
 const CN_CARDINAL_SOURCE = `(?:零点[${CN_NUMERAL_BODY_CHARS}]+|[${CN_NUMERAL_LEAD_CHARS}][${CN_NUMERAL_BODY_CHARS}]*(?:点[${CN_NUMERAL_BODY_CHARS}]+)?(?:[余多来几])?)`
 const CN_APPROX_COUNT_SOURCE = `(?:半|[几数](?:[十百千万亿][余多来]?)?|${CN_CARDINAL_SOURCE})`
 const CN_LOSS_VERB_PREFIX_SOURCE = [
-  '(?:(?:已经|已|大约|大概|约莫|约|共计|总共|一共|共|仅|只|还|又|再)\\s*)?',
+  '(?:(?:已经|已|一口气|大约|大概|约莫|约|共计|总共|一共|共|仅|只|还|又|再)\\s*)?',
   '(?:',
   '(?:失去|丢失|遗失|丢掉|丢弃|消耗|耗去|耗掉|用掉|用去|服用|服下|吃掉|吃下|喝掉|喝下|花掉|花费|付出|支付|扣除|扣掉|扣去|减去|减少|给出|交出|送出|赠出|卖出|换出|使用|动用|损失|折损|损毁|毁掉|毁去|碎掉|烧掉|剩余|剩下|余下|仅剩|仅余|剩)了?',
   '|(?:丢了|少了|缺了|掉了|用了|花了|耗了|扣了|付了|吃了|喝了|卖了|送了|换了|给了)',
@@ -329,7 +329,7 @@ const CN_FRACTION_SOURCE = `[${CN_NUMERAL_LEAD_CHARS}][${CN_NUMERAL_BODY_CHARS}]
 const CN_UNIT_OR_RESOURCE_SOURCE = [
   '银两', '银子', '银币', '金币', '铜板', '铜钱', '灵石', '晶石', '元石', '信用点', '积分', '功德', '符箓', '丹药',
   '枚', '颗', '粒', '瓶', '罐', '盒', '袋', '包', '箱', '桶', '匣', '坛', '壶', '碗', '杯',
-  '张', '页', '卷', '册', '本', '把', '根', '支', '条', '块', '片', '件', '个', '副', '双', '只', '口', '滴',
+  '张', '页', '卷', '册', '本', '把', '根', '支', '条', '块', '片', '件', '个', '副', '双', '只', '口(?!气)', '滴',
   '份', '组', '套', '批', '串', '束', '捆', '锭', '株', '棵', '剂', '朵',
   '点', '元', '两', '斤', '克', '钱', '贯', '文', '成',
   '银', '金', '符', '丹', '药', '丸', '散',
@@ -382,8 +382,10 @@ function hasAmbiguousLossQuantity(text: string): boolean {
   return false
 }
 
+const SAFE_STANDALONE_UNITS = new Set(['两', '千克'])
+
 function hasEmbeddedUnitQuantity(unit: string): boolean {
-  return unit !== '两' && hasAmbiguousLossQuantity(unit)
+  return !SAFE_STANDALONE_UNITS.has(unit) && hasAmbiguousLossQuantity(unit)
 }
 const isPopulatedUnknown = (value: unknown): boolean => value != null && (typeof value !== 'string' || value.trim() !== '')
 const isLegacyValidUnit = (canonical: string): boolean => [...canonical].length <= MAX_UNIT_LENGTH && LEGACY_VALID_UNIT_PATTERN.test(canonical)
