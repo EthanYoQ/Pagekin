@@ -181,7 +181,7 @@ const FRONT_MATTER_GUIDE_TYPES = new Set([
   'cover', 'title-page', 'titlepage', 'copyright-page', 'copyright', 'colophon',
 ])
 const FRONT_MATTER_EPUB_TYPES = new Set([
-  'frontmatter', 'cover', 'titlepage', 'halftitlepage', 'copyright-page', 'colophon', 'imprint',
+  'cover', 'titlepage', 'halftitlepage', 'copyright-page', 'colophon', 'imprint',
 ])
 const BODY_MATTER_EPUB_TYPES = new Set([
   'bodymatter', 'chapter', 'part', 'prologue', 'volume', 'subchapter', 'division', 'epilogue',
@@ -575,33 +575,18 @@ function classifyEpubType(document: string, manifestProperties: string): 'none' 
   ]
   if (rootTokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
   if (rootTokens.includes('toc')) return 'toc'
-  const rootIsFront = rootTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
   if (hasNestedToc) return classifyNestedTocDocument(bodyHtml)
+  if (rootTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))) return 'front'
 
   const trimmedBody = bodyHtml.trim()
   const leadingBlock = /^<(?:[\w-]+:)?(section|div|article|nav)\b([^>]*)>/iu.exec(trimmedBody)
-  if (leadingBlock) {
-    const blockTag = leadingBlock[1]!.toLowerCase()
-    const blockTokens = splitTokens(attributes(leadingBlock[2]!)['epub:type'])
-    const isFrontBlock = blockTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
-    if (isFrontBlock) {
-      const closeEnd = findMatchingElementEnd(trimmedBody, 0, blockTag)
-      if (closeEnd === -1) return 'mixed'
-      const trailingLines = htmlToText(trimmedBody.slice(closeEnd), false)
-        .split(/\n+/u)
-        .map(line => line.replace(/\s+/gu, ' ').trim())
-        .filter(Boolean)
-      if (trailingLines.length === 0) return 'front'
-      if (
-        rootIsFront
-        && trailingLines.every(line => !isChapterOrPrologueLine(line, true) && isFrontMatterMetaLine(line))
-      ) {
-        return 'front'
-      }
-      return 'mixed'
-    }
-  }
-  return rootIsFront ? 'front' : 'none'
+  if (!leadingBlock) return 'none'
+  const blockTag = leadingBlock[1]!.toLowerCase()
+  const blockTokens = splitTokens(attributes(leadingBlock[2]!)['epub:type'])
+  if (!blockTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))) return 'none'
+  const closeEnd = findMatchingElementEnd(trimmedBody, 0, blockTag)
+  if (closeEnd === -1 || htmlToText(trimmedBody.slice(closeEnd), false).trim()) return 'mixed'
+  return 'front'
 }
 
 function extractNumberedTitleSegment(label: string): {
