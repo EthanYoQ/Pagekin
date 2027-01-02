@@ -592,6 +592,12 @@ export class ImportRunOrchestrator {
               delete context.data.pausedAtSafeBoundary
               delete context.data.importBoundaryCancelled
             }
+            try {
+              execution.current = await this.dependencies.renewExecution(runId, execution.current)
+              await this.dependencies.fail(runId, stageTracker.current, importFailureRecordOf(reasonOf(leaseError)), execution.current)
+            } catch (failError) {
+              execution.lost = failError
+            }
             throw leaseError
           }
           throw error
@@ -1134,7 +1140,7 @@ export class ImportRunOrchestrator {
             ) {
               stopIfCancelled(context, run.locale)
               splitBatches.set(checkpoint, error.splitAt)
-              adaptiveMaxBatchSize = Math.min(adaptiveMaxBatchSize, Math.max(1, batch.length - 1))
+              adaptiveMaxBatchSize = Math.min(adaptiveMaxBatchSize, Math.max(1, batch.length - error.splitAt))
               if (checkpoint === activeBatchId) activeBatchId = undefined
               recentlyDownscaled = true
               const nextCalls = countBlueprintRemainingCalls(

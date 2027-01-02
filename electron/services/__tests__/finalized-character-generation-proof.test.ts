@@ -79,6 +79,8 @@ function fixture(dispatch?: GenerationRunServiceDependencies['dispatch']) {
 
 import { GenerationRunRepository } from '../../repositories/generation-run-repository'
 import { buildFinalizedProposalItems, proveFinalizedCharacterGeneration } from '../finalized-character-generation-proof'
+import { FinalizationGeneration } from '../finalization-generation'
+import { finalizationSlotKey } from '../finalization-generation-source'
 import { proveCharacterProposal } from '../generation-character-proposal-proof'
 import { CharacterProposalService, findCharacterProposalEvidence } from '../character-proposal-service'
 import { commitCharacterIdentities, refreshCharacterIdentityProjection } from '../../repositories/character-roster-repository'
@@ -353,5 +355,76 @@ describe('finalized proposal immutable evidence and live write authority', () =>
     const clonedItems = buildFinalizedProposalItems(finalizedProof.context.source.finalizationId, f.request.artifact.artifactId, clonedInput)
     ;(clonedItems[0]!.rawValue as { displayName: string }).displayName = '已改写'
     expect(clonedInput[0]!.displayName).toBe('林岚')
+  })
+
+  it('rejects combining allowPartial with allowLegacySealedReplay explicitly or via a sealed partial effect', async () => {
+    const f = await occurrence()
+    const invalidCombo = JSON.parse('{"allowLegacySealedReplay":true,"allowPartial":true}') as Parameters<typeof proveFinalizedCharacterGeneration>[5]
+    expect(() => proveFinalizedCharacterGeneration(f.db, f.runs, 'project', f.request.handle, f.request.artifact, invalidCombo))
+      .toThrow('CHARACTER_PROPOSAL_SOURCE_INVALID')
+
+    const attemptRow = f.db.prepare('SELECT attempt_id, usage_receipt_json FROM generation_attempts WHERE run_id=?').get(f.request.handle.runId) as {
+      attempt_id: string
+      usage_receipt_json: string
+    }
+    const receipt = {
+      success: true,
+      stepKey: 'character_cards',
+      appliedCharacterIds: [],
+      relationCount: 0,
+      partialRepair: {
+        recordId: 'repair-1',
+        failedCount: 1,
+        failedItems: [{
+          characterName: '守塔人',
+          code: 'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+          field: 'evidence',
+          reason: 'missing evidence',
+        }],
+      },
+    }
+    const usage = JSON.parse(attemptRow.usage_receipt_json) as Record<string, unknown>
+    usage.finalizationEffect = {
+      version: 1,
+      contextHash: textHash(JSON.stringify(f.context)),
+      artifact: f.request.artifact,
+      receipt,
+      receiptHash: textHash(JSON.stringify(receipt)),
+    }
+    f.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?')
+      .run(JSON.stringify(usage), attemptRow.attempt_id)
+
+    expect(() => proveFinalizedCharacterGeneration(f.db, f.runs, 'project', f.request.handle, f.request.artifact, {
+      allowLegacySealedReplay: true,
+    })).toThrow('CHARACTER_PROPOSAL_SOURCE_INVALID')
+    expect(() => proveFinalizedCharacterGeneration(f.db, f.runs, 'project', f.request.handle, f.request.artifact, {
+      allowLegacySealedReplay: false,
+      allowPartial: true,
+    })).not.toThrow()
+
+    f.updateBinding(binding => {
+      const manifest = binding.sourceManifest as Record<string, unknown>
+      manifest.finalizationGenerationSlotKey = finalizationSlotKey(f.context.slot)
+    })
+    const finalization = new FinalizationGeneration(f.db, f.runs, 'project', f.characters)
+    const sealedPartialRun = f.runs.get(f.request.handle.runId)
+    expect(finalization.sealedEffect(sealedPartialRun)).toEqual(receipt)
+
+    const legacyReceipt = {
+      success: true,
+      stepKey: 'character_cards',
+      appliedCharacterIds: [],
+      relationCount: 0,
+    }
+    usage.finalizationEffect = {
+      version: 1,
+      contextHash: textHash(JSON.stringify(f.context)),
+      artifact: f.request.artifact,
+      receipt: legacyReceipt,
+      receiptHash: textHash(JSON.stringify(legacyReceipt)),
+    }
+    f.db.prepare('UPDATE generation_attempts SET usage_receipt_json=? WHERE attempt_id=?')
+      .run(JSON.stringify(usage), attemptRow.attempt_id)
+    expect(finalization.sealedEffect(f.runs.get(f.request.handle.runId))).toEqual(legacyReceipt)
   })
 })

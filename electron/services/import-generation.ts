@@ -18,6 +18,7 @@ import { ImportRunRepository } from '../repositories/import-run-repository'
 import { parseImportRunChapterBatchCheckpointId, type ImportRunExecutionAuthority } from '../../src/shared/import-run'
 import type { SafeGenerationModelReceipt } from './generation-source-binding'
 import { REASONING_REJECTED } from './generation-run-service'
+import { ModelExecutionLeaseError } from './model-execution-lease'
 import { captureImportGenerationContext, importGenerationSlotKey, importSlotClick, IMPORT_STAGE_OPERATION } from './import-generation-source'
 import {
   effectiveRunMaxOutputTokens,
@@ -614,8 +615,14 @@ export class ImportGeneration {
       : latest && modelOf(latest)
     const assertReplacementGenerationModel = () => {
       if (!this.loadModel) return
+      if (typeof selection.modelId !== 'string' || !selection.modelId.trim()) {
+        throw new ModelExecutionLeaseError('MODEL_NOT_FOUND')
+      }
       const candidate = this.loadModel(selection.modelId)
-      if (candidate && (candidate.id !== selection.modelId || !isGenerationModel(candidate))) {
+      if (!candidate) {
+        throw new ModelExecutionLeaseError('MODEL_NOT_FOUND')
+      }
+      if (candidate.id !== selection.modelId || !isGenerationModel(candidate)) {
         throw new Error('GENERATION_MODEL_MISSING')
       }
     }
@@ -650,7 +657,8 @@ export class ImportGeneration {
       }
     }
     if (unlockedByModelOrCapacity) {
-      if (lineage) assertReadableAndUnblocked(lineage.rootActionId)
+      const rootToCheck = lineage ?? latest
+      if (rootToCheck) assertReadableAndUnblocked(rootToCheck.rootActionId)
       return { retryOf: existing, modelId: unlockedModelId, chapterCount: totalChapters, resetCompactSingle: true }
     }
     if (latestTransition.kind === 'previous-model-removed') {
