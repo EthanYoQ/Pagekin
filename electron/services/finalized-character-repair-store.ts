@@ -14,6 +14,7 @@ import { textHash } from '../repositories/generation-run-repository'
 
 const REPAIR_KINDS: ReadonlySet<string> = new Set<FinalizedCharacterRepairKind>(['partial', 'chapter-failed', 'circuit-broken'])
 const REPAIR_STATUSES: ReadonlySet<string> = new Set<FinalizedCharacterRepairStatus>(['open', 'handled'])
+const MAX_REPAIR_FAILED_ITEMS = 3_000
 
 interface ProposalRow {
   proposal_id: string
@@ -63,7 +64,7 @@ export function isFinalizedCharacterRepairRecordInput(value: unknown): value is 
   if (typeof value.kind !== 'string' || !REPAIR_KINDS.has(value.kind)) return false
   if (typeof value.failureCode !== 'string' || !value.failureCode.trim()) return false
   if (typeof value.summary !== 'string' || !value.summary.trim()) return false
-  if (!Array.isArray(value.failedItems) || value.failedItems.length > 1_000) return false
+  if (!Array.isArray(value.failedItems) || value.failedItems.length > MAX_REPAIR_FAILED_ITEMS) return false
   if ((value.kind === 'partial' || value.kind === 'chapter-failed') && value.failedItems.length < 1) return false
   if (value.failedItems.some(item => normalizeFailedItem(item) === null)) return false
   if (value.appliedCharacterNames !== undefined) {

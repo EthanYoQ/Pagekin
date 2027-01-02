@@ -1948,8 +1948,15 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
     expect(context.data.importBoundaryCancelled).toBeUndefined()
   })
 
-  it('converges adaptiveMaxBatchSize directly to batch.length - splitAt when a >3-chapter legacy active batch splits', async () => {
-    const { ImportBlueprintBatchSplitRequestedError } = await import('../import-run-orchestrator')
+  it('derives adaptiveMaxBatchSize from max(splitAt, batch.length - splitAt) without over-shrinking when splitAt exceeds half the batch', async () => {
+    const { ImportBlueprintBatchSplitRequestedError, deriveBlueprintSplitBatchCap } = await import('../import-run-orchestrator')
+
+    expect(deriveBlueprintSplitBatchCap(2, 1)).toBe(1)
+    expect(deriveBlueprintSplitBatchCap(3, 1)).toBe(2)
+    expect(deriveBlueprintSplitBatchCap(3, 2)).toBe(2)
+    expect(deriveBlueprintSplitBatchCap(4, 2)).toBe(2)
+    expect(deriveBlueprintSplitBatchCap(8, 4)).toBe(4)
+    expect(deriveBlueprintSplitBatchCap(8, 6)).toBe(6)
 
     const legacy4 = createImportRunChapterBatchCheckpointId([chapter(1), chapter(2), chapter(3), chapter(4)])
     const run4 = harness(8, {
@@ -1994,6 +2001,7 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
       completedBatches: {},
       activeBlueprintBatch: legacy8,
     })
+    const logs8: string[] = []
     const attempts8: number[][] = []
     run8.deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
       const numbers = batch.map(item => item.number)
@@ -2007,18 +2015,51 @@ describe('ImportRunOrchestrator failure copy follows the import run locale', () 
       'blueprints',
       'legacy-8-split-6',
       { cancelled: false },
-      callbacks,
+      { ...callbacks, log: line => { logs8.push(line) } },
     )
 
     expect(attempts8).toEqual([
       [1, 2, 3, 4, 5, 6, 7, 8],
-      [1, 2],
-      [3, 4],
-      [5, 6],
+      [1, 2, 3],
+      [4, 5, 6],
       [7, 8],
-      [9, 10],
-      [11, 12],
+      [9, 10, 11],
+      [12],
     ])
+    expect(logs8.some(line => line.includes('每批 3 章'))).toBe(true)
+    expect(logs8.some(line => line.includes('每批 2 章'))).toBe(false)
+
+    const run3 = harness(6, {
+      stage: 'blueprints',
+      locale: 'zh-CN',
+      completedBatches: {},
+    })
+    const logs3: string[] = []
+    const attempts3: number[][] = []
+    run3.deps.inferBlueprints = vi.fn<ImportRunOrchestratorDependencies['inferBlueprints']>(async (batch, _batchId, _run, commit) => {
+      const numbers = batch.map(item => item.number)
+      attempts3.push(numbers)
+      if (batch.length === 3) throw new ImportBlueprintBatchSplitRequestedError(2)
+      await commit({ chapters: numbers })
+    })
+
+    await new ImportRunOrchestrator(run3.deps).executeStage(
+      'run-1',
+      'blueprints',
+      'scope-3-split-2',
+      { cancelled: false },
+      { ...callbacks, log: line => { logs3.push(line) } },
+    )
+
+    expect(attempts3).toEqual([
+      [1, 2, 3],
+      [1, 2],
+      [3],
+      [4, 5],
+      [6],
+    ])
+    expect(logs3.some(line => line.includes('每批 2 章'))).toBe(true)
+    expect(logs3.some(line => line.includes('每批 1 章'))).toBe(false)
   })
 
   it('records failure against the advanced next stage and releases lease when stage-transition pause cancelAtBoundary fails', async () => {

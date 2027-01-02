@@ -336,4 +336,41 @@ describe('finalized-character-repair-store 零迁移持久化存储 (#1642)', ()
       failedItems: [],
     })).toThrow('GENERATION_FINALIZATION_SOURCE_CHANGED')
   })
+
+  it('failedItems 上限容纳单次 1000 更新按 3 个冲突别名展开的 3000 条并拒绝 3001 条', () => {
+    const { db, finalizeChapter } = openFixtureDb()
+    finalizeChapter(1, 1, 'fin-limit-1', '林岚走进北塔。', 1)
+    const makeItems = (count: number) => Array.from({ length: count }, (_, index) => ({
+      characterId: index % 2 === 0 ? 'char-lin' : 'char-zhou',
+      characterName: index % 2 === 0 ? '林岚' : '周研',
+      code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+      field: 'characterId',
+      reason: '角色身份别名冲突',
+    }))
+
+    const saved = upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-limit-1',
+      draftId: 1,
+      chapterNumber: 1,
+      chapterTitle: '第1章',
+      kind: 'partial',
+      failureCode: 'FINALIZED_CHARACTER_FIELD_INVALID',
+      summary: '已更新 1 位角色，另有 3000 项待补修',
+      failedItems: makeItems(3_000),
+      appliedCharacterNames: ['王五'],
+    })
+    expect(saved.failedItems).toHaveLength(3_000)
+    expect(readFinalizedCharacterRepair(db, 'fin-limit-1')?.failedItems).toHaveLength(3_000)
+
+    expect(() => upsertFinalizedCharacterRepair(db, {
+      finalizationId: 'fin-limit-1',
+      draftId: 1,
+      chapterNumber: 1,
+      chapterTitle: '第1章',
+      kind: 'partial',
+      failureCode: 'FINALIZED_CHARACTER_FIELD_INVALID',
+      summary: '超过 3000 项应拒写',
+      failedItems: makeItems(3_001),
+    })).toThrow('FINALIZED_CHARACTER_UPDATES_INVALID')
+  })
 })
