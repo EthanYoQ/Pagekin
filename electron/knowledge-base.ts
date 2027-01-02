@@ -29,6 +29,7 @@ import {
 } from './services/knowledge-base-migration-error'
 import {
   addChunks,
+  areCanonicalDocumentsIntact,
   documentChunksToFill,
   documentChunksWithoutVectors,
   replaceDocumentChunks,
@@ -41,7 +42,6 @@ import {
   getStats as storeGetStats,
   getChunksWithoutVectors as storeGetChunksWithoutVectors,
   getDocumentIntegrity,
-  getDocumentsIntegrity,
   hashCanonicalChunkSet,
   planIncrementalEmbedding,
   KNOWLEDGE_COPY_MARKER,
@@ -55,7 +55,6 @@ import {
   tidyRebuiltVectors,
   usableVectors,
   writeKnowledgeCopy,
-  type DocumentIntegrity,
   type KnowledgeCopy,
   type ReplaceDocumentChunksOptions,
   type DocumentInfo,
@@ -470,12 +469,8 @@ function isFinalCopySynced(state: ReturnType<typeof finalCopyState>): boolean {
   return state.status === 'recoverable' && state.copy !== null && knowledgeCopyIndexed(state.copy)
 }
 
-function isIntegrityIntact(integrity: DocumentIntegrity | null | undefined): boolean {
-  return Boolean(integrity?.complete && integrity.chunkCount > 0)
-}
-
 async function isFinalLinkIntact(projectPath: string, documentId: string): Promise<boolean> {
-  return isIntegrityIntact(await getDocumentIntegrity(projectPath, documentId))
+  return (await areCanonicalDocumentsIntact(projectPath, [documentId])).get(documentId) === true
 }
 
 async function missingFinalLinks(
@@ -486,14 +481,9 @@ async function missingFinalLinks(
   const allLinks = FinalizationRepository.currentKnowledgeLinks()
   const links = targetDraftIds ? allLinks.filter(link => targetDraftIds.has(link.draftId)) : allLinks
   if (links.length === 0) return []
-  const present = new Set((await readDocuments(projectPath)).map(doc => doc.id))
+  const intact = await areCanonicalDocumentsIntact(projectPath, links.map(link => link.documentId))
   assertActive()
-  const presentIds = links.filter(link => present.has(link.documentId)).map(link => link.documentId)
-  const integrities = presentIds.length > 0
-    ? await getDocumentsIntegrity(projectPath, presentIds)
-    : new Map<string, DocumentIntegrity | null>()
-  assertActive()
-  return links.filter(link => !present.has(link.documentId) || !isIntegrityIntact(integrities.get(link.documentId)))
+  return links.filter(link => !intact.get(link.documentId))
 }
 
 function finalCopyState(projectPath: string, { draftId, documentId }: { draftId: number; documentId: string }) {

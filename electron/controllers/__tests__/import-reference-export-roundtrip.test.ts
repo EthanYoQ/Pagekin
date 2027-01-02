@@ -1891,5 +1891,17 @@ describe('拆解参考书无损往返书童带大纲纯文本 TXT（#1636）', (
     expect(persistedReferenceChapters('epub-unclosed-h1').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
       { src: 1, title: 'One', content: 'First body.\n\nChapter 2 Where?\n\nShe wondered aloud.' },
     ])
+
+    const mismatchedClosingEpub = buildStandardEpub(
+      {
+        'ch1.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One<br/>First body.<br/>Chapter 2 Where?</h2><p>She wondered.</p></body></html>',
+      },
+      ['ch1.xhtml'],
+    )
+    choose('错配闭合标题.epub', mismatchedClosingEpub)
+    expect((await selectReference('epub-mismatched-h1'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-mismatched-h1').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'One', content: 'First body.\nChapter 2 Where?\n\nShe wondered.' },
+    ])
   })
 })

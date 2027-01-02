@@ -264,27 +264,63 @@ interface ExtractedHtmlHeading {
   offset: number
 }
 
+function findMatchingHeadingClose(html: string, from: number, level: number): number {
+  let cursor = from
+  while (cursor < html.length) {
+    const open = html.indexOf('<', cursor)
+    if (open === -1) return -1
+    const skipped = skipIgnoredMarkup(html, open)
+    if (skipped !== undefined) { cursor = skipped; continue }
+    const end = findTagEndQuoteAware(html, open + 1)
+    if (end === -1) return -1
+    const closing = html[open + 1] === '/'
+    const tag = tagNameAt(html, open, end)
+    const hMatch = /^h([1-6])$/u.exec(tag)
+    if (hMatch) {
+      return closing && Number(hMatch[1]) === level ? open : -1
+    }
+    cursor = end + 1
+  }
+  return -1
+}
+
 function htmlToTextWithHeadings(
   html: string,
   preserveIndent = false,
 ): { text: string; headings: ExtractedHtmlHeading[] } {
-  const rawLines: Array<{ text: string; headingLevel: number }> = [{ text: '', headingLevel: 0 }]
+  const rawLines: Array<{ text: string; headingLevel: number; headingTitle?: string }> = [{ text: '', headingLevel: 0 }]
+  const normalizeLine = (text: string) => (
+    preserveIndent ? text.replace(/^[\t ]+$/u, '') : text.replace(/[\t ]+/gu, ' ').trim()
+  )
   let cursor = 0
   let headingLevel = 0
   let headingLineStart = -1
-  const closeUnclosedHeading = () => {
+  let headingHasMatchingClose = false
+  const closeHeading = (matchedClose: boolean) => {
     if (headingLevel > 0 && headingLineStart >= 0) {
-      let keptFirst = false
+      let firstIdx = -1
+      let lastIdx = -1
       for (let i = headingLineStart; i < rawLines.length; i++) {
         const line = rawLines[i]!
         if (line.headingLevel > 0 && line.text.trim()) {
-          if (!keptFirst) keptFirst = true
-          else line.headingLevel = 0
+          if (firstIdx === -1) firstIdx = i
+          lastIdx = i
+        }
+      }
+      if (firstIdx >= 0) {
+        if (matchedClose && lastIdx > firstIdx) {
+          const slice = rawLines.slice(firstIdx, lastIdx + 1).map(item => normalizeLine(item.text))
+          const collapsed = slice.filter((text, index, arr) => text || (index > 0 && arr[index - 1]))
+          rawLines[firstIdx]!.headingTitle = collapsed.join('\n')
+        }
+        for (let i = firstIdx + 1; i < rawLines.length; i++) {
+          rawLines[i]!.headingLevel = 0
         }
       }
     }
     headingLevel = 0
     headingLineStart = -1
+    headingHasMatchingClose = false
   }
   const append = (chunk: string, level: number) => {
     if (!chunk) return
@@ -310,30 +346,27 @@ function htmlToTextWithHeadings(
     const hMatch = /^h([1-6])$/u.exec(tag)
     if (hMatch) {
       if (!closing && !selfClosing) {
-        closeUnclosedHeading()
+        closeHeading(false)
         append('\n\n', 0)
         headingLevel = Number(hMatch[1])
         headingLineStart = rawLines.length - 1
+        headingHasMatchingClose = findMatchingHeadingClose(html, end + 1, headingLevel) !== -1
       } else {
-        if (closing) {
-          headingLevel = 0
-          headingLineStart = -1
-        } else {
-          closeUnclosedHeading()
-        }
+        closeHeading(closing && Number(hMatch[1]) === headingLevel)
         append('\n\n', 0)
       }
     } else if (tag === 'br' && !closing) append('\n', headingLevel)
     else if (BLOCK_TAGS.has(tag)) {
-      closeUnclosedHeading()
+      if (!headingHasMatchingClose) closeHeading(false)
       append('\n\n', 0)
     }
     cursor = end + 1
   }
-  closeUnclosedHeading()
+  closeHeading(false)
   const mapped = rawLines.map(item => ({
-    text: preserveIndent ? item.text.replace(/^[\t ]+$/u, '') : item.text.replace(/[\t ]+/gu, ' ').trim(),
+    text: normalizeLine(item.text),
     headingLevel: item.headingLevel,
+    headingTitle: item.headingTitle,
   }))
   const filtered = mapped.filter((item, index, arr) => item.text || (index > 0 && arr[index - 1]!.text))
   let start = 0
@@ -344,7 +377,9 @@ function htmlToTextWithHeadings(
   const headings: ExtractedHtmlHeading[] = []
   let offset = 0
   for (const line of finalLines) {
-    if (line.headingLevel > 0 && line.text) headings.push({ title: line.text, level: line.headingLevel, offset })
+    if (line.headingLevel > 0 && line.text) {
+      headings.push({ title: line.headingTitle ?? line.text, level: line.headingLevel, offset })
+    }
     offset += line.text.length + 1
   }
   return { text: finalLines.map(line => line.text).join('\n'), headings }
@@ -360,8 +395,9 @@ function extractBody(document: string): string {
 }
 
 function extractDocumentTitle(document: string) {
-  const headings = Array.from(document.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/giu),
-    match => ({ title: htmlToText(match[2], true).trim(), level: Number(match[1]) })).filter(heading => heading.title)
+  const headings = htmlToTextWithHeadings(extractBody(document), true).headings
+    .map(({ title, level }) => ({ title: title.trim(), level }))
+    .filter(heading => heading.title)
   const title = /<(?:[\w-]+:)?title\b[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?title>/iu.exec(document)?.[1]
   return { documentTitle: htmlToText(title ?? ''), headings }
 }
@@ -425,9 +461,11 @@ function findMatchingElementEnd(html: string, openStart: number, targetTag: stri
 
 function classifyEpubType(document: string, manifestProperties: string): 'none' | 'front' | 'toc' | 'mixed' {
   const bodyHtml = extractBody(document)
+  let hasNestedToc = false
   for (const match of bodyHtml.matchAll(/<[\w:-]+\b([^>]*)>/gu)) {
     const tokens = splitTokens(attributes(match[1])['epub:type'])
     if (tokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
+    if (tokens.includes('toc')) hasNestedToc = true
   }
   const rootTokens = [
     ...splitTokens(manifestProperties),
@@ -435,19 +473,25 @@ function classifyEpubType(document: string, manifestProperties: string): 'none' 
   ]
   if (rootTokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
   if (rootTokens.includes('toc')) return 'toc'
-  if (rootTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))) return 'front'
+  const rootIsFront = rootTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
 
   const trimmedBody = bodyHtml.trim()
   const leadingBlock = /^<(?:[\w-]+:)?(section|div|article|nav)\b([^>]*)>/iu.exec(trimmedBody)
-  if (!leadingBlock) return 'none'
-  const blockTag = leadingBlock[1]!.toLowerCase()
-  const blockTokens = splitTokens(attributes(leadingBlock[2]!)['epub:type'])
-  const isTocBlock = blockTokens.includes('toc')
-  const isFrontBlock = blockTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
-  if (!isTocBlock && !isFrontBlock) return 'none'
-  const closeEnd = findMatchingElementEnd(trimmedBody, 0, blockTag)
-  if (closeEnd === -1 || htmlToText(trimmedBody.slice(closeEnd), false).trim()) return 'mixed'
-  return isTocBlock ? 'toc' : 'front'
+  if (leadingBlock) {
+    const blockTag = leadingBlock[1]!.toLowerCase()
+    const blockTokens = splitTokens(attributes(leadingBlock[2]!)['epub:type'])
+    const isTocBlock = blockTokens.includes('toc')
+    const isFrontBlock = blockTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
+    if (isTocBlock || isFrontBlock) {
+      const closeEnd = findMatchingElementEnd(trimmedBody, 0, blockTag)
+      if (closeEnd === -1 || htmlToText(trimmedBody.slice(closeEnd), false).trim()) {
+        return rootIsFront && !isTocBlock ? (hasNestedToc ? 'toc' : 'front') : 'mixed'
+      }
+      return isTocBlock || hasNestedToc ? 'toc' : 'front'
+    }
+  }
+  if (rootIsFront) return hasNestedToc ? 'toc' : 'front'
+  return 'none'
 }
 
 function extractNumberedTitleSegment(label: string): {

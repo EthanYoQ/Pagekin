@@ -56,7 +56,7 @@ import { stopKnowledgeTidy } from '../../services/knowledge-tidy'
 import { leaveCopyUnindexed } from '../../../test/helpers/unindexed-knowledge-copy'
 import { getProjectDataRoot } from '../../services/project-data-locator'
 import { removeDirectoryWithWindowsRetry } from '../../utils/remove-directory'
-import { addChunks, closeConnection, getConnection, getDocumentIntegrity, getEmbeddingSpaces, openEmbeddingRebuild, readKnowledgeCopy, removeDocument, storeRebuiltVectors, writeKnowledgeCopy, readPortableKnowledgeSnapshot, restorePortableKnowledgeSnapshot } from '../../vector-store'
+import { addChunks, closeConnection, getConnection, getDocumentIntegrity, getDocumentsIntegrity, getEmbeddingSpaces, openEmbeddingRebuild, readKnowledgeCopy, removeDocument, storeRebuiltVectors, writeKnowledgeCopy, readPortableKnowledgeSnapshot, restorePortableKnowledgeSnapshot } from '../../vector-store'
 import { registerKBController } from '../kb-controller'
 
 const roots: string[] = []
@@ -2188,5 +2188,160 @@ it('按单章 draftId 查询 missingFinalChapters 与 readProtectedFinalCopy 时
     expect(copyReadsForProtected).toEqual([copyFileOf('conflict-3')])
   } finally {
     readFileSpy.mockRestore()
+  }
+})
+
+it('存在已停用损坏向量表与未登记空 .lance 目录时，定稿缺失检测、恢复、冲突解决与完整性查询均不被击穿', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const space1 = { modelFingerprint: 'test/corrupt-space-1', distanceMetric: 'l2' }
+  const space2 = { modelFingerprint: 'test/corrupt-space-2', distanceMetric: 'l2' }
+  const ch1 = await importChapter('第一章灯塔完整正文。', '第1章 灯塔.txt')
+  const ch2 = await importChapter('第二章海风待恢复正文。', '第2章 海风.txt')
+  mocks.current.set(ch1.docId, 1)
+  mocks.current.set(ch2.docId, 2)
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  const oldConflictText = '第三章手改旧副本。'
+  writeKnowledgeCopy(root, 'conflict-3', {
+    content: oldConflictText,
+    edited: true,
+    indexedHash: '',
+    indexDirty: true,
+  })
+  mocks.source.mockImplementation((draftId: number, id: string) => {
+    if (draftId === 1 && id === ch1.docId) return { contentSnapshot: '第一章灯塔完整正文。', targetFileName: '第1章 灯塔.txt', chapterTitle: '灯塔' }
+    if (draftId === 2 && id === ch2.docId) return { contentSnapshot: '第二章海风待恢复正文。', targetFileName: '第2章 海风.txt', chapterTitle: '海风' }
+    if (draftId === 3 && id === 'conflict-3') return { contentSnapshot: '第三章定稿正文。', targetFileName: '第3章 雾钟.txt', chapterTitle: '雾钟' }
+    return null
+  })
+
+  const round1 = (await openEmbeddingRebuild(mocks.projectPath, space1, 4))!
+  await storeRebuiltVectors(mocks.projectPath, round1.space, round1.missing.map(id => ({ id, vector: [1, 0, 0, 0] })))
+  await openEmbeddingRebuild(mocks.projectPath, space1, 4)
+
+  const round2 = (await openEmbeddingRebuild(mocks.projectPath, space2, 4))!
+  await storeRebuiltVectors(mocks.projectPath, round2.space, round2.missing.map(id => ({ id, vector: [0, 1, 0, 0] })))
+  await openEmbeddingRebuild(mocks.projectPath, space2, 4)
+
+  const dbBefore = await getConnection(mocks.projectPath)
+  const chunksBefore = await dbBefore.openTable('chunks')
+  try {
+    await chunksBefore.delete(`\`docId\` = '${ch2.docId}'`)
+  } finally {
+    chunksBefore.close()
+  }
+  closeConnection(mocks.projectPath)
+
+  const lancedbDir = path.join(root, 'lancedb')
+  for (const folder of ['data', '_versions']) {
+    fs.rmSync(path.join(lancedbDir, 'chunks__space_1.lance', folder), { recursive: true, force: true })
+  }
+  fs.mkdirSync(path.join(lancedbDir, 'chunks__space_99.lance'), { recursive: true })
+
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([
+    { chapterNumber: 2, draftId: 2, status: 'recoverable' },
+    { chapterNumber: 3, draftId: 3, status: 'conflict' },
+  ])
+  expect(await call('kb:missing-final-chapters', mocks.projectPath, 1)).toEqual([])
+  expect(await call('kb:missing-final-chapters', mocks.projectPath, 2)).toEqual([
+    { chapterNumber: 2, draftId: 2, status: 'recoverable' },
+  ])
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [2])).toEqual({
+    success: true,
+    restored: 1,
+    restoredDraftIds: [2],
+    failed: [],
+  })
+  expect(await call('kb:read-protected-final-copy', 3, mocks.projectPath)).toBe(oldConflictText)
+  expect(await call('kb:resolve-protected-final-copy', mocks.projectPath, 3, oldConflictText)).toMatchObject({
+    success: true,
+    backupFileName: '第3章旧副本备份.txt',
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+  expect(await getDocumentIntegrity(mocks.projectPath, ch1.docId)).toMatchObject({
+    docId: ch1.docId,
+    chunkCount: 1,
+    complete: true,
+  })
+  const batch = await getDocumentsIntegrity(mocks.projectPath, [ch1.docId, ch2.docId, 'conflict-3'])
+  expect(batch.get(ch1.docId)?.complete).toBe(true)
+  expect(batch.get(ch2.docId)?.complete).toBe(true)
+  expect(batch.get('conflict-3')?.complete).toBe(true)
+})
+
+it('全书与单章 missingFinalChapters 不打开向量表、不重复全扫 documents，也不投影正文或向量列', async () => {
+  mocks.projectPath = tempWorkspace()
+  const space = { modelFingerprint: 'test/light-integrity', distanceMetric: 'l2' }
+  const docIds: string[] = []
+  for (let chapter = 1; chapter <= 3; chapter += 1) {
+    const imported = await importChapter(`第${chapter}章正文内容。`, `第${chapter}章.txt`)
+    docIds.push(imported.docId)
+    mocks.current.set(imported.docId, chapter)
+  }
+  mocks.chapters = new Map(mocks.current)
+  const round = (await openEmbeddingRebuild(mocks.projectPath, space, 4))!
+  await storeRebuiltVectors(mocks.projectPath, round.space, round.missing.map(id => ({ id, vector: [1, 0, 0, 0] })))
+  await openEmbeddingRebuild(mocks.projectPath, space, 4)
+
+  const db = await getConnection(mocks.projectPath)
+  const openTable = db.openTable.bind(db)
+  const openedTables: string[] = []
+  const chunkSelects: string[][] = []
+  let unfilteredDocumentScans = 0
+  const spy = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+    const tableName = String(args[0])
+    openedTables.push(tableName)
+    const table = await openTable(...args)
+    if (tableName === 'chunks') {
+      const origQuery = table.query.bind(table)
+      vi.spyOn(table, 'query').mockImplementation(() => {
+        const q = origQuery()
+        const origSelect = q.select.bind(q)
+        vi.spyOn(q, 'select').mockImplementation((columns) => {
+          if (Array.isArray(columns)) chunkSelects.push([...columns])
+          return origSelect(columns)
+        })
+        return q
+      })
+    }
+    if (tableName === 'documents') {
+      const origQuery = table.query.bind(table)
+      vi.spyOn(table, 'query').mockImplementation(() => {
+        const q = origQuery()
+        let hasFilter = false
+        const origFilter = q.filter.bind(q)
+        const origWhere = q.where.bind(q)
+        const origToArray = q.toArray.bind(q)
+        vi.spyOn(q, 'filter').mockImplementation((expr) => {
+          hasFilter = true
+          return origFilter(expr)
+        })
+        vi.spyOn(q, 'where').mockImplementation((expr) => {
+          hasFilter = true
+          return origWhere(expr)
+        })
+        vi.spyOn(q, 'toArray').mockImplementation(() => {
+          if (!hasFilter) unfilteredDocumentScans += 1
+          return origToArray()
+        })
+        return q
+      })
+    }
+    return table
+  })
+  try {
+    expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+    expect(await call('kb:missing-final-chapters', mocks.projectPath, 1)).toEqual([])
+  } finally {
+    spy.mockRestore()
+  }
+
+  expect(openedTables.some(name => name.startsWith('chunks__space_'))).toBe(false)
+  expect(unfilteredDocumentScans).toBe(0)
+  expect(chunkSelects.length).toBeGreaterThan(0)
+  for (const columns of chunkSelects) {
+    expect(columns).not.toContain('text')
+    expect(columns).not.toContain('vector')
   }
 })

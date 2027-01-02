@@ -10,6 +10,7 @@ import {
   getChunksWithoutVectors,
   getConnection,
   getDocumentIntegrity,
+  getDocumentsIntegrity,
   getEmbeddingSpaces,
   listDocuments,
   getStats,
@@ -19,6 +20,7 @@ import {
   replaceDocumentChunks,
   search,
   storeRebuiltVectors,
+  tidyRebuiltVectors,
   writeKnowledgeCopy,
   type KnownEmbeddingSpace,
 } from '../vector-store'
@@ -1247,7 +1249,16 @@ describe('知识库向量维度', () => {
 
     const missing = await documentChunksWithoutVectors(projectPath, 'legacy-doc', identity)
     expect(missing?.ids).toHaveLength(1)
+    const chunksBeforeBackfill = await db.openTable('chunks')
+    const versionBeforeBackfill = await chunksBeforeBackfill.version()
+    chunksBeforeBackfill.close()
     expect(await storeRebuiltVectors(projectPath, missing!.space, [{ id: missing!.ids[0]!, vector: [0, 0, 1, 0] }])).toBe(1)
+    const chunksAfterBackfill = await db.openTable('chunks')
+    try {
+      expect(await chunksAfterBackfill.version()).toBe(versionBeforeBackfill + 1)
+    } finally {
+      chunksAfterBackfill.close()
+    }
 
     await expect(getChunksWithoutVectors(projectPath, identity)).resolves.toEqual({ count: 0 })
     await expect(getStats(projectPath)).resolves.toMatchObject({ documentCount: 1, totalChunks: 2, vectorDimension: 4 })
@@ -1265,13 +1276,42 @@ describe('知识库向量维度', () => {
     })
     await expect(search(projectPath, '无字词命中词条', { queryVector: [0, 0, 1, 0], embeddingSpace: identity }, 1))
       .resolves.toEqual([expect.objectContaining({ docId: 'legacy-doc', text: '渡口开着一家茶馆。' })])
+
+    expect(await addChunks(
+      projectPath,
+      'legacy-new-doc',
+      '新资料.txt',
+      ['新增第一段', '新增第二段'],
+      { vectors: [[0, 0, 0, 1], [0.5, 0.5, 0, 0]], embeddingSpace: identity },
+      'knowledge-copy:legacy-new-doc',
+      { corpusKind: 'project-knowledge' },
+    )).toEqual({ success: true, chunkCount: 2 })
+    const chunksAfterAdd = await db.openTable('chunks')
+    try {
+      expect(await chunksAfterAdd.countRows("`docId` = 'legacy-new-doc'")).toBe(2)
+    } finally {
+      chunksAfterAdd.close()
+    }
+    await expect(getDocumentIntegrity(projectPath, 'legacy-new-doc')).resolves.toMatchObject({
+      docId: 'legacy-new-doc',
+      chunkCount: 2,
+      complete: true,
+      embeddingGenerations: [expect.objectContaining({
+        generation: 0,
+        tableName: 'chunks',
+        status: 'active',
+        chunkCount: 2,
+        complete: true,
+      })],
+    })
   })
 
-  it('旧单表非空向量列在文本不变时复用旧向量成功重索引，文本变更无法写入空向量时回滚并保持副本脏标记', async () => {
+  it('旧单表非空向量列在文本不变时复用旧向量，文本变更自动放宽为空并可补全语义索引；变更失败时完整回滚并保持脏标记', async () => {
     const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-legacy-nonnull-'))
     projects.push(projectPath)
     prepareCanonicalStorageFixture(projectPath)
     const root = getProjectDataRoot(projectPath)
+    const identity = { modelFingerprint: 'openai|https://embedding.example/v1|legacy-nonnull', distanceMetric: 'l2' }
     const db = await getConnection(projectPath)
     const nonNullSchema = new ArrowSchema([
       new Field('id', new Utf8()),
@@ -1309,6 +1349,19 @@ describe('知识库向量维度', () => {
       corpusKind: 'project-knowledge',
     }])
     docsTable.close()
+    fs.writeFileSync(path.join(root, 'embedding-spaces.json'), JSON.stringify({
+      version: 1,
+      activeGeneration: 0,
+      spaces: [{
+        generation: 0,
+        tableName: 'chunks',
+        modelFingerprint: identity.modelFingerprint,
+        vectorDimension: 4,
+        distanceMetric: 'l2',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }],
+    }))
 
     const sameCopy = { content: '原封不动的旧正文。', indexedHash: '', edited: false, indexDirty: true }
     writeKnowledgeCopy(root, 'legacy-nn-doc', sameCopy)
@@ -1324,7 +1377,20 @@ describe('知识库向量维度', () => {
 
     const changedCopy = { content: '改动后的新正文。', indexedHash: '', edited: true, indexDirty: true }
     writeKnowledgeCopy(root, 'legacy-nn-doc', changedCopy)
-    const failed = await replaceDocumentChunks(projectPath, 'legacy-nn-doc', ['改动后的新正文。'], changedCopy)
+    const openTable = db.openTable.bind(db)
+    const failAlter = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+      const table = await openTable(...args)
+      if (args[0] === 'chunks') {
+        vi.spyOn(table, 'alterColumns').mockRejectedValueOnce(new Error('SCHEMA_ALTER_FAILED'))
+      }
+      return table
+    })
+    let failed!: { success: boolean; chunkCount: number; error?: string }
+    try {
+      failed = await replaceDocumentChunks(projectPath, 'legacy-nn-doc', ['改动后的新正文。'], changedCopy)
+    } finally {
+      failAlter.mockRestore()
+    }
     expect(failed.success).toBe(false)
     expect(readKnowledgeCopy(root, 'legacy-nn-doc')).toEqual(changedCopy)
     await expect(getDocumentIntegrity(projectPath, 'legacy-nn-doc')).resolves.toMatchObject({
@@ -1333,5 +1399,198 @@ describe('知识库向量维度', () => {
       complete: true,
       embeddingGenerations: [expect.objectContaining({ generation: 0, tableName: 'chunks', chunkCount: 1, complete: true })],
     })
+
+    expect(await replaceDocumentChunks(projectPath, 'legacy-nn-doc', ['改动后的新正文。'], changedCopy))
+      .toEqual({ success: true, chunkCount: 1 })
+    expect(readKnowledgeCopy(root, 'legacy-nn-doc')?.indexDirty).toBe(false)
+    await expect(getChunksWithoutVectors(projectPath, identity)).resolves.toEqual({ count: 1 })
+    const round = (await openEmbeddingRebuild(projectPath, identity, 4))!
+    expect(round.space.tableName).toBe('chunks')
+    expect(round.missing).toHaveLength(1)
+    expect(await storeRebuiltVectors(projectPath, round.space, [{ id: round.missing[0]!, vector: [0, 1, 0, 0] }])).toBe(1)
+    const finished = (await openEmbeddingRebuild(projectPath, identity, 4))!
+    expect(finished.missing).toEqual([])
+    await expect(search(projectPath, '无字词命中', { queryVector: [0, 1, 0, 0], embeddingSpace: identity }, 1))
+      .resolves.toEqual([expect.objectContaining({ docId: 'legacy-nn-doc', text: '改动后的新正文。' })])
+    expect(await addChunks(
+      projectPath,
+      'legacy-nn-text-only',
+      '纯文本补充.txt',
+      ['非空列升级后的纯文本资料'],
+      undefined,
+      undefined,
+      { corpusKind: 'project-knowledge' },
+    )).toEqual({ success: true, chunkCount: 1 })
+  })
+
+  it('tidyRebuiltVectors 绝不把 canonical chunks 表当作普通向量表整理', async () => {
+    const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-tidy-legacy-'))
+    projects.push(projectPath)
+    prepareCanonicalStorageFixture(projectPath)
+    expect(await addChunks(
+      projectPath,
+      'doc-0',
+      '资料-0.txt',
+      ['第 0 份片段正文'],
+      undefined,
+      undefined,
+      { corpusKind: 'project-knowledge' },
+    )).toEqual({ success: true, chunkCount: 1 })
+    const db = await getConnection(projectPath)
+    const beforeTable = await db.openTable('chunks')
+    try {
+      for (let index = 1; index <= 51; index += 1) {
+        await beforeTable.add([{
+          id: `frag-${index}`,
+          docId: `doc-${index}`,
+          fileName: `资料-${index}.txt`,
+          text: `第 ${index} 份片段正文`,
+          chunkIndex: 0,
+          totalChunks: 1,
+          importedAt: '2026-01-01T00:00:00.000Z',
+          corpusKind: 'project-knowledge',
+        }])
+      }
+      const versionBefore = await beforeTable.version()
+      const fragmentsBefore = (await beforeTable.stats()).fragmentStats.numFragments
+      expect(fragmentsBefore).toBeGreaterThanOrEqual(50)
+      beforeTable.close()
+
+      await tidyRebuiltVectors(projectPath, 'chunks')
+
+      const afterTable = await db.openTable('chunks')
+      try {
+        expect(await afterTable.version()).toBe(versionBefore)
+        expect((await afterTable.stats()).fragmentStats.numFragments).toBe(fragmentsBefore)
+      } finally {
+        afterTable.close()
+      }
+    } finally {
+      if (beforeTable.isOpen()) beforeTable.close()
+    }
+  })
+
+  it('getDocumentsIntegrity 跳过损坏向量表且按批处理，超大单批返回行绝不因参数展开触发栈溢出', async () => {
+    const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-batch-integrity-'))
+    projects.push(projectPath)
+    prepareCanonicalStorageFixture(projectPath)
+    const root = getProjectDataRoot(projectPath)
+    const space = { modelFingerprint: 'test/batch-integrity', distanceMetric: 'l2' }
+    expect(await addChunks(
+      projectPath,
+      'big-doc',
+      'big.txt',
+      ['段一', '段二'],
+      { vectors: [[1, 0, 0, 0], [0, 1, 0, 0]], embeddingSpace: space },
+      undefined,
+      { corpusKind: 'project-knowledge' },
+    )).toEqual({ success: true, chunkCount: 2 })
+    closeConnection(projectPath)
+    fs.mkdirSync(path.join(root, 'lancedb', 'chunks__space_99.lance'), { recursive: true })
+
+    const db = await getConnection(projectPath)
+    const openTable = db.openTable.bind(db)
+    const massiveRows = Array.from({ length: 150_000 }, (_, index) => ({
+      id: `chunk-${index}`,
+      docId: 'massive-doc',
+      chunkIndex: index,
+      totalChunks: 150_000,
+      text: 'x',
+      corpusKind: 'project-knowledge' as const,
+    }))
+    const batchOrder: string[] = []
+    const spy = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+      const tableName = String(args[0])
+      const table = await openTable(...args)
+      if (tableName === 'chunks') {
+        const origQuery = table.query.bind(table)
+        vi.spyOn(table, 'query').mockImplementation(() => {
+          const q = origQuery()
+          let exprText = ''
+          const origFilter = q.filter.bind(q)
+          vi.spyOn(q, 'filter').mockImplementation((expr) => {
+            exprText = String(expr)
+            return origFilter(expr)
+          })
+          const origSelect = q.select.bind(q)
+          vi.spyOn(q, 'select').mockImplementation((cols) => {
+            const selected = origSelect(cols)
+            const origToArray = selected.toArray.bind(selected)
+            vi.spyOn(selected, 'toArray').mockImplementation(async () => {
+              batchOrder.push('chunks')
+              if (exprText.includes('massive-doc')) return massiveRows as never
+              return origToArray()
+            })
+            return selected
+          })
+          return q
+        })
+      }
+      if (tableName === 'documents') {
+        const origQuery = table.query.bind(table)
+        vi.spyOn(table, 'query').mockImplementation(() => {
+          const q = origQuery()
+          let exprText = ''
+          const origFilter = q.filter.bind(q)
+          vi.spyOn(q, 'filter').mockImplementation((expr) => {
+            exprText = String(expr)
+            return origFilter(expr)
+          })
+          const origSelect = q.select.bind(q)
+          vi.spyOn(q, 'select').mockImplementation((cols) => {
+            const selected = origSelect(cols)
+            const origToArray = selected.toArray.bind(selected)
+            vi.spyOn(selected, 'toArray').mockImplementation(async () => {
+              batchOrder.push('documents')
+              if (exprText.includes('massive-doc')) {
+                return [{
+                  id: 'massive-doc',
+                  chunkCount: 150_000,
+                  corpusKind: 'project-knowledge',
+                }] as never
+              }
+              return origToArray()
+            })
+            return selected
+          })
+          return q
+        })
+      }
+      if (tableName.startsWith('chunks__space_')) {
+        const origQuery = table.query.bind(table)
+        vi.spyOn(table, 'query').mockImplementation(() => {
+          const q = origQuery()
+          const origSelect = q.select.bind(q)
+          vi.spyOn(q, 'select').mockImplementation((cols) => {
+            const selected = origSelect(cols)
+            const origToArray = selected.toArray.bind(selected)
+            vi.spyOn(selected, 'toArray').mockImplementation(async () => {
+              batchOrder.push(tableName)
+              return origToArray()
+            })
+            return selected
+          })
+          return q
+        })
+      }
+      return table
+    })
+    try {
+      const ids = ['big-doc', ...Array.from({ length: 204 }, (_, index) => `missing-${index}`), 'massive-doc']
+      const result = await getDocumentsIntegrity(projectPath, ids)
+      expect(result.get('big-doc')?.complete).toBe(true)
+      expect(result.get('missing-0')).toBeNull()
+      expect(result.get('massive-doc')).toMatchObject({
+        docId: 'massive-doc',
+        chunkCount: 150_000,
+        complete: true,
+      })
+      expect(batchOrder).toEqual([
+        'chunks', 'documents', 'chunks__space_1',
+        'chunks', 'documents', 'chunks__space_1',
+      ])
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

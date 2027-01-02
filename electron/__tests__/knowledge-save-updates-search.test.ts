@@ -17,7 +17,7 @@ import { stopKnowledgeTidy } from '../services/knowledge-tidy'
 import { stopKnowledgeFill } from '../services/knowledge-fill'
 import { deactivateProjectData, getProjectDataRoot } from '../services/project-data-locator'
 import { removeDirectoryWithWindowsRetry } from '../utils/remove-directory'
-import { closeConnection, getConnection, getDocumentIntegrity, getEmbeddingSpaces, readKnowledgeCopy, writeKnowledgeCopy } from '../vector-store'
+import { closeConnection, getConnection, getDocumentIntegrity, getEmbeddingSpaces, readKnowledgeCopy, tidyRebuiltVectors, writeKnowledgeCopy } from '../vector-store'
 
 const MODEL = { provider: 'custom', baseUrl: 'https://embedding.example/v1', apiKey: 'fixture-key', modelName: 'model-a' }
 const NO_MODEL = { provider: '', baseUrl: '', apiKey: '' }
@@ -694,5 +694,98 @@ describe('旧单表向量库编辑保存', () => {
     expect(await missing()).toBe(0)
     expect(await byMeaning('夜航照明')).toEqual([updatedChunks[0]])
     expect(await byMeaning('歇脚饮水')).toEqual([updatedChunks[1]])
+  })
+
+  it('旧单表断网保存后点击补全语义索引仅重算缺失分块，且同一布局下新导入资料不会在 chunks 双写重复 ID', async () => {
+    await clearKnowledgeBase(projectPath)
+    const root = getProjectDataRoot(projectPath)
+    const db = await getConnection(projectPath)
+    const schema = new ArrowSchema([
+      new Field('id', new Utf8()),
+      new Field('docId', new Utf8()),
+      new Field('fileName', new Utf8()),
+      new Field('chapterNumber', new Int32(), true),
+      new Field('chapterTitle', new Utf8(), true),
+      new Field('text', new Utf8()),
+      new Field('vector', new ArrowFixedSizeList(4, new Field('item', new Float32())), true),
+      new Field('chunkIndex', new Int32()),
+      new Field('totalChunks', new Int32()),
+      new Field('importedAt', new Utf8()),
+      new Field('corpusKind', new Utf8()),
+    ])
+    const chunk0 = `海岬上有一座灯塔。${'沿岸石阶通向旧码头。'.repeat(16)}`
+    const chunk1 = `码头停着旧渔船。${'咸湿海风吹过缆绳。'.repeat(16)}`
+    const editedChunk1 = `渡口开着一家茶馆。${'木桌旁摆着粗瓷茶壶。'.repeat(16)}`
+    const original = `${chunk0}\n\n${chunk1}`
+    const initialChunks = chunkText(original, 200, 20)
+    const updated = `${chunk0}\n\n${editedChunk1}`
+    const updatedChunks = chunkText(updated, 200, 20)
+    const docId = 'legacy-backfill-doc'
+    const chunksTable = await db.createTable('chunks', initialChunks.map((text, index) => ({
+      id: `legacy-b${index}`,
+      docId,
+      fileName: '地点.txt',
+      chapterNumber: null,
+      chapterTitle: null,
+      text,
+      vector: meaningOf(text),
+      chunkIndex: index,
+      totalChunks: initialChunks.length,
+      importedAt: '2026-01-01T00:00:00.000Z',
+      corpusKind: 'project-knowledge',
+    })), { schema })
+    chunksTable.close()
+    const docsTable = await db.createTable('documents', [{
+      id: docId,
+      fileName: '地点.txt',
+      importedAt: '2026-01-01T00:00:00.000Z',
+      chunkCount: initialChunks.length,
+      filePath: `knowledge-copy:${docId}`,
+      corpusKind: 'project-knowledge',
+    }])
+    docsTable.close()
+    fs.writeFileSync(path.join(root, 'embedding-spaces.json'), JSON.stringify({
+      version: 1,
+      activeGeneration: 0,
+      spaces: [{
+        generation: 0,
+        tableName: 'chunks',
+        modelFingerprint: 'openai|https://embedding.example/v1|model-a',
+        vectorDimension: 4,
+        distanceMetric: 'l2',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }],
+    }))
+    writeKnowledgeCopy(root, docId, { content: original, indexedHash: '', edited: false, indexDirty: true })
+    requests = []
+
+    const model = { ...MODEL, embeddingOptions: { chunkSize: 200, chunkOverlap: 20, batchSize: 50 } }
+    expect(await store(docId, updated, model)).toMatchObject({ success: true, copy: { indexStatus: 'current' } })
+    expect(await missing()).toBe(1)
+
+    expect(await backfillVectors(projectPath, 'openai', model)).toMatchObject({ success: true, processed: 1 })
+    expect(asked()).toEqual([updatedChunks[1]])
+    expect(await missing()).toBe(0)
+    expect(await getEmbeddingSpaces(projectPath)).toMatchObject({
+      activeGeneration: 0,
+      spaces: [expect.objectContaining({ generation: 0, tableName: 'chunks', status: 'active' })],
+    })
+    expect((await db.tableNames()).filter(name => name.startsWith('chunks__space_'))).toEqual([])
+    expect(await byMeaning('夜航照明')).toEqual([updatedChunks[0]])
+    expect(await byMeaning('歇脚饮水')).toEqual([updatedChunks[1]])
+
+    requests = []
+    const addedId = await importMaterial('铁匠在城北铺子里锻造兵刃。', '铁匠铺.txt', model)
+    expect((await getDocumentIntegrity(projectPath, addedId))?.complete).toBe(true)
+    expect((await getDocumentIntegrity(projectPath, addedId))?.chunkCount).toBe(1)
+    const verifyTable = await db.openTable('chunks')
+    try {
+      expect(await verifyTable.countRows(`\`docId\` = '${addedId}'`)).toBe(1)
+    } finally {
+      verifyTable.close()
+    }
+    expect(await byMeaning('锻造兵刃')).toEqual(['铁匠在城北铺子里锻造兵刃。'])
+    await tidyRebuiltVectors(projectPath, 'chunks')
   })
 })

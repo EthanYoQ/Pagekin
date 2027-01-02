@@ -810,7 +810,49 @@ describe('EPUB chapter extraction', () => {
     expect(emptyOpenChapter?.headings ?? []).toEqual([])
 
     const [validChapter] = await extractEpubChapters(validClosedMultiLine, {}, { includeHeadings: true })
-    expect(validChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1', 'One', 'Chapter 2 Where?'])
+    expect(validChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1\nOne', 'Chapter 2 Where?'])
+
+    const mismatchedClosing = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One<br/>First body.<br/>Chapter 2 Where?</h2><p>She wondered.</p></body></html>',
+    })
+    const [mismatchedChapter] = await extractEpubChapters(mismatchedClosing, {}, { includeHeadings: true })
+    expect(mismatchedChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1 One'])
+
+    const blockWrappedHeadingWithTitle = simpleBook({
+      'chapter.xhtml': '<html><head><title>第一章</title></head><body><h1><div>风起</div></h1><p>正文。</p></body></html>',
+    })
+    await expect(extractEpubChapters(blockWrappedHeadingWithTitle)).resolves.toEqual([
+      { title: '第一章 风起', content: '正文。' },
+    ])
+
+    const blockWrappedHeadings = simpleBook({
+      'chapter.xhtml': '<html><body><h1><div>第1章 碑裂</div></h1><p>正文一。</p><h2><p>一、风起</p></h2><p>正文二。</p></body></html>',
+    })
+    const [wrappedChapter] = await extractEpubChapters(blockWrappedHeadings, {}, { includeHeadings: true })
+    expect(wrappedChapter?.title).toBe('第1章 碑裂')
+    expect(wrappedChapter?.headings?.map(h => ({ title: h.title, level: h.level }))).toEqual([
+      { title: '第1章 碑裂', level: 1 },
+      { title: '一、风起', level: 2 },
+    ])
+
+    const closedMultiLineH2 = simpleBook({
+      'chapter.xhtml': '<html><body><h2>Title<br/>Sub</h2><p>First body.</p></body></html>',
+    })
+    const [h2MultiChapter] = await extractEpubChapters(closedMultiLineH2, {}, { includeHeadings: true })
+    expect(h2MultiChapter?.headings).toEqual([{ title: 'Title\nSub', level: 2, offset: 0 }])
+
+    const unclosedThenClosedH1 = simpleBook({
+      'chapter.xhtml': '<html><body><h1>Chapter 1 One<p>First body.</p><h1>Chapter 2 Two</h1><p>Second body.</p></body></html>',
+    })
+    const [unclosedThenClosedRef] = await extractEpubChapters(unclosedThenClosedH1, {}, { includeHeadings: true })
+    expect(unclosedThenClosedRef?.title).toBe('Chapter 1 One')
+    expect(unclosedThenClosedRef?.headings?.map(h => h.title)).toEqual(['Chapter 1 One', 'Chapter 2 Two'])
+    const [unclosedThenClosedAuthor] = await extractEpubChapters(unclosedThenClosedH1, {}, true)
+    expect(unclosedThenClosedAuthor?.title).toBe('Chapter 1 One')
+    expect(unclosedThenClosedAuthor?.headings).toEqual([
+      { title: 'Chapter 1 One', level: 1 },
+      { title: 'Chapter 2 Two', level: 1 },
+    ])
   })
 
   it('recognizes EPUB 3 frontmatter token while still protecting chapters, substantive prose, and mixed documents', async () => {
@@ -869,5 +911,47 @@ describe('EPUB chapter extraction', () => {
     expect(await extractEpubChapters(frontmatterWithSubstantiveProse)).toHaveLength(2)
     expect(await extractEpubChapters(frontmatterWithChapter)).toHaveLength(2)
     expect(await extractEpubChapters(mixedFrontAndBodyMatter)).toHaveLength(2)
+
+    const frontmatterWrappingNestedToc = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="p0" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="p0"/><itemref idref="p1"/><itemref idref="p2"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><section epub:type="toc"><ol><li><a href="p1.xhtml">第1章 碑裂</a></li><li><a href="p2.xhtml">第2章 潮生</a></li></ol></section></body></html>',
+      'p1.xhtml': '<html><body><h1>第1章 碑裂</h1><p>正文一。</p></body></html>',
+      'p2.xhtml': '<html><body><h1>第2章 潮生</h1><p>正文二。</p></body></html>',
+    })
+    const frontmatterWrappingHeadingAndNavToc = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="p0" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="p0"/><itemref idref="p1"/><itemref idref="p2"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><h1>目录</h1><nav epub:type="toc"><ol><li><a href="p1.xhtml">第1章 碑裂</a></li><li><a href="p2.xhtml">第2章 潮生</a></li></ol></nav></body></html>',
+      'p1.xhtml': '<html><body><h1>第1章 碑裂</h1><p>正文一。</p></body></html>',
+      'p2.xhtml': '<html><body><h1>第2章 潮生</h1><p>正文二。</p></body></html>',
+    })
+    const frontmatterNestedTocWithTrailingProse = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="p0" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="p0"/><itemref idref="p1"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><section epub:type="toc"><ol><li><a href="p1.xhtml">第1章 碑裂</a></li><li><a href="p2.xhtml">第2章 潮生</a></li></ol></section><p>紧随其后的真实开篇正文。</p></body></html>',
+      'p1.xhtml': '<html><body><h1>第2章 潮生</h1><p>正文二。</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(frontmatterWrappingNestedToc)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第1章 碑裂\n\n正文一。' },
+      { title: '第2章 潮生', content: '第2章 潮生\n\n正文二。' },
+    ])
+    await expect(extractEpubChapters(frontmatterWrappingHeadingAndNavToc)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第1章 碑裂\n\n正文一。' },
+      { title: '第2章 潮生', content: '第2章 潮生\n\n正文二。' },
+    ])
+    expect(await extractEpubChapters(frontmatterNestedTocWithTrailingProse)).toHaveLength(2)
   })
 })
