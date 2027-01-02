@@ -17,7 +17,7 @@
 
 1. **Issue-first**：PR 必须链接一个已有 Issue。非琐碎功能、架构调整或大范围重构应先在 Issue 中说明问题、使用场景和验收方式。
 2. **保持单一**：一个 PR 只解决一个问题。不要混入无关重构、依赖升级、格式化或生成文件。
-3. **核验改动**：使用 Node.js 22.15+ 和仓库指定的 pnpm 版本。至少运行与改动相关的检查，并保留实际命令、人工步骤和结果。类型检查分渲染端与 Electron 主进程两套，常规检查命令见 `package.json`：
+3. **核验改动**：使用 Node.js 22.15+ 和仓库指定的 pnpm 版本。至少运行与改动相关的检查，并保留实际命令、人工步骤和结果。类型检查分两套：`pnpm run typecheck` 检查渲染端、Electron 主进程与 worker 代码（`tsconfig.json`），`pnpm exec tsc -p tsconfig.node.json --noEmit` 检查 Vite 构建配置（`vite.config.ts`）；常规检查命令见 `package.json`：
 
    ```bash
    pnpm run typecheck
