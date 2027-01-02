@@ -246,16 +246,6 @@
   box-shadow: inset 6px 0 0 color-mix(in srgb, var(--cover-ink) 10%, transparent), var(--focus-ring);
 }
 
-.stage-book-kicker {
-  min-height: 1em;
-  font-size: var(--fs-11);
-  letter-spacing: .2em;
-  opacity: .72;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
 .stage-book-title {
   flex: 1;
   min-height: 0;
@@ -275,12 +265,6 @@
   font-size: var(--fs-20);
   letter-spacing: .02em;
   overflow-wrap: anywhere;
-}
-
-.stage-book-figure {
-  min-height: 1em;
-  font-size: var(--fs-16);
-  opacity: .78;
 }
 
 .stage-book-foot {

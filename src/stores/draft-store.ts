@@ -79,18 +79,11 @@ interface DraftState {
     expectedProjectSession?: ProjectSessionContext,
   ) => Promise<void>
 
-  markDraftStatus: (
-    draftPath: string,
-    chapterNumber: number,
-    status: DraftStatus,
-    expectedProjectSession?: ProjectSessionContext,
-  ) => Promise<void>
   updateCachedDraftWordCount: (
     draftId: number,
     wordCount: number,
     expectedProjectSession: ProjectSessionContext,
   ) => void
-  invalidateChapter: (chapterNumber: number) => void
   applyMergedRevision: (
     chapterNumber: number | undefined,
     filePath: string,
@@ -235,28 +228,6 @@ export const useDraftStore = create<DraftState>()((set, get) => ({
   },
 
 
-  markDraftStatus: async (draftPath, chapterNumber, status, expectedProjectSession) => {
-    const project = useProjectStore.getState().currentProject
-    const projectSession = currentDraftProjectSession(project?.path, expectedProjectSession)
-    if (!project || !projectSession || !resourceWriteAllowed(draftPath)) return
-    const resource = parseResourceUri(draftPath)
-    if (resource?.kind !== 'draft') return
-    const draftId = resource.id
-    requireIpcSuccess(
-      await ipc.invokeWithProjectSession(
-        projectSession,
-        'db:draft-update-status',
-        draftId,
-        status,
-        undefined,
-        project.path,
-      ),
-      ['更新草稿状态', 'update the draft status', '草稿の状態の更新'],
-    )
-    if (!isDraftProjectSessionCurrent(projectSession)) return
-    await get().loadChapterDrafts(chapterNumber, project.path, projectSession)
-  },
-
   updateCachedDraftWordCount: (draftId, wordCount, expectedProjectSession) => {
     set(s => {
       if (!sameProjectSessionContext(s.dataProjectSession, expectedProjectSession)) return s
@@ -274,14 +245,6 @@ export const useDraftStore = create<DraftState>()((set, get) => ({
         }
       }
       return s
-    })
-  },
-
-  invalidateChapter: (chapterNumber) => {
-    set(s => {
-      const next = { ...s.draftsByChapter }
-      delete next[chapterNumber]
-      return { draftsByChapter: next }
     })
   },
 

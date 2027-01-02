@@ -1,6 +1,4 @@
 
-export const DIR_VELA_INTERNAL = '.ai-novel'
-
 export const DIR_PROMPTS = '.ai-novel/prompts'
 
 export type CoreResourceKey = 'premise' | 'worldbuilding' | 'characters' | 'synopsis'
