@@ -1790,4 +1790,118 @@ describe('拆解参考书无损往返书童带大纲纯文本 TXT（#1636）', (
       { number: 1, title: '序幕', content: '正文一。' },
     ])
   })
+
+  it('不吞掉非书童参考书开篇正文配任意等号分隔线，单章回退也绝不返吐已剥离的导出横幅与大纲', async () => {
+    const openingWithShortEquals = 'A long time ago, we lived here.\n===\n\nChapter 1\nAnd so it began.'
+    expect(splitReferenceText(openingWithShortEquals, 10, true).chapters.map(ch => ({
+      number: ch.number,
+      title: ch.title,
+      content: ch.content,
+    }))).toEqual([
+      { number: 1, title: 'Chapter 1', content: 'A long time ago, we lived here.\n===\n\nAnd so it began.' },
+    ])
+    expect(parseReferenceChapters(openingWithShortEquals, 'story.txt', 10, { sourceKind: 'text' }).map(ch => ({
+      number: ch.number,
+      title: ch.title,
+      content: ch.content,
+    }))).toEqual([
+      { number: 1, title: 'Chapter 1', content: 'A long time ago, we lived here.\n===\n\nAnd so it began.' },
+    ])
+
+    const openingWithShortEqualsAndBlank = '十年前我们住在这里。\n===\n\n第1章 归来\n\n正文一。'
+    expect(splitReferenceText(openingWithShortEqualsAndBlank, 10, true).chapters[0]?.content).toContain('十年前我们住在这里。')
+
+    const matchingEqualsWithoutBlankAfterHeading = '前记\n====\n\n第1章 开始\n正文第一句。'
+    expect(splitReferenceText(matchingEqualsWithoutBlankAfterHeading, 10, true).chapters[0]?.content).toContain('前记')
+  })
+
+  it('单章回退绝不返吐已被剥离的书童导出横幅与大纲，普通单章纯文本保持原样', async () => {
+    const mergedMdPrologueOnly = [
+      '# 断碑录',
+      '',
+      '> 玄幻 · 青年',
+      '',
+      '---',
+      '',
+      '# 情节大纲',
+      '',
+      '大纲内容不应混入正文。',
+      '',
+      '---',
+      '',
+      '# 序章 雾夜',
+      '',
+      '十年前的雨夜，雾钟沉入海底。',
+      '',
+      '---',
+      '',
+    ].join('\n')
+    const parsedMergedFallback = parseReferenceChapters(mergedMdPrologueOnly, '断碑录', 10, { sourceKind: 'text' })
+    expect(parsedMergedFallback).toEqual([
+      {
+        number: 1,
+        title: '断碑录',
+        content: '# 序章 雾夜\n\n十年前的雨夜，雾钟沉入海底。',
+        wordCount: countDraftUnits('# 序章 雾夜\n\n十年前的雨夜，雾钟沉入海底。'),
+      },
+    ])
+
+    choose('断碑录-仅序章.md', mergedMdPrologueOnly)
+    const sample = await invoke('dialog:select-style-sample-file', projectRoot, session)
+    expect(sample?.success).toBe(true)
+    expect(sample?.sampleText).toBe('# 序章 雾夜\n\n十年前的雨夜，雾钟沉入海底。')
+
+    const txtOutlineWeakEmptyFallback = [
+      '断碑录',
+      '======',
+      '',
+      '情节大纲',
+      '',
+      '大纲内容不应混入正文。',
+      '',
+      '======',
+      '',
+      '第1章 谁在那里？',
+      '',
+    ].join('\n')
+    expect(parseReferenceChapters(txtOutlineWeakEmptyFallback, '断碑录', 10, { sourceKind: 'text' })).toEqual([
+      {
+        number: 1,
+        title: '断碑录',
+        content: '第1章 谁在那里？',
+        wordCount: countDraftUnits('第1章 谁在那里？'),
+      },
+    ])
+
+    const plainSingle = '普通单章纯文本，没有任何标题或横幅。'
+    expect(parseReferenceChapters(plainSingle, '随笔', 10, { sourceKind: 'text' })).toEqual([
+      { number: 1, title: '随笔', content: plainSingle, wordCount: countDraftUnits(plainSingle) },
+    ])
+  })
+
+  it('拆解参考书 EPUB 遇到未闭合 HTML 标题标签时不污染后续正文问句拆章', async () => {
+    const unclosedH1Epub = buildStandardEpub(
+      {
+        'ch1.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One<p>First body.</p><p>Chapter 2 Where?</p><p>She wondered aloud.</p></body></html>',
+      },
+      ['ch1.xhtml'],
+    )
+    choose('未闭合标题.epub', unclosedH1Epub)
+    expect((await selectReference('epub-unclosed-h1'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-unclosed-h1').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'One', content: 'First body.\n\nChapter 2 Where?\n\nShe wondered aloud.' },
+    ])
+
+    const mismatchedClosingEpub = buildStandardEpub(
+      {
+        'ch1.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One<br/>First body.<br/>Chapter 2 Where?</h2><p>She wondered.</p></body></html>',
+      },
+      ['ch1.xhtml'],
+    )
+    choose('错配闭合标题.epub', mismatchedClosingEpub)
+    expect((await selectReference('epub-mismatched-h1'))?.success).toBe(true)
+    expect(persistedReferenceChapters('epub-mismatched-h1').map(ch => ({ src: ch.src, title: ch.title, content: ch.content }))).toEqual([
+      { src: 1, title: 'One', content: 'First body.\nChapter 2 Where?\n\nShe wondered.' },
+    ])
+  })
 })

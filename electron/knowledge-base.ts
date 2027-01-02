@@ -29,6 +29,7 @@ import {
 } from './services/knowledge-base-migration-error'
 import {
   addChunks,
+  areCanonicalDocumentsIntact,
   documentChunksToFill,
   documentChunksWithoutVectors,
   replaceDocumentChunks,
@@ -57,6 +58,7 @@ import {
   type KnowledgeCopy,
   type ReplaceDocumentChunksOptions,
   type DocumentInfo,
+  type DocumentIntegrity,
   type EmbeddingSpaceIdentity,
   type EmbeddingVectors,
   type KnownEmbeddingSpace,
@@ -468,27 +470,30 @@ function isFinalCopySynced(state: ReturnType<typeof finalCopyState>): boolean {
   return state.status === 'recoverable' && state.copy !== null && knowledgeCopyIndexed(state.copy)
 }
 
-async function isFinalLinkIntact(projectPath: string, documentId: string): Promise<boolean> {
-  const integrity = await getDocumentIntegrity(projectPath, documentId)
-  return Boolean(integrity?.complete && integrity.chunkCount > 0)
+function isCanonicalWithReadableVectorsIntact(integrity: DocumentIntegrity | null): integrity is DocumentIntegrity {
+  return Boolean(
+    integrity?.canonicalComplete
+    && integrity.embeddingGenerations.every(generation => (
+      generation.status === 'building' || generation.complete || generation.unavailable
+    )),
+  )
 }
 
-async function missingFinalLinks(projectPath: string, assertActive: () => void) {
-  const present = new Set((await readDocuments(projectPath)).map(doc => doc.id))
+async function isFinalLinkIntact(projectPath: string, documentId: string): Promise<boolean> {
+  return (await areCanonicalDocumentsIntact(projectPath, [documentId])).get(documentId) === true
+}
+
+async function missingFinalLinks(
+  projectPath: string,
+  assertActive: () => void,
+  targetDraftIds?: ReadonlySet<number>,
+) {
+  const allLinks = FinalizationRepository.currentKnowledgeLinks()
+  const links = targetDraftIds ? allLinks.filter(link => targetDraftIds.has(link.draftId)) : allLinks
+  if (links.length === 0) return []
+  const intact = await areCanonicalDocumentsIntact(projectPath, links.map(link => link.documentId))
   assertActive()
-  const links = FinalizationRepository.currentKnowledgeLinks()
-  const missing: typeof links = []
-  for (const link of links) {
-    if (!present.has(link.documentId)) {
-      missing.push(link)
-      continue
-    }
-    if (isFinalCopySynced(finalCopyState(projectPath, link))) continue
-    const intact = await isFinalLinkIntact(projectPath, link.documentId)
-    assertActive()
-    if (!intact) missing.push(link)
-  }
-  return missing
+  return links.filter(link => !intact.get(link.documentId))
 }
 
 function finalCopyState(projectPath: string, { draftId, documentId }: { draftId: number; documentId: string }) {
@@ -507,8 +512,8 @@ function finalCopyState(projectPath: string, { draftId, documentId }: { draftId:
 export async function missingFinalChapters(projectPath: string, assertActive: () => void, draftId?: number): Promise<MissingFinalChapter[]> {
   await ensureMigration(projectPath)
   return withImportGate(projectPath, { assertActive }, async () => {
-    const links = await missingFinalLinks(projectPath, assertActive)
-    return links.filter(link => draftId === undefined || link.draftId === draftId).map(link => ({
+    const links = await missingFinalLinks(projectPath, assertActive, draftId === undefined ? undefined : new Set([draftId]))
+    return links.map(link => ({
       chapterNumber: link.chapterNumber, draftId: link.draftId, status: finalCopyState(projectPath, link).status,
     }))
   })
@@ -517,7 +522,7 @@ export async function missingFinalChapters(projectPath: string, assertActive: ()
 export async function readProtectedFinalCopy(projectPath: string, draftId: number, assertActive: () => void) {
   await ensureMigration(projectPath)
   return withImportGate(projectPath, { assertActive }, async () => {
-    const link = (await missingFinalLinks(projectPath, assertActive)).find(item => item.draftId === draftId)
+    const [link] = await missingFinalLinks(projectPath, assertActive, new Set([draftId]))
     const state = link && finalCopyState(projectPath, link)
     return state?.status === 'conflict' ? state.copy.content : null
   })
@@ -540,7 +545,7 @@ export async function resolveProtectedFinalCopy(
     if (!knowledgeStoreSupportsCommits(projectPath)) {
       return { success: false, error: 'KNOWLEDGE_BASE_VOLUME_UNSUPPORTED' }
     }
-    const missing = await missingFinalLinks(projectPath, assertActive)
+    const missing = await missingFinalLinks(projectPath, assertActive, new Set([draftId]))
     let link = missing.find(item => item.draftId === draftId)
     if (!link) {
       const authoritative = FinalizationRepository.currentKnowledgeLinks().find(item => item.draftId === draftId)
@@ -597,7 +602,7 @@ export async function resolveProtectedFinalCopy(
             return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
           }
           const needsCopyUpdate = !knowledgeCopyIndexed(existing.copy)
-          if (needsCopyUpdate || !integrity?.complete) {
+          if (needsCopyUpdate || !isCanonicalWithReadableVectorsIntact(integrity)) {
             const expectedBackupCopy = existing.copy
             const indexed = await indexDocumentCopy(existing.document.id, expectedBackupCopy, projectPath, model, {
               assertActive,
@@ -625,7 +630,7 @@ export async function resolveProtectedFinalCopy(
             }
             const verified = await getDocumentIntegrity(projectPath, existing.document.id)
             assertActive()
-            if (!verified?.complete) {
+            if (!isCanonicalWithReadableVectorsIntact(verified)) {
               return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
             }
           }
@@ -728,8 +733,7 @@ export async function restoreFinalChapters(
   await ensureMigration(projectPath)
   const requested = new Set(draftIds)
   return withImportGate(projectPath, { assertActive }, async () => {
-    const missing = await missingFinalLinks(projectPath, assertActive)
-    const candidates = missing.filter(link => requested.has(link.draftId))
+    const candidates = await missingFinalLinks(projectPath, assertActive, requested)
     let restored = 0
     const restoredDraftIds: number[] = []
     const failed: FinalChapterRestoreFailure[] = []
@@ -1075,7 +1079,7 @@ async function performReferenceTextImport(
     const existingIntegrity = await getDocumentIntegrity(projectPath, documentId)
     assertAuthority()
     if (
-      existingIntegrity?.complete
+      isCanonicalWithReadableVectorsIntact(existingIntegrity)
       && existingIntegrity.corpusKind === 'reference'
       && existingIntegrity.chunkCount === chunks.length
       && existingIntegrity.chunkSetHash === chunkSetHash
@@ -1117,7 +1121,7 @@ async function performReferenceTextImport(
       throw error
     }
     if (
-      !committedIntegrity?.complete
+      !isCanonicalWithReadableVectorsIntact(committedIntegrity)
       || committedIntegrity.corpusKind !== 'reference'
       || committedIntegrity.chunkCount !== chunks.length
       || committedIntegrity.chunkSetHash !== chunkSetHash
