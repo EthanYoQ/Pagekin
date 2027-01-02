@@ -2072,3 +2072,121 @@ it('复用备份在完整性检查期间被外部改写时，修复入口校验�
     complete: false,
   })
 })
+
+it('定稿文档行与已同步本地副本俱在但 canonical chunks 缺失或残缺时，missingFinalChapters 如实检出且 restoreFinalChapters 可恢复', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const chapter = await importChapter('雾钟坠入海里', '第3章 雾钟.txt')
+  mocks.current.set(chapter.docId, 3)
+  mocks.chapters = new Map(mocks.current)
+
+  expect(readKnowledgeCopy(root, chapter.docId)).toMatchObject({
+    content: '雾钟坠入海里',
+    edited: false,
+    indexDirty: false,
+  })
+
+  const db = await getConnection(mocks.projectPath)
+  const chunksTable = await db.openTable('chunks')
+  try {
+    await chunksTable.delete(`\`docId\` = '${chapter.docId}'`)
+  } finally {
+    chunksTable.close()
+  }
+
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([
+    { chapterNumber: 3, draftId: 3, status: 'recoverable' },
+  ])
+  expect(await call('kb:missing-final-chapters', mocks.projectPath, 3)).toEqual([
+    { chapterNumber: 3, draftId: 3, status: 'recoverable' },
+  ])
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [3])).toEqual({
+    success: true,
+    restored: 1,
+    restoredDraftIds: [3],
+    failed: [],
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+  expect(await getDocumentIntegrity(mocks.projectPath, chapter.docId)).toMatchObject({
+    docId: chapter.docId,
+    chunkCount: 1,
+    complete: true,
+  })
+  expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([
+    expect.objectContaining({ docId: chapter.docId, role: 'finalized-chapter' }),
+  ])
+
+  const docsTable = await db.openTable('documents')
+  try {
+    await docsTable.update({ where: `id = '${chapter.docId}'`, values: { chunkCount: 2 } })
+  } finally {
+    docsTable.close()
+  }
+  expect(await call('kb:missing-final-chapters', mocks.projectPath, 3)).toEqual([
+    { chapterNumber: 3, draftId: 3, status: 'recoverable' },
+  ])
+  expect(await call('kb:restore-final-chapters', mocks.projectPath, [3])).toEqual({
+    success: true,
+    restored: 1,
+    restoredDraftIds: [3],
+    failed: [],
+  })
+  expect(await call('kb:missing-final-chapters', mocks.projectPath, 3)).toEqual([])
+})
+
+it('按单章 draftId 查询 missingFinalChapters 与 readProtectedFinalCopy 时不触发无关定稿章的同步查库或读副本 I/O', async () => {
+  mocks.projectPath = tempWorkspace()
+  const root = getProjectDataRoot(mocks.projectPath)
+  const texts = ['第一章灯塔。', '第二章海风。', '第三章雾钟。', '第四章礁石。', '第五章归港。']
+  const docIds = new Map<number, string>()
+  for (const draftId of [1, 2, 4, 5]) {
+    const imported = await importChapter(texts[draftId - 1]!, `第${draftId}章.txt`)
+    docIds.set(draftId, imported.docId)
+    mocks.current.set(imported.docId, draftId)
+  }
+  docIds.set(3, 'conflict-3')
+  mocks.current.set('conflict-3', 3)
+  mocks.chapters = new Map(mocks.current)
+  writeKnowledgeCopy(root, 'conflict-3', {
+    content: '第三章手改旧副本',
+    edited: true,
+    indexedHash: '',
+    indexDirty: true,
+  })
+  mocks.source.mockImplementation((draftId: number, id: string) => (
+    mocks.current.get(id) === draftId
+      ? { contentSnapshot: texts[draftId - 1]!, targetFileName: `第${draftId}章.txt`, chapterTitle: `第${draftId}章` }
+      : null
+  ))
+
+  const readFileSpy = vi.spyOn(fs, 'readFileSync')
+  try {
+    mocks.source.mockClear()
+    readFileSpy.mockClear()
+    expect(await call('kb:missing-final-chapters', mocks.projectPath, 1)).toEqual([])
+    expect(mocks.source).not.toHaveBeenCalled()
+    expect(readFileSpy.mock.calls.some(([target]) => String(target).includes('knowledge-copies'))).toBe(false)
+
+    mocks.source.mockClear()
+    readFileSpy.mockClear()
+    expect(await call('kb:missing-final-chapters', mocks.projectPath, 3)).toEqual([
+      { chapterNumber: 3, draftId: 3, status: 'conflict' },
+    ])
+    expect(mocks.source.mock.calls.map(([draftId]) => draftId)).toEqual([3])
+    const copyReadsForMissing = readFileSpy.mock.calls
+      .map(([target]) => String(target))
+      .filter(target => target.includes('knowledge-copies'))
+    expect(copyReadsForMissing).toEqual([copyFileOf('conflict-3')])
+
+    mocks.source.mockClear()
+    readFileSpy.mockClear()
+    expect(await call('kb:read-protected-final-copy', 3, mocks.projectPath)).toBe('第三章手改旧副本')
+    expect(mocks.source.mock.calls.map(([draftId]) => draftId)).toEqual([3])
+    const copyReadsForProtected = readFileSpy.mock.calls
+      .map(([target]) => String(target))
+      .filter(target => target.includes('knowledge-copies'))
+    expect(copyReadsForProtected).toEqual([copyFileOf('conflict-3')])
+  } finally {
+    readFileSpy.mockRestore()
+  }
+})

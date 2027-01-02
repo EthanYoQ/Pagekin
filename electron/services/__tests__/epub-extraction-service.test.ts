@@ -773,4 +773,101 @@ describe('EPUB chapter extraction', () => {
       { title: 'Chapter 5 Arrival', content: 'Rain fell.' },
     ])
   })
+
+  it('does not let unclosed heading tags pollute subsequent prose lines as explicit headings', async () => {
+    const unclosedBeforeParagraph = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One<p>First body.</p><p>Chapter 2 Where?</p><p>She wondered aloud.</p></body></html>',
+    })
+    const unclosedInDiv = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><div><h1>Chapter 1 One</div><p>First body.</p><p>Chapter 2 Where?</p><p>She wondered aloud.</p></body></html>',
+    })
+    const unclosedBeforeH2 = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One<h2>Subtitle</h2><p>Chapter 2 Where?</p><p>She wondered aloud.</p></body></html>',
+    })
+    const unclosedToEofWithBr = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1 One<br/>First body.<br/>Chapter 2 Where?<br/>She wondered aloud.</body></html>',
+    })
+    const unclosedEmptyBeforeP = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1><p>First body.</p><p>Chapter 2 Where?</p><p>She wondered aloud.</p></body></html>',
+    })
+    const validClosedMultiLine = simpleBook({
+      'chapter.xhtml': '<html><head><title>Chapter 1 One</title></head><body><h1>Chapter 1<br/>One</h1><p>First body.</p><h2>Chapter 2 Where?</h2><p>Second body.</p></body></html>',
+    })
+
+    const [pChapter] = await extractEpubChapters(unclosedBeforeParagraph, {}, { includeHeadings: true })
+    expect(pChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1 One'])
+
+    const [divChapter] = await extractEpubChapters(unclosedInDiv, {}, { includeHeadings: true })
+    expect(divChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1 One'])
+
+    const [h2Chapter] = await extractEpubChapters(unclosedBeforeH2, {}, { includeHeadings: true })
+    expect(h2Chapter?.headings?.map(h => h.title)).toEqual(['Chapter 1 One', 'Subtitle'])
+
+    const [brChapter] = await extractEpubChapters(unclosedToEofWithBr, {}, { includeHeadings: true })
+    expect(brChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1 One'])
+
+    const [emptyOpenChapter] = await extractEpubChapters(unclosedEmptyBeforeP, {}, { includeHeadings: true })
+    expect(emptyOpenChapter?.headings ?? []).toEqual([])
+
+    const [validChapter] = await extractEpubChapters(validClosedMultiLine, {}, { includeHeadings: true })
+    expect(validChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1', 'One', 'Chapter 2 Where?'])
+  })
+
+  it('recognizes EPUB 3 frontmatter token while still protecting chapters, substantive prose, and mixed documents', async () => {
+    const pureBodyFrontmatter = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="front" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="front"/><itemref idref="ch1"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><h1>断碑录</h1><p>作者：测试</p></body></html>',
+      'p1.xhtml': '<html><body><h1>第1章 碑裂</h1><p>正文一。</p></body></html>',
+    })
+    const pureSectionFrontmatter = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="front" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="front"/><itemref idref="ch1"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><section epub:type="frontmatter"><h1>断碑录</h1><p>作者：测试</p></section></body></html>',
+      'p1.xhtml': '<html><body><h1>第1章 碑裂</h1><p>正文一。</p></body></html>',
+    })
+    const frontmatterWithSubstantiveProse = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="front" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="front"/><itemref idref="ch1"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><h1>卷首语</h1><p>十年前的那个雨夜，旧书楼烧成了灰烬，无人知道地下室还藏着一箱未寄出的手稿。</p></body></html>',
+      'p1.xhtml': '<html><body><h1>第1章 碑裂</h1><p>正文一。</p></body></html>',
+    })
+    const frontmatterWithChapter = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="front" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="front"/><itemref idref="ch2"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><h1>第1章 碑裂</h1><p>短正文。</p></body></html>',
+      'p1.xhtml': '<html><body><h1>第2章 潮生</h1><p>正文二。</p></body></html>',
+    })
+    const mixedFrontAndBodyMatter = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="front" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="ch2" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="front"/><itemref idref="ch2"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body><section epub:type="frontmatter"><h1>断碑录</h1></section><section epub:type="bodymatter"><h1>Arrival</h1><p>Rain fell.</p></section></body></html>',
+      'p1.xhtml': '<html><body><h1>Chapter 2 Tide</h1><p>Second body.</p></body></html>',
+    })
+
+    await expect(extractEpubChapters(pureBodyFrontmatter)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第1章 碑裂\n\n正文一。' },
+    ])
+    await expect(extractEpubChapters(pureSectionFrontmatter)).resolves.toEqual([
+      { title: '第1章 碑裂', content: '第1章 碑裂\n\n正文一。' },
+    ])
+    expect(await extractEpubChapters(frontmatterWithSubstantiveProse)).toHaveLength(2)
+    expect(await extractEpubChapters(frontmatterWithChapter)).toHaveLength(2)
+    expect(await extractEpubChapters(mixedFrontAndBodyMatter)).toHaveLength(2)
+  })
 })

@@ -4,12 +4,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+import { Field, FixedSizeList as ArrowFixedSizeList, Float32, Int32, Schema as ArrowSchema, Utf8 } from 'apache-arrow'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { openCanonicalProjectFixture } from '../../test/helpers/canonical-project-fixture'
 import { matchedPassages } from '../../test/helpers/captured-knowledge'
 import { writingKnowledgeQuery } from '../../src/shared/knowledge-query'
 import { closeProjectDatabase } from '../database'
+import { chunkText } from '../embedding'
 import { backfillVectors, captureKnowledge, clearKnowledgeBase, fillDocumentVectors, getVectorlessCount, importPlanningMaterial, importText, listDocuments, listStaleDocuments, readDocumentCopy, removeDocument, saveDocumentCopy, searchKnowledge, searchKnowledgeFTS } from '../knowledge-base'
 import { stopKnowledgeTidy } from '../services/knowledge-tidy'
 import { stopKnowledgeFill } from '../services/knowledge-fill'
@@ -612,4 +614,85 @@ describe('保存后软件被强行结束', () => {
     expect(await staleNames()).toEqual([])
     expect((await getDocumentIntegrity(projectPath, docId))?.complete).toBe(true)
   }, 60_000)
+})
+
+describe('旧单表向量库编辑保存', () => {
+  it('改完旧单表资料保存后复用未改分块向量、仅重算变更分块并保持语义检索可用', async () => {
+    await clearKnowledgeBase(projectPath)
+    const root = getProjectDataRoot(projectPath)
+    const db = await getConnection(projectPath)
+    const schema = new ArrowSchema([
+      new Field('id', new Utf8()),
+      new Field('docId', new Utf8()),
+      new Field('fileName', new Utf8()),
+      new Field('chapterNumber', new Int32(), true),
+      new Field('chapterTitle', new Utf8(), true),
+      new Field('text', new Utf8()),
+      new Field('vector', new ArrowFixedSizeList(4, new Field('item', new Float32())), true),
+      new Field('chunkIndex', new Int32()),
+      new Field('totalChunks', new Int32()),
+      new Field('importedAt', new Utf8()),
+      new Field('corpusKind', new Utf8()),
+    ])
+    const chunk0 = `海岬上有一座灯塔。${'沿岸石阶通向旧码头。'.repeat(16)}`
+    const chunk1 = `码头停着旧渔船。${'咸湿海风吹过缆绳。'.repeat(16)}`
+    const editedChunk1 = `渡口开着一家茶馆。${'木桌旁摆着粗瓷茶壶。'.repeat(16)}`
+    const original = `${chunk0}\n\n${chunk1}`
+    const initialChunks = chunkText(original, 200, 20)
+    const updated = `${chunk0}\n\n${editedChunk1}`
+    const updatedChunks = chunkText(updated, 200, 20)
+    expect(initialChunks).toHaveLength(2)
+    expect(updatedChunks).toHaveLength(2)
+    expect(updatedChunks[0]).toBe(initialChunks[0])
+    const docId = 'legacy-single-edit'
+    const chunksTable = await db.createTable('chunks', initialChunks.map((text, index) => ({
+      id: `legacy-e${index}`,
+      docId,
+      fileName: '地点.txt',
+      chapterNumber: null,
+      chapterTitle: null,
+      text,
+      vector: meaningOf(text),
+      chunkIndex: index,
+      totalChunks: initialChunks.length,
+      importedAt: '2026-01-01T00:00:00.000Z',
+      corpusKind: 'project-knowledge',
+    })), { schema })
+    chunksTable.close()
+    const docsTable = await db.createTable('documents', [{
+      id: docId,
+      fileName: '地点.txt',
+      importedAt: '2026-01-01T00:00:00.000Z',
+      chunkCount: initialChunks.length,
+      filePath: `knowledge-copy:${docId}`,
+      corpusKind: 'project-knowledge',
+    }])
+    docsTable.close()
+    fs.writeFileSync(path.join(root, 'embedding-spaces.json'), JSON.stringify({
+      version: 1,
+      activeGeneration: 0,
+      spaces: [{
+        generation: 0,
+        tableName: 'chunks',
+        modelFingerprint: 'openai|https://embedding.example/v1|model-a',
+        vectorDimension: 4,
+        distanceMetric: 'l2',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }],
+    }))
+    writeKnowledgeCopy(root, docId, { content: original, indexedHash: '', edited: false, indexDirty: true })
+    requests = []
+
+    const model = { ...MODEL, embeddingOptions: { chunkSize: 200, chunkOverlap: 20, batchSize: 50 } }
+    expect(await save(docId, updated, model)).toMatchObject({
+      success: true,
+      copy: { edited: true, indexStatus: 'current' },
+    })
+
+    expect(asked()).toEqual([updatedChunks[1]])
+    expect(await missing()).toBe(0)
+    expect(await byMeaning('夜航照明')).toEqual([updatedChunks[0]])
+    expect(await byMeaning('歇脚饮水')).toEqual([updatedChunks[1]])
+  })
 })

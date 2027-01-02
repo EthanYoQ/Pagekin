@@ -6,17 +6,23 @@ import { afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   addChunks,
   closeConnection,
+  documentChunksWithoutVectors,
+  getChunksWithoutVectors,
   getConnection,
   getDocumentIntegrity,
   getEmbeddingSpaces,
   listDocuments,
   getStats,
   openEmbeddingRebuild,
+  readKnowledgeCopy,
   removeDocument,
+  replaceDocumentChunks,
   search,
   storeRebuiltVectors,
+  writeKnowledgeCopy,
   type KnownEmbeddingSpace,
 } from '../vector-store'
+import { getProjectDataRoot } from '../services/project-data-locator'
 import { removeDirectoryWithWindowsRetry } from '../utils/remove-directory'
 
 const TEST_SPACE = { modelFingerprint: 'test/embedding' }
@@ -1137,6 +1143,195 @@ describe('知识库向量维度', () => {
         expect.objectContaining({ generation: 0, tableName: 'chunks', status: 'inactive', chunkCount: 0, complete: true }),
         expect.objectContaining({ generation: 1, tableName: 'chunks__space_1', status: 'active', chunkCount: 1, complete: true }),
       ]),
+    })
+  })
+
+  it('旧单表布局重索引时保留未改分块的既有向量，变更分块可被缺向量检测并原表补全', async () => {
+    const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-legacy-reindex-'))
+    projects.push(projectPath)
+    prepareCanonicalStorageFixture(projectPath)
+    const root = getProjectDataRoot(projectPath)
+    const identity = { modelFingerprint: 'openai|https://embedding.example/v1|legacy-single', distanceMetric: 'l2' }
+    const db = await getConnection(projectPath)
+    const legacySchema = new ArrowSchema([
+      new Field('id', new Utf8()),
+      new Field('docId', new Utf8()),
+      new Field('fileName', new Utf8()),
+      new Field('chapterNumber', new Int32(), true),
+      new Field('chapterTitle', new Utf8(), true),
+      new Field('text', new Utf8()),
+      new Field('vector', new ArrowFixedSizeList(4, new Field('item', new Float32())), true),
+      new Field('chunkIndex', new Int32()),
+      new Field('totalChunks', new Int32()),
+      new Field('importedAt', new Utf8()),
+      new Field('corpusKind', new Utf8()),
+    ])
+    const chunksTable = await db.createTable('chunks', [
+      {
+        id: 'legacy-c0',
+        docId: 'legacy-doc',
+        fileName: '旧单表.txt',
+        chapterNumber: null,
+        chapterTitle: null,
+        text: '海岬上有一座灯塔。',
+        vector: [1, 0, 0, 0],
+        chunkIndex: 0,
+        totalChunks: 2,
+        importedAt: '2026-01-01T00:00:00.000Z',
+        corpusKind: 'project-knowledge',
+      },
+      {
+        id: 'legacy-c1',
+        docId: 'legacy-doc',
+        fileName: '旧单表.txt',
+        chapterNumber: null,
+        chapterTitle: null,
+        text: '码头停着旧渔船。',
+        vector: [0, 1, 0, 0],
+        chunkIndex: 1,
+        totalChunks: 2,
+        importedAt: '2026-01-01T00:00:00.000Z',
+        corpusKind: 'project-knowledge',
+      },
+    ], { schema: legacySchema })
+    chunksTable.close()
+    const docsTable = await db.createTable('documents', [{
+      id: 'legacy-doc',
+      fileName: '旧单表.txt',
+      importedAt: '2026-01-01T00:00:00.000Z',
+      chunkCount: 2,
+      filePath: 'knowledge-copy:legacy-doc',
+      corpusKind: 'project-knowledge',
+    }])
+    docsTable.close()
+    fs.writeFileSync(path.join(root, 'embedding-spaces.json'), JSON.stringify({
+      version: 1,
+      activeGeneration: 0,
+      spaces: [{
+        generation: 0,
+        tableName: 'chunks',
+        modelFingerprint: identity.modelFingerprint,
+        vectorDimension: 4,
+        distanceMetric: 'l2',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }],
+    }))
+    const updatedContent = '海岬上有一座灯塔。\n\n渡口开着一家茶馆。'
+    const dirtyCopy = { content: updatedContent, indexedHash: '', edited: true, indexDirty: true }
+    writeKnowledgeCopy(root, 'legacy-doc', dirtyCopy)
+
+    expect(await replaceDocumentChunks(
+      projectPath,
+      'legacy-doc',
+      ['海岬上有一座灯塔。', '渡口开着一家茶馆。'],
+      dirtyCopy,
+    )).toEqual({ success: true, chunkCount: 2 })
+
+    expect(readKnowledgeCopy(root, 'legacy-doc')?.indexDirty).toBe(false)
+    await expect(getDocumentIntegrity(projectPath, 'legacy-doc')).resolves.toMatchObject({
+      docId: 'legacy-doc',
+      chunkCount: 2,
+      complete: true,
+      embeddingGenerations: [expect.objectContaining({
+        generation: 0,
+        tableName: 'chunks',
+        status: 'active',
+        chunkCount: 1,
+        complete: true,
+      })],
+    })
+    await expect(search(projectPath, '无字词命中词条', { queryVector: [1, 0, 0, 0], embeddingSpace: identity }, 5))
+      .resolves.toEqual([expect.objectContaining({ docId: 'legacy-doc', text: '海岬上有一座灯塔。' })])
+    await expect(getChunksWithoutVectors(projectPath, identity)).resolves.toEqual({ count: 1 })
+
+    const missing = await documentChunksWithoutVectors(projectPath, 'legacy-doc', identity)
+    expect(missing?.ids).toHaveLength(1)
+    expect(await storeRebuiltVectors(projectPath, missing!.space, [{ id: missing!.ids[0]!, vector: [0, 0, 1, 0] }])).toBe(1)
+
+    await expect(getChunksWithoutVectors(projectPath, identity)).resolves.toEqual({ count: 0 })
+    await expect(getStats(projectPath)).resolves.toMatchObject({ documentCount: 1, totalChunks: 2, vectorDimension: 4 })
+    await expect(getDocumentIntegrity(projectPath, 'legacy-doc')).resolves.toMatchObject({
+      docId: 'legacy-doc',
+      chunkCount: 2,
+      complete: true,
+      embeddingGenerations: [expect.objectContaining({
+        generation: 0,
+        tableName: 'chunks',
+        status: 'active',
+        chunkCount: 2,
+        complete: true,
+      })],
+    })
+    await expect(search(projectPath, '无字词命中词条', { queryVector: [0, 0, 1, 0], embeddingSpace: identity }, 1))
+      .resolves.toEqual([expect.objectContaining({ docId: 'legacy-doc', text: '渡口开着一家茶馆。' })])
+  })
+
+  it('旧单表非空向量列在文本不变时复用旧向量成功重索引，文本变更无法写入空向量时回滚并保持副本脏标记', async () => {
+    const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-legacy-nonnull-'))
+    projects.push(projectPath)
+    prepareCanonicalStorageFixture(projectPath)
+    const root = getProjectDataRoot(projectPath)
+    const db = await getConnection(projectPath)
+    const nonNullSchema = new ArrowSchema([
+      new Field('id', new Utf8()),
+      new Field('docId', new Utf8()),
+      new Field('fileName', new Utf8()),
+      new Field('chapterNumber', new Int32(), true),
+      new Field('chapterTitle', new Utf8(), true),
+      new Field('text', new Utf8()),
+      new Field('vector', new ArrowFixedSizeList(4, new Field('item', new Float32())), false),
+      new Field('chunkIndex', new Int32()),
+      new Field('totalChunks', new Int32()),
+      new Field('importedAt', new Utf8()),
+      new Field('corpusKind', new Utf8()),
+    ])
+    const chunksTable = await db.createTable('chunks', [{
+      id: 'legacy-nn-0',
+      docId: 'legacy-nn-doc',
+      fileName: '非空向量.txt',
+      chapterNumber: null,
+      chapterTitle: null,
+      text: '原封不动的旧正文。',
+      vector: [1, 0, 0, 0],
+      chunkIndex: 0,
+      totalChunks: 1,
+      importedAt: '2026-01-01T00:00:00.000Z',
+      corpusKind: 'project-knowledge',
+    }], { schema: nonNullSchema })
+    chunksTable.close()
+    const docsTable = await db.createTable('documents', [{
+      id: 'legacy-nn-doc',
+      fileName: '非空向量.txt',
+      importedAt: '2026-01-01T00:00:00.000Z',
+      chunkCount: 1,
+      filePath: 'knowledge-copy:legacy-nn-doc',
+      corpusKind: 'project-knowledge',
+    }])
+    docsTable.close()
+
+    const sameCopy = { content: '原封不动的旧正文。', indexedHash: '', edited: false, indexDirty: true }
+    writeKnowledgeCopy(root, 'legacy-nn-doc', sameCopy)
+    expect(await replaceDocumentChunks(projectPath, 'legacy-nn-doc', ['原封不动的旧正文。'], sameCopy))
+      .toEqual({ success: true, chunkCount: 1 })
+    expect(readKnowledgeCopy(root, 'legacy-nn-doc')?.indexDirty).toBe(false)
+    await expect(getDocumentIntegrity(projectPath, 'legacy-nn-doc')).resolves.toMatchObject({
+      docId: 'legacy-nn-doc',
+      chunkCount: 1,
+      complete: true,
+      embeddingGenerations: [expect.objectContaining({ generation: 0, tableName: 'chunks', chunkCount: 1, complete: true })],
+    })
+
+    const changedCopy = { content: '改动后的新正文。', indexedHash: '', edited: true, indexDirty: true }
+    writeKnowledgeCopy(root, 'legacy-nn-doc', changedCopy)
+    const failed = await replaceDocumentChunks(projectPath, 'legacy-nn-doc', ['改动后的新正文。'], changedCopy)
+    expect(failed.success).toBe(false)
+    expect(readKnowledgeCopy(root, 'legacy-nn-doc')).toEqual(changedCopy)
+    await expect(getDocumentIntegrity(projectPath, 'legacy-nn-doc')).resolves.toMatchObject({
+      docId: 'legacy-nn-doc',
+      chunkCount: 1,
+      complete: true,
+      embeddingGenerations: [expect.objectContaining({ generation: 0, tableName: 'chunks', chunkCount: 1, complete: true })],
     })
   })
 })
