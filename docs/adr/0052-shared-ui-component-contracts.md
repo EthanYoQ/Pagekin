@@ -110,10 +110,6 @@
 - `DangerConfirm`：不可逆、影响作品数据的操作用的危险确认对话框。 Portal 到最近的 .paper-ink 根而不是 body，才能取到纸墨令牌与深色主题； 原地的空 span 只用来找到这个根。 调用方都是受控打开、没有 Dialog.Trigger，Radix 关闭时无处还焦点，所以打开时自己记下焦点、关闭时还回去。
 - `DangerConfirmBody`：输入框的值放在随对话框挂载的组件里：父组件不经 onOpenChange 直接关闭再打开，也从空白开始。
 
-### `src/components/ui/Icon.tsx`
-
-- `LucideProps`：Icon 组件，统一 lucide-react 图标封装，提供标准化的尺寸系统。 图标尺寸规范： - 12px: 状态栏、徽章指示器 - 14px: 按钮图标前缀、树形项目图标 - 16px: 菜单项图标 - 18px: 工具窗口栏图标 - 22px: 活动栏图标 用法： import { Icon } from '@/components/ui/Icon' import { Sparkles } from 'lucide-react' <Icon icon={Sparkles} size={14} /> <Icon icon={Settings} size={18} />
-
 ### `src/components/ui/InkPrompt.tsx`
 
 - `InkPromptKind`：alert：报错，带警示印、只有「确定」；notice：告知一件已经办完的事，不带警示印、只有「确定」；confirm：取消加确认；danger：后果用朱批排、确认为实心朱印，进场焦点落在取消上。

@@ -57,10 +57,6 @@
 - 空变量段落裁剪：与 renderPrompt 保持同一套规则。
 - `ChapterPromptBuilder`：章节生成专用 Builder 提供全链条上下文强类型注入，拒绝 raw Record<string,string> 的 "盲打模式"
 
-### `src/services/style-presets.ts`
-
-- `applyPreset`：应用预设到当前配置（只注入 globalGuidance，不覆盖其他元数据）
-
 ## 界面组件口径（注释清理 #852 第 5 个 PR，src/components）
 
 ### `src/components/settings/PromptSettings.tsx`
