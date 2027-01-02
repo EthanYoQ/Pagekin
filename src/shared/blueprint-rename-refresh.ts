@@ -179,6 +179,7 @@ export function onDirectoryBlueprintsLoaded(projectSession: ProjectSessionContex
     const hadExhaustedBefore = hasExhaustedReconcilers(state)
     const staleCountBefore = state.staleEditorIds.size
     const consumedIds = new Set<number>()
+    let consumedPreviouslyFailed = false
     let anyFailedOrExhausted = false
 
     for (const entry of [...state.reconcilers]) {
@@ -187,6 +188,7 @@ export function onDirectoryBlueprintsLoaded(projectSession: ProjectSessionContex
         continue
       }
       entry.retryArmed = false
+      const failedBeforeAttempt = entry.failedAttempts > 0
       let succeeded = false
       ignoreFailureSync('blueprint rename ledger reconciliation failed', () => {
         entry.run(remoteBlueprints)
@@ -194,6 +196,7 @@ export function onDirectoryBlueprintsLoaded(projectSession: ProjectSessionContex
       })
       if (succeeded) {
         consumedIds.add(entry.planId)
+        if (failedBeforeAttempt) consumedPreviouslyFailed = true
       } else {
         entry.failedAttempts += 1
         if (entry.failedAttempts >= MAX_RECONCILER_FAILURES) entry.exhausted = true
@@ -203,6 +206,11 @@ export function onDirectoryBlueprintsLoaded(projectSession: ProjectSessionContex
     if (activeRenameSession !== state) return
     if (consumedIds.size > 0) state.reconcilers = state.reconcilers.filter(item => !consumedIds.has(item.planId))
     if (anyFailedOrExhausted) addMountedEditorsToStale(state, projectSession)
+    if (consumedPreviouslyFailed && state.staleEditorIds.size > 0) {
+      blueprintRenameSyncRevision += 1
+      state.revision = blueprintRenameSyncRevision
+      shouldPublish = true
+    }
     if (!hasPendingSync(state)) {
       shouldPublish = true
     } else if (hasFailedReconcilers(state) !== hadFailedBefore || hasExhaustedReconcilers(state) !== hadExhaustedBefore || state.staleEditorIds.size !== staleCountBefore) {
@@ -250,9 +258,10 @@ export function acknowledgeBlueprintRenameRefresh(projectSession: ProjectSession
   if (!pending || pending.revision !== revision) return
   if (hasActiveReconcilers(pending)) {
     const addedStale = !pending.staleEditorIds.has(editorId)
-    const removedFailed = pending.failedEditorIds.delete(editorId)
-    if (addedStale || removedFailed) {
+    const addedFailed = !pending.failedEditorIds.has(editorId)
+    if (addedStale || addedFailed) {
       pending.staleEditorIds.add(editorId)
+      pending.failedEditorIds.add(editorId)
       publishBlueprintRenameSyncSnapshot()
     }
     return

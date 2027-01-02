@@ -86,6 +86,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
   const latestRef = useRef<{ session: ProjectSessionContext | null; blueprints: ChapterBlueprint[]; ready: boolean }>({ session: null, blueprints: [], ready: false })
   const [reloadAttemptSeq, setReloadAttemptSeq] = useState(0)
   const refreshAttemptRef = useRef<{ revision: number | null; baselineBlueprints: ChapterBlueprint[]; projectDataReadyAtStart: boolean; adoptedRemote: boolean } | null>(null)
+  const lastSettledRef = useRef<{ session: ProjectSessionContext; revision: number } | null>(null)
   const startRefreshAttempt = useCallback(() => {
     const { session, blueprints, ready } = latestRef.current
     refreshAttemptRef.current = { revision: activePendingRevision(session), baselineBlueprints: blueprints, projectDataReadyAtStart: ready, adoptedRemote: false }
@@ -179,16 +180,37 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
       }
       return
     }
+    const latestSnapshot = currentProjectSession ? getPendingBlueprintRenameRefreshSnapshot() : null
+    const latestForSession = latestSnapshot && currentProjectSession && sameProjectSessionContext(latestSnapshot.projectSession, currentProjectSession)
+      ? latestSnapshot
+      : null
+    if (!currentProjectSession || !latestForSession) {
+      refreshAttemptRef.current = null
+      lastSettledRef.current = null
+      return
+    }
+    const latestRevision = latestForSession.revision
     const attempt = refreshAttemptRef.current
-    if (!attempt) return
+    if (!attempt) {
+      const settled = lastSettledRef.current
+      if (
+        settled
+        && sameProjectSessionContext(settled.session, currentProjectSession)
+        && latestRevision > settled.revision
+        && !latestForSession.hasFailedReconciler
+        && isBlueprintEditorLockedForRename(currentProjectSession, editorId)
+      ) {
+        void reloadBlueprints()
+      }
+      return
+    }
     refreshAttemptRef.current = null
-    if (!currentProjectSession || attempt.revision === null) return
-    const latestRevision = activePendingRevision(currentProjectSession)
-    if (latestRevision === null) return
+    if (attempt.revision === null) return
     if (latestRevision > attempt.revision && isBlueprintEditorLockedForRename(currentProjectSession, editorId)) {
       void reloadBlueprints()
       return
     }
+    lastSettledRef.current = { session: currentProjectSession, revision: attempt.revision }
     const adoptedRemote = attempt.adoptedRemote || (plan.projectDataReady && (!attempt.projectDataReadyAtStart || plan.blueprints !== attempt.baselineBlueprints))
     if (adoptedRemote) acknowledgeBlueprintRenameRefresh(currentProjectSession, editorId, attempt.revision)
     else markBlueprintEditorRefreshFailed(currentProjectSession, editorId, attempt.revision)

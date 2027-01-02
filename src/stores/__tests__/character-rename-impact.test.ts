@@ -1505,7 +1505,7 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       expect(isBlueprintEditorLockedForRename(sessionA, initialEditor.editorId)).toBe(true)
       expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
       expect(getPendingBlueprintRenameRefreshSnapshot()?.staleEditorIds.has(initialEditor.editorId)).toBe(true)
-      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(initialEditor.editorId)).toBe(false)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(initialEditor.editorId)).toBe(true)
       expect(getPendingBlueprintRenameRefreshSnapshot()?.hasFailedReconciler).toBe(true)
 
       initialEditor.unregister()
@@ -1618,22 +1618,28 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       markBlueprintEditorRefreshFailed(sessionA, remountedEditor.editorId, secondRevision)
       expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(remountedEditor.editorId)).toBe(true)
       acknowledgeBlueprintRenameRefresh(sessionA, remountedEditor.editorId, secondRevision)
-      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(remountedEditor.editorId)).toBe(false)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(remountedEditor.editorId)).toBe(true)
       expect(getPendingBlueprintRenameRefreshSnapshot()?.staleEditorIds.has(remountedEditor.editorId)).toBe(true)
 
       shouldFail = false
       armBlueprintRenameReconcilerRetry(sessionA)
       onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
       expect(attempts).toBe(3)
-      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+      const retriedSnapshot = getPendingBlueprintRenameRefreshSnapshot()
+      expect(retriedSnapshot).toMatchObject({
         projectSession: sessionA,
-        revision: secondRevision,
         hasFailedReconciler: false,
         hasExhaustedReconciler: false,
         hasStaleMountedEditor: true,
       })
+      expect(retriedSnapshot!.revision).toBeGreaterThan(secondRevision)
+      expect(retriedSnapshot!.failedEditorIds.has(remountedEditor.editorId)).toBe(true)
 
       acknowledgeBlueprintRenameRefresh(sessionA, remountedEditor.editorId, secondRevision)
+      expect(isBlueprintEditorLockedForRename(sessionA, remountedEditor.editorId)).toBe(true)
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, remountedEditor.editorId, retriedSnapshot!.revision)
       expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
       expect(isBlueprintEditorLockedForRename(sessionA, remountedEditor.editorId)).toBe(false)
       expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
@@ -1641,6 +1647,131 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
     } finally {
       initialEditor.unregister()
       remountedEditor?.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('协调器首次失败后后台重试成功时推进 revision，拒绝在途旧 revision 提前解锁并仅在采纳新 revision 后放行保存', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const freshCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆沉'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆沉',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    invoke.mockResolvedValue({ success: true })
+    const editor = registerMountedBlueprintEditor(sessionA)
+    let attempts = 0
+    try {
+      recordBlueprintRenameRefreshRequired(sessionA, () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('TRANSIENT_LEDGER_ERROR')
+      }, { keepWhenUnmounted: true })
+      const initialRevision = getPendingBlueprintRenameRefreshSnapshot()!.revision
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(1)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        projectSession: sessionA,
+        revision: initialRevision,
+        hasFailedReconciler: true,
+        hasStaleMountedEditor: true,
+      })
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(2)
+      const reconciledSnapshot = getPendingBlueprintRenameRefreshSnapshot()
+      expect(reconciledSnapshot).toMatchObject({
+        projectSession: sessionA,
+        hasFailedReconciler: false,
+        hasExhaustedReconciler: false,
+        hasStaleMountedEditor: true,
+      })
+      expect(reconciledSnapshot!.revision).toBeGreaterThan(initialRevision)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editor.editorId, initialRevision)
+      expect(isBlueprintEditorLockedForRename(sessionA, editor.editorId)).toBe(true)
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+      await expect(saveAllBlueprints([freshCh1], sessionA.projectPath, sessionA, shown('zh-CN')))
+        .rejects.toMatchObject({ code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED' })
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editor.editorId, reconciledSnapshot!.revision)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+      expect(isBlueprintEditorLockedForRename(sessionA, editor.editorId)).toBe(false)
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
+      await expect(saveAllBlueprints([freshCh1], sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
+    } finally {
+      editor.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('协调器活跃时拒绝解锁须保留 failedEditorIds，后台重试清空协调器后仍保持可见失败标记直至编辑器采纳新 revision', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const freshCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆沉'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆沉',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    invoke.mockResolvedValue({ success: true })
+    const editor = registerMountedBlueprintEditor(sessionA)
+    let attempts = 0
+    try {
+      recordBlueprintRenameRefreshRequired(sessionA, () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('TRANSIENT_LEDGER_ERROR')
+      }, { keepWhenUnmounted: true })
+      const initialRevision = getPendingBlueprintRenameRefreshSnapshot()!.revision
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      acknowledgeBlueprintRenameRefresh(sessionA, editor.editorId, initialRevision)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.staleEditorIds.has(editor.editorId)).toBe(true)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(editor.editorId)).toBe(true)
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(2)
+      const afterBackgroundSuccess = getPendingBlueprintRenameRefreshSnapshot()
+      expect(afterBackgroundSuccess).toMatchObject({
+        projectSession: sessionA,
+        hasFailedReconciler: false,
+        hasExhaustedReconciler: false,
+        hasStaleMountedEditor: true,
+      })
+      expect(afterBackgroundSuccess!.revision).toBeGreaterThan(initialRevision)
+      expect(afterBackgroundSuccess!.staleEditorIds.has(editor.editorId)).toBe(true)
+      expect(afterBackgroundSuccess!.failedEditorIds.has(editor.editorId)).toBe(true)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editor.editorId, initialRevision)
+      expect(isBlueprintEditorLockedForRename(sessionA, editor.editorId)).toBe(true)
+
+      acknowledgeBlueprintRenameRefresh(sessionA, editor.editorId, afterBackgroundSuccess!.revision)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+      expect(isBlueprintEditorLockedForRename(sessionA, editor.editorId)).toBe(false)
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
+    } finally {
+      editor.unregister()
       clearPendingBlueprintRenameSync()
     }
   })

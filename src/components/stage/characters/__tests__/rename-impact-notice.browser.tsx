@@ -1940,4 +1940,291 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
       })
     })
   })
+
+  it('编辑器重载遇协调失败且在等待可写章节期间后台重试成功：绝不凭旧名脏草稿提前解锁，自动重载采纳新名并保留未保存标题', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const baseInvoke = invoke.getMockImplementation()!
+    let holdNextAuthority = false
+    let resolveAuthority!: () => void
+    let authorityHeld = false
+    let upsertCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:draft-authority-sequence' && holdNextAuthority) {
+        holdNextAuthority = false
+        authorityHeld = true
+        await new Promise<void>(resolve => {
+          resolveAuthority = resolve
+        })
+      }
+      if (channel === 'db:blueprint-upsert') {
+        upsertCalls += 1
+        blueprintRows = [structuredClone(args[0] as typeof blueprintRows[number])]
+        return { success: true }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·竞态保标题')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }]
+    let attempts = 0
+    recordBlueprintRenameRefreshRequired(session, (remoteBlueprints) => {
+      attempts += 1
+      if (attempts === 1) throw new Error('TRANSIENT_RECONCILE_ERROR')
+      const store = useEditorStore.getState()
+      const ledger = parseChapterCardDraftLedger(store.draftLedgers[CHAPTER_CARD_TAB_ID])
+      const draft = getChapterCardProjectDraft(ledger, session.projectPath)
+      if (!draft) return
+      const remoteByChapter = new Map(remoteBlueprints.map(item => [item.chapterNumber, item]))
+      const nextBlueprints = draft.blueprints.map(item => {
+        const remote = remoteByChapter.get(item.chapterNumber)
+        return remote ? { ...item, characters: [...remote.characters], povCharacter: remote.povCharacter } : item
+      })
+      persistChapterCardDraftLedger(
+        store,
+        updateChapterCardProjectDraft(ledger, draft.projectKey, nextBlueprints, new Set(draft.dirtyChapterNumbers), remoteByChapter),
+      )
+    }, { keepWhenUnmounted: true })
+
+    holdNextAuthority = true
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', {
+        resources: ['blueprints'],
+        projectPath: session.projectPath,
+        projectSession: session,
+      })
+    })
+    await vi.waitFor(() => {
+      expect(authorityHeld).toBe(true)
+      expect(attempts).toBe(1)
+    })
+    expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+
+    await act(async () => {
+      await loadDirectoryBlueprints(session.projectPath, session)
+    })
+    expect(attempts).toBe(2)
+
+    await act(async () => {
+      resolveAuthority()
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.value).toBe('夜访盐港·竞态保标题')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+      expect(host!.querySelector<HTMLSelectElement>('.stage-bp-pov')!.value).toBe('陆沉')
+    })
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+      expect(blueprintRows[0]).toMatchObject({
+        chapterNumber: 1,
+        title: '夜访盐港·竞态保标题',
+        characters: ['沈青', '陆沉'],
+        povCharacter: '陆沉',
+      })
+    })
+  })
+
+  it('编辑器首次重载遇协调失败落锁后，后台目录加载重试成功时自动重载采纳最新协调数据并平滑解锁，绝不无提示锁死', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const baseInvoke = invoke.getMockImplementation()!
+    let upsertCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-upsert') {
+        upsertCalls += 1
+        blueprintRows = [structuredClone(args[0] as typeof blueprintRows[number])]
+        return { success: true }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·后台平滑解锁')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }]
+    let attempts = 0
+    recordBlueprintRenameRefreshRequired(session, (remoteBlueprints) => {
+      attempts += 1
+      if (attempts === 1) throw new Error('TRANSIENT_RECONCILE_ERROR')
+      const store = useEditorStore.getState()
+      const ledger = parseChapterCardDraftLedger(store.draftLedgers[CHAPTER_CARD_TAB_ID])
+      const draft = getChapterCardProjectDraft(ledger, session.projectPath)
+      if (!draft) return
+      const remoteByChapter = new Map(remoteBlueprints.map(item => [item.chapterNumber, item]))
+      const nextBlueprints = draft.blueprints.map(item => {
+        const remote = remoteByChapter.get(item.chapterNumber)
+        return remote ? { ...item, characters: [...remote.characters], povCharacter: remote.povCharacter } : item
+      })
+      persistChapterCardDraftLedger(
+        store,
+        updateChapterCardProjectDraft(ledger, draft.projectKey, nextBlueprints, new Set(draft.dirtyChapterNumbers), remoteByChapter),
+      )
+    }, { keepWhenUnmounted: true })
+
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', {
+        resources: ['blueprints'],
+        projectPath: session.projectPath,
+        projectSession: session,
+      })
+    })
+    await vi.waitFor(() => {
+      expect(attempts).toBe(1)
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+      expect(host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')?.textContent).toContain('重新加载蓝图')
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(true)
+    })
+
+    await act(async () => {
+      await loadDirectoryBlueprints(session.projectPath, session)
+    })
+    expect(attempts).toBe(2)
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.value).toBe('夜访盐港·后台平滑解锁')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+      expect(host!.querySelector<HTMLSelectElement>('.stage-bp-pov')!.value).toBe('陆沉')
+    })
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+      expect(blueprintRows[0]).toMatchObject({
+        chapterNumber: 1,
+        title: '夜访盐港·后台平滑解锁',
+        characters: ['沈青', '陆沉'],
+        povCharacter: '陆沉',
+      })
+    })
+  })
+
+  it('后台目录重试成功触发自动重载若再次遇远端读取失败：不死循环，始终保持清晰恢复提示并可手动点击重新加载解锁', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const baseInvoke = invoke.getMockImplementation()!
+    let allowNextBgRead = false
+    let failEditorAutoReload = false
+    let editorAutoReloadFailures = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-get-all' && failEditorAutoReload) {
+        if (allowNextBgRead) {
+          allowNextBgRead = false
+          return baseInvoke(channel, ...args)
+        }
+        editorAutoReloadFailures += 1
+        throw new Error('IPC_AUTO_RELOAD_FAILED')
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·降级提示保底')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }]
+    let attempts = 0
+    recordBlueprintRenameRefreshRequired(session, (remoteBlueprints) => {
+      attempts += 1
+      if (attempts === 1) throw new Error('TRANSIENT_RECONCILE_ERROR')
+      const store = useEditorStore.getState()
+      const ledger = parseChapterCardDraftLedger(store.draftLedgers[CHAPTER_CARD_TAB_ID])
+      const draft = getChapterCardProjectDraft(ledger, session.projectPath)
+      if (!draft) return
+      const remoteByChapter = new Map(remoteBlueprints.map(item => [item.chapterNumber, item]))
+      const nextBlueprints = draft.blueprints.map(item => {
+        const remote = remoteByChapter.get(item.chapterNumber)
+        return remote ? { ...item, characters: [...remote.characters], povCharacter: remote.povCharacter } : item
+      })
+      persistChapterCardDraftLedger(
+        store,
+        updateChapterCardProjectDraft(ledger, draft.projectKey, nextBlueprints, new Set(draft.dirtyChapterNumbers), remoteByChapter),
+      )
+    }, { keepWhenUnmounted: true })
+
+    await act(async () => {
+      globalEventBus.emit('REFRESH_RESOURCE', {
+        resources: ['blueprints'],
+        projectPath: session.projectPath,
+        projectSession: session,
+      })
+    })
+    await vi.waitFor(() => {
+      expect(attempts).toBe(1)
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+      expect(host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')?.textContent).toContain('重新加载蓝图')
+    })
+
+    failEditorAutoReload = true
+    allowNextBgRead = true
+    await act(async () => {
+      await loadDirectoryBlueprints(session.projectPath, session)
+    })
+    expect(attempts).toBe(2)
+
+    await vi.waitFor(() => {
+      expect(editorAutoReloadFailures).toBe(1)
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(true)
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+      expect(host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')?.textContent).toContain('重新加载蓝图')
+    })
+    expect(editorAutoReloadFailures).toBe(1)
+
+    failEditorAutoReload = false
+    const reloadButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice[data-tone="warn"] button')]
+      .find(btn => btn.textContent === '重新加载蓝图')!
+    await act(async () => reloadButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.value).toBe('夜访盐港·降级提示保底')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+    })
+  })
 })
