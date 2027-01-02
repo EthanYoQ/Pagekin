@@ -44,8 +44,8 @@ node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out 
 - `--video` 在每个截图点的 `run` 期间录屏：CDP `Page.startScreencast` 收帧，按帧时间戳交给本机 `ffmpeg` 编成 H.264 mp4，写到 `<场景>-<主题>.mp4`。不需要 Playwright 自带的 ffmpeg。
 - `--out` 默认 `.runtime/redesign-baseline/`（已被 git 忽略）。
 - `--app-root` 默认当前工作树。性能对照时指向 trunk 的工作树，用同一个驱动测两边，trunk 也要是 RD-10 起的构建（见下文）；目标工作树也要先跑完上面两条命令，它加载的是自己的 `dist-electron/` 和 `better-sqlite3`。
-- `--build-manifest <路径>`、`--verify-build`、`--expected-sha <40位SHA>`、`--target-kind source-dev-build`、`--allow-dirty`、`--host <宿主>` 用于启动前构建清单/SHA 校验与脱敏 `provenance` 写入（任一不匹配直接报 `BUILD_MISMATCH` 且不启动应用）；`--check-dialog-visibility` 校验已打开 `.paper-ink` 弹窗的非零边界、1280px 宽度预算、视口裁剪与防遮挡，`--require-dialog-visible` 在此基础上要求至少存在一个可见弹窗（计时/空闲预置会话不支持这两个参数）。
-- 退出码：0 全部通过；1 有场景失败、`BUILD_MISMATCH`、`externalRequestsState` 非 `CLEAR`、`quit.forced` 强杀退出、残留进程或隔离目录外写入；2 参数错误、场景名不对或目标工作树没构建；3 未跑（场景声明的前置不齐，没有启动应用）。
+- `--build-manifest <路径>`、`--verify-build`、`--expected-sha <40位SHA>`、`--target-kind source-dev-build`、`--allow-dirty`、`--host <宿主>` 用于启动前构建清单/SHA 校验与脱敏 `provenance` 写入（任一不匹配直接报 `BUILD_MISMATCH` 且不启动应用；其中 `--allow-dirty` 仅用于非正式本地调试，正式验签 `verify-evidence.mjs` 始终拒绝 `dirty` 清单）；`--check-dialog-visibility` 校验已打开 `.paper-ink` 弹窗的非零边界、1280px 宽度预算、视口裁剪与防遮挡，`--require-dialog-visible` 在此基础上要求至少存在一个可见弹窗（计时/空闲预置会话不支持这两个参数）。
+- 退出码：0 全部通过；1 有场景失败、`BUILD_MISMATCH`（启用 `--verify-build` 或传入 `--build-manifest`/`--expected-sha` 时，缺少构建产物也返回 `BUILD_MISMATCH` 退出码 1）、`externalRequestsState` 非 `CLEAR`、`quit.forced` 强杀退出、残留进程或隔离目录外写入；2 参数错误、场景名不对，或未启用构建校验时目标工作树没构建；3 未跑（场景声明的前置不齐，没有启动应用）。
 - 每个会话开跑前，stderr 按场景写一行「场景 <名称> 夹具模型：是」，值按场景定义判定：`real` 为真写「否（真实模型）」，`model` 为真写「是」，其余写「否」。说明表不再单列这一项。
 - 场景可以用 `requires` 声明前置：`env` 是要设的环境变量（值是设置方法），`theme` 是要用的主题，`platform` 是只能跑的平台（`process.platform` 的值）。缺了驱动不启动应用，stderr 逐项写「缺 X，设置方法：…」，结果 JSON 只有一项 `notRun`。批跑时把退出码 3 记成「未跑」，不算失败也不算通过。目前声明了前置的场景：
   - `PERF702_FIXTURE`（112 章夹具，当前构建造的也行；定稿章数不是 112 时另设 `PERF702_FINALIZED`）：`perf702-export`、`-export-phases`、`-export-close`、`-export-writing`、`-split-export`、`-reuse`、`-contention`。
