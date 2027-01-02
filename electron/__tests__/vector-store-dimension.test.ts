@@ -1628,10 +1628,11 @@ describe('知识库向量维度', () => {
     try {
       await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
         docId: 'doc-active-corrupt',
+        canonicalComplete: true,
         complete: true,
         embeddingGenerations: expect.arrayContaining([
-          expect.objectContaining({ generation: inactive.generation, status: 'inactive', chunkCount: 0, complete: true }),
-          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 2, complete: true }),
+          expect.objectContaining({ generation: inactive.generation, status: 'inactive', chunkCount: 0, complete: true, unavailable: true }),
+          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 2, complete: true, unavailable: false }),
         ]),
       })
     } finally {
@@ -1645,9 +1646,10 @@ describe('知识库向量维度', () => {
     try {
       await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
         docId: 'doc-active-corrupt',
+        canonicalComplete: true,
         complete: false,
         embeddingGenerations: expect.arrayContaining([
-          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 0, complete: false }),
+          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 0, complete: false, unavailable: true }),
         ]),
       })
       await expect(areCanonicalDocumentsIntact(projectPath, ['doc-active-corrupt']))
@@ -1676,9 +1678,10 @@ describe('知识库向量维度', () => {
     try {
       await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
         docId: 'doc-active-corrupt',
+        canonicalComplete: true,
         complete: false,
         embeddingGenerations: expect.arrayContaining([
-          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 0, complete: false }),
+          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 0, complete: false, unavailable: true }),
         ]),
       })
       await expect(areCanonicalDocumentsIntact(projectPath, ['doc-active-corrupt']))
@@ -1686,6 +1689,32 @@ describe('知识库向量维度', () => {
     } finally {
       activeQueryFail.mockRestore()
     }
+
+    closeConnection(projectPath)
+    fs.rmSync(path.join(root, 'lancedb', `${active.tableName}.lance`), { recursive: true, force: true })
+    await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
+      docId: 'doc-active-corrupt',
+      canonicalComplete: true,
+      complete: false,
+      embeddingGenerations: expect.arrayContaining([
+        expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 0, complete: false, unavailable: true }),
+      ]),
+    })
+    const copy = { content: '更新后的正文', indexedHash: '', edited: true, indexDirty: true }
+    expect(await replaceDocumentChunks(projectPath, 'doc-active-corrupt', ['更新后的正文'], copy, { writeCopy: false }))
+      .toEqual({ success: true, chunkCount: 1 })
+    await expect(getEmbeddingSpaces(projectPath)).resolves.toMatchObject({
+      activeGeneration: null,
+      spaces: expect.arrayContaining([
+        expect.objectContaining({ generation: active.generation, status: 'inactive' }),
+      ]),
+    })
+    await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
+      docId: 'doc-active-corrupt',
+      canonicalComplete: true,
+      complete: true,
+      chunkCount: 1,
+    })
   })
 
   it('vectorDimensionFromTable 兜底探测跳过首行 null 向量并从后续非空行识别维度', async () => {

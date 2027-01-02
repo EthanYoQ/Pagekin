@@ -2345,3 +2345,56 @@ it('全书与单章 missingFinalChapters 不打开向量表、不重复全扫 do
     expect(columns).not.toContain('vector')
   }
 })
+
+it.each([false, true])(
+  '活动向量表目录物理缺失时 resolveProtectedFinalCopy 复用已有备份（备份待重索引: %s）不锁死并完成冲突恢复',
+  async needsRepair => {
+    mocks.projectPath = tempWorkspace()
+    const root = getProjectDataRoot(mocks.projectPath)
+    const oldText = '活动向量表缺失时待保留的旧副本：白崖渡口。'
+    const conflictCopy = { content: oldText, edited: true, indexedHash: '', indexDirty: true }
+    mocks.current.set('conflict-3', 3)
+    mocks.chapters = new Map(mocks.current)
+    writeKnowledgeCopy(root, 'conflict-3', conflictCopy)
+
+    const backup = await importMaterial(oldText, '第3章旧副本备份.txt')
+    const space = { modelFingerprint: 'test/missing-active-table', distanceMetric: 'l2' }
+    const round = (await openEmbeddingRebuild(mocks.projectPath, space, 4))!
+    await storeRebuiltVectors(mocks.projectPath, round.space, round.missing.map(id => ({ id, vector: [1, 0, 0, 0] })))
+    await openEmbeddingRebuild(mocks.projectPath, space, 4)
+
+    if (needsRepair) {
+      leaveCopyUnindexed(mocks.projectPath, backup.docId, oldText)
+    }
+
+    closeConnection(mocks.projectPath)
+    fs.rmSync(path.join(root, 'lancedb', `${round.space.tableName}.lance`), { recursive: true, force: true })
+
+    const resolved = await call<{ success: boolean; backupDocId?: string; backupFileName?: string }>(
+      'kb:resolve-protected-final-copy',
+      mocks.projectPath,
+      3,
+      oldText,
+    )
+    expect(resolved).toEqual({
+      success: true,
+      backupDocId: backup.docId,
+      backupFileName: '第3章旧副本备份.txt',
+    })
+    expect(await call('kb:missing-final-chapters', mocks.projectPath)).toEqual([])
+    expect(await call('kb:search', '白崖渡口', 5, mocks.projectPath)).toEqual([
+      expect.objectContaining({ docId: backup.docId, role: 'author-material' }),
+    ])
+    expect(await call('kb:search', '雾钟', 5, mocks.projectPath)).toEqual([
+      expect.objectContaining({ docId: 'conflict-3', role: 'finalized-chapter' }),
+    ])
+    if (needsRepair) {
+      expect(await getEmbeddingSpaces(mocks.projectPath)).toMatchObject({
+        activeGeneration: null,
+        spaces: expect.arrayContaining([
+          expect.objectContaining({ generation: round.space.generation, status: 'inactive' }),
+        ]),
+      })
+    }
+  },
+)

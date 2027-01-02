@@ -586,10 +586,19 @@ function classifyEpubType(document: string, manifestProperties: string): 'none' 
     const isFrontBlock = blockTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
     if (isFrontBlock) {
       const closeEnd = findMatchingElementEnd(trimmedBody, 0, blockTag)
-      if (closeEnd === -1 || htmlToText(trimmedBody.slice(closeEnd), false).trim()) {
-        return rootIsFront ? 'front' : 'mixed'
+      if (closeEnd === -1) return 'mixed'
+      const trailingLines = htmlToText(trimmedBody.slice(closeEnd), false)
+        .split(/\n+/u)
+        .map(line => line.replace(/\s+/gu, ' ').trim())
+        .filter(Boolean)
+      if (trailingLines.length === 0) return 'front'
+      if (
+        rootIsFront
+        && trailingLines.every(line => !isChapterOrPrologueLine(line, true) && isFrontMatterMetaLine(line))
+      ) {
+        return 'front'
       }
-      return 'front'
+      return 'mixed'
     }
   }
   return rootIsFront ? 'front' : 'none'

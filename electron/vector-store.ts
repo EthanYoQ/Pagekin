@@ -1452,12 +1452,23 @@ async function documentVectors(db: lancedb.Connection, tableName: string, filter
   }
 }
 
-function retireUnwritableSpace(projectPath: string, unwritable: readonly string[]): EmbeddingSpaceRegistry | undefined {
-  if (unwritable.length === 0) return undefined
-  const registry = readRegistry(projectPath)
+function retireUnavailableActiveSpace(
+  projectPath: string,
+  existingTables: readonly string[],
+  unwritable: readonly string[],
+): EmbeddingSpaceRegistry | undefined {
+  const registry = unwritable.length > 0
+    ? readRegistry(projectPath)
+    : ignoreFailureSync('读取嵌入登记失败，继续更新字词', () => readRegistry(projectPath))
   const active = registry && activeSpace(registry)
-  if (!registry || !active || !unwritable.includes(active.tableName)) return undefined
-  writeRegistry(projectPath, { ...registry, activeGeneration: null, spaces: registry.spaces.map(space => space === active ? { ...space, status: 'inactive' } : space) })
+  if (!registry || !active) return undefined
+  const missingPhysicalTable = active.tableName !== TABLE_NAME && !existingTables.includes(active.tableName)
+  if (!missingPhysicalTable && !unwritable.includes(active.tableName)) return undefined
+  writeRegistry(projectPath, {
+    ...registry,
+    activeGeneration: null,
+    spaces: registry.spaces.map(space => space === active ? { ...space, status: 'inactive' } : space),
+  })
   return registry
 }
 
@@ -1577,7 +1588,7 @@ export async function replaceDocumentChunks(
         }))
         options?.assertActive?.()
         options?.beforeWriteCopy?.()
-        beforeRetiring = retireUnwritableSpace(projectPath, vectorTables.filter(name => !known.has(name)))
+        beforeRetiring = retireUnavailableActiveSpace(projectPath, before, vectorTables.filter(name => !known.has(name)))
         for (const [index, vectors] of [...known.values()].entries()) {
           options?.assertActive?.()
           await writable[index].delete(filter)
@@ -2126,6 +2137,7 @@ export interface DocumentIntegrity {
   corpusKind: KnowledgeCorpusKind
   chunkCount: number
   chunkSetHash: string
+  canonicalComplete: boolean
   complete: boolean
   embeddingGenerations: Array<{
     generation: number | null
@@ -2133,6 +2145,7 @@ export interface DocumentIntegrity {
     status: EmbeddingSpaceStatus | 'unregistered'
     chunkCount: number
     complete: boolean
+    unavailable: boolean
   }>
 }
 
@@ -2481,9 +2494,10 @@ async function getDocumentsIntegrityInternal(
         for (const tableName of sortedEmbeddingTables) {
           const rows = embeddingRowsByTable.get(tableName)?.get(docId) ?? []
           const registered = registeredByTable.get(tableName)
+          const tableUnavailable = failedEmbeddingTables.has(tableName)
           const activeTableFailed = registered !== undefined
             && (registered.status === 'active' || registered.generation === registry.activeGeneration)
-            && failedEmbeddingTables.has(tableName)
+            && tableUnavailable
           const matchesCanonical = canonicalComplete
             && !!registered
             && new Set(rows.map(row => row.chunkIndex)).size === rows.length
@@ -2502,6 +2516,7 @@ async function getDocumentsIntegrityInternal(
             status: registered?.status ?? 'unregistered',
             chunkCount: rows.length,
             complete: !activeTableFailed && (rows.length === 0 || matchesCanonical),
+            unavailable: tableUnavailable,
           })
         }
         if (
@@ -2517,6 +2532,7 @@ async function getDocumentsIntegrityInternal(
           corpusKind,
           chunkCount: ordered.length,
           chunkSetHash: hashCanonicalChunkSet(ordered.map(row => row.text)),
+          canonicalComplete,
           complete: canonicalComplete && embeddingGenerations.every(generation => (
             generation.status === 'building' || generation.complete
           )),

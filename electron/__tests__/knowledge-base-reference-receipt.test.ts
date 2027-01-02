@@ -8,11 +8,13 @@ import { closeProjectDatabase } from '../database'
 import { chunkText } from '../embedding'
 import { importReferenceText, importText, searchKnowledgeFTS } from '../knowledge-base'
 import { ImportRunRepository } from '../repositories/import-run-repository'
+import { getProjectDataRoot } from '../services/project-data-locator'
 import {
   addChunks,
   closeConnection,
   getConnection,
   getDocumentIntegrity,
+  getEmbeddingSpaces,
   listDocuments,
   openEmbeddingRebuild,
   removeDocument,
@@ -55,7 +57,7 @@ function authorizedReference(content: string, sourceIdentity: string) {
   return {
     idempotencyKey,
     release: () => ImportRunRepository.cancelAtBoundary(prepared.run!.id, started.execution),
-    import: (fileName: string) => importReferenceText(
+    import: (fileName: string, overrideModel = model) => importReferenceText(
       content,
       fileName,
       idempotencyKey,
@@ -64,7 +66,7 @@ function authorizedReference(content: string, sourceIdentity: string) {
       { owner: started.execution.owner, epoch: started.execution.epoch },
       projectPath,
       'openai',
-      model,
+      overrideModel,
     ),
   }
 }
@@ -471,4 +473,130 @@ describe('stable reference knowledge receipt', () => {
       })
     },
   )
+
+  it.each(['missing', 'corrupted'] as const)(
+    '活动向量表 %s 时重试导入已完好参考书绝不删除既有规范文档并保持可检索',
+    async tableState => {
+      const content = '夜潮涌过白沙灯塔，旧港钟声在雾里回响。'
+      const reference = authorizedReference(content, `active-vector-${tableState}:chapter-1`)
+      const embeddingModel = {
+        provider: 'openai' as const,
+        baseUrl: 'https://embedding.example/v1',
+        apiKey: 'configured',
+        modelName: 'embedding-model',
+      }
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+        data: [{ index: 0, embedding: [0.1, 0.2, 0.3, 0.4] }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const first = await reference.import('第1章 灯塔.txt', embeddingModel)
+      expect(first).toMatchObject({ success: true, idempotent: false })
+      const activeSpace = (await getEmbeddingSpaces(projectPath)).spaces.find(space => space.status === 'active')!
+      expect(activeSpace.tableName).toBe('chunks__space_1')
+
+      closeConnection(projectPath)
+      const activeTableDir = path.join(getProjectDataRoot(projectPath), 'lancedb', `${activeSpace.tableName}.lance`)
+      if (tableState === 'missing') {
+        fs.rmSync(activeTableDir, { recursive: true, force: true })
+      } else {
+        for (const folder of ['data', '_versions']) {
+          fs.rmSync(path.join(activeTableDir, folder), { recursive: true, force: true })
+        }
+      }
+
+      await expect(getDocumentIntegrity(projectPath, first.docId!)).resolves.toMatchObject({
+        docId: first.docId,
+        canonicalComplete: true,
+        complete: false,
+        chunkCount: 1,
+        embeddingGenerations: expect.arrayContaining([
+          expect.objectContaining({
+            generation: activeSpace.generation,
+            tableName: activeSpace.tableName,
+            status: 'active',
+            chunkCount: 0,
+            complete: false,
+            unavailable: true,
+          }),
+        ]),
+      })
+
+      fetchMock.mockClear()
+      const retry = await reference.import('第1章 灯塔.txt', embeddingModel)
+      expect(retry).toEqual({
+        success: true,
+        docId: first.docId,
+        chunkCount: 1,
+        idempotent: true,
+      })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(await listDocuments(projectPath)).toEqual([
+        expect.objectContaining({ id: first.docId, corpusKind: 'reference', chunkCount: 1 }),
+      ])
+      expect(await searchKnowledgeFTS('白沙灯塔', projectPath)).toEqual([
+        expect.objectContaining({ docId: first.docId, corpusKind: 'reference' }),
+      ])
+
+      reference.release()
+      if (tableState === 'missing') {
+        const secondRef = authorizedReference('新导入参考书南湾礁石记事。', 'active-vector-missing-new:chapter-1')
+        const second = await secondRef.import('第2章 礁石.txt', embeddingModel)
+        expect(second).toMatchObject({ success: true, idempotent: false, chunkCount: 1 })
+        expect(await searchKnowledgeFTS('南湾礁石', projectPath)).toEqual([
+          expect.objectContaining({ docId: second.docId, corpusKind: 'reference' }),
+        ])
+        secondRef.release()
+      }
+    },
+  )
+
+  it('活动向量表可读但内容与规范分块不一致时重试导入仍执行清理并重写', async () => {
+    const content = '青石码头在晨雾中静静延伸。'
+    const reference = authorizedReference(content, 'active-vector-dirty-rows:chapter-1')
+    const embeddingModel = {
+      provider: 'openai' as const,
+      baseUrl: 'https://embedding.example/v1',
+      apiKey: 'configured',
+      modelName: 'embedding-model',
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      data: [{ index: 0, embedding: [0.5, 0.25, 0.75, 0.1] }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })))
+
+    const first = await reference.import('第1章 码头.txt', embeddingModel)
+    expect(first).toMatchObject({ success: true, idempotent: false })
+    const activeSpace = (await getEmbeddingSpaces(projectPath)).spaces.find(space => space.status === 'active')!
+    const db = await getConnection(projectPath)
+    const activeTable = await db.openTable(activeSpace.tableName)
+    try {
+      await activeTable.update({ where: `\`docId\` = '${first.docId}'`, values: { text: '被篡改的脏向量正文' } })
+    } finally {
+      activeTable.close()
+    }
+
+    await expect(getDocumentIntegrity(projectPath, first.docId!)).resolves.toMatchObject({
+      docId: first.docId,
+      canonicalComplete: true,
+      complete: false,
+      embeddingGenerations: expect.arrayContaining([
+        expect.objectContaining({
+          generation: activeSpace.generation,
+          status: 'active',
+          chunkCount: 1,
+          complete: false,
+          unavailable: false,
+        }),
+      ]),
+    })
+
+    const replay = await reference.import('第1章 码头.txt', embeddingModel)
+    expect(replay).toMatchObject({ success: true, idempotent: false, docId: first.docId })
+    await expect(getDocumentIntegrity(projectPath, first.docId!)).resolves.toMatchObject({
+      docId: first.docId,
+      canonicalComplete: true,
+      complete: true,
+    })
+    reference.release()
+  })
 })

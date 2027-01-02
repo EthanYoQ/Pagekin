@@ -58,6 +58,7 @@ import {
   type KnowledgeCopy,
   type ReplaceDocumentChunksOptions,
   type DocumentInfo,
+  type DocumentIntegrity,
   type EmbeddingSpaceIdentity,
   type EmbeddingVectors,
   type KnownEmbeddingSpace,
@@ -469,6 +470,15 @@ function isFinalCopySynced(state: ReturnType<typeof finalCopyState>): boolean {
   return state.status === 'recoverable' && state.copy !== null && knowledgeCopyIndexed(state.copy)
 }
 
+function isCanonicalWithReadableVectorsIntact(integrity: DocumentIntegrity | null): integrity is DocumentIntegrity {
+  return Boolean(
+    integrity?.canonicalComplete
+    && integrity.embeddingGenerations.every(generation => (
+      generation.status === 'building' || generation.complete || generation.unavailable
+    )),
+  )
+}
+
 async function isFinalLinkIntact(projectPath: string, documentId: string): Promise<boolean> {
   return (await areCanonicalDocumentsIntact(projectPath, [documentId])).get(documentId) === true
 }
@@ -592,7 +602,7 @@ export async function resolveProtectedFinalCopy(
             return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
           }
           const needsCopyUpdate = !knowledgeCopyIndexed(existing.copy)
-          if (needsCopyUpdate || !integrity?.complete) {
+          if (needsCopyUpdate || !isCanonicalWithReadableVectorsIntact(integrity)) {
             const expectedBackupCopy = existing.copy
             const indexed = await indexDocumentCopy(existing.document.id, expectedBackupCopy, projectPath, model, {
               assertActive,
@@ -620,7 +630,7 @@ export async function resolveProtectedFinalCopy(
             }
             const verified = await getDocumentIntegrity(projectPath, existing.document.id)
             assertActive()
-            if (!verified?.complete) {
+            if (!isCanonicalWithReadableVectorsIntact(verified)) {
               return { success: false, error: 'KNOWLEDGE_BASE_OPERATION_FAILED' }
             }
           }
@@ -1069,7 +1079,7 @@ async function performReferenceTextImport(
     const existingIntegrity = await getDocumentIntegrity(projectPath, documentId)
     assertAuthority()
     if (
-      existingIntegrity?.complete
+      isCanonicalWithReadableVectorsIntact(existingIntegrity)
       && existingIntegrity.corpusKind === 'reference'
       && existingIntegrity.chunkCount === chunks.length
       && existingIntegrity.chunkSetHash === chunkSetHash
@@ -1111,7 +1121,7 @@ async function performReferenceTextImport(
       throw error
     }
     if (
-      !committedIntegrity?.complete
+      !isCanonicalWithReadableVectorsIntact(committedIntegrity)
       || committedIntegrity.corpusKind !== 'reference'
       || committedIntegrity.chunkCount !== chunks.length
       || committedIntegrity.chunkSetHash !== chunkSetHash
