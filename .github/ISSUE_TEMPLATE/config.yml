@@ -8,4 +8,4 @@ contact_links:
     about: Compare two TXT import previews before reporting a chapter detection issue.
   - name: 安装或更新 / Install or update Pagekin
     url: https://github.com/EthanYoQ/Pagekin/releases/latest
-    about: Choose the Windows x64, Apple Silicon or Intel Mac installer from the current release.
+    about: Choose Windows x64, Apple Silicon Mac, Intel Mac, or the Ubuntu 24.04 Desktop x64 preview (.deb).

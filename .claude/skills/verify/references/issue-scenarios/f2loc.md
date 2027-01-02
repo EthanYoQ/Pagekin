@@ -1,4 +1,4 @@
-## 日文界面的后处理修复失败说明（batch12 整批审计 PR-1）
+## 日文界面的后处理修复失败说明
 
 场景在 `scripts/redesign/f2loc-scenarios.mjs`。替身：驱动在主进程里替换 `fs.linkSync`，让导入知识库失败（同 f685-finalize-kb-failed）。
 

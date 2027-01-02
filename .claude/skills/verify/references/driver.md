@@ -16,34 +16,22 @@
 
 ## 启动前
 
-在要验证的工作树根目录依次运行。Windows 下 Git Bash 用 `cmd //c`，PowerShell 用 `cmd /c`；macOS 直接调 `pnpm`：
-
-```bash
-# Windows（Git Bash；PowerShell 把 cmd //c 改成 cmd /c）
-fnm exec --using=22.23.1 -- cmd //c pnpm install --frozen-lockfile --ignore-scripts
-fnm exec --using=22.23.1 -- node node_modules/electron/install.js
-fnm exec --using=22.23.1 -- cmd //c pnpm build
-
-# macOS
-fnm exec --using=22.23.1 -- pnpm install --frozen-lockfile --ignore-scripts
-fnm exec --using=22.23.1 -- node node_modules/electron/install.js
-fnm exec --using=22.23.1 -- pnpm build
-```
+安装依赖、下载 Electron 二进制与构建命令见 [SKILL.md](../SKILL.md#启动前)（统一使用 fnm 的 Node 22.23.1；Windows Git Bash 经 `cmd //c`，PowerShell 写 `cmd /c`，macOS 直接调用 `pnpm`）。
 
 驱动加载的是 `dist/` 与 `dist-electron/`，改了 `src/` 或 `electron/` 必须重新 `pnpm build`。`better-sqlite3` 是 Node-API 预编译包，vitest 与 Electron 共用同一份二进制，跑测试和驱动之间不用切换。
 
 ## 命令
 
+常用调用见 [SKILL.md](../SKILL.md#构建清单驱动命令与统一证据校验)，完整参数如下（`pnpm verify:drive -- <同上参数>` 等价）：
+
 ```bash
-pnpm verify:drive -- --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--allow-dirty] [--host <宿主>] [--check-dialog-visibility] [--require-dialog-visible]
-# 等价于
 node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--allow-dirty] [--host <宿主>] [--check-dialog-visibility] [--require-dialog-visible]
 ```
 
 - `--theme` 默认 `light`，即外观里的「浅色」；`dark` 为「深色」。
 - `--video` 在每个截图点的 `run` 期间录屏：CDP `Page.startScreencast` 收帧，按帧时间戳交给本机 `ffmpeg` 编成 H.264 mp4，写到 `<场景>-<主题>.mp4`。不需要 Playwright 自带的 ffmpeg。
 - `--out` 默认 `.runtime/redesign-baseline/`（已被 git 忽略）。
-- `--app-root` 默认当前工作树。性能对照时指向 trunk 的工作树，用同一个驱动测两边，trunk 也要是 RD-10 起的构建（见下文）；目标工作树也要先跑完上面两条命令，它加载的是自己的 `dist-electron/` 和 `better-sqlite3`。
+- `--app-root` 默认当前工作树。性能对照时指向 trunk 的工作树，用同一个驱动测两边，trunk 也要是 RD-10 起的构建（见下文）；目标工作树也要先完成「启动前」的安装与构建步骤，它加载的是自己的 `dist-electron/` 和 `better-sqlite3`。
 - `--build-manifest <路径>`、`--verify-build`、`--expected-sha <40位SHA>`、`--target-kind source-dev-build`、`--allow-dirty`、`--host <宿主>` 用于启动前构建清单/SHA 校验与脱敏 `provenance` 写入（任一不匹配直接报 `BUILD_MISMATCH` 且不启动应用；其中 `--allow-dirty` 仅用于非正式本地调试，正式验签 `verify-evidence.mjs` 始终拒绝 `dirty` 清单）；`--check-dialog-visibility` 校验已打开 `.paper-ink` 弹窗的非零边界、1280px 宽度预算、视口裁剪与防遮挡，`--require-dialog-visible` 在此基础上要求至少存在一个可见弹窗（计时/空闲预置会话不支持这两个参数）。
 - 退出码：0 全部通过；1 有场景失败、`BUILD_MISMATCH`（启用 `--verify-build` 或传入 `--build-manifest`/`--expected-sha` 时，缺少构建产物也返回 `BUILD_MISMATCH` 退出码 1）、`externalRequestsState` 非 `CLEAR`、`quit.forced` 强杀退出、残留进程或隔离目录外写入；2 参数错误、场景名不对，或未启用构建校验时目标工作树没构建；3 未跑（场景声明的前置不齐，没有启动应用）。
 - 每个会话开跑前，stderr 按场景写一行「场景 <名称> 夹具模型：是」，值按场景定义判定：`real` 为真写「否（真实模型）」，`model` 为真写「是」，其余写「否」。说明表不再单列这一项。
@@ -95,9 +83,3 @@ node scripts/redesign/drive.mjs --scenario stage-open-sample --dump-dom --consol
 假模型在 `scripts/redesign/fake-model.mjs`，支持 OpenAI Chat Completions（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）以及 `GET /v1/models`、`/v1/embeddings`、`/v1/rerank`。按提示词特征返回自动思考探测 JSON（`reasoning-probe`，单记入 `fake.probes` 且绕过 `gate` 与上下文超限模拟）、正文、短细纲（与正文同一段文字，但不参与定速流出）、审稿 JSON、修稿段落补丁 JSON（`{ edits: [...] }`，`fake.replyRevision` 可覆写）、按正文重拟章名 JSON、角色状态 JSON、角色提取 JSON、状态冲突检查 JSON（`fake.replyStateCheck`），以及 1.5.6 后新增的 5 类结构化/矢量默认响应（封面 Route A 3:4 SVG、封面 Route B 装帧 JSON、蓝图多章联动微调 JSON、单栏局部微调 JSON、蓝图连续性与视角信息差校对 JSON）；另提供 `fake.replyImport()`、`fake.replyDirectoryBlueprints()`、`fake.stopAtLength()`、`fake.rejectContextLength()`、`fake.failRerank()` 等场景钩子，通过 `fake.setScenarioRequestHandler(handler)` 挂接自定义处理函数时优先级最高，会先于内置默认分类器拦截请求。合并后的复查（#1351）另认：提示词里有「【上一轮意见】」（英文「[Previous notes]」）就记作 `follow-up`，默认把上次勾选的每条都判已改好；`fake.replyFollowUp(build)` 可改，build 收到提示词和 `{ notes, now }`，返回文本就回它，返回空值照默认答。
 
 `/.claude/` 在 `.gitignore` 里，提交 skill 的任何改动（正文和 `references/`）都用 `git add -f .claude/skills/verify`。
-
-历史写法（拆分前正文里的原句，其中的 `git add -f` 只暂存正文，拆分后不要照用）：
-
-```text
-`/.claude/` 在 `.gitignore` 里，提交本文件的改动要用 `git add -f .claude/skills/verify/SKILL.md`（或 `git add -u`）。假模型在 `scripts/redesign/fake-model.mjs`，按提示词特征返回正文、短细纲（与正文同一段文字，但不参与定速流出）、审稿 JSON、修稿正文、角色状态 JSON 或角色提取 JSON。
-```

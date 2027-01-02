@@ -1,4 +1,4 @@
-## prh1-scenarios.mjs 的场景（#845 PR-H1）
+## prh1-scenarios.mjs 的场景（#845）
 
 | 场景 | 内容 | 截图 | 来源 |
 |---|---|---|---|

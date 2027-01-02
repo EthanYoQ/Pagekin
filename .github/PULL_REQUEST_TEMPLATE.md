@@ -14,6 +14,15 @@
 - 实现范围 / Scope：
 - 明确未包含 / Out of scope：
 
+## AI / Agent 辅助披露
+
+- 是否使用 AI / AI assistance used：
+- 模型 / Model：
+- 供应商 / Provider：
+- 执行工具 / Harness：
+
+<!-- 未使用时填写“无 / None”。无法确认的项目填写“未知 / Unknown”。不要填写密钥、令牌或私人配置。 -->
+
 ## 验证证据
 
 <!-- Evidence. Fill the table with actual commands or manual steps and their results. Explain skipped checks. -->

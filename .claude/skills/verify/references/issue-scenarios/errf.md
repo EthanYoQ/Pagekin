@@ -1,4 +1,4 @@
-## 导入停下的说明随导入运行语言（#844 PR-F）
+## 导入停下的说明随导入运行语言（#844）
 
 场景在 `scripts/redesign/errf-scenarios.mjs`。参照导入 15 章，第 2 批蓝图派发卡在门上时把累计时长推到上限，导入停在 `ROOT_BUDGET_EXHAUSTED`。
 
