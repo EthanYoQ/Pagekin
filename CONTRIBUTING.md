@@ -9,7 +9,7 @@
 1. 先搜索现有 Issues，确认没有相同问题；相同问题请补充信息或添加 reaction，不要重复创建。
 2. 一个 Issue 只描述一个 Bug 或一项需求。Bug 请使用 Bug 表单，功能建议请使用功能表单。
 3. 描述用户看到的问题、复现步骤和期望结果。没有把握的配置项可以填写“未知”，不要猜测。
-4. 一般使用问题请发到 [Discussions](https://github.com/EthanYoQ/Pagekin/discussions)。
+4. 一般使用问题请发到 [Discussions](https://github.com/EthanYoQ/Pagekin/discussions/categories/q-a)。
 
 这是公开仓库。提交前必须脱敏：不得上传 API Key、Token、完整小说正文、未公开创作资料、私人本机路径、个人信息、完整项目数据库或整包日志。请使用虚构占位内容、最小复现片段和问题发生前后的必要日志。
 
@@ -17,7 +17,15 @@
 
 1. **Issue-first**：PR 必须链接一个已有 Issue。非琐碎功能、架构调整或大范围重构应先在 Issue 中说明问题、使用场景和验收方式。
 2. **保持单一**：一个 PR 只解决一个问题。不要混入无关重构、依赖升级、格式化或生成文件。
-3. **核验改动**：使用 Node.js 22.15+ 和仓库指定的 pnpm 版本。至少运行与改动相关的检查，并保留实际命令、人工步骤和结果。常用命令见 `package.json`，包括 `pnpm run typecheck`、`pnpm test`、`pnpm run lint` 和 `pnpm run check:i18n`。
+3. **核验改动**：使用 Node.js 22.15+ 和仓库指定的 pnpm 版本。至少运行与改动相关的检查，并保留实际命令、人工步骤和结果。类型检查分两套：`pnpm run typecheck` 检查渲染端、Electron 主进程与 worker 代码（`tsconfig.json`），`pnpm exec tsc -p tsconfig.node.json --noEmit` 检查 Vite 构建配置（`vite.config.ts`）；常规检查命令见 `package.json`：
+
+   ```bash
+   pnpm run typecheck
+   pnpm exec tsc -p tsconfig.node.json --noEmit
+   pnpm test
+   pnpm run lint
+   pnpm run check:i18n
+   ```
 4. **代码里不写说明性注释**：脚本、样式、工作流和配置文件也一样。工具要读的指令（如 `eslint-disable`、`@ts-expect-error`、`i18n-exempt`）和许可证头保留。原因写进 `docs/agents/implementation-notes.md`，不可逆的设计决定写进 `docs/adr/`。PR 检查会跑 `node scripts/check-comments.mjs`。
 5. **如实填写 PR**：说明用户可见变化、实现范围、测试证据和未运行检查的原因。只有在 PR 确实会关闭 Issue 时才使用 `Closes #123`。
 

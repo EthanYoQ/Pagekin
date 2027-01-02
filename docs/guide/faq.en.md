@@ -45,7 +45,7 @@ Yes. It is open source under the GPL-3.0 license. Any cost of calling a cloud mo
 
 ### Which AI models can I use to write a novel?
 
-Any model behind an OpenAI-compatible Chat Completions API works, such as DeepSeek, Qwen (through SiliconFlow), Zhipu GLM, OpenAI, and xAI Grok. Google Gemini uses its native protocol, and Zhipu's Anthropic endpoint uses the Anthropic protocol. For local models, use Ollama. Output quality depends on the model you choose. The app makes no promise about model output.
+Pagekin supports four request protocols: OpenAI-compatible (Chat Completions), OpenAI Responses (generation models only), Native Gemini, and Anthropic. It includes built-in presets for cloud providers as well as local or LAN servers such as Ollama and LM Studio. See [Models and services](models.en.md) for the full list of protocols, preset addresses, and setup steps. Output quality depends on the model you choose. The app makes no promise about model output.
 
 ### Where is my data stored? Is it uploaded?
 
@@ -57,14 +57,33 @@ We want to know which features people use often and which they rarely use, so th
 
 | What is sent | Contents |
 | --- | --- |
-| Once a week | Which week, the Pagekin version, whether you use Windows, macOS, or Linux, how long you have taken part, how many days you opened the app that week, how many finalized chapters your longest book has, and whether your models are in the cloud or local. Also a set of yes-or-no values: whether you used single-chapter writing, batch writing, AI on a selection, annotation rewriting, review, revision, knowledge-base search and import, the plot tree, export, reopening a finalized chapter, and cloud backup; whether a book you opened has an architecture, blueprints, imitation, or an imported manuscript; and whether you set up models by stage, prompts, or writing skills. Days, chapters, and durations are sent as ranges, such as 10–49 chapters. |
-| New user progress | Only for people with no model and no book yet. Joining, saving the first generation model, the first successful connection test of a generation model, generating the first architecture, generating the first blueprints, writing the first chapter draft, and finalizing the first chapter are each sent once. The first failed connection test also sends the kind of failure once. The categories are API key problem, timeout, unreachable, proxy problem, not enough balance, model not found, wrong model address, address opens a web page, rate limit or quota reached, model not enabled or subscription ended, provider temporarily unavailable, model provider error, and other. |
+| Once a week (26 v1 fields + 14 v2 fields, 40 total) | **26 base fields**: which week, the Pagekin version, whether you use Windows, macOS, or Linux, how long you have taken part, how many days you opened the app that week, how many finalized chapters your longest book has, and whether your models are in the cloud or local. Also a set of yes-or-no values: whether you used single-chapter writing, batch writing, AI on a selection, annotation rewriting, review, revision, knowledge-base search and import, the plot tree, export, reopening a finalized chapter, and cloud backup; whether a book you opened has an architecture, blueprints, imitation, or an imported manuscript; and whether you set up models by stage, prompts, or writing skills. Days, chapters, and durations are sent as ranges, such as 10–49 chapters.<br>**14 new v2 fields** (see table below): primary writing mode, chapters finalized this week by range, word count range of the longest book, writing Skills tier, four yes/no feature flags, furthest stage reached this week, revision and inline AI adoption tendencies, most used inline AI action, most common generation failure category, and reference-book or manuscript import outcome. All values are ranges or categories—never raw errors, prose text, per-action logs, or full book contents. |
+| New user progress (`step`, `failure`) | Only for people with no model and no book yet. The 7 original progress steps are each sent once: joining, saving the first generation model, the first successful connection test of a generation model, generating the first architecture, generating the first blueprints, writing the first chapter draft, and finalizing the first chapter. Version 2 adds 3 first-book mode `step` enum values: `first_project_original` (started the first book as original), `first_project_imitation` (started the first book with reference analysis), and `first_project_manuscript` (started the first book by importing a manuscript). **These three first-book mode values are mutually exclusive**—an eligible new user records at most one of them, not all three. The first failed connection test also sends the kind of failure once. The categories are API key problem, timeout, unreachable, proxy problem, not enough balance, model not found, wrong model address, address opens a web page, rate limit or quota reached, model not enabled or subscription ended, provider temporarily unavailable, model provider error, and other. |
+
+The 14 new weekly report fields in v2 (`FORMAT_2`):
+
+| Field | Description and value ranges |
+| --- | --- |
+| `primary_work_mode` | Primary writing mode (category: none, original, reference analysis, imported manuscript, or mixed) |
+| `weekly_finalized_chapters` | Chapters finalized this week, by range (`0`, `1–2`, `3–5`, `6–10`, `11+`) |
+| `longest_work_chars_bucket` | Word count range of the longest book (`none`, `under_30k`, `30k_100k`, `100k_300k`, `300k_plus`) |
+| `writing_skill_tier` | Writing Skills tier (none, built-in only, single custom file, or custom bundle) |
+| `used_continuity_check` | Whether continuity check was used (`yes` / `no`) |
+| `used_foreshadowing` | Whether foreshadowing threads were used (`yes` / `no`) |
+| `used_blueprint_inference` | Whether blueprint inference was used (`yes` / `no`) |
+| `used_postprocess_regen` | Whether post-finalization regeneration was used (`yes` / `no`) |
+| `weekly_furthest_stage` | Furthest stage reached this week (category: none, setup, architecture, characters, blueprints, draft, review, or finalized) |
+| `revision_outcome` | Revision adoption tendency (category: none, mostly applied, mixed, or mostly discarded) |
+| `inline_ai_outcome` | Inline AI adoption tendency (category: none, mostly accepted, mixed, or mostly dismissed) |
+| `dominant_inline_action` | Most used inline AI action (category: none, polish, expand, condense, rewrite, or continue) |
+| `dominant_generation_failure` | Most common generation failure category (category: none, context too long, timeout or network, rate limit or quota, key or endpoint, invalid response format, source changed, or other) |
+| `import_outcome` | Reference-book or manuscript import outcome (category: none, completed, failed or cancelled, or mixed) |
 
 It does not send your writing, book titles, chapter titles, character names, prompts, file paths, API keys, model names, or model addresses, and it carries no device ID. Each report has only a one-time random number, used to remove duplicates and discarded once the report is delivered.
 
 Pagekin's receiver does not read or store IP addresses. It runs on Cloudflare, outside mainland China, and Cloudflare keeps its own connection records, including IP addresses, for about 30 days. Raw reports are deleted after 90 days, and only totals are kept.
 
-You can leave at any time by turning off the switch under "设置 → 关于与更新 → 参与软件改进计划" (Settings → About & updates), and "查看详细内容" (View details) shows exactly what will be sent next. After you leave, Pagekin stops recording and sending and deletes the records on this computer right away. If another program is using the file and it cannot be deleted, Pagekin tells you and deletes it automatically later. Being offline or a failed send does not affect your writing.
+You can leave at any time by turning off the switch under "设置 → 关于与更新 → 参与软件改进计划" (Settings → About & updates). After joining, you can view the details of pending reports in Settings. Reports record feature usage, ranges, and outcome categories based on your usage. After you leave, Pagekin stops recording and sending and deletes the records on this computer right away. If another program is using the file and it cannot be deleted, Pagekin tells you and deletes it automatically later. Being offline or a failed send does not affect your writing.
 
 To check this yourself, read the public source code. The fields are defined in [`src/shared/usage-report.ts`](../../src/shared/usage-report.ts), recording and sending are in [`electron/services/usage-stats/`](../../electron/services/usage-stats), and the receiver is in [`workers/usage-stats/`](../../workers/usage-stats).
 
@@ -82,7 +101,7 @@ Yes. Select "Reopen to edit" on a finalized chapter. When you finalize it again,
 
 ### Can I import a novel I already started and continue it?
 
-Yes. In the library, open "Novel breakdown & imitation", import a .txt, .md, or .epub file, and choose "My manuscript". Your chapters are imported as finals, settings, architecture, characters, and blueprints can be inferred from them, and you continue from the next chapter. [Try both chapter-heading formats with a sample manuscript](../examples/grayglass-import/README.md).
+Yes. In the library, open "Novel breakdown & imitation", import a `.txt`, `.md`, `.text`, or `.epub` file, and choose "Import my manuscript". You can preview the detected chapters first; your chapters are imported by chapter number as finals, settings, architecture, characters, and blueprints can optionally be inferred from them, and you continue from the next chapter. [Try both chapter-heading formats with a sample manuscript](../examples/grayglass-import/README.md).
 
 ### Does it support writing in English or Japanese?
 
@@ -90,11 +109,11 @@ A book's writing language can be Chinese or English. Japanese writing is not sup
 
 ### Can I import skills, such as one that removes the AI tone?
 
-Yes. On the "Writing skills" settings page, choose a local skill folder or SKILL.md, or enter the skill's GitHub address, review its content, install it, and bind it to a stage such as drafting or revision. Only prompt-only SKILL.md files are supported. No scripts are installed or run.
+Yes. On the "Writing skills" settings page, drag in or choose a local single file (such as `SKILL.md`, `.md`, `.markdown`, or `.txt`), skill folder, or ZIP archive, or enter the skill's GitHub address. Review its content before installing, scope it globally or to the current book, and bind it to the planning, drafting, review, or revision stage. Only prompt-only skill content is supported; no scripts, hooks, or tool calls are installed or run.
 
 ### Where did the assistant chat go?
 
-The interface introduced in 1.3.0 hides the assistant chat entry for now. It will return separately. Drafting, review, revision, and the rest of the workflow are unaffected.
+Pagekin has removed the standalone assistant chat panel. Blueprint generation, drafting, review, revision, and knowledge-base search remain available on their respective pages.
 
 ## Current limits
 

@@ -18,7 +18,7 @@
 | --- | --- |
 | `appId` | `com.ai-novel-writer.app` |
 | `package.json` 的 `name` | `ai-novel-writer` |
-| 设置目录 | Windows 为 `%APPDATA%\ai-novel-writer`，macOS 为 `~/Library/Application Support/ai-novel-writer` |
+| 设置目录 | Windows 为 `%APPDATA%\ai-novel-writer`，macOS 为 `~/Library/Application Support/ai-novel-writer`，Linux 为 `~/.config/ai-novel-writer` |
 | 全局数据目录的默认名 | `ai-novel-writer-data` |
 
 仓库地址是 `EthanYoQ/Pagekin`，发版和自动更新都用它。已安装的旧版本仍靠旧地址 `EthanYoQ/AI-Novel-Writer` 的跳转更新，所以不要再建同名仓库。
@@ -322,7 +322,7 @@
 
 | 素材 | 缺什么 |
 | --- | --- |
-| 书页精灵 Logo | 没有设计源文件，例如 Figma、AI 或 Sketch 文件。`pagekin-icon.svg` 的路径坐标带大量小数，并整体缩放 1/3，看起来是从位图描摹而来（推断，未核实） |
+| 书页精灵 Logo | 仓库内未发现可编辑的设计源文件（例如 Figma、AI 或 Sketch 文件），目前仅有成品矢量与导出位图 |
 | `pagekin-icon-256.png`、`pagekin-icon-512.png` | 没有生成脚本。`build-app-icons.mjs` 只生成 `build/` 下的图标 |
 | `social-preview.png` | 没有合成源文件或生成脚本 |
 | 旧 Logo `ai-novel-writer-logo-transparent.png` | 只有 PNG，没有矢量 |

@@ -25,9 +25,9 @@ Settings include presets for these providers:
 | xAI (Grok) | OpenAI-compatible | Preset address `https://api.x.ai/v1` |
 | Google Gemini | Native Gemini | Preset address `https://generativelanguage.googleapis.com` |
 | OpenCode Go | OpenAI-compatible | Preset address `https://opencode.ai/inference/go/openai/v1` |
-| Ollama (local) | OpenAI-compatible | The model runs on your own computer, no API key needed |
+| Ollama (local) | OpenAI-compatible | Preset address `http://localhost:11434/v1`, the model runs on your own computer, no API key needed |
 | LM Studio (local) | OpenAI-compatible | Preset address `http://127.0.0.1:1234/v1`, no API key needed |
-| NovelAI | OpenAI-compatible | Minimal compatibility, not fully verified with a real account |
+| NovelAI | OpenAI-compatible | Preset address `https://text.novelai.net/oa`, minimal compatibility, not fully verified with a real account |
 | Custom | Any of the four | Any compatible service address |
 
 "Custom" only changes the address, model name, and credentials within the four protocols above. It is not an arbitrary HTTP interface. Azure, native KoboldAI, and similar interfaces need dedicated adapters, and a URL swap does not make them work.
@@ -56,7 +56,7 @@ You don't need to choose a protocol. If you already set up Go under "Custom", wi
 
 Pagekin does not follow the system proxy. If your browser opens the provider's website but Pagekin times out, this is the likely cause:
 
-1. Go to Settings > Network proxy and turn on "Use a proxy".
+1. Go to Settings → Network proxy and turn on "Use a proxy".
 2. Choose HTTP or SOCKS5 as the proxy type. Both work, but it must match the type of that port in your proxy app.
 3. Enter `127.0.0.1` as the host and the port shown in your proxy app, then press "Save proxy settings".
 

@@ -25,9 +25,9 @@
 | xAI（Grok） | OpenAI 兼容 | 预设地址 `https://api.x.ai/v1` |
 | Google Gemini | Gemini 原生 | 预设地址 `https://generativelanguage.googleapis.com` |
 | OpenCode Go | OpenAI 兼容 | 预设地址 `https://opencode.ai/inference/go/openai/v1` |
-| Ollama（本地） | OpenAI 兼容 | 模型跑在你自己的电脑上，不用 API Key |
+| Ollama（本地） | OpenAI 兼容 | 预设地址 `http://localhost:11434/v1`，模型跑在你自己的电脑上，不用 API Key |
 | LM Studio（本地） | OpenAI 兼容 | 预设地址 `http://127.0.0.1:1234/v1`，不用 API Key |
-| NovelAI | OpenAI 兼容 | 最小兼容支持，未用真实账号完整验证 |
+| NovelAI | OpenAI 兼容 | 预设地址 `https://text.novelai.net/oa`，最小兼容支持，未用真实账号完整验证 |
 | 自定义 | 四种协议任选 | 填任意兼容服务的地址 |
 
 「自定义」只是在上面四种协议里换地址、模型名和凭据，不是任意 HTTP 接口。Azure、KoboldAI 原生接口等需要单独的适配器，换个 URL 不能保证能用。
