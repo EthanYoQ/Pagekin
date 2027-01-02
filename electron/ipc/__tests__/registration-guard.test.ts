@@ -53,7 +53,6 @@ beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => {}) })
 describe('应用启动时的整套 IPC 注册经过守卫', () => {
   it('主进程只能经 handle() 注册 IPC：启动时的整套注册全部经过 handle()', async () => {
     const { registerIPCHandlers } = await import('../../ipc-handlers')
-    const { registerMCPHandlers } = await import('../../mcp/mcp-ipc-bridge')
     const { registerStartupController } = await import('../../controllers/startup-controller')
     const { registerUpdateController } = await import('../../controllers/update-controller')
     expect(fake.registrations).toEqual([])
@@ -62,7 +61,6 @@ describe('应用启动时的整套 IPC 注册经过守卫', () => {
       getGlobalGeneration: () => null, getBlockedCode: () => undefined,
       getMissingFileHelper: () => undefined, openFileHelperGuide: async () => {} })
     registerIPCHandlers()
-    registerMCPHandlers()
     registerUpdateController({ subscribe: () => () => undefined } as never, { ipc: { handle }, publish: () => undefined })
 
     expect(fake.registrations.filter(channel => !fake.throughHandle.has(channel))).toEqual([])

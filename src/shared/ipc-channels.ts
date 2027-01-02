@@ -1581,60 +1581,7 @@ export interface ChapterLifecycleChannels {
   }
 }
 
-export type MCPConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
-
-export interface MCPServerSummary {
-  id: string
-  name: string
-  transport: 'stdio' | 'sse'
-}
-
-export interface MCPServerStatus {
-  id: string
-  name: string
-  status: MCPConnectionStatus
-  toolCount: number
-  error?: string
-}
-
-export interface MCPToolDescription {
-  name: string
-  description: string
-  inputSchema: Record<string, unknown>
-  serverId: string
-}
-
-export interface MCPResourceDescription {
-  uri: string
-  name: string
-  description?: string
-  mimeType?: string
-  serverId: string
-}
-
-export type MCPConfigLoadResult =
-  | { status: 'missing'; servers: [] }
-  | { status: 'loaded'; servers: MCPServerSummary[] }
-  | { status: 'error'; servers: []; error: string }
-
-export type MCPConfigLoadResponse =
-  | ({ status: 'missing'; servers: [] } & { success: true })
-  | ({ status: 'loaded'; servers: MCPServerSummary[] } & { success: true })
-  | ({ status: 'error'; servers: []; failure: Failure } & { success: false })
-
-export interface MCPChannels {
-  'mcp:load-config': { args: []; return: MCPConfigLoadResponse }
-  'mcp:connect': { args: [serverId: string]; return: { success: boolean; failure?: Failure } }
-  'mcp:disconnect': { args: [serverId: string]; return: { success: boolean; failure?: Failure } }
-  'mcp:disconnect-all': { args: []; return: { success: boolean; failure?: Failure } }
-  'mcp:list-tools': { args: []; return: MCPToolDescription[] }
-  'mcp:list-resources': { args: []; return: MCPResourceDescription[] }
-  'mcp:call-tool': { args: [serverId: string, toolName: string, args: Record<string, unknown>]; return: { success: boolean; content: string; failure?: Failure } }
-  'mcp:get-servers-status': { args: []; return: MCPServerStatus[] }
-  'mcp:get-config-path': { args: []; return: string }
-}
-
-export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & BookCoverChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & FinalizedCharacterRepairChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & UserSurveyChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & MCPChannels & WritingStatsChannels & UsageStatsChannels & UnsavedEditsChannels
+export type AllInvokeChannels = LegacyRosterGenerationChannels & CharacterAvatarChannels & BookCoverChannels & CloudBackupChannels & GraphGenerationChannels & FinalizationGenerationChannels & FinalizedCharacterRepairChannels & EditorInlineGenerationChannels & ImportGenerationChannels & ReviewRevisionGenerationInvokeChannels & FinalizedCharacterGenerationChannels & CharacterProposalChannels & GenerationOwnerChannels & StartupChannels & WindowChannels & OfficialHomepageChannels & UserSurveyChannels & ModelProviderResourceChannels & ConfigChannels & UpdateChannels & ProjectChannels & FileChannels & AppDataChannels & LLMChannels & DatabaseChannels & KnowledgeBaseChannels & ChapterLifecycleChannels & ImportChannels & WritingStatsChannels & UsageStatsChannels & UnsavedEditsChannels
 export type AllEventChannels = GenerationOwnerEvents & UpdateStateEvents & WindowEvents & PortableExportEvents & WritingStatsEvents & KnowledgeTidyEvents & KnowledgeRebuildEvents & LLMEvents
 
 export type InvokeChannel = keyof AllInvokeChannels

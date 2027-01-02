@@ -143,11 +143,6 @@
 - 诊断窗口没有编辑器或业务关闭响应者，因此无需安装关闭守卫。（原文：A diagnostic-only window has no editor and no business close responder.）
 - 普通窗口、默认配置写入和业务控制器均须晚于全局准入。（原文：No ordinary renderer, default config writer, or business controller precedes this gate.）
 
-### `electron/mcp/mcp-ipc-bridge.ts`
-
-- MCP IPC 桥接 在 Electron 主进程注册 MCP 相关的 IPC 处理器， 让渲染进程能够通过 IPC 管理和调用 MCP 服务器。
-- `registerMCPHandlers`：注册所有 MCP IPC 处理器 在 main.ts 中调用
-
 ### `electron/preload.ts`
 
 - AI Novel Preload Script — 安全地暴露 IPC 通信能力到渲染进程 通过 contextBridge 暴露类型安全的 API，避免直接暴露 ipcRenderer
