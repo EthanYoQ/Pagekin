@@ -335,8 +335,8 @@ export async function importLegacyProjectCopy(options: {
     const before = treeHash(sourceRoot)
     attempt = fs.mkdtempSync(path.join(parent, `.${path.basename(targetRoot)}.legacy-import-`))
     attemptIdentity = fs.lstatSync(attempt, { bigint: true })
-    fs.writeFileSync(path.join(attempt, '.vibe-owner.json'), JSON.stringify({
-      owner: 'AI Novel A11 offline import', sourceProject: sourceRoot, createdAt: new Date().toISOString(), ttlHours: 24,
+    fs.writeFileSync(path.join(attempt, '.pagekin-owner.json'), JSON.stringify({
+      owner: 'Pagekin offline legacy import', sourceProject: sourceRoot, createdAt: new Date().toISOString(), ttlHours: 24,
       reason: 'Unpublished target-side copy and conversion attempt',
       cleanupCommand: `Remove-Item -LiteralPath '${attempt.replaceAll("'", "''")}' -Recurse -Force`,
     }), { flag: 'wx' })

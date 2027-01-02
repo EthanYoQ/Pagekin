@@ -343,8 +343,8 @@ export function readPeekSnapshot(request: PeekSnapshotRequest): ProjectOverview 
   const snapshotPath = path.join(attempt, 'snapshot.db')
   let database: BetterSqlite3.Database | undefined
   try {
-    fs.writeFileSync(path.join(attempt, '.vibe-owner.json'), JSON.stringify({
-      owner: 'AI-Novel-Writer project peek',
+    fs.writeFileSync(path.join(attempt, '.pagekin-owner.json'), JSON.stringify({
+      owner: 'Pagekin project peek',
       sourceProject: request.projectId,
       createdAt: new Date().toISOString(),
       ttlHours: 1,
@@ -385,7 +385,7 @@ export class ProjectPeekService {
   constructor(options: ProjectPeekServiceOptions = {}) {
     this.scratchRoot = path.resolve(options.scratchRoot ?? path.join(
       process.env.LOCALAPPDATA || os.tmpdir(),
-      'VibeCodingScratch',
+      'PagekinScratch',
       'ai-novel-writer',
       'project-peek',
     ))

@@ -806,8 +806,8 @@ it.each(['sqlite-converted', 'renamed'] as const)('%s 子进程终止后源保�
   expect(sourceState(f)).toEqual(before)
   const attempts = fs.readdirSync(path.dirname(f.target)).filter(name => name.startsWith('.new.legacy-import-'))
   expect(attempts).toHaveLength(1)
-  const owner = JSON.parse(fs.readFileSync(path.join(path.dirname(f.target), attempts[0]!, '.vibe-owner.json'), 'utf8'))
-  expect(owner).toMatchObject({ owner: 'AI Novel A11 offline import', sourceProject: f.source, ttlHours: 24 })
+  const owner = JSON.parse(fs.readFileSync(path.join(path.dirname(f.target), attempts[0]!, '.pagekin-owner.json'), 'utf8'))
+  expect(owner).toMatchObject({ owner: 'Pagekin offline legacy import', sourceProject: f.source, ttlHours: 24 })
   expect(owner.cleanupCommand).toContain(attempts[0])
   if (phase === 'sqlite-converted') {
     expect(fs.existsSync(f.target)).toBe(false)
