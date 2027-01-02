@@ -2227,4 +2227,133 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
       expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
     })
   })
+
+  it('区分大小写路径的两部作品同在蓝图草稿账本中：在 /books/Novel 确认放弃未保存草稿仅清理自身，保留 /books/novel 草稿且不误报脏草稿', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const upperSession = { projectId: 'book-upper', projectPath: '/books/Novel', leaseId: 'lease-upper' }
+    const lowerProjectKey = '/books/novel'
+    useProjectStore.setState({
+      currentProject: {
+        id: upperSession.projectId,
+        path: upperSession.projectPath,
+        sessionLease: upperSession.leaseId,
+        name: 'Novel',
+        novelConfig: {},
+      } as unknown as ProjectData,
+    })
+    setActiveProjectSessionContext(upperSession)
+
+    const upperDraftBlueprint = { ...blueprintRows[0]!, title: 'Novel·未保存草稿' }
+    const lowerDraftBlueprint = { ...blueprintRows[0]!, title: 'novel·另一部作品未保存草稿', characters: ['沈青'], povCharacter: '沈青' }
+    const store = useEditorStore.getState()
+    const ledgerWithUpper = updateChapterCardProjectDraft(
+      parseChapterCardDraftLedger(undefined),
+      upperSession.projectPath,
+      [upperDraftBlueprint],
+      new Set([1]),
+      new Map([[1, structuredClone(blueprintRows[0]!)]]),
+    )
+    const seededLedger = updateChapterCardProjectDraft(
+      ledgerWithUpper,
+      lowerProjectKey,
+      [lowerDraftBlueprint],
+      new Set([1]),
+      new Map([[1, structuredClone(lowerDraftBlueprint)]]),
+    )
+    persistChapterCardDraftLedger(store, seededLedger)
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }]
+    let attempts = 0
+    recordBlueprintRenameRefreshRequired(upperSession, () => {
+      attempts += 1
+      throw new Error('CORRUPT_LEDGER_STATE')
+    }, { keepWhenUnmounted: true })
+
+    await loadDirectoryBlueprints(upperSession.projectPath, upperSession)
+    await loadDirectoryBlueprints(upperSession.projectPath, upperSession)
+    expect(attempts).toBe(2)
+    expect(isBlueprintRenameSaveBlocked(upperSession)).toBe(true)
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={upperSession.projectPath} />)
+    })
+
+    await vi.waitFor(() => {
+      const notice = host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')
+      expect(notice).not.toBeNull()
+      expect(notice!.textContent).toContain('放弃未保存草稿…')
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(true)
+    })
+
+    const discardButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice[data-tone="warn"] button')]
+      .find(btn => btn.textContent === '放弃未保存草稿…')!
+    await act(async () => discardButton.click())
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain('放弃未保存的蓝图草稿？')
+    })
+    const confirmDiscardButton = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(btn => btn.textContent === '放弃未保存草稿')!
+    await act(async () => confirmDiscardButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(upperSession)).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.value).toBe('夜访盐港')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+    })
+
+    const ledgerAfterDiscard = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+    expect(getChapterCardProjectDraft(ledgerAfterDiscard, upperSession.projectPath)).toBeUndefined()
+    const lowerDraftAfterDiscard = getChapterCardProjectDraft(ledgerAfterDiscard, lowerProjectKey)
+    expect(lowerDraftAfterDiscard).toBeDefined()
+    expect(lowerDraftAfterDiscard!.dirtyChapterNumbers).toEqual([1])
+    expect(lowerDraftAfterDiscard!.blueprints[0]).toMatchObject({
+      chapterNumber: 1,
+      title: 'novel·另一部作品未保存草稿',
+      characters: ['沈青'],
+      povCharacter: '沈青',
+    })
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={upperSession.projectPath} />)
+    })
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆渊'], povCharacter: '陆渊' }]
+    let secondAttempts = 0
+    recordBlueprintRenameRefreshRequired(upperSession, () => {
+      secondAttempts += 1
+      throw new Error('CORRUPT_LEDGER_STATE_SECOND')
+    }, { keepWhenUnmounted: true })
+
+    await loadDirectoryBlueprints(upperSession.projectPath, upperSession)
+    await loadDirectoryBlueprints(upperSession.projectPath, upperSession)
+    expect(secondAttempts).toBe(2)
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={upperSession.projectPath} />)
+    })
+
+    await vi.waitFor(() => {
+      const notice = host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')
+      expect(notice).not.toBeNull()
+      expect(notice!.textContent).toContain('载入最新蓝图')
+      expect(notice!.textContent).not.toContain('放弃未保存草稿…')
+    })
+
+    const loadLatestButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice[data-tone="warn"] button')]
+      .find(btn => btn.textContent === '载入最新蓝图')!
+    await act(async () => loadLatestButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(upperSession)).toBe(false)
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆渊')
+    })
+
+    const ledgerAfterLoadLatest = parseChapterCardDraftLedger(useEditorStore.getState().draftLedgers[CHAPTER_CARD_TAB_ID])
+    expect(getChapterCardProjectDraft(ledgerAfterLoadLatest, lowerProjectKey)?.blueprints[0]?.title).toBe('novel·另一部作品未保存草稿')
+  })
 })

@@ -53,8 +53,7 @@ function activePendingRevision(session: ProjectSessionContext | null): number | 
 }
 
 function hasDirtyChapterCardLedgerDraft(rawLedger: string | undefined, projectKey: string): boolean {
-  const ledger = parseChapterCardDraftLedger(rawLedger)
-  const draft = getChapterCardProjectDraft(ledger, projectKey) ?? ledger.projects.find(project => sameProjectPathKey(project.projectKey, projectKey))
+  const draft = getChapterCardProjectDraft(parseChapterCardDraftLedger(rawLedger), projectKey)
   return Boolean(draft && draft.dirtyChapterNumbers.length > 0)
 }
 
@@ -111,10 +110,7 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
     const store = useEditorStore.getState()
     if (discardDraft) {
       const ledger = parseChapterCardDraftLedger(store.draftLedgers[CHAPTER_CARD_TAB_ID])
-      const nextLedger = ledger.projects
-        .filter(project => sameProjectPathKey(project.projectKey, projectKey))
-        .reduce((current, project) => discardChapterCardProjectDraft(current, project.projectKey), ledger)
-      persistChapterCardDraftLedger(store, nextLedger)
+      persistChapterCardDraftLedger(store, discardChapterCardProjectDraft(ledger, projectKey))
     } else if (hasDirtyChapterCardLedgerDraft(store.draftLedgers[CHAPTER_CARD_TAB_ID], projectKey)) {
       return
     }
