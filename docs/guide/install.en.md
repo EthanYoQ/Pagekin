@@ -6,7 +6,7 @@
 
 Download official installers only from [GitHub Releases](https://github.com/EthanYoQ/Pagekin/releases/latest).
 
-System requirements: Windows x64, macOS (separate installers for Apple silicon and Intel), or Ubuntu 24.04 Desktop x64 (preview). You also need a model service: a cloud API key, or a local inference service such as Ollama.
+System requirements: Windows x64, macOS (separate installers for Apple silicon and Intel), or Ubuntu 24.04 Desktop x64 (preview). You can start writing manually without configuring a model; AI features require a model service (a cloud API key, or a local inference service such as Ollama or LM Studio).
 
 ## Which file to download
 
@@ -100,27 +100,33 @@ Then double-click "书童" again. This command only removes the mark that macOS 
 
 The Linux build is a preview. Since 1.5.6, you can download it from the page above. If the latest version has no deb yet, open [all releases](https://github.com/EthanYoQ/Pagekin/releases) and find the most recent version that has one. It has been tested only on Ubuntu 24.04 Desktop, and there is no AppImage.
 
-1. Install: open a terminal in the download folder and run the command below with the name of the file you downloaded. Keep the `./`. Dependencies are installed automatically. Then open "书童 Pagekin" from the app list.
+1. Install: open a terminal in the download folder, replace `<version>` in the command below with the version you downloaded (for example `1.6.2`), and run it. Keep the `./`. Dependencies are installed automatically. Then open "书童 Pagekin" from the app list.
 
    ```bash
-   sudo apt install ./ai-novel-writer-linux-x64-1.5.6.deb
+   sudo apt install ./ai-novel-writer-linux-x64-<version>.deb
    ```
 
 2. Update: the Linux build has no in-app updates. Download the new deb, quit Pagekin, and run the same command with the new file. It installs over the old version. Your books and settings are kept.
 3. Uninstall: run `sudo apt remove ai-novel-writer`. Your books and settings are not deleted.
-4. Save (Ctrl+S) before you log out, restart, or shut down. If you have unsaved changes, Ubuntu's default GNOME desktop tells you so in its confirmation dialog. Other desktops don't. If you continue, or the 60-second countdown ends, the changes are not saved to the book. Pagekin usually returns them when you reopen the book, but the last few seconds of typing may be lost.
+4. Save (Ctrl+S) before you log out, restart, or shut down. If you have unsaved changes, Ubuntu's default GNOME desktop tells you so in its confirmation dialog. Other desktops don't. If you continue, or the 60-second countdown ends, the changes are not saved to the book. When you reopen the book, Pagekin can usually recover unsaved changes, though the last few seconds of typing may not be recoverable.
 5. Chinese input: the built-in ibus works. With fcitx5, a word you are still composing is lost if you type punctuation right away. Press Space to commit the word first, or start Pagekin from a terminal with `ai-novel-writer --ozone-platform=x11`.
 6. Secrets: model API keys are stored in plain text in a configuration file under your home folder, readable only by your system account. The cloud backup password is encrypted with the system keyring. With automatic login, the system asks you to unlock the keyring first. If you don't, a saved password can't be used and you enter it again. A newly entered password lasts only until you quit.
 
 ## FAQ
 
-### How do I upgrade to 1.5.x?
+### How do I upgrade to 1.6.2?
 
-If you have 1.1.0 or later installed, you get an in-app update notice (on macOS, download the new installer by hand). For a project from 1.1.0 or earlier, choose "Import" in the library and then "Import an old project copy". Importing creates a new copy and leaves the original project untouched. Some very old projects cannot be imported. Keep using the original version to open them.
+If you have 1.1.0 or later installed on Windows or macOS, you get an in-app update notice (Windows can download and restart to install; on macOS, download the new installer by hand; the Linux preview has no in-app updates and must be updated by downloading and installing the newer `.deb` package). For a project from 1.1.0 or earlier, choose "Import" in the library and then "Import an old project copy". Importing creates a new copy and leaves the original project untouched. Some very old projects cannot be imported. Keep using the original version to open them.
 
-**Before you upgrade to 1.5.6, back up important books.** If you are upgrading from 1.2.x or later, open each book in your current version, go to "Settings → Project backup", and select "Export local archive". When 1.5.6 opens a project, it upgrades the project data. After that, 1.5.5 and earlier cannot open the project, and they cannot restore archives exported from 1.5.6. If you write the same book on more than one computer, upgrade all of them to 1.5.6.
+**Before upgrading from 1.5.6 or earlier to 1.6.2, back up important books first.**
 
-1.5.0 and 1.5.3 also upgraded the project data. After 1.5.0 opens a project, 1.4.x and earlier cannot open it or restore archives exported from 1.5.0. After 1.5.3 opens a project, 1.5.0 and earlier cannot open it or restore archives exported from 1.5.3.
+Open each book in your current older version, go to "Settings → Project backup", and select "Export local archive". On older versions without Project backup, quit Pagekin and copy the entire book folder as a backup.
+
+When 1.6.2 opens a book, it upgrades the project data format. After that, 1.5.6 and earlier cannot open the book, and they cannot restore archives exported from 1.6.2. If you use the same book on multiple computers, upgrade all of them to 1.6.2.
+
+If you are already on 1.6.0 or 1.6.1, the data format is the same and you can upgrade directly.
+
+Earlier releases 1.5.0, 1.5.3, and 1.5.6 also upgraded the project data format. After 1.5.0 opens a project, 1.4.x and earlier cannot open it or restore archives exported from 1.5.0. After 1.5.3 opens a project, 1.5.0 and earlier cannot open it or restore archives exported from 1.5.3. After 1.5.6 opens a project, 1.5.5 and earlier cannot open it or restore archives exported from 1.5.6.
 
 ### Windows or macOS says the installer is unsafe. What should I do?
 

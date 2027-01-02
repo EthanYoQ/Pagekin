@@ -1,6 +1,6 @@
 # Triage Labels
 
-| Matt 角色 | GitHub 标签 | 含义 |
+| 分流状态 | GitHub 标签 | 含义 |
 | --- | --- | --- |
 | `needs-triage` | `needs-triage` | 等待维护者评估 |
 | `needs-info` | `needs-info` | 等待报告者补充信息 |

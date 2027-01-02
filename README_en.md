@@ -37,21 +37,21 @@ Free · Windows / macOS / Linux (preview) · Your books stay on your computer ·
 
 **If you write fiction:**
 
-- **You decide every step.** AI drafts, revisions are compared with your text paragraph by paragraph, and nothing overwrites your words without your OK.
-- **At chapter 100, it still remembers chapter 3.** Character state is tracked chapter by chapter, story threads remind you when they are due, and chapter blueprints plan each chapter before drafting.
-- **Install and write.** Download the installer, add a model (a cloud API key or a local Ollama address), and start a book. You can also import a manuscript and keep going.
+- **You decide every step.** Start writing manually without a model if you want, or let AI draft; revisions are compared with your text paragraph by paragraph, and nothing overwrites your words without your OK.
+- **At chapter 100, it still remembers chapter 3.** Character state and story secrets are tracked chapter by chapter, story threads remind you when they are due, and chapter blueprints support single-field and multi-chapter range revisions.
+- **Install and write.** Download the installer to start writing right away, or add a model when needed (a cloud API key, OpenCode Go, or a local Ollama or LM Studio address). Import a manuscript to continue, or decompose a reference book with checkpoint resume.
 
 **If you build AI tools:**
 
 - **A product view:** AI for long fiction should not generate a book in one click. The author should lead every step.
-- **Open-source long-form state management:** chapter blueprints, character state and relationships you can rewind by chapter, and story threads with due chapters. Each chapter gets the context it needs instead of one ever-growing chat.
-- **Local-first, any model:** books live in your book folder and a local SQLite database. OpenAI-compatible, OpenAI Responses, Gemini, and Anthropic protocols are supported, and Ollama runs everything locally. GPL-3.0.
+- **Open-source long-form state management:** chapter blueprints, character state and relationships you can rewind by chapter, story-secret knowledge boundaries, story threads with due chapters, and a three-shelf knowledge base. Each chapter gets the context it needs instead of one ever-growing chat.
+- **Local-first, any model:** books live in your book folder and a local SQLite database. OpenAI-compatible, OpenAI Responses, Gemini, and Anthropic protocols are supported, and Ollama or LM Studio runs everything locally. GPL-3.0.
 
 ## Get started in three steps
 
 1. Download the installer for your system from [Releases](https://github.com/EthanYoQ/Pagekin/releases/latest) (on Windows you can also run `winget install --id EthanYoQ.Pagekin --exact --source winget`). If the app won't open, see the [installation guide](docs/guide/install.en.md).
-2. In Settings, add a model: provider, model name, and API key, or your local Ollama address.
-3. Start a book and work through Setup → Architecture → Blueprint → Manuscript.
+2. Create a book and open Chapters → "Write it myself" to start drafting manually, or add a model in Settings (cloud API key or local Ollama / LM Studio address) whenever you want AI drafting, review, or breakdown.
+3. Work through Setup → Architecture → Blueprint → Manuscript at your own pace, adjusting blueprints, character sheets, and writing skills as you go.
 
 <details>
 <summary><b>Installers and system warnings</b></summary>
@@ -74,9 +74,10 @@ No model yet? [Try a two-chapter manuscript](https://www.orz.md/en/ai-novel-writ
 | To learn about | Go to |
 | --- | --- |
 | Every feature (library, breakdown and imitation, blueprints, character timeline, story threads, review and revision, annotations, trash, knowledge base, writing skills) | [Feature guide](docs/guide/features.en.md) |
-| Supported models and running Ollama locally | [Models and services](docs/guide/models.en.md) |
+| Supported models and running Ollama or LM Studio locally | [Models and services](docs/guide/models.en.md) |
 | Installing, updating, and unsigned-installer warnings | [Download and install](docs/guide/install.en.md) |
 | Where your data lives, what is sent where, and offline use | [Data, privacy, and FAQ](docs/guide/faq.en.md) |
+| Practice locally with a scene of your own | [Fiction workbench](docs/examples/fiction-workbench/README.md) |
 | Website and video tutorials | [Pagekin website](https://www.orz.md/en/ai-novel-writer/) |
 
 <details>
@@ -84,11 +85,11 @@ No model yet? [Try a two-chapter manuscript](https://www.orz.md/en/ai-novel-writ
 
 **Is Pagekin free?** Yes, it is open source under GPL-3.0. You pay your model provider directly for cloud models; local models with Ollama cost nothing.
 
-**Is my writing uploaded?** Your books are stored on your computer. Steps that need a model, such as drafting and review, send the relevant text to the model service you configured. When you import material into the knowledge base, import a reference novel for breakdown and imitation, finalize a chapter, or check or rebuild the vector index, the passages involved go to the retrieval model. When it searches, the query (taken from the chapter blueprint and any search terms you enter; when revising, also your instructions and the review notes you selected) goes to the retrieval model, and the query and the passages found go to the reranking model if you set one. Without a retrieval model, a default model marked for embeddings is used instead. WebDAV backup uploads an archive of your book when you connect WebDAV and start a backup. To write offline, keep the default, stage, retrieval, and reranking models on your computer or LAN. If you set no retrieval or reranking model and the default model is not marked for embeddings, search uses local full-text search and needs no network. Pagekin has a voluntary Software Improvement Program. Only the Chinese interface asks, and it starts only after you select "参与" (Join) or turn it on yourself in Settings. After you join, Pagekin sends your feature usage anonymously once a week, with a few general facts such as the version and the system, plus a few progress reports for new users. It does not send your writing, book titles, prompts, file paths, or API keys, and you can leave in Settings at any time. For the full list, see [What does the Software Improvement Program send?](docs/guide/faq.en.md#what-does-the-software-improvement-program-send) For everything else, see [Data and privacy](docs/guide/faq.en.md).
+**Is my writing uploaded?** Your books are stored on your computer. Steps that need a model, such as drafting and review, send the relevant text to the model service you configured. When you import material into the knowledge base, import a reference novel for breakdown and imitation, finalize a chapter, or check or rebuild the vector index, the passages involved go to the retrieval model. When it searches, the query (taken from the chapter blueprint and any search terms you enter; when revising, also your instructions and the review notes you selected) goes to the retrieval model, and the query and the passages found go to the reranking model if you set one. Without a retrieval model, a default model marked for embeddings is used instead. WebDAV backup uploads an archive of your book when you connect WebDAV and start a backup. To write offline, keep the default, stage, retrieval, and reranking models on your computer or LAN. If you set no retrieval or reranking model and the default model is not marked for embeddings, search uses local full-text search and needs no network. Pagekin has a voluntary Software Improvement Program. Only the Chinese interface asks, and it starts only after you select "参与" (Join) or turn it on yourself in Settings. After you join, Pagekin sends your feature usage, ranges, and outcome categories anonymously once a week, with a few general facts such as the version and the system, plus a few progress reports for eligible new users. It does not send your writing, book titles, prompts, file paths, or API keys, and you can leave in Settings at any time. For the full field list, see [What does the Software Improvement Program send?](docs/guide/faq.en.md#what-does-the-software-improvement-program-send) For everything else, see [Data and privacy](docs/guide/faq.en.md).
 
-**How long can a novel be? Will it contradict itself?** You set the chapter count; there is no fixed limit. For each chapter, AI gets its blueprint, characters, worldbuilding, earlier summaries, the previous chapter, due story threads, and related passages found in the knowledge base, not the whole book. Character state is read for that chapter. Once a character timeline exists, "AI check" compares saved, unfinalized blueprints with it.
+**How long can a novel be? Will it contradict itself?** You set the chapter count; there is no fixed limit. For each chapter, AI gets its blueprint, characters, worldbuilding, earlier summaries, the previous chapter, due story threads, and related passages found in the knowledge base, not the whole book. Character state is read for that chapter, and "AI check" checks saved, unfinalized blueprints against the character timeline and story-secret knowledge boundaries.
 
-**Can I import a novel I already started?** Yes. In the library, open "Novel breakdown & imitation", import a .txt, .md, or .epub file as "My manuscript", and continue from the next chapter.
+**Can I import a novel I already started?** Yes. The library offers three import options: Import my manuscript, Learn writing style, and Decompose reference book. It accepts `.txt`, `.md`, `.text`, and `.epub` files; choose "Import my manuscript" to preview chapters and continue from the next chapter. The separate style-sample extractor on the Setup page accepts `.txt`, `.md`, and `.docx` files.
 
 </details>
 

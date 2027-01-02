@@ -10,7 +10,7 @@
 
 ### `src/styles/paper-ink/tokens.css`
 
-- `.paper-ink`：令牌挂在这个作用域，不挂 `:root`。深浅两套跟着作用域的 `data-theme` 切换；`src/index.css` 的 `:root` 还有同名的 `--radius-sm`、`--radius-lg`、`--font-mono` 给沿用的旧组件用，上移会互相覆盖。色值最初取自 `claude-design/Language.dc.html`，后来的调整见 design-system.md「视觉基准」。除它以外，组件与纸墨样式里不许有颜色字面量，`scripts/check-color-literals.mjs` 会拦。
+- `.paper-ink`：令牌挂在这个作用域，不挂 `:root`。深浅两套跟着作用域的 `data-theme` 切换；`src/index.css` 的 `:root` 还有同名的 `--radius-sm`、`--radius-lg`、`--font-mono` 给沿用的旧组件用，上移会互相覆盖。色值最初取自 `docs/design/2026-10-11-frontend-redesign/claude-design/Language.dc.html`，后来的调整见 design-system.md「视觉基准」。除它以外，组件与纸墨样式里不许有颜色字面量，`scripts/check-color-literals.mjs` 会拦。
 - `--content-min-w`：侧页与内容区并排时，内容区至少留这么宽。`stage-panel.css` 的容器查询写死了 980px，即 `--content-min-w`（600）加 `--sheet-w`（380）。容器查询读不到变量，改其中一个要同步改那个数，否则侧页在不该浮起的宽度浮起。
 - `--z-scrim`、`--z-dialog` 远高于外壳内容：沿用的旧对话框开着时关窗，退出确认必须看得见、点得到。弹层与菜单只需高过外壳内容，所以 `--z-popover` 很低。
 - `--z-prompt`：退出确认与 `alertError()`、`confirm()` 再高一级，旧对话框盖不住它们。每一层的遮罩和对话框包在一个 `.pi-prompt-layer` 层叠上下文里，后挂载的整层压住先挂载的，与 Radix 把焦点交给最新一层一致。拆掉这个上下文，上层遮罩会盖不住下层对话框。
@@ -71,7 +71,7 @@
 
 ### `src/components/stage/styles/`
 
-- 视觉基准：外壳看 `claude-design/Main.dc.html`，书房看 `Library.dc.html`，设置页看 `prototype/settings*.html`。画板里令牌之间的过渡色用 `color-mix` 从令牌调出，不写颜色字面量。
+- 视觉基准：外壳看 `docs/design/2026-10-11-frontend-redesign/claude-design/Main.dc.html`，书房看 `Library.dc.html`，设置页看 `docs/design/2026-10-11-frontend-redesign/prototype/settings*.html`。画板里令牌之间的过渡色用 `color-mix` 从令牌调出，不写颜色字面量。
 - `.stage-content` 自成层叠上下文：关系图谱工具条、选区工具条的层级只在内容区内部比较，浮起的侧页总在它们上面。去掉后这些工具条会压在侧页上。
 - `.stage-content[hidden]`：设置页盖在内容区上时，标签内容保持挂载。卸载会丢编辑器的撤销历史和滚动位置（ADR-0051 `showTabs`）。
 - 外壳的重置和焦点环只管外壳自己的按钮。纸墨按钮把焦点环合成进 `box-shadow`，内容区的旧按钮有自己的字号字重，选择器放宽会盖掉它们。
@@ -94,7 +94,7 @@
 
 ### `src/components/stage/run/run-sheet.css`
 
-- 视觉基准是 `claude-design/Run.dc.html` 的侧页；实时输出框、诊断的日志与调用表按 `prototype/run.html`、`run-diagnostics.html` 补齐。
+- 视觉基准是 `docs/design/2026-10-11-frontend-redesign/claude-design/Run.dc.html` 的侧页；实时输出框、诊断的日志与调用表按 `docs/design/2026-10-11-frontend-redesign/prototype/run.html`、`run-diagnostics.html` 补齐。
 - 等待中的卡片只换一圈强调色细边，深度不靠发光；`.run-badge` 是一行语气色的字，不是胶囊。
 - 已取消的步骤不用危险色：它只交代停在哪里、保住了什么，不是错误。
 
@@ -108,7 +108,7 @@
 
 ### 共同口径
 
-- 视觉基准：蓝图与写作弹层看 `claude-design/Blueprint.dc.html`，架构与角色没有专属画板，版式取 `prototype/architecture*.html`、`prototype/characters.html`，外观按 design-system.md 外推。所有页面只引用纸墨令牌。
+- 视觉基准：蓝图与写作弹层看 `docs/design/2026-10-11-frontend-redesign/claude-design/Blueprint.dc.html`，架构与角色没有专属画板，版式取 `docs/design/2026-10-11-frontend-redesign/prototype/architecture*.html`、`docs/design/2026-10-11-frontend-redesign/prototype/characters.html`，外观按 design-system.md 外推。所有页面只引用纸墨令牌。
 - 窄宽度一律用容器查询，按页面自己的宽度判断，不按窗口宽度。运行侧页并排时内容区变窄，按窗口判断会漏掉这种情况。
 - 历史、知识库、剧情页的断点就是为运行侧页开着时定的：1440 宽时内容区约 770px，1280 宽时约 610px。改断点要在这两种宽度下看对比、原文是否仍读得下去。`history.css` 的窄宽度规则必须放在文件末尾，才盖得过基础样式。
 
@@ -127,7 +127,7 @@
 
 ### `src/components/stage/chapter/chapter.css`
 
-- 视觉基准是 `claude-design/Main.dc.html` 与 `Focus.dc.html`，其余状态按 `prototype/chapter-*.html`。审稿侧页与运行侧页同时只开一个；审稿侧页总与纸面并排，从不覆盖正文。
+- 视觉基准是 `docs/design/2026-10-11-frontend-redesign/claude-design/Main.dc.html` 与 `Focus.dc.html`，其余状态按 `docs/design/2026-10-11-frontend-redesign/prototype/chapter-*.html`。审稿侧页与运行侧页同时只开一个；审稿侧页总与纸面并排，从不覆盖正文。
 - `.stage-ch-page` 的宽度等于版心加左右留白，1280 宽时一行正好 34 字。
 - `.stage-ch-actions-sticky` 把 12px 外边距挪进内边距，吸顶时按钮才不贴视区顶边。
 - 动作条里的元素要抵消外层的 `scroll-padding`：吸顶时条本来就在让出的那一段里，不抵消，Tab 聚焦条里的按钮会把纸面滚回去。
@@ -319,10 +319,11 @@
 - 产物上加字段时，要同时改 `project-archive-service.ts` 的 `projectArtifact`：它只认列出的键，多一个就导不出备份。
 - 合稿算法 `draft-visible-v3` 按起点取定稿，v1、v2 不取。算法名记在合稿收据里，恢复时沿用，所以升级前写的稿子文本和哈希都不变。
 - 哪些合稿算法按起点取，只看 `draft-visible-text.ts` 的 `SPLITS_REPLY`。它按类型列全所有算法，加新版本漏写一行会编译不过。
+- 历史兼容性实测的适用范围：以下为当时开发版本与 v1.5.6 的兼容性实测，适用于当时仍可由 v1.5.6 读取的数据格式。相关结论用于解释合稿、产物起点、知识快照和恢复算法的兼容取舍。v1.6.2 的作品数据库已升级至 schema 15，v1.5.6 支持至 schema 13。由 v1.6.2 升级后的作品无法用 v1.5.6 及更早版本打开，也不能用这些旧版本恢复 v1.6.2 导出的存档。升级操作见[安装指南](../guide/install.zh.md#怎么升级到-162)。
 - 修稿的算法名仍是 `visible-append-v1`，没有升版：
   - 升级前的修稿产物没有起点，取出来逐字不变。写到一半的修稿升级后接着写，旧的那段不变，新的一段才按起点取，算法名也不会对不上。
-  - v1.5.6 打开新版写的作品（实测）：能打开，正文和修稿照常读。作品里有带起点的产物时，导出整部作品会被拒，写章产物按代码也一样；升回新版再导出。升版会让旧版连没重写过的按意见修稿也验不过，所以不升。
-- 大纲和架构同理（v1.5.6 源码实测）：带起点的作品能打开，设定和大纲照常读，导出整部作品会被拒；写到一半又带起点的大纲，旧版的可恢复列表里没有它，升回新版就有、能接着写完，列表里其他大纲照常。写到一半的章节，不管有没有起点，v1.5.6 都续不了：写章带的是第 2 版知识快照，旧版点「沿原细纲继续写稿」直接报意外错误，不发请求；升回新版能接着写，用的仍是细纲定稿（新旧应用实机接力）。已存的草稿不受影响。例外只在 #1345 合并前的开发版：短细纲写完、正文没开始时拿它接着写，再换回新版，这次任务接不上；恢复卡里能复制已写的正文，点「写作此章」能重新生成（实机）。没有起点的作品，旧版导出和恢复都不变。
+  - v1.5.6 打开当时测试的开发版本写的作品（实测）：能打开，正文和修稿照常读。作品里有带起点的产物时，导出整部作品会被拒，写章产物按代码也一样；升回当时测试的开发版本再导出。升版会让旧版连没重写过的按意见修稿也验不过，所以不升。
+- 大纲和架构同理（v1.5.6 源码实测）：带起点的作品能打开，设定和大纲照常读，导出整部作品会被拒；写到一半又带起点的大纲，旧版的可恢复列表里没有它，升回当时测试的开发版本就有、能接着写完，列表里其他大纲照常。写到一半的章节，不管有没有起点，v1.5.6 都续不了：写章带的是第 2 版知识快照，旧版点「沿原细纲继续写稿」直接报意外错误，不发请求；升回当时测试的开发版本能接着写，用的仍是细纲定稿（新旧应用实机接力）。已存的草稿不受影响。例外只在 #1345 合并前的开发版：短细纲写完、正文没开始时拿它接着写，再换回当时测试的开发版本，这次任务接不上；恢复卡里能复制已写的正文，点「写作此章」能重新生成（实机）。没有起点的作品，旧版导出和恢复都不变。
 - 合稿文字有三处各自重算并比对，必须同一条规则（流式显示和恢复卡也调 `splitDraftReply`，只影响显示，不参与比对）：渲染端 `base-command.ts` 合稿（先按起点取，再去标签和首尾空白，顺序反了下标会错位）、主进程 `generation-run-repository.ts` 核对、`m03-review-cycle.ts` 验审稿循环。
 - 起点后太短就留全文：多半不是一份完整的定稿，留着多余的字比丢正文好。被截断的回复用同一条规则。下限按用途写在 `MIN_FINAL_UNITS`，英文按词数：
   - 300：写章、修稿、故事前提（提示词要 300 到 500 字）、世界观（实测最短 1394 字）。
