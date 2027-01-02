@@ -15,7 +15,9 @@ export interface PendingBlueprintRenameRefreshState {
 
 export interface BlueprintRenameRefreshOptions { keepWhenUnmounted?: boolean }
 
-interface QueuedBlueprintReconciler { planId: number; keepWhenUnmounted: boolean; run: BlueprintRemoteReconciler }
+const MAX_RECONCILER_FAILURES = 2
+
+interface QueuedBlueprintReconciler { planId: number; keepWhenUnmounted: boolean; failedAttempts: number; run: BlueprintRemoteReconciler }
 interface InternalPendingBlueprintRenameSync {
   projectSession: ProjectSessionContext
   revision: number
@@ -116,7 +118,7 @@ export function recordBlueprintRenameRefreshRequired(
   blueprintRenameSyncRevision += 1
   unreloadedRenameSession = { projectSession, revision: blueprintRenameSyncRevision }
   if (matchingEditors.length === 0 && (!reconcileWithRemote || !keepWhenUnmounted)) return
-  const entry = reconcileWithRemote ? { planId: ++blueprintReconcilerSequence, keepWhenUnmounted, run: reconcileWithRemote } : null
+  const entry = reconcileWithRemote ? { planId: ++blueprintReconcilerSequence, keepWhenUnmounted, failedAttempts: 0, run: reconcileWithRemote } : null
   if (pendingBlueprintRenameSync && sameProjectSessionContext(pendingBlueprintRenameSync.projectSession, projectSession)) {
     for (const editorId of matchingEditors) {
       pendingBlueprintRenameSync.staleEditorIds.add(editorId)
@@ -141,25 +143,34 @@ export function hasDeferredBlueprintReconcilers(projectSession: ProjectSessionCo
 }
 
 export function onDirectoryBlueprintsLoaded(projectSession: ProjectSessionContext, remoteBlueprints: readonly DirectoryBlueprintSnapshot[]): void {
+  let shouldPublish = false
   if (matchesPendingSession(projectSession)) {
     const pending = pendingBlueprintRenameSync!
     const consumedIds = new Set<number>()
     for (const entry of [...pending.reconcilers]) {
+      let succeeded = false
       ignoreFailureSync('blueprint rename ledger reconciliation failed', () => {
         entry.run(remoteBlueprints)
-        consumedIds.add(entry.planId)
+        succeeded = true
       })
+      if (succeeded) {
+        consumedIds.add(entry.planId)
+      } else {
+        entry.failedAttempts += 1
+        if (entry.failedAttempts >= MAX_RECONCILER_FAILURES) consumedIds.add(entry.planId)
+      }
     }
     if (pendingBlueprintRenameSync !== pending) return
     if (consumedIds.size > 0) pending.reconcilers = pending.reconcilers.filter(item => !consumedIds.has(item.planId))
     if (pending.staleEditorIds.size === 0 && pending.reconcilers.length === 0) {
       pendingBlueprintRenameSync = null
-      publishBlueprintRenameSyncSnapshot()
+      shouldPublish = true
     }
   }
   if (matchesUnreloadedSession(projectSession) && hasMountedBlueprintEditor(projectSession) && !hasActiveRenameSyncHold(projectSession) && !matchesPendingSession(projectSession)) {
     unreloadedRenameSession = null
   }
+  if (shouldPublish) publishBlueprintRenameSyncSnapshot()
 }
 
 export function markBlueprintEditorRefreshFailed(projectSession: ProjectSessionContext, editorId: string, revision?: number): void {

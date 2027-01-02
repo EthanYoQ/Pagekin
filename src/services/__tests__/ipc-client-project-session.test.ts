@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   setActiveProjectSessionContext,
 } from '../../shared/project-session-context'
-import { ipc } from '../ipc-client'
+import { ipc, onRecoveryAbandonmentChanged, type RecoveryAbandonmentChange } from '../ipc-client'
 
 const invoke = vi.fn()
 
@@ -146,5 +146,30 @@ describe('project-scoped IPC session transport', () => {
     await expect(ipc.invoke('finalization:character-repairs-record', repairInput)).rejects.toThrow('GENERATION_PROJECT_SESSION_REQUIRED')
     await expect(ipc.invoke('finalization:character-repairs-mark-handled', 'fin-1')).rejects.toThrow('GENERATION_PROJECT_SESSION_REQUIRED')
     expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('isolates throwing recovery abandonment listeners so successful IPC still resolves and other listeners still run', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const session = { projectId: 'project-A', leaseId: 'lease-A', projectPath: 'C:/projects/A' }
+    const handle = { projectId: 'project-A', epoch: 'lease-A', rootActionId: 'root-1', runId: 'run-1' }
+    const received: RecoveryAbandonmentChange[] = []
+    const offThrowing = onRecoveryAbandonmentChanged(() => {
+      throw new Error('LISTENER_BOOM')
+    })
+    const offHealthy = onRecoveryAbandonmentChanged(change => {
+      received.push(change)
+    })
+    invoke.mockResolvedValueOnce({ success: true })
+    try {
+      await expect(
+        ipc.invokeWithProjectSession(session, 'generation:set-recovery-abandoned', { handle, abandoned: true }),
+      ).resolves.toEqual({ success: true })
+      expect(received).toEqual([{ projectSession: session, handle, abandoned: true }])
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      offThrowing()
+      offHealthy()
+      warnSpy.mockRestore()
+    }
   })
 })

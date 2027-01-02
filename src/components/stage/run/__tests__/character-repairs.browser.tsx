@@ -707,4 +707,92 @@ describe('持久角色状态待修清单三处联动界面 (#1642)', () => {
     await vi.waitFor(() => expect(host!.textContent).toContain('已取消生成角色状态'))
     expect(host!.textContent).not.toContain('原结果已保留')
   })
+
+  it('切出项目瞬间 markPostProcessCharacterStepOkIfFailed 处于在途态时返回 stale-session，阻止跨项目伪成功 Toast 与误计数', async () => {
+    const successSpy = vi.spyOn(toast, 'success').mockImplementation(() => {})
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => {})
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => {})
+    const sessionB: ProjectSessionContext = { projectId: 'p-switch-b', leaseId: 'lease-switch-b', projectPath: 'C:/novels/p-switch-b' }
+
+    let releaseLatestRun!: (value: unknown) => void
+    let holdLatestRun = false
+    const baseInvoke = invokeSpy.getMockImplementation()!
+    invokeSpy.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      const maybeSession = args.at(-1) as ProjectSessionContext | undefined
+      if (maybeSession?.projectId === sessionB.projectId) {
+        if (channel === 'finalization:character-repairs-list') return []
+        return baseInvoke(channel, ...args)
+      }
+      if (channel === 'db:post-process-get-latest-run' && holdLatestRun) {
+        holdLatestRun = false
+        return new Promise(resolve => { releaseLatestRun = resolve })
+      }
+      return baseInvoke(channel, ...args)
+    })
+    genMocks.runFinalizationGeneration.mockResolvedValue({
+      success: true, stepKey: 'character_cards', applied: 1, unchanged: 0, candidates: [], unresolved: [],
+    })
+
+    await act(async () => root!.render(<RunSheet sheet={{ kind: 'run', tab: 'active' }} />))
+    await vi.waitFor(() => expect(host!.querySelectorAll('.run-repair-item')).toHaveLength(2))
+
+    holdLatestRun = true
+    const repairOneButtons = [...host!.querySelectorAll('button')].filter(btn => btn.textContent?.trim() === '补修此章')
+    await act(async () => { repairOneButtons[0]!.click() })
+    await vi.waitFor(() => expect(releaseLatestRun).toBeTypeOf('function'))
+
+    await act(async () => {
+      setActiveProjectSessionContext(sessionB)
+      useProjectStore.setState({
+        currentProject: { id: sessionB.projectId, path: sessionB.projectPath, sessionLease: sessionB.leaseId, name: '乙书', novelConfig: {} } as unknown as ProjectData,
+      })
+    })
+    await act(async () => releaseLatestRun(undefined))
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    expect(successSpy).not.toHaveBeenCalled()
+    expect(infoSpy).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalled()
+
+    await act(async () => {
+      setActiveProjectSessionContext(SESSION)
+      useProjectStore.setState({
+        currentProject: { id: SESSION.projectId, path: SESSION.projectPath, sessionLease: SESSION.leaseId, name: '灯塔测试', novelConfig: {} } as unknown as ProjectData,
+      })
+    })
+    await vi.waitFor(() => expect(findButton('一键补修全部')).toBeTruthy())
+
+    let releaseBatchStep!: (value: unknown) => void
+    let holdBatchStep = true
+    invokeSpy.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      const maybeSession = args.at(-1) as ProjectSessionContext | undefined
+      if (maybeSession?.projectId === sessionB.projectId) {
+        if (channel === 'finalization:character-repairs-list') return []
+        return baseInvoke(channel, ...args)
+      }
+      if (channel === 'db:post-process-get-latest-run' && holdBatchStep) {
+        holdBatchStep = false
+        return new Promise(resolve => { releaseBatchStep = resolve })
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    const callsBeforeBatch = genMocks.runFinalizationGeneration.mock.calls.length
+    await act(async () => { findButton('一键补修全部')!.click() })
+    await vi.waitFor(() => expect(releaseBatchStep).toBeTypeOf('function'))
+
+    await act(async () => {
+      setActiveProjectSessionContext(sessionB)
+      useProjectStore.setState({
+        currentProject: { id: sessionB.projectId, path: sessionB.projectPath, sessionLease: sessionB.leaseId, name: '乙书', novelConfig: {} } as unknown as ProjectData,
+      })
+    })
+    await act(async () => releaseBatchStep(undefined))
+    await new Promise(resolve => setTimeout(resolve, 30))
+
+    expect(genMocks.runFinalizationGeneration.mock.calls.length).toBe(callsBeforeBatch + 1)
+    expect(successSpy).not.toHaveBeenCalled()
+    expect(infoSpy).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalled()
+  })
 })

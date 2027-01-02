@@ -1383,4 +1383,52 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       clearPendingBlueprintRenameSync()
     }
   })
+
+  it('keepWhenUnmounted 协调器持续抛错时不会无限占用待同步状态或永久锁死蓝图保存', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const freshCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆沉'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆沉',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    invoke.mockResolvedValue({ success: true })
+    let attempts = 0
+    let remountedEditor: ReturnType<typeof registerMountedBlueprintEditor> | null = null
+    try {
+      recordBlueprintRenameRefreshRequired(sessionA, () => {
+        attempts += 1
+        throw new Error('CORRUPT_LEDGER_STATE')
+      }, { keepWhenUnmounted: true })
+
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+      remountedEditor = registerMountedBlueprintEditor(sessionA)
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(1)
+      expect(warnSpy).toHaveBeenCalled()
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(2)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
+      await expect(saveAllBlueprints([freshCh1], sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(2)
+    } finally {
+      remountedEditor?.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
 })

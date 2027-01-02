@@ -1,5 +1,6 @@
 import { ChevronRight, RotateCcw, Sparkles, TriangleAlert } from 'lucide-react'
 import { useDraftUnits } from '../../../hooks/useDraftUnits'
+import type { LocalizedText } from '../../../i18n/core'
 import { pluralEn } from '../../../shared/plural-en'
 import type { InterfaceLocale } from '../../../i18n/types'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
@@ -31,6 +32,39 @@ function formatInferIntroParagraph(
   const list = shown.join('、')
   const range = rest > 0 ? `第 ${list} 章及另外 ${rest} 章` : `第 ${list} 章`
   return `将为${range}补写蓝图，已有蓝图不会被覆盖。`
+}
+
+function formatBatchLimitDetail(
+  planningModelName: string | null,
+  initialBatchSize: number,
+  text: LocalizedText,
+): string {
+  if (planningModelName) {
+    if (initialBatchSize === 1) {
+      return text(
+        `按「${planningModelName}」上下文与输出上限自动分组，每次处理 1 章，避免内容过长影响准确度。`,
+        `Grouped to fit “${planningModelName}” context and output limits, 1 chapter per pass to keep accuracy steady.`,
+        `「${planningModelName}」の上限に合わせて1章ずつ処理し、精度を保ちます。`,
+      )
+    }
+    return text(
+      `按「${planningModelName}」上下文与输出上限自动分组，每次最多处理 ${initialBatchSize} 章，避免内容过长影响准确度。`,
+      `Grouped to fit “${planningModelName}” context and output limits, up to ${initialBatchSize} ${pluralEn(initialBatchSize, 'chapter')} per pass to keep accuracy steady.`,
+      `「${planningModelName}」の上限に合わせて最大${initialBatchSize}章ずつ処理し、精度を保ちます。`,
+    )
+  }
+  if (initialBatchSize === 1) {
+    return text(
+      '按当前规划模型的上下文与输出上限自动分组，每次处理 1 章，避免内容过长影响准确度。',
+      'Grouped to fit the planning model’s context and output limits, 1 chapter per pass to keep accuracy steady.',
+      '計画モデルの上限に合わせて1章ずつ処理し、精度を保ちます。',
+    )
+  }
+  return text(
+    `按当前规划模型的上下文与输出上限自动分组，每次最多处理 ${initialBatchSize} 章，避免内容过长影响准确度。`,
+    `Grouped to fit the planning model’s context and output limits, up to ${initialBatchSize} ${pluralEn(initialBatchSize, 'chapter')} per pass to keep accuracy steady.`,
+    `計画モデルの上限に合わせて最大${initialBatchSize}章ずつ処理し、精度を保ちます。`,
+  )
 }
 
 export default function InferFinalizedBlueprintsDialog({
@@ -72,6 +106,117 @@ export default function InferFinalizedBlueprintsDialog({
       )
     : text('补写蓝图', 'Infer blueprints', 'ブループリントを補完')
 
+  const renderBodyContent = () => {
+    if (loading) {
+      return (
+        <p className="stage-bp-dialog-hint" role="status">
+          {text(
+            '正在读取缺蓝图的已定稿章节…',
+            'Loading finalized chapters without blueprints…',
+            'ブループリントのない定稿章を読み込み中…',
+          )}
+        </p>
+      )
+    }
+    if (loadError) {
+      return (
+        <Notice
+          tone="danger"
+          title={text(
+            '无法读取待补写的定稿章节',
+            'Could not load finalized chapters',
+            '定稿章を読み込めませんでした',
+          )}
+          actions={(
+            <Button variant="secondary" size="sm" onClick={() => void inference.reload()}>
+              <RotateCcw size={13} aria-hidden />
+              {text('重试', 'Retry', '再試行')}
+            </Button>
+          )}
+        >
+          {loadError}
+        </Notice>
+      )
+    }
+    if (chapters.length === 0) {
+      return (
+        <Notice
+          tone="info"
+          title={text(
+            '当前没有可补写的定稿章节',
+            'No finalized chapters ready to infer',
+            '現在補完できる定稿章はありません',
+          )}
+        >
+          {text(
+            '缺蓝图的章节正在重开修改，请先定稿再补写。',
+            'Chapters without blueprints may currently be reopened for editing. Finalize them first.',
+            'ブループリントのない章が再編集中の可能性があります。先に定稿を完了してください。',
+          )}
+        </Notice>
+      )
+    }
+    return (
+      <>
+        <p className="stage-bp-infer-intro">
+          {formatInferIntroParagraph(chapterNumbers, interfaceLocale)}
+        </p>
+        <div className="stage-bp-infer-batch">
+          <p className="stage-bp-infer-batch-note">
+            {text(
+              `分 ${batchCount} 次完成，每次自动保存。`,
+              `Completed in ${batchCount} ${pluralEn(batchCount, 'pass', 'passes')}, saved automatically after each.`,
+              `${batchCount}回に分けて完了し、毎回自動保存します。`,
+            )}
+          </p>
+          <details className="stage-write-more">
+            <summary>
+              <ChevronRight size={14} aria-hidden />
+              {text('为什么要分批', 'Why multiple passes?', '分割して実行する理由')}
+            </summary>
+            <p className="stage-bp-infer-batch-detail">
+              {formatBatchLimitDetail(planningModelName, initialBatchSize, text)}
+            </p>
+          </details>
+        </div>
+
+        <ul
+          className="stage-bp-infer-list"
+          aria-label={text(
+            '缺蓝图的已定稿章节列表',
+            'Finalized chapters missing blueprints',
+            'ブループリントのない定稿章の一覧',
+          )}
+        >
+          {chapters.map(chapter => {
+            const oversized = oversizedSet.has(chapter.chapterNumber)
+            const titleText = chapter.title.trim() || text('未命名章节', 'Untitled chapter', '無題の章')
+            return (
+              <li key={chapter.draftId} className="stage-bp-infer-row">
+                <span className="stage-bp-infer-no">{chapter.chapterNumber}</span>
+                <span className="stage-bp-infer-title">{titleText}</span>
+                <span className="stage-bp-infer-meta">
+                  {draftUnits.amount(chapter.wordCount)}
+                </span>
+                {oversized && (
+                  <span className="stage-bp-infer-flag">
+                    <TriangleAlert
+                      size={13}
+                      strokeWidth={1.75}
+                      className="stage-bp-infer-flag-icon"
+                      aria-hidden
+                    />
+                    {text('超上限', 'Too long', '上限超過')}
+                  </span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      </>
+    )
+  }
+
   return (
     <InkDialog
       open={isOpen}
@@ -100,127 +245,7 @@ export default function InferFinalizedBlueprintsDialog({
       )}
     >
       <div className="stage-bp-dialog-body">
-        {loading ? (
-          <p className="stage-bp-dialog-hint" role="status">
-            {text(
-              '正在读取缺蓝图的已定稿章节…',
-              'Loading finalized chapters without blueprints…',
-              'ブループリントのない定稿章を読み込み中…',
-            )}
-          </p>
-        ) : loadError ? (
-          <Notice
-            tone="danger"
-            title={text(
-              '无法读取待补写的定稿章节',
-              'Could not load finalized chapters',
-              '定稿章を読み込めませんでした',
-            )}
-            actions={(
-              <Button variant="secondary" size="sm" onClick={() => void inference.reload()}>
-                <RotateCcw size={13} aria-hidden />
-                {text('重试', 'Retry', '再試行')}
-              </Button>
-            )}
-          >
-            {loadError}
-          </Notice>
-        ) : chapters.length === 0 ? (
-          <Notice
-            tone="info"
-            title={text(
-              '当前没有可补写的定稿章节',
-              'No finalized chapters ready to infer',
-              '現在補完できる定稿章はありません',
-            )}
-          >
-            {text(
-              '缺蓝图的章节正在重开修改，请先定稿再补写。',
-              'Chapters without blueprints may currently be reopened for editing. Finalize them first.',
-              'ブループリントのない章が再編集中の可能性があります。先に定稿を完了してください。',
-            )}
-          </Notice>
-        ) : (
-          <>
-            <p className="stage-bp-infer-intro">
-              {formatInferIntroParagraph(chapterNumbers, interfaceLocale)}
-            </p>
-            <div className="stage-bp-infer-batch">
-              <p className="stage-bp-infer-batch-note">
-                {text(
-                  `分 ${batchCount} 次完成，每次自动保存。`,
-                  `Completed in ${batchCount} ${pluralEn(batchCount, 'pass', 'passes')}, saved automatically after each.`,
-                  `${batchCount}回に分けて完了し、毎回自動保存します。`,
-                )}
-              </p>
-              <details className="stage-write-more">
-                <summary>
-                  <ChevronRight size={14} aria-hidden />
-                  {text('为什么要分批', 'Why multiple passes?', '分割して実行する理由')}
-                </summary>
-                <p className="stage-bp-infer-batch-detail">
-                  {planningModelName
-                    ? initialBatchSize === 1
-                      ? text(
-                          `按「${planningModelName}」上下文与输出上限自动分组，每次处理 1 章，避免内容过长影响准确度。`,
-                          `Grouped to fit “${planningModelName}” context and output limits, 1 chapter per pass to keep accuracy steady.`,
-                          `「${planningModelName}」の上限に合わせて1章ずつ処理し、精度を保ちます。`,
-                        )
-                      : text(
-                          `按「${planningModelName}」上下文与输出上限自动分组，每次最多处理 ${initialBatchSize} 章，避免内容过长影响准确度。`,
-                          `Grouped to fit “${planningModelName}” context and output limits, up to ${initialBatchSize} ${pluralEn(initialBatchSize, 'chapter')} per pass to keep accuracy steady.`,
-                          `「${planningModelName}」の上限に合わせて最大${initialBatchSize}章ずつ処理し、精度を保ちます。`,
-                        )
-                    : initialBatchSize === 1
-                      ? text(
-                          '按当前规划模型的上下文与输出上限自动分组，每次处理 1 章，避免内容过长影响准确度。',
-                          'Grouped to fit the planning model’s context and output limits, 1 chapter per pass to keep accuracy steady.',
-                          '計画モデルの上限に合わせて1章ずつ処理し、精度を保ちます。',
-                        )
-                      : text(
-                          `按当前规划模型的上下文与输出上限自动分组，每次最多处理 ${initialBatchSize} 章，避免内容过长影响准确度。`,
-                          `Grouped to fit the planning model’s context and output limits, up to ${initialBatchSize} ${pluralEn(initialBatchSize, 'chapter')} per pass to keep accuracy steady.`,
-                          `計画モデルの上限に合わせて最大${initialBatchSize}章ずつ処理し、精度を保ちます。`,
-                        )}
-                </p>
-              </details>
-            </div>
-
-            <ul
-              className="stage-bp-infer-list"
-              aria-label={text(
-                '缺蓝图的已定稿章节列表',
-                'Finalized chapters missing blueprints',
-                'ブループリントのない定稿章の一覧',
-              )}
-            >
-              {chapters.map(chapter => {
-                const oversized = oversizedSet.has(chapter.chapterNumber)
-                const titleText = chapter.title.trim() || text('未命名章节', 'Untitled chapter', '無題の章')
-                return (
-                  <li key={chapter.draftId} className="stage-bp-infer-row">
-                    <span className="stage-bp-infer-no">{chapter.chapterNumber}</span>
-                    <span className="stage-bp-infer-title">{titleText}</span>
-                    <span className="stage-bp-infer-meta">
-                      {draftUnits.amount(chapter.wordCount)}
-                    </span>
-                    {oversized && (
-                      <span className="stage-bp-infer-flag">
-                        <TriangleAlert
-                          size={13}
-                          strokeWidth={1.75}
-                          className="stage-bp-infer-flag-icon"
-                          aria-hidden
-                        />
-                        {text('超上限', 'Too long', '上限超過')}
-                      </span>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          </>
-        )}
+        {renderBodyContent()}
 
         {!planningModelId && (
           <Notice

@@ -1160,6 +1160,18 @@ describe('写作此章弹层', () => {
     expect(startWorkflow).not.toHaveBeenCalled()
   })
 
+  it('禁用过渡态下收到 writeRequest 时保留请求不静默吞掉，恢复可用后自动打开写作弹层', async () => {
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled />)
+    await act(async () => useStageStore.setState({ writeRequest: { session: SESSION, chapterNumber: 5 } }))
+    expect(page.getByRole('dialog', { name: '本次写作选项' }).query()).toBeNull()
+    expect(useStageStore.getState().writeRequest).toEqual({ session: SESSION, chapterNumber: 5 })
+
+    await render(<WriteChapterPopover chapterNumber={5} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 5 章" disabled={false} />)
+    await expect.element(page.getByRole('dialog', { name: '本次写作选项' })).toBeVisible()
+    expect(useStageStore.getState().writeRequest).toBeNull()
+    expect(startWorkflow).not.toHaveBeenCalled()
+  })
+
   it('被挡下时作者改过的选项都留着，改好条件后照原样再试', async () => {
     await render(<WriteChapterPopover chapterNumber={7} blueprint={blueprintWritePrefill(BLUEPRINT)} label="写第 7 章" />)
     await act(async () => page.getByRole('button', { name: '本次写作选项' }).click())
