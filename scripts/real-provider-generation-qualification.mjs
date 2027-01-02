@@ -443,7 +443,7 @@ function sanitizedChildEnvironment(environment = process.env) {
 
 function isQualificationRuntimePath(filePath) {
   const normalized = filePath.replaceAll('\\', '/').replace(/^\.\//u, '')
-  return normalized === '.vibe-owner.json' || normalized.startsWith('.runtime/')
+  return normalized === '.pagekin-owner.json' || normalized === '.vibe-owner.json' || normalized.startsWith('.runtime/')
 }
 
 function inspectQualificationSourceTree(repositoryRoot) {

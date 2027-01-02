@@ -17,7 +17,7 @@ const testRoot = path.resolve('.runtime/.cache/plot-tree-repository-tests')
 
 beforeAll(() => {
   fs.mkdirSync(testRoot, { recursive: true })
-  fs.writeFileSync(path.join(testRoot, '.vibe-owner.json'), JSON.stringify({
+  fs.writeFileSync(path.join(testRoot, '.pagekin-owner.json'), JSON.stringify({
     owner: 'plot-tree-repository.test.ts',
     sourceProject: process.cwd(),
     createdAt: new Date().toISOString(),

@@ -40,7 +40,7 @@ async function openThenPeek({ page, invoke, roots }) {
   const rounds = Number(process.env.ORO_ROUNDS ?? 200)
   const minDelay = Number(process.env.ORO_MIN_DELAY ?? PEEK_AFTER_OPEN_MS.min)
   const maxDelay = Number(process.env.ORO_MAX_DELAY ?? PEEK_AFTER_OPEN_MS.max)
-  const scratchRoot = path.join(roots.localAppData, 'VibeCodingScratch', 'ai-novel-writer', 'project-peek')
+  const scratchRoot = path.join(roots.localAppData, 'PagekinScratch', 'ai-novel-writer', 'project-peek')
   const failures = []
   let effective = 0
   let current = SECOND

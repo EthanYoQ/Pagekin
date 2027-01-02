@@ -92,7 +92,7 @@ function sourceIdentity(file: string): Record<string, string> {
 }
 function physicalSnapshot(source: string) {
   const identity = sourceIdentity(source)
-  const base = path.join(fs.realpathSync(process.env.LOCALAPPDATA || os.tmpdir()), 'VibeCodingScratch', 'ai-novel-writer')
+  const base = path.join(fs.realpathSync(process.env.LOCALAPPDATA || os.tmpdir()), 'PagekinScratch', 'ai-novel-writer')
   safeDirectory(base, true)
   fs.mkdirSync(base, { recursive: true })
   const root = fs.mkdtempSync(path.join(base, 'sqlite-read-')), file = path.join(root, 'snapshot.db')
@@ -100,8 +100,8 @@ function physicalSnapshot(source: string) {
     if (JSON.stringify(sourceIdentity(source)) !== JSON.stringify(identity)) throw new Error('PROJECT_MIGRATION_SOURCE_CHANGED')
   }
   try {
-    fs.writeFileSync(path.join(root, '.vibe-owner.json'), JSON.stringify({
-      owner: 'AI-Novel-Writer SQLite snapshot', sourceProject: path.resolve('.'), createdAt: new Date().toISOString(), ttlHours: 24,
+    fs.writeFileSync(path.join(root, '.pagekin-owner.json'), JSON.stringify({
+      owner: 'Pagekin SQLite snapshot', sourceProject: path.resolve('.'), createdAt: new Date().toISOString(), ttlHours: 24,
       reason: 'Private physical SQLite read snapshot; rebuilt from source, never a recovery authority.',
       cleanupCommand: `Remove-Item -LiteralPath '${root.replaceAll("'", "''")}' -Recurse -Force`,
     }), { flag: 'wx' })
