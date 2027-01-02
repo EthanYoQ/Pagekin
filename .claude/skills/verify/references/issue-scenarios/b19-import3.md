@@ -3,5 +3,5 @@
 | 场景 | 测什么 |
 | --- | --- |
 | `import-3way-dialog` | 打开导入弹窗，核对三张纸墨意图卡、拆解参考书模块化复选框与隔离提示 |
-| `setup-style-extract` | 设定页文风行打开「从样章提取…」，触发样章分析并核对红删绿增 `FieldDiff` 预览 |
-| `runcard-import-resume-and-isolated` | 运行侧页同时核对失败导入运行卡的「从断点继续」按钮与已完成隔离拆解档案的「复制到本书设定」区 |
+| `setup-style-extract` | 设定页文风行打开「从样章提取…」，触发样章分析；因样例当前文风为空，核对「提取结果」纯文本预览（`.stage-style-extract-prose`）且不渲染 `FieldDiff`（`ins` 计数为 0；已有文风时才展示替换/追加 `FieldDiff`） |
+| `runcard-import-resume-and-isolated` | 运行侧页同时核对失败导入运行卡的「从断点继续」按钮与已完成隔离拆解档案中的「应用到本书文风」按钮可用（宏观设定模拟 500 失败，断言「复制到本书设定」按钮数为 0） |

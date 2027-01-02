@@ -28,16 +28,16 @@ fnm exec --using=22.23.1 -- pnpm build
 ```
 
 - 驱动直接 import 应用里的 `.ts`，要 Node 自带的类型剥离。本机默认 Node 不一定满足，统一用 fnm 的 22.23.1 跑驱动。版本不对时驱动报错并给出这条命令。
-- 驱动加载的是 `dist/` 与 `dist-electron/`，改了 `src/` 或 `electron/` 必须重新 `pnpm build`。没构建时驱动退出码 2，并提示先构建。
+- 驱动加载的是 `dist/` 与 `dist-electron/`，改了 `src/` 或 `electron/` 必须重新 `pnpm build`。未启用构建校验且没构建时驱动退出码 2 并提示先构建；启用 `--verify-build`（或传入 `--build-manifest`/`--expected-sha`）时缺少构建产物返回 `BUILD_MISMATCH`，退出码 1。
 - `better-sqlite3` 是 Node-API 预编译包，vitest 与 Electron 共用同一份二进制，跑测试和驱动之间不用切换。
 
 ## 构建清单、驱动命令与统一证据校验
 
-正式或跨宿主验收前，先生成构建清单并把 `--build-manifest` 与 `--expected-sha` 传给 `drive.mjs`，跑完后统一用 `scripts/evidence/verify-evidence.mjs` 裁决（细则见 `docs/quality/evidence.md`、`docs/quality/product-contracts.md`）：
+正式或跨宿主验收前，先确保工作树干净并生成构建清单，再把 `--build-manifest` 与 `--expected-sha` 传给 `drive.mjs`，跑完后统一用 `scripts/evidence/verify-evidence.mjs` 裁决（细则见 `docs/quality/evidence.md`、`docs/quality/product-contracts.md`）：
 
 ```bash
 fnm exec --using=22.23.1 -- node scripts/evidence/build-manifest.mjs generate --repo <目标工作树，默认 .> --out .runtime/build-manifest.json --build-id "<build-id>"
-fnm exec --using=22.23.1 -- node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--expected-sha <40位SHA>] [--host agy|codex|claude] [--check-dialog-visibility]
+fnm exec --using=22.23.1 -- node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--host agy|codex|claude] [--check-dialog-visibility] [--require-dialog-visible]
 fnm exec --using=22.23.1 -- node scripts/evidence/verify-evidence.mjs --repo <与生成清单一致的工作树> --sha <40位SHA> --profile <验收配置> --platform <win32|darwin> --arch <x64|arm64> --themes <light|dark|light,dark> --evidence-dir <目录> --build-manifest .runtime/build-manifest.json --host agy --json
 ```
 
@@ -55,7 +55,7 @@ fnm exec --using=22.23.1 -- node scripts/quality/check-change-scope.mjs --base o
 - `--dump-dom` 在每个截图点另写 `.dom.html` 与 `.aria.yml`。`--console` 写渲染进程、主进程与假模型的日志。排查时两个一起开。
 - `--video` 录屏，要本机有 `ffmpeg`。
 - `--app-root` 指向另一个已构建的工作树，用同一个驱动测 trunk 与 head。只支持 RD-10 起的构建。指向其他工作树时，必须把同一工作树路径作为 `--repo` 同时传给 `build-manifest.mjs generate` 与 `verify-evidence.mjs`，否则会触发 `BUILD_MISMATCH`。
-- `--build-manifest` 与 `--expected-sha` 在启动 Electron 前核验产物哈希、干净工作树与提交 SHA；不匹配直接返回 `BUILD_MISMATCH` 且不启动应用。运行 `verify-evidence.mjs` 时须传入与实机运行一致的 `--platform`、`--arch`、`--themes`（默认值为 `win32`/`x64`/`light`，在 macOS 或深色主题下不显式传参会导致 `BUILD_MISMATCH` 或场景集合不匹配）。
+- `--build-manifest` 与 `--expected-sha` 在启动 Electron 前核验产物哈希、干净工作树与提交 SHA；不匹配直接返回 `BUILD_MISMATCH` 且不启动应用。`drive.mjs` 的 `--allow-dirty` 仅用于非正式本地调试；正式验签要求干净工作树并重新生成构建清单，因为 `verify-evidence.mjs` 没有对应放行参数，始终拒绝 `dirty` 清单。运行 `verify-evidence.mjs` 时须传入与实机运行一致的 `--platform`、`--arch`、`--themes`（默认值为 `win32`/`x64`/`light`，在 macOS 或深色主题下不显式传参会导致 `BUILD_MISMATCH` 或场景集合不匹配）。
 - `--check-dialog-visibility` 校验当前已打开 `.paper-ink` 弹窗的非零边界、1280px 宽度预算、视口裁剪与防遮挡（若当前无打开弹窗则放行）；`--require-dialog-visible` 在此基础上强制要求至少存在一个可见弹窗，未打开弹窗时直接判失败。
 - `--real-model` 只用于 `real-*` 场景。用 `REAL_MODEL_PROVIDER` 选择 `siliconflow`、`deepseek` 或 `gemini`。从 `REAL_API_KEY` 或对应的 `SILICONFLOW_API_KEY`、`DEEPSEEK_API_KEY`、`GEMINI_API_KEY` 读取密钥，不要打印。改动模型传输、思考预算/中断保护、流式拼接或定稿结构化后处理时，连接诊断、封面生成等轻量 `real-*` 场景仅证明连通性与鉴权可用；实机验收必须至少跑通（`exit 0`）1 个走默认 UI/IPC 入口、覆盖受影响最重负载阶段（长章正文、审稿、蓝图反推或定稿后处理）的 `real-*` 场景。
 
@@ -72,8 +72,8 @@ fnm exec --using=22.23.1 -- node scripts/quality/check-change-scope.mjs --base o
 `drive.mjs` 退出码：
 
 - 0：全部通过。
-- 1：有场景失败、`BUILD_MISMATCH`，或会话结束检查没过（`externalRequestsState` 非 `CLEAR`、存在 `residualProcesses`、`externalWrites` 或 `quit.forced` 强杀退出）。
-- 2：参数错误、场景名不对，或目标工作树没构建。
+- 1：有场景失败、`BUILD_MISMATCH`（含启用 `--verify-build` 或传入 `--build-manifest`/`--expected-sha` 时缺少构建产物），或会话结束检查没过（`externalRequestsState` 非 `CLEAR`、存在 `residualProcesses`、`externalWrites` 或 `quit.forced` 强杀退出）。
+- 2：参数错误、场景名不对，或未启用构建校验时目标工作树没构建。
 - 3：未跑。场景声明的前置（平台、夹具环境变量、主题）不齐，没有启动应用；stderr 写了缺什么、怎么设。哪些场景有前置见 `references/driver.md`。
 
 `verify-evidence.mjs` 统一裁决退出码：`0 = PASS`、`1 = FAIL`、`2 = UNVERIFIED`（仅 `0` 可推进，见 `docs/quality/evidence.md`）。
@@ -98,7 +98,7 @@ fnm exec --using=22.23.1 -- node scripts/quality/check-change-scope.mjs --base o
 | 产品行为契约、改动规模与防弱化门禁 | `docs/quality/product-contracts.md` |
 | 人机决策边界、决策卡与六态问题处置 | `docs/quality/maintainer-decisions.md` |
 | 治理规则到结构门禁总表 | `docs/quality/enforcement-table.md` |
-| 按 10 大产品功能区查当前全量实机验证场景与 1.5.6 后双主题截图清单 | `references/feature-map.md` |
+| 按 10 大产品功能区查当前全量实机验证场景（含 1.5.6 至 1.6.2 新增功能）与双主题截图清单 | `references/feature-map.md` |
 | 查参数细节、结果 JSON 每个字段、会话结束检查的范围、只读诊断、改页面对象或假模型 | `references/driver.md` |
 | 找纸墨外壳某一页的现成场景（流程脊、运行侧页、书房、设定、设置、架构、角色、蓝图、正文、作品资料页） | `references/rd-stage-scenarios.md` |
 | 键盘、英文界面、宽度、对比度、标签菜单这类横跨页面的场景 | `references/rd-review-scenarios.md` |

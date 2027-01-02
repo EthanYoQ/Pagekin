@@ -1,6 +1,6 @@
 # 驱动、输出与只读诊断（完整说明）
 
-正文只列常用部分。要查某个参数的细节、结果 JSON 的每个字段、会话结束时的三项检查，或者要改驱动和页面对象时，读这份。安装与构建命令以正文「启动前」为准（用 fnm 的 Node 22.23.1）。本文的 `node`、`pnpm` 命令都省略了 fnm 前缀，运行时照正文「命令」补上（Windows 上 `pnpm` 要经 `cmd //c`）。
+正文只列常用部分。要查某个参数的细节、结果 JSON 的每个字段、会话结束时的检查范围，或者要改驱动和页面对象时，读这份。安装与构建命令以正文「启动前」为准（用 fnm 的 Node 22.23.1）。本文的 `node`、`pnpm` 命令都省略了 fnm 前缀，运行时照正文「构建清单、驱动命令与统一证据校验」补上（Windows Git Bash 下 `pnpm` 要经 `cmd //c`，PowerShell 写 `cmd /c`）。
 
 驱动脚本是 `scripts/redesign/drive.mjs`。它用 Playwright 的 `_electron` 启动当前工作树的构建产物（`electron .`），每个会话（一次冷启动）一个全新的隔离目录，模型调用全部走本机假服务，不调用真实模型。单跑一个场景就是只含这个场景的会话。
 
@@ -35,24 +35,25 @@ fnm exec --using=22.23.1 -- pnpm build
 ## 命令
 
 ```bash
-pnpm verify:drive -- --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model]
+pnpm verify:drive -- --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--allow-dirty] [--host <宿主>] [--check-dialog-visibility] [--require-dialog-visible]
 # 等价于
-node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model]
+node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out <目录>] [--dump-dom] [--console] [--video] [--app-root <目录>] [--real-model] [--build-manifest <路径>] [--verify-build] [--expected-sha <40位SHA>] [--target-kind source-dev-build] [--allow-dirty] [--host <宿主>] [--check-dialog-visibility] [--require-dialog-visible]
 ```
 
 - `--theme` 默认 `light`，即外观里的「浅色」；`dark` 为「深色」。
 - `--video` 在每个截图点的 `run` 期间录屏：CDP `Page.startScreencast` 收帧，按帧时间戳交给本机 `ffmpeg` 编成 H.264 mp4，写到 `<场景>-<主题>.mp4`。不需要 Playwright 自带的 ffmpeg。
 - `--out` 默认 `.runtime/redesign-baseline/`（已被 git 忽略）。
 - `--app-root` 默认当前工作树。性能对照时指向 trunk 的工作树，用同一个驱动测两边，trunk 也要是 RD-10 起的构建（见下文）；目标工作树也要先跑完上面两条命令，它加载的是自己的 `dist-electron/` 和 `better-sqlite3`。
-- 退出码：0 全部通过；1 有场景失败、残留进程或隔离目录外写入；2 参数错误；3 未跑（场景声明的前置不齐，没有启动应用）。
+- `--build-manifest <路径>`、`--verify-build`、`--expected-sha <40位SHA>`、`--target-kind source-dev-build`、`--allow-dirty`、`--host <宿主>` 用于启动前构建清单/SHA 校验与脱敏 `provenance` 写入（任一不匹配直接报 `BUILD_MISMATCH` 且不启动应用；其中 `--allow-dirty` 仅用于非正式本地调试，正式验签 `verify-evidence.mjs` 始终拒绝 `dirty` 清单）；`--check-dialog-visibility` 校验已打开 `.paper-ink` 弹窗的非零边界、1280px 宽度预算、视口裁剪与防遮挡，`--require-dialog-visible` 在此基础上要求至少存在一个可见弹窗（计时/空闲预置会话不支持这两个参数）。
+- 退出码：0 全部通过；1 有场景失败、`BUILD_MISMATCH`（启用 `--verify-build` 或传入 `--build-manifest`/`--expected-sha` 时，缺少构建产物也返回 `BUILD_MISMATCH` 退出码 1）、`externalRequestsState` 非 `CLEAR`、`quit.forced` 强杀退出、残留进程或隔离目录外写入；2 参数错误、场景名不对，或未启用构建校验时目标工作树没构建；3 未跑（场景声明的前置不齐，没有启动应用）。
 - 每个会话开跑前，stderr 按场景写一行「场景 <名称> 夹具模型：是」，值按场景定义判定：`real` 为真写「否（真实模型）」，`model` 为真写「是」，其余写「否」。说明表不再单列这一项。
 - 场景可以用 `requires` 声明前置：`env` 是要设的环境变量（值是设置方法），`theme` 是要用的主题，`platform` 是只能跑的平台（`process.platform` 的值）。缺了驱动不启动应用，stderr 逐项写「缺 X，设置方法：…」，结果 JSON 只有一项 `notRun`。批跑时把退出码 3 记成「未跑」，不算失败也不算通过。目前声明了前置的场景：
   - `PERF702_FIXTURE`（112 章夹具，当前构建造的也行；定稿章数不是 112 时另设 `PERF702_FINALIZED`）：`perf702-export`、`-export-phases`、`-export-close`、`-export-writing`、`-split-export`、`-reuse`、`-contention`。
   - `PERF702_FIXTURE`（库版本 10 的 112 章夹具，要在库版本 10 的旧构建上用 `--app-root` 造）：`bs702-upgrade-open`、`-upgrade-perf`、`real-bs702-112`、`preview-speed`。
   - `PERF702_FIXTURE` 与 `PERF702_FINALIZED`（审修循环造的库版本 10 夹具，批量造的书没有审修运行）：`bs702-seal`。
-  - `EDITOR_CONTEXT_BOOK`（本机的夹具书 JSON，12 章定稿）：`real-editor-context-ab`、`real-kbuse-tight`、`real-thinktail`；`EDITOR_NOCHAPTER_DOC`：`real-editor-nochapter-ab`；`CHARCAP_MANUSCRIPT`：`real-charcap-import`；`UI_COLOR_MEASURE`：`ui-color-measure`。
+  - `EDITOR_CONTEXT_BOOK`（本机的夹具书 JSON，12 章定稿）：`real-editor-context-ab`、`real-kbreview-tight`、`real-kbuse-tight`、`real-thinktail`；`EDITOR_NOCHAPTER_DOC`：`real-editor-nochapter-ab`；`CHARCAP_MANUSCRIPT`：`real-charcap-import`；`UI_COLOR_MEASURE`：`ui-color-measure`。
   - `--theme dark`：`arch-dark`。
-  - `win32`（Windows 文件句柄独占或锁行为）：`perf702-export-held`、`x1-cleanup-retry`、`trash-ui`、`e763-denied`、`e763-in-use`、`errl2-source-unreadable`、`errl6-locked`、`errl6-locked-en`、`odio-held-shm`、`odio-held-shm-ja`、`odio-held-shm-brief`。
+  - `win32`（Windows 文件句柄独占、锁行为或 ACL 只读目录）：`perf702-export-held`、`x1-cleanup-retry`、`trash-ui`、`e763-denied`、`e763-in-use`、`errl2-source-unreadable`、`errl6-denied`、`errl6-denied-en`、`errl6-locked`、`errl6-locked-en`、`errl6b-create-denied-zh`、`errl6b-create-denied-en`、`errl6b-delete-busy-zh`、`errl6b-delete-busy-en`、`errl6b-delete-denied-zh`、`errl6b-delete-denied-en`、`i1610-export-readonly-dir`、`odio-held-shm`、`odio-held-shm-ja`、`odio-held-shm-brief`。
 
 驱动、场景和页面对象只走纸墨外壳（#1020 删掉了旧外壳分支）：启动时等的就绪标记是纸墨外壳的 `data-shell-presentation="stage"`，所以只能对 RD-10（#422）起的构建跑，`--app-root` 也只能指向这些构建。RD-10 之前的构建启动时停在旧外壳，驱动等不到就绪，不再支持与它们对照。
 
@@ -62,13 +63,14 @@ node scripts/redesign/drive.mjs --scenario <名称> [--theme light|dark] [--out 
 
 - `<场景>-<主题>.png`：场景截图，1440×900（`stage-1280` 为 1280×900）。
 - `--video` 时另有 `<场景>-<主题>.mp4`，结果项的 `video` 字段指向它。
-- `<场景>-<主题>.json`：本次运行的结果数组，每个截图点一项。`scenario`、`screenshot` 属于这个截图点；`session`（会话名，单跑时等于场景名）、`timing`、`shell`（外壳的 `data-shell-presentation`，只会是 `stage`：`startup-timing` 取计时那次启动显示的外壳，其余场景取写好外观、重载之后的外壳，用来确认测的就是要测的外壳）、`externalRequests`、`residualProcesses`、`externalWrites`、`externalWritesIgnored`、`quit`、`isolationRoot` 属于整个会话，会话里每一项都抄一份；会话用了夹具模型时另含 `modelRequests`（整个会话里假服务收到的全部请求数，嵌入请求也计入，与 `--console` 里的 `[fake-model]` 行一一对应）；带 `--real-model` 时另含 `realModels`（`{ generation, embedding }`）、`modelRequests`、`modelRequestSummary`、`removedModelConfigs`（收尾清理隔离目录内模型配置数）和 `keyScan`（扫描输出文件与保留目录是否混入密钥；一旦命中或发生 `secretRedacted: true` 即判退出码 1，含密钥的结果 JSON 会被当场删除）。失败时含 `error`：截图点自己的失败写在该项；同一会话里排在失败点之后的截图点不再运行，`error` 写明是被哪个场景拖住；会话级失败（启动、外部请求、退出、进程枚举）写进该会话的每一项。
+- `<场景>-<主题>.json`：本次运行的结果数组，每个截图点一项。`scenario`、`screenshot`、`mode`、`rc`、`exitCode`（及启用 `--check-dialog-visibility` 时的 `dialogVisibility`）属于这个截图点；`session`（会话名，单跑时等于场景名）、`platform`、`architecture`、`locale`、`variant`、`timing`、`shell`（外壳的 `data-shell-presentation`，只会是 `stage`：`startup-timing` 取计时那次启动显示的外壳，其余场景取写好外观、重载之后的外壳，用来确认测的就是要测的外壳）、`externalRequests`、三态 `externalRequestsState`（`CLEAR`/`DETECTED`/`UNKNOWN`）、`externalRequestsMonitorActive`、`monitorLostAfterRestart`、`externalRequestsCoverageIncomplete`、`earlyCrash`、`residualProcesses`、`externalWrites`、`externalWritesIgnored`、`quit`、`isolationRoot` 及脱敏 `provenance`（触发构建不匹配时另含 `buildMismatch`、`code: 'BUILD_MISMATCH'`、`buildVerification`）属于整个会话，会话里每一项都抄一份；会话用了夹具模型时另含 `modelRequests`（整个会话里假服务收到的全部请求数，嵌入请求也计入，与 `--console` 里的 `[fake-model]` 行一一对应）；带 `--real-model` 时另含 `realModels`（`{ generation, embedding }`）、`modelRequests`、`modelRequestSummary`、`removedModelConfigs`（收尾清理隔离目录内模型配置数）和 `keyScan`（扫描输出文件与保留目录是否混入密钥；一旦命中或发生 `secretRedacted: true` 即判退出码 1，含密钥的结果 JSON 会被当场删除）。失败时含 `error`：截图点自己的失败写在该项；同一会话里排在失败点之后的截图点不再运行，`error` 写明是被哪个场景拖住；会话级失败（启动、外部请求、退出、进程枚举）写进该会话的每一项。
 - 失败时额外写 `<失败场景>-<主题>.failure.png`、`.dom.html`、`.aria.yml` 和 `<会话>-<主题>.console.log`，隔离目录保留以便排查。
 
-每个会话结束后，驱动检查三件事，任一不满足即退出码 1：
+每个会话结束后，驱动检查四件事，任一不满足即退出码 1：
 
-- `externalRequests` 为空。每个会话都在 Electron 启动后替换主进程的 `globalThis.fetch`：用夹具模型的会话只放行 `https://api.openai.com/v1/*` 并改道到本机假服务，其余会话一律不放行。被拒的请求记下来源并抛错。检查范围只有主进程 `fetch`，且从 `electron.launch` 返回后才生效；更早的请求、渲染进程的请求和 Electron `net` 模块的请求都不在内。
+- `externalRequestsState === 'CLEAR'` 且 `externalRequests` 为空（监测器须全程保持激活，重启不丢失、未早退崩溃）。每个会话都在 Electron 启动后替换主进程的 `globalThis.fetch`：用夹具模型的会话只放行 `https://api.openai.com/v1/*` 并改道到本机假服务，其余会话一律不放行。被拒的请求记下来源并抛错。检查范围只有主进程 `fetch`，且从 `electron.launch` 返回后才生效；更早的请求、渲染进程的请求和 Electron `net` 模块的请求都不在内。
   - 带 `--real-model` 的会话不接假服务，只放行上表中所选服务商的请求前缀，其余请求照样拒绝并记进 `externalRequests`。
+- `quit.forced === false`：应用正常退出，没有触发超时强杀。
 - `residualProcesses` 为空：应用关闭后，以 `--user-data-dir` 匹配不到存活进程。子进程退出需要时间，驱动最多查 10 次、间隔 300 ms。
 - `externalWrites` 为空：`~/.vela`、`%APPDATA%\ai-novel-writer`、`%APPDATA%\ai-novel-writer-data`、`%APPDATA%\AI小说作家` 以及 macOS 的 `~/Library/Application Support/ai-novel-writer`、`~/Library/Application Support/ai-novel-writer-data` 里没有新增或删除的条目，文件的大小与修改时间也不变。列出的是变了的具体路径。
   - 这几个目录第一层的 `GPUCache`、`DawnWebGPUCache`、`DawnGraphiteCache` 不算：本机开着的书童会自己刷新里面文件的修改时间。它们的变化列进 `externalWritesIgnored`，不影响退出码。
@@ -90,7 +92,7 @@ node scripts/redesign/drive.mjs --scenario stage-open-sample --dump-dom --consol
 
 类名选择器只出现在 `scripts/redesign/pages/`，按任务域分文件：`shell`（启动、外壳就绪、完成提示、关窗）、`bookshelf`（新建作品）、`chapter-view`（单章视图）、`materials`（角色卡导入）、`stage`（流程脊、章节列表、标签条、Ctrl K 与 Ctrl P、保存状态、沉浸写作、书房）、`run-sheet`（运行侧页），其余按页面各一个文件。外壳替换后只改这些页面对象，场景 `scripts/redesign/scenarios.mjs` 不动。
 
-假模型在 `scripts/redesign/fake-model.mjs`，按提示词特征返回正文、短细纲（与正文同一段文字，但不参与定速流出）、审稿 JSON、修稿正文、角色状态 JSON、角色提取 JSON，以及 1.5.6 后新增的 5 类结构化/矢量默认响应（封面 Route A 3:4 SVG、封面 Route B 装帧 JSON、蓝图多章联动微调 JSON、单栏局部微调 JSON、蓝图连续性与视角信息差校对 JSON）；场景通过 `fake.setScenarioRequestHandler(handler)` 挂接自定义处理函数时优先级最高，会先于内置默认分类器拦截请求。合并后的复查（#1351）另认：提示词里有「【上一轮意见】」（英文「[Previous notes]」）就记作 `follow-up`，默认把上次勾选的每条都判已改好；`fake.replyFollowUp(build)` 可改，build 收到提示词和 `{ notes, now }`，返回文本就回它，返回空值照默认答。
+假模型在 `scripts/redesign/fake-model.mjs`，支持 OpenAI Chat Completions（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）以及 `GET /v1/models`、`/v1/embeddings`、`/v1/rerank`。按提示词特征返回自动思考探测 JSON（`reasoning-probe`，单记入 `fake.probes` 且绕过 `gate` 与上下文超限模拟）、正文、短细纲（与正文同一段文字，但不参与定速流出）、审稿 JSON、修稿段落补丁 JSON（`{ edits: [...] }`，`fake.replyRevision` 可覆写）、按正文重拟章名 JSON、角色状态 JSON、角色提取 JSON、状态冲突检查 JSON（`fake.replyStateCheck`），以及 1.5.6 后新增的 5 类结构化/矢量默认响应（封面 Route A 3:4 SVG、封面 Route B 装帧 JSON、蓝图多章联动微调 JSON、单栏局部微调 JSON、蓝图连续性与视角信息差校对 JSON）；另提供 `fake.replyImport()`、`fake.replyDirectoryBlueprints()`、`fake.stopAtLength()`、`fake.rejectContextLength()`、`fake.failRerank()` 等场景钩子，通过 `fake.setScenarioRequestHandler(handler)` 挂接自定义处理函数时优先级最高，会先于内置默认分类器拦截请求。合并后的复查（#1351）另认：提示词里有「【上一轮意见】」（英文「[Previous notes]」）就记作 `follow-up`，默认把上次勾选的每条都判已改好；`fake.replyFollowUp(build)` 可改，build 收到提示词和 `{ notes, now }`，返回文本就回它，返回空值照默认答。
 
 `/.claude/` 在 `.gitignore` 里，提交 skill 的任何改动（正文和 `references/`）都用 `git add -f .claude/skills/verify`。
 
