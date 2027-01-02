@@ -4,7 +4,7 @@
 
 ## 背景
 
-发布链上的脚本（`scripts/release-*.mjs`、`verify-github-update-release.mjs`、`windows-in-app-update-e2e*`、`real-provider-generation-qualification.mjs`、`smoke-*`、`windows-test-failure-metadata.ps1`、`canonical-pnpm-lockfile-hash.mjs`、`build-windows-safe-file-system.mjs`）及其测试，和 `cross-platform-runtime-artifact-promotion.yml` 工作流里，散落着解释「为什么这样验证」的注释。本 ADR 收拢这些决定，源码注释随之删除。Windows 发布闸的进程监控另见 ADR-0039，产品改名带来的新旧名并存见 ADR-0022。
+发布链上的脚本（`scripts/release-*.mjs`、`verify-github-update-release.mjs`、`windows-in-app-update-e2e*`、`real-provider-generation-qualification.mjs`、`smoke-*`、`windows-test-failure-metadata.ps1`、`canonical-pnpm-lockfile-hash.mjs`、`build-windows-safe-file-system.mjs`）及其测试，和 `cross-platform-runtime-artifact-promotion.yml` 工作流里，散落着解释「为什么这样验证」的注释。本 ADR 收拢这些决定，并承接 [ADR-0006](0006-unified-cross-platform-github-release.md) 中仍然有效的安装包向量验证与非交互资格执行安全边界，源码注释随之删除。Windows 发布闸的进程监控另见 ADR-0039，产品改名带来的新旧名并存见 ADR-0022，正式发布目标与普通单实例边界见 [ADR-0016](0016-three-target-release-and-platform-update-actions.md)。
 
 ## 决定
 
@@ -56,6 +56,12 @@
 - 清理路径测试须先证明生产式清理保留了未解析的控制根，再删除没有进程的夹具。
 - 归因错误的失败，或被「结果所有者豁免」放行的链成员，都意味着分类器丢了链。
 - 消费者可能在写 `EXIT` 之前停止：缺 `EXIT` 保持不可观测，任何可用的 `EXIT` 都不得捏造已捕获的结果。
+
+### 八、安装包向量验证与非交互资格执行安全边界（承接自 [ADR-0006](0006-unified-cross-platform-github-release.md)）
+
+- `electron/main.ts`（`releaseVectorSmokeRequested`）：安装包向量资格验证必须显式启用并匹配一次性环境令牌，fail-closed；缺少匹配环境令牌的命令行请求绝不得退回普通交互式应用启动。
+- `electron/services/release-vector-smoke.ts`（`runReleaseVectorSmoke`）：`stdout` 仅保留给最终证据 JSON，诊断输出不得泄露一次性令牌或临时路径；向量验证在打包后的 Electron 主进程内自行在 `os.tmpdir()` 下创建并清理临时项目，不接受任意文件系统路径参数。
+- `electron/services/single-instance-runtime.ts`（`configureSingleInstanceRuntime`）：非交互发布资格验证进程刻意绕过普通交互单实例锁，以便不同架构的资格冒烟作业独立并行执行；普通应用的单实例启动边界见 [ADR-0016](0016-three-target-release-and-platform-update-actions.md)。
 
 ## 测试与实现注记
 

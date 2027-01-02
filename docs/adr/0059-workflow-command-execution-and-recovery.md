@@ -18,11 +18,16 @@
 
 批量自动定稿遇到新生成的偏短稿，先保存本章草稿并停止，暂不定稿或处理下一章。工作流与当前步骤记录为已释放资源锁的静止终态 `awaiting_confirmation`（附 `confirmationPause` 结构化章号与说明，不写入 `failure`、不并入 `ACTIVE_RUN_STATUSES`），在运行卡片、步骤行、历史记录、顶部胶囊与后台通知中一致展示为非失败「待确认」态，避免与真实用户取消（`cancelled`）或失败（`failed`）混淆。主进程只在这类草稿的提交回执上记录 `shortDraft`。当原稿仍匹配且尚未开始定稿时，从回执读出待确认的章号 `shortDraftChapter`，与原模型是否可用分开处理。换好模型后仍须在运行侧页明确采用短稿并继续自动定稿。恢复及执行定稿前若有基于当前稿的待合并修稿，或已打开的该草稿页签存在未保存的正文修改，先拦下交由作者合并或保存后手动定稿。作者继续时复用原稿和原批次，不再写一遍。作者已修改原稿时，仍按既有来源保护拒绝沿旧批次写入，改为手动定稿，再为剩余章节开批。批量自动定稿向主进程提交定稿时同时透传预检正文 SHA-256（`expectedDraftContentHash`），由主进程定稿事务原子核对当前草稿正文与最新版本，防止预检后毫秒窗口内的新保存被静默定稿（详见 [ADR-0003](0003-finalization-commit-and-manuscript-publication.md)「批量自动定稿可选草稿正文乐观哈希核对」）。
 
+### 承接自 [ADR-0008](0008-agent-actions-use-domain-fact-and-workflow-seams.md) 的现行工作流运行与授权约束
+
+- **权威运行注册、取消检查点与可观察性**：创作意图转为可观察工作流运行统一经过 `launchCreativeWorkflow` 唯一启动入口；`assertActive` 是登记权威运行前由调用方掌控的最后一个取消检查点；`onRegistered` 仅在运行已经在权威 store 可见后触发；工作流启动回执以可观察的运行身份为依据，持久写入结果与传输或界面层成败正交。
+- **来源绑定与模型授权边界**：草稿工作流与创作运行的模型选择（`generationModelId`）由渲染端显式持有并冻结在本次运行上，不得由语言模型构造的意图或参数填充；需要作者确认的步骤即使在工作流自动推进时仍须作者显式确认，不得降级为免确认操作；选区与上下文仅作显式输入，不得替代项目规范事实；新读到的状态投影与最新编辑不被历史 ACK 覆盖。
+
 ## 工作流与组件余下口径（注释清理 #852 第 7 个 PR，src/services/workflows 与 src/components 余下文件）
 
 ### `src/services/workflows/__tests__/cancel-window-wrappers.test.ts`
 
-- `projectPath`：#587 第三轮：包装层只因「取消已请求」就把任何错误改写成取消，store 便把真实失败记成已取消。 这里走真实的包装（callLLMResult、withRetry 与后处理流水线）和真实的 store，看作者最后看到的运行状态。
+- `projectPath`：包装层不得只因「取消已请求」就把真实错误改写成取消（#587），否则 store 会把真实失败记成已取消。这里走真实的包装（callLLMResult、withRetry 与后处理流水线）和真实的 store，验证作者最后看到的运行状态。
 
 ### `src/services/workflows/__tests__/structured-batch-executor.test.ts`
 
@@ -85,7 +90,7 @@
 
 ### `src/services/workflows/commands/__tests__/directory.command.test.ts`
 
-- #587 第八轮：作者点了取消之后，蓝图批次以真实的存储或预算失败结束，运行要记失败并带原码；只有取消造成的中止才记已取消。
+- #587：作者点了取消之后，蓝图批次以真实的存储或预算失败结束，运行要记失败并带原码；只有取消造成的中止才记已取消。
 
 ### `src/services/workflows/commands/__tests__/generate-draft.command.test.ts`
 
@@ -161,7 +166,7 @@
 
 - `GeneratableField`：支持的单字段生成 Key 每个 key 对应 NovelConfig 中的一个文本字段
 
-### `src/services/workflows/commands/refinement-completeness.ts`
+### `src/shared/refinement-completeness.ts`
 
 - `countVisibleProseUnits`：修稿可见正文单位与服务商无关，只用于识别明显截短的结果。（原文：Provider-neutral prose units used only to reject a materially truncated revision.）
 
@@ -171,6 +176,10 @@
 
 ### `src/services/workflows/creative-workflow-launcher.ts`
 
+- `CreativeWorkflowLaunchOptions`：工作流启动时可附带渲染端显式选定的模型（`generationModelId`），该模型选择仅冻结在本次运行上，不得来自语言模型构造的 `CreativeIntent`。
+- `assertActive`：登记权威运行前由调用方掌控的最后一个取消检查点（原文：Last caller-owned cancellation gate before authoritative registration.）。
+- `onRegistered`：只有运行已经在权威 store 可见后才能触发 `onRegistered`（原文：Called only after the workflow run is visible in the authoritative store.）。
+- `launchCreativeWorkflow`：创作意图变成可观察工作流运行须统一经过启动入口（原文：The sole seam for turning a creative intent into an observable workflow run.）。
 - 加载定义期间可能有并发重放先登记同一主进程工作流，恢复后须防止重复注册。（原文：Definition loading can yield. A concurrent replay may have registered the same main-issued workflow while this caller was awaiting its definition.）
 
 ### `src/services/workflows/directory-workflow.ts`

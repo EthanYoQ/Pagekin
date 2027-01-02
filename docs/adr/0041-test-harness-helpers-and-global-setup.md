@@ -32,9 +32,9 @@
 
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
-### `src/shared/__tests__/agent-response-protocol.test.ts`
+### 旧助手响应协议兼容测试背景（对应原协议测试，原协议模块已按 [ADR-0060](0060-remove-unreachable-renderer-agent-panel.md) 移除）
 
-- 断言前提：历史上 null 或缺失的 arguments 表示无参数，不是原始值载荷，用例里的 value 取值看不出这条规则（原文：Historical null/missing arguments mean no arguments, not a primitive payload.）
+- 断言前提：历史上 `null` 或缺失的 `arguments` 表示无参数，不是原始值载荷（原文：Historical null/missing arguments mean no arguments, not a primitive payload.）。
 
 ## 渲染端其余口径（注释清理 #852 第 4 个 PR，src 其余）
 
@@ -491,9 +491,9 @@
 
 - `legacySaveFailureToast`：master 的拼法：概述、空一行、按界面语言显示的原因。
 
-### `src/services/workflows/__tests__/architecture-failure-copy.test.ts`
+### 历史架构失败文案快照归一化规则（注释清理 #852 历史记录，原测试文件已移除）
 
-- `normalized`：与 codemod.mjs 快照同一套写法：插值和参数统一成 ⟨表达式⟩。
+- `normalized`：历史快照归一化约定：插值和参数统一记作 `⟨表达式⟩`。
 
 ### `src/services/workflows/__tests__/context-entry-parity.test.ts`
 

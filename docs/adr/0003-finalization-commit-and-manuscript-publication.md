@@ -34,7 +34,7 @@
 
 ## 已定稿章节单步重新生成后处理（2026-12-24，#1422）
 
-本节为 `#1422` 先行架构契约，紧随本 PR 的实现 PR 按此落地。
+本节记录 `#1422` 的已定稿章节单步后处理刷新契约。
 
 已定稿章节在后处理生效后单独重新生成「章节剧情要点」（`chapter_notes`）或「角色状态更新」（`character_cards`）时，已生效定稿基线与可选刷新解耦。可选刷新不新建 `trigger_source_type = 'chapter_finalize'` 的 `post_process_runs` 行，也不调用 `PostProcessRepository.markStepFailed` 把既有已通过步骤的 `post_process_steps.ok` 置回 `0`。`post_process_runs.all_critical_passed` 保持为真，不会触发 `guardChapterWriting` 阻断下一章开写。`GenerationDraftEffects.postProcessComplete` 保持已完成判定，`characterStateRetrySteps` 也不会因可选刷新失败误标批量续写的 `characterStatePending`。
 

@@ -14,7 +14,7 @@
 - `masterVisibleFields` 只取 master 检查结果里的字段：`metadata`、`content`、`compatible`、`reasons`、`suggestedStage`、`utf8Bytes`。比对的是用户能看到的判定与提示词，不比新增的附带文件字段。
 - `LegacyInstalledSkillCase.name` 既是 Skill 目录名，也是 frontmatter 里的 `name`。
 - `LegacyInstalledSkillCase.plant(directory, outside)` 在 Skill 目录里放进被引用的文件；`outside` 是 Skill 目录之外的临时目录。
-- `LEGACY_INSTALLED_SKILL_CASES` 是复审员列出的写法：Skill 目录里真有被引用的文件（旧版 `~/.vela` 迁移会原样复制，用户也可能手动放），但目录里没有安装清单。按 master，这些文件一概不读。
+- `LEGACY_INSTALLED_SKILL_CASES` 覆盖无安装清单的历史 Skill（旧版 `~/.vela` 迁移会原样复制，用户也可能手动放置）：即使目录中存在被引用的附带文件，也不得读取这些文件。
 
 ## 共享层口径（注释清理 #852 第 3 个 PR，src/shared）
 
@@ -42,7 +42,7 @@
 
 ### `src/services/agent/skill-registry.ts`
 
-- Skill 注册中心 管理所有可用的 Skill（基于 SKILL.md 的模块化知识包）。 支持： - 内置 Skill（随 Vela 发布的预设 Skill） - 用户 Skill（用户放在 ~/.vela/skills/ 下的自定义 Skill） - 项目 Skill（放在项目的 .ai-novel/skills/ 下的项目级 Skill） Skill 格式兼容 Cursor 的 SKILL.md 生态。
+- Skill 注册中心管理所有可用的 Skill（基于 SKILL.md 的模块化知识包），支持内置 Skill（随应用发布的预设 Skill）、用户 Skill（位于主进程按 `VELA_HOME` 解析的全局数据目录 `skills/` 下的自定义 Skill）和项目 Skill（位于作品目录 `.ai-novel/skills/` 下的项目级 Skill），格式兼容 Cursor 的 SKILL.md 生态。
 - 项目级 `.ai-novel/skills/<dir>/` 通过主进程 `skills:list-project` 与用户级共用同一套字节级 SHA-256 清单校验逻辑读取 `.pagekin-bundle.json` 及附带文件；清单不存在时为无清单历史兼容（`none`），仅清单损坏或清单所列附带文件缺失/哈希不符时判为 `bundle-damaged`。`LoadedSkill` 同时保留未剥离 frontmatter 的原始 `rawMarkdown` 与 `bundledFiles`，并在写入注册表前复验当前 `projectSession` 未切换。
 - `whenToUse`：使用场景（用于 Agent 自动匹配）
 - `skillId`：字段用途：skillId 是稳定的项目绑定键，按它查找，不同于可重名的 metadata name（原文：Stable project-binding key.）

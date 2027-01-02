@@ -42,11 +42,11 @@
 - `projectSession`：项目级 Skill 必须绑定其加载时的完整项目 lease。
 - 从当前项目边界内加载 Skills。 项目路径仍须通过项目会话在主进程重新校验。
 
-### `src/services/agent/tool-registry.ts`
+### 历史项目会话与工具权限约束（对应旧工具注册表，已按 [ADR-0060](0060-remove-unreachable-renderer-agent-panel.md) 移除）
 
-- `projectPath`：工具执行时冻结的来源项目路径，仅用于显示和一致性检查，不单独授予权限。
+- `projectPath`：历史工具执行时冻结的来源项目路径，仅用于显示和一致性检查，不单独授予权限。
 - `projectSession`：产物必须绑定产生时的完整项目会话；旧 lease 产物不能在重开后复用。
-- `AgentExecutionContext`：现行规则：agent 循环或直接 Tool 调用前捕获不可变的项目身份，内置项目工具必须用它而不是现查渲染端活动租约（原文：Immutable project identity captured before an agent loop or direct tool call. Built-in project tools must use this context instead of looking up a new renderer active lease while they are executing.）
+- `AgentExecutionContext`：历史规则：执行循环或直接调用前捕获不可变的项目身份，不得在执行期间现查渲染端活动租约（原文：Immutable project identity captured before an agent loop or direct tool call. Built-in project tools must use this context instead of looking up a new renderer active lease while they are executing.）。
 
 ### `src/services/generation/generation-runtime.ts`
 

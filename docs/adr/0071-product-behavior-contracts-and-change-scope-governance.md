@@ -28,5 +28,5 @@
 
 ## 后果
 
-- 后续波次（Wave 1B）只需在 `contracts/product/` 与 `test/product-contracts/` 新增四项核心历史事故契约与回放测试，即可立即受到 CI 受信任基线保护。
+- Wave 1B 的四项核心产品契约（[`finalization-recovery.json`](../../contracts/product/finalization-recovery.json)、[`generation-progress.json`](../../contracts/product/generation-progress.json)、[`import-recovery.json`](../../contracts/product/import-recovery.json)、[`knowledge-semantic-search.json`](../../contracts/product/knowledge-semantic-search.json)）及其回放测试（位于 `test/product-contracts/`）现已落地并接入产品契约校验。
 - 任何超规模 PR、跨领域混改 PR、顺带修改受保护工作流或弱化既有受保护测试的 PR 都会在 CI 阶段被自动拦截，并给出明确的拆分或迁移指引，不再把技术正确性负担转嫁给维护者。

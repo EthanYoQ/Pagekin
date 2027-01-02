@@ -400,7 +400,7 @@
 - 绑定了材料、一次请求都没发出过的修稿，续跑时用 `generation:restart` 重开一次并取消原来那次。主进程要求首个请求与冻结的哈希一致，接着跑旧运行就只能发带路径的旧提示词。它还没有生成任何内容，重开不会丢东西。
 - 删除条件：不再支持续跑 v1.5.5 及更早版本开跑的修稿时，一并删掉：`render` 和 `compose` 的 `legacyInfo` 参数；`generateAndCommit` 里用旧写法重建的分支；`ReviewRevisionCommand` 里改用 `restartHandle` 的判断；恢复信息里的 `boundPrompt`；`refine-prompt-local-path.test.ts` 里 v1.5.5 的用例。
 
-### `src/services/workflows/commands/refinement-completeness.ts`
+### `src/shared/refinement-completeness.ts`
 
 - `assertMateriallyCompleteRevision`：渲染命令与主进程恢复提交共用完整性门禁，恢复的 stop 不再走续写循环，仍须机械校验。（原文：The one acceptance gate for a revision candidate, shared by the renderer command and the main-process recovery/commit. A `stop` finish reason does not prove the text is complete, and a recovered `stop` composition never re-enters the bounded-completion loop, so the mechanical integrity check runs here too.）
 

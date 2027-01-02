@@ -386,9 +386,9 @@
 
 - `settled`：IPC 调用 reject（主进程没回话）时当作一次失败，原文可能带本机路径，不给作者看。
 
-### `src/services/workflows/__tests__/architecture-failure-copy.test.ts`
+### 历史架构失败文案比较规则（注释清理 #852 历史记录，原测试文件已移除）
 
-- 除了快照里登记的整句展开（restructured）和改写（reworded），其余失败说明都和 master 一字不差。
+- 历史文案重构核对规则：除明确登记为整句展开（`restructured`）或改写（`reworded`）的条目外，其余失败说明保持既有面向作者的语义与措辞稳定。
 
 ### `src/services/workflows/__tests__/cancel-window-wrappers.test.ts`
 
@@ -457,7 +457,7 @@
 
 - `assertImportCompletionNotStopped`：导入的单次调用（global、style）在请求进行中用完活动时长或写入失败时，回执带 ROOT_BUDGET_EXHAUSTED 或 GENERATION_STORAGE_FAILED： 换成对应说明，码只进诊断日志。
 
-### `src/services/workflows/commands/refinement-completeness.ts`
+### `src/shared/refinement-completeness.ts`
 
 - `MATERIALLY_SHORT`：主进程也会走这里，取不到界面语言：消息按运行语言写给日志，作者看到的说明由显示处按 failure 重新渲染。
 

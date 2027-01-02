@@ -20,7 +20,7 @@ database.ts、migrations/、repositories/ 及 services/ 下的 SQLite 迁移、�
 
 ### `electron/database.ts`
 
-- Vela SQLite 数据库服务 — 主进程使用 负责 SQLite 实例的连接、生命周期与建表。 具体业务逻辑由 /repositories 提供。
+- 作品 SQLite 存储服务 — 主进程使用 负责 SQLite 实例的连接、生命周期与建表。 具体业务逻辑由 /repositories 提供。
 
 ### `electron/migrations/__tests__/m07-installed-lane.test.ts`
 

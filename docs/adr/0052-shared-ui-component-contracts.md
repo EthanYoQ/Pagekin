@@ -112,7 +112,7 @@
 
 ### `src/components/ui/Icon.tsx`
 
-- `LucideProps`：Vela Icon 组件 统一 lucide-react 图标封装，提供标准化的尺寸系统。 图标尺寸规范： - 12px: 状态栏、徽章指示器 - 14px: 按钮图标前缀、树形项目图标 - 16px: 菜单项图标 - 18px: 工具窗口栏图标 - 22px: 活动栏图标 用法： import { Icon } from '@/components/ui/Icon' import { Sparkles } from 'lucide-react' <Icon icon={Sparkles} size={14} /> <Icon icon={Settings} size={18} />
+- `LucideProps`：Icon 组件，统一 lucide-react 图标封装，提供标准化的尺寸系统。 图标尺寸规范： - 12px: 状态栏、徽章指示器 - 14px: 按钮图标前缀、树形项目图标 - 16px: 菜单项图标 - 18px: 工具窗口栏图标 - 22px: 活动栏图标 用法： import { Icon } from '@/components/ui/Icon' import { Sparkles } from 'lucide-react' <Icon icon={Sparkles} size={14} /> <Icon icon={Settings} size={18} />
 
 ### `src/components/ui/InkPrompt.tsx`
 
@@ -176,7 +176,7 @@
 
 ### `src/components/ui/Tooltip.tsx`
 
-- Vela Tooltip 组件 基于 @radix-ui/react-tooltip 封装，自动适配深色/浅色主题。 深色主题下显示浅色 Tooltip，浅色主题下显示深色 Tooltip。 用法： import { Tooltip, TooltipProvider, TooltipTrigger, TooltipContent } from '@/components/ui/Tooltip' <TooltipProvider> <Tooltip> <TooltipTrigger asChild> <button>悬停查看</button> </TooltipTrigger> <TooltipContent>提示文字</TooltipContent> </Tooltip> </TooltipProvider>
+- Tooltip 组件，基于 @radix-ui/react-tooltip 封装，自动适配深色/浅色主题。 深色主题下显示浅色 Tooltip，浅色主题下显示深色 Tooltip。 用法： import { Tooltip, TooltipProvider, TooltipTrigger, TooltipContent } from '@/components/ui/Tooltip' <TooltipProvider> <Tooltip> <TooltipTrigger asChild> <button>悬停查看</button> </TooltipTrigger> <TooltipContent>提示文字</TooltipContent> </Tooltip> </TooltipProvider>
 - `TooltipProvider`：全局 Provider（建议在 App.tsx 包裹一次即可）
 
 ### `src/components/ui/focus-return.ts`

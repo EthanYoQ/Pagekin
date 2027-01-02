@@ -58,11 +58,11 @@
 
 - 绑定报错按界面语言说明；下面的断言按英文界面写。
 
-### `src/services/agent/tool-registry.ts`
+### 历史助手对话的语言冻结语义（对应旧工具注册表，已按 [ADR-0060](0060-remove-unreachable-renderer-agent-panel.md) 移除）
 
-- `uiLocale`：现行规则：整轮 Agent 对话冻结可见的界面语言（原文：Visible interface language frozen for this complete Agent turn.）
-- `interfaceLocale`：查报错目录用的界面语言，与 uiLocale 同时冻结。
-- `writingLanguage`：现行规则：整轮 Agent 对话冻结面向模型的写作语言（原文：Model-facing language frozen for this complete Agent turn.）
+- `uiLocale`：历史规则：整轮对话冻结可见的界面语言，与项目写作语言相互独立（原文：Visible interface language frozen for this complete Agent turn.）。
+- `interfaceLocale`：查报错目录用的界面语言，与 `uiLocale` 同时冻结。
+- `writingLanguage`：历史规则：整轮对话冻结面向模型的写作语言，不受应用界面语言切换影响（原文：Model-facing language frozen for this complete Agent turn.）。
 
 ### `src/services/project-clear-service.ts`
 

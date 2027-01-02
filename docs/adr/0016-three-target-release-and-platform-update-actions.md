@@ -1,6 +1,6 @@
 # 三目标正式发布与平台更新动作
 
-正式 GitHub Release 从同一个冻结源码 SHA 提升 Windows x64、macOS ARM64 和 macOS x64 三个资格产物。每个目标先在 GitHub Actions 独立构建和验收，正式发布只能提升已验证的同字节产物；本机不得替代云端资格构建或上传官方安装包。精确工作流、资产名称、保留期、验收回执和签名披露由 [`.release/release-profile.json`](../../.release/release-profile.json) 维护。
+正式 GitHub Release 从同一个冻结源码 SHA 提升 Windows x64、macOS ARM64 和 macOS x64 三个资格产物（取代 [ADR-0006](0006-unified-cross-platform-github-release.md) 的双平台发布范围）。每个目标先在 GitHub Actions 独立构建和验收，正式发布只能提升已验证的同字节产物；本机不得替代云端资格构建或上传官方安装包。精确工作流、资产名称、保留期、验收回执和签名披露由 [`.release/release-profile.json`](../../.release/release-profile.json) 维护。
 
 Windows 和 macOS 共享 GitHub 最新正式 Release 作为版本源，但执行不同更新动作。Windows 发现新版后只进入可用状态，用户明确点击下载才启动后台下载；下载完成后继续使用未保存内容、运行中任务和重启安装保护。macOS 只显示新版提醒并打开固定的官方最新 Release 页面，不在应用内下载、替换或安装程序，也不接收远端提供的任意跳转地址。Linux 不检查更新，设置页只提示到 GitHub 下载页下载新版 deb 覆盖安装（2026-12-13，#1241）。
 
@@ -12,7 +12,7 @@ Linux 预览版不在三个目标里，单独追加到已发布的最新正式�
 
 ### `src/shared/ipc-channels.ts`
 
-- `updatePreferences`：更新检查和提醒延后的本机偏好，持久化到 ~/.vela/config.json。
+- `updatePreferences`：更新检查和提醒延后的本机偏好，写入由全局数据目录解析的 `GLOBAL_CONFIG_PATH`（见 `electron/services/app-data-locator.ts`）。
 
 ### `src/shared/update-types.ts`
 
@@ -80,6 +80,10 @@ Linux 预览版不在三个目标里，单独追加到已发布的最新正式�
 ### `electron/services/github-release-update-backend.ts`
 
 - `createGitHubReleaseUpdateBackend`：macOS 更新检查只取 GitHub 元数据，打开固定下载页面是另一个主进程动作。（原文：macOS uses GitHub metadata only; opening the fixed download page is a separate main-process action.）
+
+### `electron/services/single-instance-runtime.ts`
+
+- `configureSingleInstanceRuntime`：普通交互启动采用单实例模式，第二实例必须在任何启动工作开始前退出；非交互发布资格验证进程可绕过普通交互单实例锁，以便不同架构的资格冒烟作业独立并行执行（承接自 [ADR-0006](0006-unified-cross-platform-github-release.md)；资格验证的显式启用、令牌匹配、stdout 与临时项目安全边界见 [ADR-0033](0033-release-qualification-and-promotion-scripts.md)）。
 
 ### `electron/services/update-preferences-store.ts`
 
