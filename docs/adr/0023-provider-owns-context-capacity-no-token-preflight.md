@@ -2,6 +2,8 @@
 
 2026-10-25 由维护者决定（讨论区 #77）：生成不再用我们自己的 token 估算卡住请求，长度只靠写进提示词的软性字数引导。账本照常记账，只去掉拒绝。
 
+> 后续修订见 [ADR-0028](0028-execution-follows-the-resolved-context-window.md)。决定 2 中关于上下文窗口不收窄输出上限的条款已经修订。输入估计及根账剩余额度的约束按后续决定核对。
+
 ## 背景
 
 讨论区 #77 的作者用 DeepSeek 官方 deepseek-v4-flash，在模型设置里把上下文窗口填成 65,536。第 9 章写稿的首个请求在发送前就报 `TASK_BUDGET_CAPACITY_CONFLICT`。

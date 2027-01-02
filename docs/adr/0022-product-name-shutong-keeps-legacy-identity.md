@@ -101,13 +101,13 @@ exe 和 `.app` 使用中文名已在 1.3.0 及更早版本中经过验证（`AI�
 
 ### `src/services/prompt-templates.ts`
 
-- `saveCustomPrompt`：保存全局自定义 Prompt 到 ~/.vela/prompts/
-- `saveProjectCustomPrompt`：保存项目级自定义 Prompt 到 {projectPath}/.vela/prompts/
+- `saveCustomPrompt`：保存全局自定义 Prompt 到 `VELA_HOME/prompts/`（由主进程解析的规范全局数据目录）
+- `saveProjectCustomPrompt`：保存项目级自定义 Prompt 到 `<projectPath>/.ai-novel/prompts/`
 
 ### `src/stores/llm-store.ts`
 
-- `setDefaultModel`：设置默认生成模型（持久化到 ~/.vela/config.json）
-- `setDefaultEmbeddingModel`：设置默认向量模型（持久化到 ~/.vela/config.json）
+- `setDefaultModel`：设置默认生成模型 ID（持久化到 `GLOBAL_CONFIG_PATH`）
+- `setDefaultEmbeddingModel`：设置默认向量模型 ID（持久化到 `GLOBAL_CONFIG_PATH`）
 
 ## 主进程口径（注释清理 #852 第 6 个 PR，electron）
 

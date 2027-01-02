@@ -20,9 +20,9 @@
 
 不补替代入口。生成蓝图、填充配置、启动创作、检索知识库、绑定写作技能都已有页面按钮。
 
-## 仍然成立的部分
+## 仍然成立的部分（承接 [ADR-0008](0008-agent-actions-use-domain-fact-and-workflow-seams.md) 的旧助手数据兼容义务）
 
-ADR-0008 中主进程对旧助手数据的约束继续成立，见下一节。`skill-registry` 仍被设置页与工作流的写作技能使用，保留；原本仅被 `skill-registry` 桥接写入、已无任何生产消费方的 `tool-registry.ts` 及其测试 `tool-artifact-contract.test.ts` 已于 2026-12-23（#1414）删除。
+[ADR-0008](0008-agent-actions-use-domain-fact-and-workflow-seams.md) 中主进程对旧作品助手记录、历史收据与旧产物的兼容读取与核对义务由本 ADR 承接（细目见下一节）；仍有效的工作流权威运行注册、取消检查点、来源绑定与模型授权约束归 [ADR-0059](0059-workflow-command-execution-and-recovery.md)。`skill-registry` 仍被设置页与工作流的写作技能使用，保留；原本仅被 `skill-registry` 桥接写入、已无任何生产消费方的 `tool-registry.ts` 及其测试 `tool-artifact-contract.test.ts` 已于 2026-12-23（#1414）删除。
 
 ## 2026-12-05 追加：删除面板留下的无调用方代码（#983）
 
@@ -35,8 +35,8 @@ ADR-0008 中主进程对旧助手数据的约束继续成立，见下一节。`s
 
 以下仍有调用方，保留：
 
-- `AgentGeneration.withChildEffect` 包着角色批准与草稿提交。非助手子运行直接执行；旧作品里由助手发起的子运行仍按助手会话来源核对。
-- `generation-source-binding` 对 `agentInput`、`agentContext`、`agentWorkflowRegistrationId` 的处理、`agent-generation-context.ts`，以及内置的助手身份模板。旧运行重建来源时把旧清单原样喂回再深比较，删掉会让旧运行一律判为来源已变。
-- 主进程对 `agent-round` 的拒绝守卫与账本识别。`run-olddata` 场景改为从夹具直写一条旧助手运行，验证打开这类作品不报错、运行侧页不列出、库里的对话内容不变。
+- `AgentGeneration.withChildEffect` 包着角色批准与草稿提交。非助手子运行直接执行；旧作品里由助手发起的子运行仍按助手会话来源核对，且子效果只能由主进程现有正式写入方在所属领域事务内提交，复用既有运行及尝试收据而不另设第二套预算或写入者。
+- `generation-source-binding` 对 `agentInput`（仅限内部历史准入，不接受通用 `generation:begin` 提交）、`agentContext`、`agentWorkflowRegistrationId` 的处理、`agent-generation-context.ts`（身份模板与核心设定须来自主进程取得的绑定快照，且历史生成动作不得将需确认工作流注册降级为免确认读取），以及内置的助手身份模板。旧运行重建来源时把旧清单原样喂回再深比较，删掉会让旧运行一律判为来源已变。
+- 主进程对 `agent-round` 的拒绝守卫与账本识别，以及旧账本与历史候选的只读核对边界：历史 `agentResponse` 由主进程解析作执行控制、绝不混入可见小说产物（`electron/repositories/generation-run-repository.ts`）；历史候选布局保留冻结顺序，已保存效果即便回执哈希自洽也不得移给另一候选（`electron/services/__tests__/graph-generation.test.ts`）。`run-olddata` 场景改为从夹具直写一条旧助手运行，验证打开这类作品不报错、运行侧页不列出、库里的对话内容不变。
 
 `withChildEffect` 对旧助手子运行的来源核对，现在只为已不存在的助手会话记账。删掉它会放行原先被拦下的旧恢复稿提交，属于作者可见的行为变化，另行判断。

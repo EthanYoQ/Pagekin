@@ -84,7 +84,7 @@
 
 ### `src/shared/provider-presets.ts`
 
-- 服务商预设配置 — 共享类型定义 渲染进程与主进程共同使用，持久化在 ~/.vela/provider-presets.json
+- 服务商预设配置 — 共享预设目录与类型定义，由 `src/shared/provider-presets.ts` 统一拥有并供渲染进程与主进程共同使用。
 - `capabilities`：单个模型的能力元数据，maxTokens 保持旧的输出上限（原文：Model-specific capability metadata. `maxTokens` remains the legacy output limit.）
 - `structuredOutput`：独立验证过的 JSON 模式支持，不蕴含其他特性或容量事实（原文：Independently verified JSON-mode support; does not imply other feature or capacity facts.）
 - `budgetCapabilities`：已验证的容量事实，只用于预算规划，独立于特性标志（原文：Verified capacity facts used only for budget planning, independent of feature flags.）

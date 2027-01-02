@@ -156,7 +156,7 @@
 
 ### `electron/embedding.ts`
 
-- Vela 嵌入服务 — 主进程使用 提供文本向量化能力（调用远程 Embedding API） 支持 OpenAI 和 Gemini 两种 Embedding API 注意：向量存储和检索能力已迁移至 vector-store.ts (LanceDB) 本模块仅保留 Embedding API 调用和文本分块功能
+- 嵌入服务 — 主进程使用 提供文本向量化能力（调用远程 Embedding API） 支持 OpenAI 和 Gemini 两种 Embedding API 注意：向量存储和检索能力已迁移至 vector-store.ts (LanceDB) 本模块仅保留 Embedding API 调用和文本分块功能
 - `start`：单句可能远超分块上限；强制切分，防止本地模型仍收到超长输入。
 
 ### `electron/knowledge-base.ts`

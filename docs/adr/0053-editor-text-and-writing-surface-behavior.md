@@ -133,11 +133,11 @@
 
 ### `src/components/stage/chapter/ProseDocument.tsx`
 
-- `ProseDocument`：恢复候选可以编辑，保存只写回这份候选，不会写进正式草稿（F-072）；作者确认没问题后，再从章节里另起一稿。 修稿只读：它已经合并或放弃，这里只供对照。助手按作品目录路径打开的章节、大纲文件也只读显示。
+- `ProseDocument`：恢复候选可以编辑，保存只写回这份候选，不会写进正式草稿（F-072）；作者确认没问题后，再从章节里另起一稿。修稿只读：它已经合并或放弃，这里只供对照。按作品目录路径打开的章节或大纲文件同样只读显示。
 
 ### `src/components/stage/chapter/chapter-tab-routing.ts`
 
-- `isProjectFileTab`：助手 open_editor 或产物卡按作品目录里的路径打开的章节、大纲：不是数据库资源，没有对应的纸墨页面，只读显示。
+- `isProjectFileTab`：按作品目录路径打开的章节或大纲文件（包括历史产物卡或旧路径打开的标签）：不是数据库资源，没有对应的纸墨页面，只读显示（旧助手面板入口已按 [ADR-0060](0060-remove-unreachable-renderer-agent-panel.md) 移除）。
 
 ### `src/services/workflows/commands/generate-draft.command.ts`
 
