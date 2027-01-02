@@ -97,14 +97,6 @@ export interface FinalizeOnlyParams {
   snapshot?: import('../finalization-snapshot').FinalizationSnapshot
 }
 
-export function getDraftDir(_projectPath: string, chapterNumber: number): string {
-  return `ai-novel://draft/ch${chapterNumber}`
-}
-
-export function getDraftPath(_projectPath: string, chapterNumber: number, version: number): string {
-  return `ai-novel://draft/ch${chapterNumber}/v${version}`
-}
-
 const CHAPTER_CONTEXT_READ_RESOURCE_KEYS = Object.freeze([
   workflowResourceKey('novel-config'),
   workflowResourceKey('architecture'),
