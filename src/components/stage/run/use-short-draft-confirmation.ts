@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { MainGenerationRunHandle } from '../../../services/generation/generation-runtime'
 import { ipc, onRecoveryAbandonmentChanged, type RecoveryAbandonmentChange } from '../../../services/ipc-client'
 import type { ConfirmationPauseDetail } from '../../../services/workflows/workflow-confirmation-pause'
@@ -47,157 +47,180 @@ function chapterDraftsSignature(draftsByChapter: Record<number, readonly { id: n
   return (draftsByChapter[pause.chapterNumber] ?? []).map(draft => `${draft.id}:${draft.version}:${draft.status}:${draft.wordCount ?? ''}`).join('\0')
 }
 
-let trackedTarget: TrackedTarget | null = null
-let trackedState: ConfirmationRecoveryState = 'idle'
-let trackedBatchId: string | null = null
-let trackedBatchHandle: MainGenerationRunHandle | null = null
-let requestSeq = 0
-let pendingFetchToken = 0
-let pendingFetchScheduled = false
-let pendingNotifyRecoveryOnChange = false
-let emittingPlanningRecoveryChanged = false
-let stopExternalWatchers: (() => void) | null = null
-const listeners = new Set<() => void>()
-
-function emitChange(): void {
-  for (const listener of listeners) listener()
+interface TargetTracker {
+  readonly target: TrackedTarget
+  state: ConfirmationRecoveryState
+  batchId: string | null
+  batchHandle: MainGenerationRunHandle | null
+  requestSeq: number
+  pendingFetchToken: number
+  pendingFetchScheduled: boolean
+  pendingNotifyRecoveryOnChange: boolean
+  stopExternalWatchers: (() => void) | null
+  readonly listeners: Set<() => void>
 }
 
-function setTrackedState(next: ConfirmationRecoveryState): void {
-  if (trackedState === next) return
-  trackedState = next
-  emitChange()
+const trackers = new Map<string, TargetTracker>()
+const emittingTrackers = new Set<TargetTracker>()
+
+function emitChange(tracker: TargetTracker): void {
+  for (const listener of [...tracker.listeners]) listener()
 }
 
-function notifyRecoveryChanged(session: ProjectSessionContext): void {
-  emittingPlanningRecoveryChanged = true
+function setTrackedState(tracker: TargetTracker, next: ConfirmationRecoveryState): void {
+  if (tracker.state === next) return
+  tracker.state = next
+  emitChange(tracker)
+}
+
+function notifyRecoveryChanged(tracker: TargetTracker): void {
+  emittingTrackers.add(tracker)
   try {
-    globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: session })
+    globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: tracker.target.session })
   } finally {
-    emittingPlanningRecoveryChanged = false
+    emittingTrackers.delete(tracker)
   }
 }
 
-function cancelPendingFetch(): void {
-  pendingFetchScheduled = false
-  pendingNotifyRecoveryOnChange = false
-  pendingFetchToken += 1
+function cancelPendingFetch(tracker: TargetTracker): void {
+  tracker.pendingFetchScheduled = false
+  tracker.pendingNotifyRecoveryOnChange = false
+  tracker.pendingFetchToken += 1
 }
 
-function scheduleFetch(notifyRecoveryOnChange: boolean): void {
-  if (!trackedTarget) return
-  if (pendingFetchScheduled) {
-    pendingNotifyRecoveryOnChange = pendingNotifyRecoveryOnChange || notifyRecoveryOnChange
+function isTrackerActive(tracker: TargetTracker): boolean {
+  return trackers.get(tracker.target.key) === tracker
+}
+
+function scheduleFetch(tracker: TargetTracker, notifyRecoveryOnChange: boolean): void {
+  if (!isTrackerActive(tracker)) return
+  if (tracker.pendingFetchScheduled) {
+    tracker.pendingNotifyRecoveryOnChange = tracker.pendingNotifyRecoveryOnChange || notifyRecoveryOnChange
     return
   }
-  pendingFetchScheduled = true
-  pendingNotifyRecoveryOnChange = notifyRecoveryOnChange
-  const token = ++pendingFetchToken
+  tracker.pendingFetchScheduled = true
+  tracker.pendingNotifyRecoveryOnChange = notifyRecoveryOnChange
+  const token = ++tracker.pendingFetchToken
   queueMicrotask(() => {
-    if (token !== pendingFetchToken || !pendingFetchScheduled) return
-    const notify = pendingNotifyRecoveryOnChange
-    pendingFetchScheduled = false
-    pendingNotifyRecoveryOnChange = false
-    fetchRecoveryState(notify)
+    if (token !== tracker.pendingFetchToken || !tracker.pendingFetchScheduled || !isTrackerActive(tracker)) return
+    const notify = tracker.pendingNotifyRecoveryOnChange
+    tracker.pendingFetchScheduled = false
+    tracker.pendingNotifyRecoveryOnChange = false
+    fetchRecoveryState(tracker, notify)
   })
 }
 
-function matchesTrackedBatchHandle(handle: MainGenerationRunHandle): boolean {
-  if (trackedBatchHandle) return sameRunHandle(trackedBatchHandle, handle)
-  const batchId = trackedBatchId ?? trackedTarget?.pause?.batchId
+function matchesTrackedBatchHandle(tracker: TargetTracker, handle: MainGenerationRunHandle): boolean {
+  if (tracker.batchHandle) return sameRunHandle(tracker.batchHandle, handle)
+  const batchId = tracker.batchId ?? tracker.target.pause?.batchId
   return batchId !== undefined && handle.runId === batchId
 }
 
-function handleRecoveryAbandonment(target: TrackedTarget, change: RecoveryAbandonmentChange): void {
-  if (!sameProjectSessionContext(change.projectSession, target.session)) return
+function handleRecoveryAbandonment(tracker: TargetTracker, change: RecoveryAbandonmentChange): void {
+  if (!isTrackerActive(tracker) || !sameProjectSessionContext(change.projectSession, tracker.target.session)) return
   if (change.abandoned) {
-    if (!matchesTrackedBatchHandle(change.handle)) return
-    requestSeq += 1
-    setTrackedState('inactive')
-    scheduleFetch(false)
-  } else if (matchesTrackedBatchHandle(change.handle) || trackedState === 'inactive') {
-    requestSeq += 1
-    scheduleFetch(false)
+    if (!matchesTrackedBatchHandle(tracker, change.handle)) return
+    tracker.requestSeq += 1
+    setTrackedState(tracker, 'inactive')
+    scheduleFetch(tracker, false)
+  } else if (matchesTrackedBatchHandle(tracker, change.handle) || tracker.state === 'inactive') {
+    tracker.requestSeq += 1
+    scheduleFetch(tracker, false)
   }
 }
 
-function fetchRecoveryState(notifyRecoveryOnChange: boolean): void {
-  const target = trackedTarget
-  if (!target) return
-  const seq = ++requestSeq
+function fetchRecoveryState(tracker: TargetTracker, notifyRecoveryOnChange: boolean): void {
+  if (!isTrackerActive(tracker)) return
+  const { target } = tracker
+  const seq = ++tracker.requestSeq
   void ipc.invokeWithProjectSession(target.session, 'generation:list-recovery')
     .then(list => {
-      if (seq !== requestSeq || trackedTarget?.key !== target.key) return
+      if (seq !== tracker.requestSeq || !isTrackerActive(tracker)) return
       if (!sameProjectSessionContext(target.session, projectSessionContextFromProject(useProjectStore.getState().currentProject))) return
-      const previous = trackedState
+      const previous = tracker.state
       const matched = findMatchingShortDraftRecovery(list.batches, target.pause)
       if (matched) {
-        trackedBatchId = matched.batchId
-        if (matched.rootHandle) trackedBatchHandle = matched.rootHandle
-        setTrackedState('active')
-        if (previous === 'inactive' && notifyRecoveryOnChange) notifyRecoveryChanged(target.session)
+        tracker.batchId = matched.batchId
+        if (matched.rootHandle) tracker.batchHandle = matched.rootHandle
+        setTrackedState(tracker, 'active')
+        if (previous === 'inactive' && notifyRecoveryOnChange) notifyRecoveryChanged(tracker)
       } else if (!list.partial) {
-        setTrackedState('inactive')
-        if (previous === 'active' && notifyRecoveryOnChange) notifyRecoveryChanged(target.session)
+        setTrackedState(tracker, 'inactive')
+        if (previous === 'active' && notifyRecoveryOnChange) notifyRecoveryChanged(tracker)
       } else if (previous === 'loading') {
-        setTrackedState('inactive')
+        setTrackedState(tracker, 'inactive')
       }
     })
     .catch(() => {
-      if (seq === requestSeq && trackedTarget?.key === target.key && trackedState === 'loading') setTrackedState('inactive')
+      if (seq === tracker.requestSeq && isTrackerActive(tracker) && tracker.state === 'loading') setTrackedState(tracker, 'inactive')
     })
 }
 
-function attachExternalWatchers(target: TrackedTarget): () => void {
+function attachExternalWatchers(tracker: TargetTracker): () => void {
+  const { target } = tracker
   let lastSavedSig = savedTabsSignature(useEditorStore.getState().tabs, target.session.projectPath, target.pause)
   let lastDraftsSig = chapterDraftsSignature(useDraftStore.getState().draftsByChapter, target.pause)
   const sameSession = (session: ProjectSessionContext) => sameProjectSessionContext(session, target.session)
   const stops = [
-    onRecoveryAbandonmentChanged(change => handleRecoveryAbandonment(target, change)),
-    globalEventBus.on('PLANNING_RECOVERY_CHANGED', ({ projectSession }) => { if (!emittingPlanningRecoveryChanged && sameSession(projectSession)) scheduleFetch(false) }),
-    globalEventBus.on('EDITOR_RECOVERY_DELIVERED', ({ projectSession }) => { if (sameSession(projectSession)) scheduleFetch(false) }),
-    globalEventBus.on('FINALIZE_COMPLETE', ({ projectSession, chapterNumber }) => { if (sameSession(projectSession) && (!target.pause || target.pause.chapterNumber === chapterNumber)) scheduleFetch(true) }),
-    globalEventBus.on('CHAPTER_DELETION_UPDATED', ({ projectSession }) => { if (sameSession(projectSession)) scheduleFetch(true) }),
-    globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => { if (sameSession(projectSession) && (resources.includes('drafts') || resources.includes('all'))) scheduleFetch(true) }),
+    onRecoveryAbandonmentChanged(change => handleRecoveryAbandonment(tracker, change)),
+    globalEventBus.on('PLANNING_RECOVERY_CHANGED', ({ projectSession }) => { if (!emittingTrackers.has(tracker) && sameSession(projectSession)) scheduleFetch(tracker, false) }),
+    globalEventBus.on('EDITOR_RECOVERY_DELIVERED', ({ projectSession }) => { if (sameSession(projectSession)) scheduleFetch(tracker, false) }),
+    globalEventBus.on('FINALIZE_COMPLETE', ({ projectSession, chapterNumber }) => { if (sameSession(projectSession) && (!target.pause || target.pause.chapterNumber === chapterNumber)) scheduleFetch(tracker, true) }),
+    globalEventBus.on('CHAPTER_DELETION_UPDATED', ({ projectSession }) => { if (sameSession(projectSession)) scheduleFetch(tracker, true) }),
+    globalEventBus.on('REFRESH_RESOURCE', ({ projectSession, resources }) => { if (sameSession(projectSession) && (resources.includes('drafts') || resources.includes('all'))) scheduleFetch(tracker, true) }),
     useEditorStore.subscribe(state => {
       const nextSig = savedTabsSignature(state.tabs, target.session.projectPath, target.pause)
-      if (nextSig !== lastSavedSig) { lastSavedSig = nextSig; scheduleFetch(true) }
+      if (nextSig !== lastSavedSig) { lastSavedSig = nextSig; scheduleFetch(tracker, true) }
     }),
     useDraftStore.subscribe(state => {
       if (!sameProjectSessionContext(state.dataProjectSession, target.session)) return
       const nextSig = chapterDraftsSignature(state.draftsByChapter, target.pause)
-      if (nextSig !== lastDraftsSig) { lastDraftsSig = nextSig; scheduleFetch(true) }
+      if (nextSig !== lastDraftsSig) { lastDraftsSig = nextSig; scheduleFetch(tracker, true) }
     }),
   ]
   return () => { for (const stop of stops) stop() }
 }
 
-function resetTracker(): void {
-  stopExternalWatchers?.()
-  stopExternalWatchers = null
-  cancelPendingFetch()
-  trackedTarget = null
-  trackedState = 'idle'
-  trackedBatchId = null
-  trackedBatchHandle = null
-  requestSeq += 1
+function disposeTracker(tracker: TargetTracker): void {
+  tracker.stopExternalWatchers?.()
+  tracker.stopExternalWatchers = null
+  cancelPendingFetch(tracker)
+  tracker.requestSeq += 1
+  if (trackers.get(tracker.target.key) === tracker) trackers.delete(tracker.target.key)
 }
 
-function activateTarget(target: TrackedTarget): void {
-  if (trackedTarget?.key === target.key) return
-  stopExternalWatchers?.()
-  cancelPendingFetch()
-  trackedTarget = target
-  trackedState = 'loading'
-  trackedBatchId = null
-  trackedBatchHandle = null
-  stopExternalWatchers = attachExternalWatchers(target)
-  emitChange()
-  fetchRecoveryState(false)
+function subscribeTracker(target: TrackedTarget, listener: () => void): () => void {
+  let tracker = trackers.get(target.key)
+  let created = false
+  if (!tracker) {
+    tracker = {
+      target,
+      state: 'loading',
+      batchId: null,
+      batchHandle: null,
+      requestSeq: 0,
+      pendingFetchToken: 0,
+      pendingFetchScheduled: false,
+      pendingNotifyRecoveryOnChange: false,
+      stopExternalWatchers: null,
+      listeners: new Set(),
+    }
+    trackers.set(target.key, tracker)
+    created = true
+  }
+  tracker.listeners.add(listener)
+  if (created) {
+    tracker.stopExternalWatchers = attachExternalWatchers(tracker)
+    fetchRecoveryState(tracker, false)
+  }
+  return () => {
+    tracker.listeners.delete(listener)
+    if (tracker.listeners.size === 0) disposeTracker(tracker)
+  }
 }
 
 export function refreshShortDraftConfirmation(): void {
-  if (trackedTarget) scheduleFetch(false)
+  for (const tracker of trackers.values()) scheduleFetch(tracker, false)
 }
 
 export function useShortDraftConfirmationState(run: WorkflowRun | undefined): ConfirmationRecoveryState {
@@ -226,19 +249,15 @@ export function useShortDraftConfirmationState(run: WorkflowRun | undefined): Co
     }
   }, [projectId, leaseId, projectPath, runId, runProjectPath, runCompletedAt, pauseChapterNumber, pauseBatchId, pauseDraftId])
 
-  const [, setTick] = useState(0)
-
-  useEffect(() => {
-    if (!target) return
-    const listener = () => setTick(value => value + 1)
-    listeners.add(listener)
-    activateTarget(target)
-    return () => {
-      listeners.delete(listener)
-      if (listeners.size === 0) resetTracker()
-    }
+  const subscribe = useCallback((listener: () => void) => {
+    if (!target) return () => {}
+    return subscribeTracker(target, listener)
   }, [target])
 
-  if (!target) return 'idle'
-  return trackedTarget?.key === target.key ? trackedState : 'loading'
+  const getSnapshot = useCallback((): ConfirmationRecoveryState => {
+    if (!target) return 'idle'
+    return trackers.get(target.key)?.state ?? 'loading'
+  }, [target])
+
+  return useSyncExternalStore(subscribe, getSnapshot)
 }

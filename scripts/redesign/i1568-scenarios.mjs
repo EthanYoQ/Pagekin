@@ -84,6 +84,7 @@ export const I1568_SCENARIOS = {
       await dialog.getByTestId('import-step-next').click()
       await dialog.getByTestId('import-target-current').click()
 
+      const estimate = dialog.getByTestId('reference-cost-estimate')
       await app.evaluate(({ dialog: electronDialog }, selected) => {
         globalThis.__i1568OpenDialog = electronDialog.showOpenDialog
         electronDialog.showOpenDialog = async () => ({ canceled: false, filePaths: selected })
@@ -91,6 +92,7 @@ export const I1568_SCENARIOS = {
 
       try {
         await dialog.getByTestId('import-source-choose').click()
+        await estimate.waitFor({ state: 'visible', timeout: 30_000 })
       } finally {
         await app.evaluate(({ dialog: electronDialog }) => {
           if (globalThis.__i1568OpenDialog) {
@@ -99,9 +101,6 @@ export const I1568_SCENARIOS = {
           }
         })
       }
-
-      const estimate = dialog.getByTestId('reference-cost-estimate')
-      await estimate.waitFor({ state: 'visible', timeout: 30_000 })
       const footerMetrics = await estimate.evaluate((note) => {
         const footer = note.closest('.pi-dialog-foot')
         if (!footer) throw new Error('Missing .pi-dialog-foot')

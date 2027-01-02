@@ -9,7 +9,7 @@ import {
   type FinalizationGenerationSlot,
   type FinalizationGenerationRecovery,
 } from '../shared/finalization-generation'
-import type { FinalizedCharacterContext } from '../shared/finalized-continuity'
+import { isFinalizedCharacterContext } from '../shared/finalized-continuity'
 import { FINALIZATION_CONTENT_FILTERED, FINALIZATION_REQUEST_REJECTED } from '../shared/finalization-step-error'
 import type { FinalizedCharacterArtifact } from '../shared/finalized-character-generation'
 import type { MainGenerationRunHandle } from './generation/generation-runtime'
@@ -29,18 +29,6 @@ export interface RunFinalizationGenerationOptions {
   onHandle?: (handle: MainGenerationRunHandle, modelId: string) => void
 }
 
-function isCharacterContextSnapshot(value: unknown): value is FinalizedCharacterContext {
-  if (!value || typeof value !== 'object') return false
-  const candidate = value as Record<string, unknown>
-  const source = candidate.source
-  return typeof candidate.content === 'string'
-    && Array.isArray(candidate.characters)
-    && (candidate.identityStatus === 'bound' || candidate.identityStatus === 'legacy')
-    && Boolean(source)
-    && typeof source === 'object'
-    && typeof (source as Record<string, unknown>).chapterNumber === 'number'
-}
-
 function canReuseExistingModel(existing: FinalizationGenerationRecovery): boolean {
   if (existing.attemptCount <= 0) return false
   if (existing.view.status === 'cancelled' || existing.sourceStatus !== 'current') return false
@@ -50,7 +38,7 @@ function canReuseExistingModel(existing: FinalizationGenerationRecovery): boolea
   if (!hasReusableFinalizationCandidate(existing)) return false
   if (existing.context.slot.stepKey === 'character_cards') {
     const rawIdentity: unknown = existing.context.identity
-    if (isCharacterContextSnapshot(rawIdentity)) {
+    if (isFinalizedCharacterContext(rawIdentity)) {
       const latestCandidate = latestFinalizationCandidate(existing.view)
       if (!latestCandidate || characterContractFailure(latestCandidate.text, rawIdentity)) {
         return false

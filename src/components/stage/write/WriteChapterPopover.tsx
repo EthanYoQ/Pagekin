@@ -95,9 +95,9 @@ export default function WriteChapterPopover({ chapterNumber, blueprint, label, a
   }, [disabled, open, close, cancelProcessing])
 
   useEffect(() => {
-    if (writeRequest?.chapterNumber !== chapterNumber) return
+    if (writeRequest?.chapterNumber !== chapterNumber || disabled) return
     useStageStore.setState({ writeRequest: null })
-    if (!disabled) show()
+    show()
   }, [writeRequest, chapterNumber, disabled, show])
 
   useEffect(() => {

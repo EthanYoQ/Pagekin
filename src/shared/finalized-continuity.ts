@@ -284,11 +284,18 @@ export interface FinalizedCharacterStateCommitReceipt {
   keyItemsRecheckNotices?: KeyItemsReplayNotice[]
 }
 
-export type FinalizedCharacterValidationErrorCode =
-  | 'FINALIZED_CHARACTER_UPDATES_INVALID' | 'FINALIZED_CHARACTER_UPDATE_INVALID'
-  | 'FINALIZED_CHARACTER_EVIDENCE_MISSING' | 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE'
-  | 'FINALIZED_CHARACTER_EVIDENCE_INVALID' | 'FINALIZED_CHARACTER_FIELD_INVALID'
-  | 'FINALIZED_CHARACTER_IDENTITY_REQUIRED' | 'FINALIZED_CHARACTER_DUPLICATE_ID'
+export const CHARACTER_STATE_VALIDATION_ERROR_CODES = [
+  'FINALIZED_CHARACTER_UPDATES_INVALID',
+  'FINALIZED_CHARACTER_UPDATE_INVALID',
+  'FINALIZED_CHARACTER_EVIDENCE_MISSING',
+  'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
+  'FINALIZED_CHARACTER_EVIDENCE_INVALID',
+  'FINALIZED_CHARACTER_FIELD_INVALID',
+  'FINALIZED_CHARACTER_IDENTITY_REQUIRED',
+  'FINALIZED_CHARACTER_DUPLICATE_ID',
+] as const
+
+export type FinalizedCharacterValidationErrorCode = typeof CHARACTER_STATE_VALIDATION_ERROR_CODES[number]
 
 export type FinalizedCharacterRejectionReasonKind =
   | 'updates-invalid' | 'update-invalid' | 'evidence-missing' | 'no-exact-match'
@@ -337,6 +344,15 @@ export function getFinalizedCharacterRejectedUpdates(error: unknown): readonly F
 }
 
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+
+export function isFinalizedCharacterContext(value: unknown): value is FinalizedCharacterContext {
+  if (!record(value)) return false
+  return typeof value.content === 'string'
+    && Array.isArray(value.characters)
+    && (value.identityStatus === 'bound' || value.identityStatus === 'legacy')
+    && record(value.source)
+    && typeof value.source.chapterNumber === 'number'
+}
 const EVIDENCE_PUNCT_MAP: Readonly<Record<string, string>> = {
   '“': '"', '”': '"', '"': '"', '「': '"', '」': '"', '『': '"', '』': '"',
   '‘': "'", '’': "'", "'": "'", '，': ',', ',': ',', '。': '.', '.': '.',

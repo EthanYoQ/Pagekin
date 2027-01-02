@@ -156,17 +156,24 @@ function releaseOp(key: string | null, opToken: number): void {
   if (listeners.size === 0) resetStore()
 }
 
-async function markPostProcessCharacterStepOkIfFailed(session: ProjectSessionContext, chapterNumber: number): Promise<boolean> {
+type PostProcessStepSyncResult = 'synced' | 'failed' | 'stale-session'
+
+async function markPostProcessCharacterStepOkIfFailed(session: ProjectSessionContext, chapterNumber: number): Promise<PostProcessStepSyncResult> {
   try {
     const latestRun = await ipc.invokeWithProjectSession(session, 'db:post-process-get-latest-run', 'chapter_finalize', String(chapterNumber), session.projectPath)
-    if (!latestRun || !isProjectSessionCurrent(session)) return true
+    if (!isProjectSessionCurrent(session)) return 'stale-session'
+    if (!latestRun) return 'synced'
     const steps = await ipc.invokeWithProjectSession(session, 'db:post-process-get-steps', latestRun.id, session.projectPath)
-    if (!Array.isArray(steps)) return false
+    if (!isProjectSessionCurrent(session)) return 'stale-session'
+    if (!Array.isArray(steps)) return 'failed'
     const cardStep = steps.find(step => step.stepKey === 'character_cards')
-    if (!cardStep || cardStep.ok) return true
+    if (!cardStep || cardStep.ok) return 'synced'
     const res = await ipc.invokeWithProjectSession(session, 'db:post-process-mark-step-ok', latestRun.id, 'character_cards', session.projectPath)
-    return Boolean(res?.success)
-  } catch { return false }
+    if (!isProjectSessionCurrent(session)) return 'stale-session'
+    return res?.success ? 'synced' : 'failed'
+  } catch {
+    return isProjectSessionCurrent(session) ? 'failed' : 'stale-session'
+  }
 }
 
 type ChapterRepairOutcome =
@@ -176,8 +183,9 @@ type ChapterRepairOutcome =
 async function executeChapterRepair(record: FinalizedCharacterRepairRecord, session: ProjectSessionContext, overrideModelId: string, text: LocalizedText): Promise<ChapterRepairOutcome> {
   const sourceRead = await ipc.invokeWithProjectSession(session, 'db:continuity-read-source', record.draftId, session.projectPath)
   if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
-  if (sourceRead.status !== 'valid' || sourceRead.snapshot.source.finalizationId !== record.finalizationId) {
-    await fetchRepairs(session); return { kind: 'stale-source' }
+  if (!sourceRead || sourceRead.status !== 'valid' || sourceRead.snapshot.source.finalizationId !== record.finalizationId) {
+    await fetchRepairs(session)
+    return isProjectSessionCurrent(session) ? { kind: 'stale-source' } : { kind: 'stale-session' }
   }
   const finalizedSource = sourceRead.snapshot.source
   let effect: Awaited<ReturnType<typeof runFinalizationGeneration>>
@@ -192,14 +200,19 @@ async function executeChapterRepair(record: FinalizedCharacterRepairRecord, sess
     const validationCode = whitelistedCharacterValidationCode(error)
     if (!validationCode) throw error
     const details = await recordCharacterFailedRepair(session, finalizedSource, record.chapterTitle, validationCode, text, record)
+    if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
     emitRepairUpdated(session, record.chapterNumber)
     await fetchRepairs(session)
+    if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
     return { kind: 'validation-failed', code: validationCode, summary: details.summary }
   }
   if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
-  const stepSynced = await markPostProcessCharacterStepOkIfFailed(session, record.chapterNumber)
+  const stepSync = await markPostProcessCharacterStepOkIfFailed(session, record.chapterNumber)
+  if (stepSync === 'stale-session' || !isProjectSessionCurrent(session)) return { kind: 'stale-session' }
   emitRepairUpdated(session, record.chapterNumber)
   await fetchRepairs(session)
+  if (!isProjectSessionCurrent(session)) return { kind: 'stale-session' }
+  const stepSynced = stepSync === 'synced'
   return effect.stepKey === 'character_cards' && effect.partialRepair
     ? { kind: 'partial', failedCount: effect.partialRepair.failedCount, stepSynced }
     : { kind: 'repaired', stepSynced }
@@ -214,7 +227,7 @@ async function repairOne(record: FinalizedCharacterRepairRecord): Promise<void> 
   if (!op) return
   try {
     const outcome = await executeChapterRepair(record, op.session, overrideModelId, op.text)
-    if (outcome.kind === 'stale-session') return
+    if (outcome.kind === 'stale-session' || !isProjectSessionCurrent(op.session)) return
     if (outcome.kind === 'repaired') {
       if (outcome.stepSynced) toast.success(op.text(`第 ${record.chapterNumber} 章角色状态已补修`, `Chapter ${record.chapterNumber} character states repaired`, `第${record.chapterNumber}章の人物状態を補修しました`))
       else toast.error(stepSyncFailCopy(record.chapterNumber, op.text))
@@ -250,7 +263,7 @@ async function repairAll(): Promise<void> {
       updateState({ activeFinalizationId: record.finalizationId, progress: { completed, total: queue.length, currentChapter: record.chapterNumber } })
       try {
         const outcome = await executeChapterRepair(record, op.session, overrideModelId, op.text)
-        if (outcome.kind === 'stale-session' || !ownsOp(op.key, op.opToken)) break
+        if (outcome.kind === 'stale-session' || !ownsOp(op.key, op.opToken) || !isProjectSessionCurrent(op.session)) break
         if (outcome.kind === 'validation-failed') {
           consecutiveFailures += 1; validationFailures.push({ chapterNumber: record.chapterNumber, summary: outcome.summary })
           if (consecutiveFailures >= REPAIR_BATCH_CIRCUIT_BREAKER_THRESHOLD) {
@@ -270,6 +283,7 @@ async function repairAll(): Promise<void> {
     }
     if (!isProjectSessionCurrent(op.session) || !ownsOp(op.key, op.opToken)) return
     const remainingList = await fetchRepairs(op.session)
+    if (!isProjectSessionCurrent(op.session) || !ownsOp(op.key, op.opToken)) return
     if (stoppedEarly) return
     if (remainingList === null) {
       toast.error(op.text('待修清单刷新失败，请重新加载确认', 'Could not refresh the repair list. Reload to verify.', '補修一覧の更新に失敗しました。再読み込みして確認してください'))
@@ -290,13 +304,14 @@ async function markHandled(record: FinalizedCharacterRepairRecord): Promise<void
   const op = beginOp({ handlingFinalizationId: record.finalizationId })
   if (!op) return
   try {
-    const stepSynced = await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)
-    if (!isProjectSessionCurrent(op.session)) return
-    if (!stepSynced) { toast.error(stepSyncFailCopy(record.chapterNumber, op.text)); return }
+    const stepSync = await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)
+    if (stepSync === 'stale-session' || !isProjectSessionCurrent(op.session)) return
+    if (stepSync === 'failed') { toast.error(stepSyncFailCopy(record.chapterNumber, op.text)); return }
     await ipc.invokeWithProjectSession(op.session, 'finalization:character-repairs-mark-handled', record.finalizationId)
     if (!isProjectSessionCurrent(op.session)) return
     emitRepairUpdated(op.session, record.chapterNumber)
     await fetchRepairs(op.session)
+    if (!isProjectSessionCurrent(op.session)) return
     toast.success(op.text(`已将第 ${record.chapterNumber} 章标记为已处理`, `Marked Chapter ${record.chapterNumber} as handled`, `第${record.chapterNumber}章を処理済みにしました`))
   } catch {
     if (isProjectSessionCurrent(op.session)) toast.error(op.text('未能标记为已处理，请重试', 'Could not mark as handled. Try again.', '処理済みにできませんでした。再試行してください'))
@@ -313,9 +328,9 @@ async function markAllHandled(): Promise<void> {
     for (const record of queue) {
       if (!ownsOp(op.key, op.opToken) || !isProjectSessionCurrent(op.session)) return
       try {
-        const stepSynced = await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)
-        if (!isProjectSessionCurrent(op.session)) return
-        if (!stepSynced) { failed += 1; continue }
+        const stepSync = await markPostProcessCharacterStepOkIfFailed(op.session, record.chapterNumber)
+        if (stepSync === 'stale-session' || !isProjectSessionCurrent(op.session)) return
+        if (stepSync === 'failed') { failed += 1; continue }
         await ipc.invokeWithProjectSession(op.session, 'finalization:character-repairs-mark-handled', record.finalizationId)
         if (!isProjectSessionCurrent(op.session)) return
         marked += 1
@@ -324,6 +339,7 @@ async function markAllHandled(): Promise<void> {
     }
     if (!isProjectSessionCurrent(op.session) || !ownsOp(op.key, op.opToken)) return
     const refreshed = await fetchRepairs(op.session)
+    if (!isProjectSessionCurrent(op.session) || !ownsOp(op.key, op.opToken)) return
     if (failed > 0 || refreshed === null) toast.error(op.text('部分章节未能完成处理，请重试', 'Some chapters could not be marked handled. Try again.', '一部の章を処理済みにできませんでした。再試行してください'))
     else toast.success(op.text(`已将 ${marked} 章全部标记为已处理`, `Marked all ${marked} ${pluralEn(marked, 'chapter')} as handled`, `${marked}章すべてを処理済みにしました`))
   } finally { releaseOp(op.key, op.opToken) }

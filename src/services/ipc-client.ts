@@ -10,6 +10,7 @@ import type {
   SaveCustomWritingSkillRequest,
   UninstallProjectWritingSkillRequest,
 } from '../shared/ipc-channels'
+import { ignoreFailureSync } from '../shared/ignore-failure'
 import { getActiveProjectSessionContext } from '../shared/project-session-context'
 import type { AiNovelAPI } from '../shared/desktop-api'
 import { receivedIpcResult } from '../i18n/app-errors'
@@ -111,7 +112,9 @@ async function invokeWithSession<C extends InvokeChannel>(
     const request = args[0] as AllInvokeChannels['generation:set-recovery-abandoned']['args'][0] | undefined
     if (request) {
       const change: RecoveryAbandonmentChange = { projectSession, handle: request.handle, abandoned: request.abandoned }
-      for (const listener of [...recoveryAbandonmentListeners]) listener(change)
+      for (const listener of [...recoveryAbandonmentListeners]) {
+        ignoreFailureSync('recovery abandonment listener failed', () => listener(change))
+      }
     }
   }
   return result

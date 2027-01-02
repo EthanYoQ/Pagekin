@@ -58,8 +58,10 @@ export default function ChapterPlan({ tab, chapterNumber, projectKey }: { tab: E
 
   const writeRequest = useStageStore(s => s.writeRequest)
   useEffect(() => {
-    if (blueprint === null && writeRequest?.chapterNumber === chapterNumber) useStageStore.setState({ writeRequest: null })
-  }, [blueprint, chapterNumber, writeRequest])
+    if ((blueprint === null || draft !== null) && writeRequest?.chapterNumber === chapterNumber) {
+      useStageStore.setState({ writeRequest: null })
+    }
+  }, [blueprint, draft, chapterNumber, writeRequest])
 
   const editBlueprint = () => openBuiltinEditor('chapter-card-editor', text('章节蓝图', 'Chapter blueprint', '章のブループリント'), 'chapter-card', undefined, chapterNumber)
   const target = wordsPerChapter && wordsPerChapter > 0 ? draftUnits.amount(wordsPerChapter) : null

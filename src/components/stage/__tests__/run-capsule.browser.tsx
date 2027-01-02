@@ -21,6 +21,7 @@ import { copyLocale } from '../../../i18n/core'
 import type { InterfaceLocale } from '../../../i18n/types'
 import { note } from '../../../shared/failure'
 import RunCapsule from '../RunCapsule'
+import { useShortDraftConfirmationState } from '../run/use-short-draft-confirmation'
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -513,5 +514,60 @@ describe('运行胶囊', () => {
   it('作者主动取消的运行不显示待确认胶囊', async () => {
     await set({ activeRuns: [], history: [run('cancel', 'cancelled')] })
     expect(capsule()).toBeNull()
+  })
+
+  it('多组件同时挂载不同短稿目标时各自独立收敛，不会互相覆盖导致永久 loading', async () => {
+    function ShortDraftProbe({ testId, targetRun }: { testId: string; targetRun: WorkflowRun }) {
+      const state = useShortDraftConfirmationState(targetRun)
+      return <span data-testid={testId}>{state}</span>
+    }
+
+    const runA = shortPausedRun('short-a', 3)
+    const runB: WorkflowRun = {
+      ...shortPausedRun('short-b', 4),
+      confirmationPause: {
+        ...shortPausedRun('short-b', 4).confirmationPause!,
+        batchId: 'batch-short-4',
+        draftId: 102,
+      },
+    }
+    recoveryBatches = [{ batchId: 'batch-short-3', shortDraftChapter: 3 }]
+
+    await act(async () => {
+      root!.render(
+        <>
+          <ShortDraftProbe testId="probe-a" targetRun={runA} />
+          <ShortDraftProbe testId="probe-b" targetRun={runB} />
+        </>,
+      )
+    })
+
+    expect(host!.querySelector('[data-testid="probe-a"]')?.textContent).toBe('active')
+    expect(host!.querySelector('[data-testid="probe-b"]')?.textContent).toBe('inactive')
+
+    recoveryBatches = [
+      { batchId: 'batch-short-3', shortDraftChapter: 3 },
+      { batchId: 'batch-short-4', shortDraftChapter: 4 },
+    ]
+    await act(async () => {
+      globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: HERE_SESSION })
+    })
+    expect(host!.querySelector('[data-testid="probe-a"]')?.textContent).toBe('active')
+    expect(host!.querySelector('[data-testid="probe-b"]')?.textContent).toBe('active')
+
+    await act(async () => { root!.render(<ShortDraftProbe testId="probe-a" targetRun={runA} />) })
+    const callsAfterUnmountB = invokeSpy.mock.calls.filter(([channel]) => channel === 'generation:list-recovery').length
+    await act(async () => {
+      globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: HERE_SESSION })
+    })
+    const callsAfterRefreshOnlyA = invokeSpy.mock.calls.filter(([channel]) => channel === 'generation:list-recovery').length
+    expect(callsAfterRefreshOnlyA - callsAfterUnmountB).toBe(1)
+
+    await act(async () => { root!.render(null) })
+    const callsAfterUnmountAll = invokeSpy.mock.calls.filter(([channel]) => channel === 'generation:list-recovery').length
+    await act(async () => {
+      globalEventBus.emit('PLANNING_RECOVERY_CHANGED', { projectSession: HERE_SESSION })
+    })
+    expect(invokeSpy.mock.calls.filter(([channel]) => channel === 'generation:list-recovery').length).toBe(callsAfterUnmountAll)
   })
 })

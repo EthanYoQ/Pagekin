@@ -4,16 +4,19 @@ import { AuthorError, note } from '../../shared/failure'
 import { truncateFinalizedCharacterRepairExcerpt, type FinalizedCharacterRepairFailedItem, type FinalizedCharacterRepairRecord } from '../../shared/finalization-character-repair'
 import { latestFinalizationCandidate } from '../../shared/finalization-generation'
 import { describeFinalizedCharacterRejectionReason, finalizationStepErrorCode } from '../../shared/finalization-step-error'
-import { parseFinalizedCharacterStateResponseWithDiagnostics, type FinalizedCharacterContext, type FinalizedCharacterValidationErrorCode, type FinalizedSourceIdentity } from '../../shared/finalized-continuity'
+import {
+  CHARACTER_STATE_VALIDATION_ERROR_CODES,
+  isFinalizedCharacterContext,
+  parseFinalizedCharacterStateResponseWithDiagnostics,
+  type FinalizedCharacterValidationErrorCode,
+  type FinalizedSourceIdentity,
+} from '../../shared/finalized-continuity'
 import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { ipc } from '../ipc-client'
 
-export const FINALIZED_CHARACTER_VALIDATION_WHITELIST: ReadonlySet<FinalizedCharacterValidationErrorCode> = new Set([
-  'FINALIZED_CHARACTER_UPDATES_INVALID', 'FINALIZED_CHARACTER_UPDATE_INVALID',
-  'FINALIZED_CHARACTER_EVIDENCE_MISSING', 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
-  'FINALIZED_CHARACTER_EVIDENCE_INVALID', 'FINALIZED_CHARACTER_FIELD_INVALID',
-  'FINALIZED_CHARACTER_IDENTITY_REQUIRED', 'FINALIZED_CHARACTER_DUPLICATE_ID',
-])
+export const FINALIZED_CHARACTER_VALIDATION_WHITELIST: ReadonlySet<FinalizedCharacterValidationErrorCode> = new Set(
+  CHARACTER_STATE_VALIDATION_ERROR_CODES,
+)
 
 export const CIRCUIT_BREAKER_FALLBACK_CODE: FinalizedCharacterValidationErrorCode = 'FINALIZED_CHARACTER_UPDATES_INVALID'
 
@@ -42,14 +45,6 @@ export function whitelistedCharacterValidationCode(error: unknown): FinalizedCha
   return null
 }
 
-function isCharacterContextSnapshot(value: unknown): value is FinalizedCharacterContext {
-  if (!value || typeof value !== 'object') return false
-  const c = value as Record<string, unknown>
-  return typeof c.content === 'string' && Array.isArray(c.characters)
-    && (c.identityStatus === 'bound' || c.identityStatus === 'legacy')
-    && Boolean(c.source) && typeof c.source === 'object' && typeof (c.source as Record<string, unknown>).chapterNumber === 'number'
-}
-
 export async function buildCharacterFailedRepairDetails(
   session: ProjectSessionContext,
   finalizedSource: FinalizedSourceIdentity,
@@ -68,7 +63,7 @@ export async function buildCharacterFailedRepairDetails(
   const candidateText = target ? latestFinalizationCandidate(target.view)?.text : undefined
   const rawExcerpt = truncateFinalizedCharacterRepairExcerpt(candidateText)
   const excerptField = rawExcerpt ? { rawExcerpt } : {}
-  if (!candidateText || !target || !isCharacterContextSnapshot(target.context.identity)) {
+  if (!candidateText || !target || !isFinalizedCharacterContext(target.context.identity)) {
     return { summary: fallbackReason, failedItems: [fallbackItem], ...excerptField, hasSealedEffect }
   }
   try {
