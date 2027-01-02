@@ -310,6 +310,83 @@ function parseDeltaScaled(raw: unknown): bigint | undefined | null {
 
 const ALLOWED_KEY_ITEM_DELTA_KEYS = new Set(['op', 'item', 'detail', 'quantity', 'delta', 'unit'])
 const UNICODE_DIGIT_PATTERN = /\p{Nd}/u
+const CN_CLAUSE_SPLIT_PATTERN = /[，,；;。！？!?\r\n]+/u
+const CN_TOTAL_EXHAUSTION_PATTERN = /(?:全部|尽数|彻底|完全|不剩|没剩|不留|没留|全无|用尽|耗尽|用光|花光|烧光|烧尽|清空|归零|全毁|全失|用完|尽失|无存|不存)/u
+const CN_NUMERAL_LEAD_CHARS = '一二两俩三四五六七八九十百千万亿壹贰叁肆伍陆柒捌玖拾'
+const CN_NUMERAL_BODY_CHARS = `${CN_NUMERAL_LEAD_CHARS}零〇`
+const CN_CARDINAL_SOURCE = `(?:零点[${CN_NUMERAL_BODY_CHARS}]+|[${CN_NUMERAL_LEAD_CHARS}][${CN_NUMERAL_BODY_CHARS}]*(?:点[${CN_NUMERAL_BODY_CHARS}]+)?(?:[余多来几])?)`
+const CN_APPROX_COUNT_SOURCE = `(?:半|[几数](?:[十百千万亿][余多来]?)?|${CN_CARDINAL_SOURCE})`
+const CN_LOSS_VERB_PREFIX_SOURCE = [
+  '(?:(?:已经|已|一口气|大约|大概|约莫|约|共计|总共|一共|共|仅|只|还|又|再)\\s*)?',
+  '(?:',
+  '(?:失去|丢失|遗失|丢掉|丢弃|消耗|耗去|耗掉|用掉|用去|服用|服下|吃掉|吃下|喝掉|喝下|花掉|花费|付出|支付|扣除|扣掉|扣去|减去|减少|给出|交出|送出|赠出|卖出|换出|使用|动用|损失|折损|损毁|毁掉|毁去|碎掉|烧掉|剩余|剩下|余下|仅剩|仅余|剩)了?',
+  '|(?:丢了|少了|缺了|掉了|用了|花了|耗了|扣了|付了|吃了|喝了|卖了|送了|换了|给了)',
+  ')\\s*',
+].join('')
+const CN_OPTIONAL_PREFIX_SOURCE = `(?:${CN_LOSS_VERB_PREFIX_SOURCE})?(?:(?:大约|大概|约莫|约|将近|近|共计|总共|一共|共|仅|只)\\s*)?`
+const CN_PARTIAL_WORD_SOURCE = '(?:一部分|一点点|一点儿|一点|一半|半数|大半|小半|过半|多半|部分|少量|少许|若干|些许|少数|一些|一批)'
+const CN_FRACTION_SOURCE = `[${CN_NUMERAL_LEAD_CHARS}][${CN_NUMERAL_BODY_CHARS}]*分之[${CN_NUMERAL_LEAD_CHARS}][${CN_NUMERAL_BODY_CHARS}]*`
+const CN_UNIT_OR_RESOURCE_SOURCE = [
+  '银两', '银子', '银币', '金币', '铜板', '铜钱', '灵石', '晶石', '元石', '信用点', '积分', '功德', '符箓', '丹药',
+  '枚', '颗', '粒', '瓶', '罐', '盒', '袋', '包', '箱', '桶', '匣', '坛', '壶', '碗', '杯',
+  '张', '页', '卷', '册', '本', '把', '根', '支', '条', '块', '片', '件', '个', '副', '双', '只', '口(?!气)', '滴',
+  '份', '组', '套', '批', '串', '束', '捆', '锭', '株', '棵', '剂', '朵',
+  '点', '元', '两', '斤', '克', '钱', '贯', '文', '成',
+  '银', '金', '符', '丹', '药', '丸', '散',
+].join('|')
+const CN_STANDALONE_QUANTITY_PATTERN = new RegExp(`^${CN_OPTIONAL_PREFIX_SOURCE}${CN_APPROX_COUNT_SOURCE}$`, 'u')
+const CN_ANCHORED_QUANTITY_PATTERN = new RegExp(
+  `^${CN_OPTIONAL_PREFIX_SOURCE}(?:${CN_PARTIAL_WORD_SOURCE}|${CN_FRACTION_SOURCE}|${CN_APPROX_COUNT_SOURCE}\\s*(?:${CN_UNIT_OR_RESOURCE_SOURCE}))(.*)$`,
+  'u',
+)
+const CN_SHORT_ITEM_TAIL_PATTERN = /^[\u3400-\u9fff]{1,8}$/u
+const CN_NARRATIVE_TAIL_PATTERN = /(?:在|被|遭|由|于|已|曾|将|却|但|而|化作|化为|化成|交由|交给|挡下|抵挡|掉进|掉入|落入|沉入|断成|断为|碎成|碎为|夺走|抢走|叼走|拿走|吞下|咬碎|劈毁|劈碎|烧毁|烧了|折断|扯断|打碎|毁掉|毁去|遗失|损毁|弃置|保管|失落|碎裂|风化|消散|破损)/u
+
+function unwrapBalancedParens(value: string): string {
+  let current = value.trim()
+  while (current) {
+    const inner = extractSingleBalancedParenGroup(current)
+    if (inner === null || inner === current) break
+    current = inner
+  }
+  return current
+}
+
+function isShortItemNameTail(rawTail: string): boolean {
+  const trimmed = rawTail.trim()
+  if (!trimmed) return true
+  const withoutParen = trimmed.replace(/\s*(?:\([^()（）]{1,12}\)|（[^()（）]{1,12}）)$/u, '').trim()
+  if (!withoutParen) return true
+  const normalized = withoutParen.startsWith('的') ? withoutParen.slice(1).trim() : withoutParen
+  if (!normalized || !CN_SHORT_ITEM_TAIL_PATTERN.test(normalized)) return false
+  return !CN_NARRATIVE_TAIL_PATTERN.test(normalized)
+}
+
+function hasAmbiguousLossQuantityClause(rawClause: string): boolean {
+  const clause = unwrapBalancedParens(rawClause)
+  if (!clause) return false
+  if (CN_TOTAL_EXHAUSTION_PATTERN.test(clause)) return false
+  if (CN_STANDALONE_QUANTITY_PATTERN.test(clause)) return true
+  const match = CN_ANCHORED_QUANTITY_PATTERN.exec(clause)
+  if (!match) return false
+  return isShortItemNameTail(match[1] ?? '')
+}
+
+function hasAmbiguousLossQuantity(text: string): boolean {
+  if (UNICODE_DIGIT_PATTERN.test(text)) return true
+  const unwrapped = unwrapBalancedParens(text)
+  if (!unwrapped) return false
+  for (const rawClause of unwrapped.split(CN_CLAUSE_SPLIT_PATTERN)) {
+    if (hasAmbiguousLossQuantityClause(rawClause)) return true
+  }
+  return false
+}
+
+const SAFE_STANDALONE_UNITS = new Set(['两', '千克'])
+
+function hasEmbeddedUnitQuantity(unit: string): boolean {
+  return !SAFE_STANDALONE_UNITS.has(unit) && hasAmbiguousLossQuantity(unit)
+}
 const isPopulatedUnknown = (value: unknown): boolean => value != null && (typeof value !== 'string' || value.trim() !== '')
 const isLegacyValidUnit = (canonical: string): boolean => [...canonical].length <= MAX_UNIT_LENGTH && LEGACY_VALID_UNIT_PATTERN.test(canonical)
 
@@ -377,7 +454,7 @@ export function parseKeyItemsDelta(
       } else if (typeof entry.detail === 'string') {
         const trimmed = entry.detail.trim()
         if (trimmed) {
-          if (rejectAmbiguousNumericLoss && UNICODE_DIGIT_PATTERN.test(trimmed)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
+          if (rejectAmbiguousNumericLoss && hasAmbiguousLossQuantity(trimmed)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].detail`, numericLossDetail)
           detail = trimmed
         }
       } else {
@@ -390,16 +467,17 @@ export function parseKeyItemsDelta(
       const canonical = canonicalizeUnit(entry.unit)
       if (canonical) {
         if (isValidUnit(canonical) || (options?.legacySealedReplay && isLegacyValidUnit(canonical))) {
+          if (rejectAmbiguousNumericLoss && hasEmbeddedUnitQuantity(canonical)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
           unit = canonical
         } else if (!FORBIDDEN_ITEM_CHARS.test(canonical) && hasBalancedDelimiters(canonical)) {
           const annotated = splitAnnotatedUnit(canonical)
           if (annotated) {
-            if (rejectAmbiguousNumericLoss && UNICODE_DIGIT_PATTERN.test(annotated.note)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
+            if (rejectAmbiguousNumericLoss && (hasEmbeddedUnitQuantity(annotated.unit) || hasAmbiguousLossQuantity(annotated.note))) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
             unit = annotated.unit
             detail = mergeDegradedUnit(detail, annotated.note)
           } else if (!hasNumericAmount) {
             const degraded = sanitizeDetail(canonical)
-            if (rejectAmbiguousNumericLoss && degraded && UNICODE_DIGIT_PATTERN.test(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
+            if (rejectAmbiguousNumericLoss && degraded && hasAmbiguousLossQuantity(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, numericLossDetail)
             if (!degraded || isNumericDetail(degraded)) failKeyItemField(updateIndex, itemIndex, `keyItemsDelta[${itemIndex}].unit`, 'invalid unit cannot be safely downgraded')
             detail = mergeDegradedUnit(detail, degraded)
           } else {

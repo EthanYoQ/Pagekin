@@ -5,6 +5,8 @@ import { createRoot, type Root } from 'react-dom/client'
 
 import { blueprintWritePrefill } from '../../../../services/chapter-write-launch'
 import { countDraftUnits } from '../../../../shared/draft-units'
+import { globalEventBus } from '../../../../shared/event-bus'
+import type { FinalizedCharacterRepairRecord } from '../../../../shared/finalization-character-repair'
 import { translate } from '../../../../i18n/core'
 import { formatResourceUri } from '../../../../shared/project-paths'
 import { toast } from '../../../ui/Toast'
@@ -536,6 +538,77 @@ describe('定稿冲突与定稿进行中', () => {
     await act(async () => confirm.element().dispatchEvent(new MouseEvent('click', { bubbles: true })))
     expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
     expect(activeTab()?.finalizationConflict).toEqual(conflict)
+  })
+
+  it('批量角色状态补修进行中：定稿入口与确认定稿按钮同步禁用，补修结束后恢复可用', async () => {
+    const draft = backend.addDraft({ status: 'revised' })
+    const repairRecord: FinalizedCharacterRepairRecord = {
+      version: 1,
+      finalizationId: 'fin-2',
+      draftId: 202,
+      chapterNumber: 2,
+      chapterTitle: '雾钟初响',
+      kind: 'partial',
+      status: 'open',
+      failureCode: 'FINALIZED_CHARACTER_EVIDENCE_NOT_UNIQUE',
+      summary: '已更新 1 位角色，另有 1 项待补修',
+      failedItems: [],
+      appliedCharacterNames: ['林舟'],
+      createdAt: '2027-01-01T00:00:00.000Z',
+      updatedAt: '2027-01-01T00:00:00.000Z',
+    }
+    let openRepairs: FinalizedCharacterRepairRecord[] = [repairRecord]
+    let releaseRepair!: () => void
+    let repairGate = new Promise<void>(resolve => { releaseRepair = resolve })
+    const baseInvoke = backend.invoke.getMockImplementation()!
+    backend.invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'generation:list-recovery') return { planning: [], editors: [], reviews: [], drafts: [], batches: [], partial: false }
+      if (channel === 'finalization:character-repairs-list') return [...openRepairs]
+      if (channel === 'db:continuity-read-source' && Number(args[0]) === repairRecord.draftId) {
+        await repairGate
+        openRepairs = []
+        return { status: 'invalid' }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    try {
+      await mount()
+      await openDraft(draft.id)
+      await act(async () => useStageStore.setState({ sheet: { kind: 'run', tab: 'active' } }))
+      const repairAllButton = page.getByRole('button', { name: '一键补修全部', exact: true })
+      const finalizeButton = page.getByRole('button', { name: '定稿', exact: true })
+      await expect.element(repairAllButton).toBeVisible()
+      await expect.element(finalizeButton).toBeEnabled()
+
+      await click('一键补修全部')
+      await expect.element(page.getByText('正在补修角色状态，完成后即可操作')).toBeVisible()
+      await expect.element(finalizeButton).toBeDisabled()
+
+      await act(async () => { releaseRepair(); await repairGate })
+      await expect.element(finalizeButton).toBeEnabled()
+
+      openRepairs = [repairRecord]
+      repairGate = new Promise<void>(resolve => { releaseRepair = resolve })
+      await act(async () => globalEventBus.emit('POST_PROCESS_UPDATED', { projectPath: SESSION.projectPath, projectSession: SESSION, scope: 'chapter_finalize:2' }))
+      await expect.element(repairAllButton).toBeVisible()
+
+      await click('定稿')
+      await expect.element(page.getByRole('dialog', { name: '定稿第 3 章？' })).toBeVisible()
+      const confirmButton = page.getByRole('button', { name: '确认定稿', exact: true })
+      await expect.element(confirmButton).toBeEnabled()
+
+      const repairBtnEl = [...host!.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === '一键补修全部')!
+      await act(async () => { repairBtnEl.click() })
+      await expect.element(confirmButton).toBeDisabled()
+      await act(async () => confirmButton.element().dispatchEvent(new MouseEvent('click', { bubbles: true })))
+      expect(useWorkflowStore.getState().startWorkflow).not.toHaveBeenCalled()
+
+      await act(async () => { releaseRepair(); await repairGate })
+      await expect.element(confirmButton).toBeEnabled()
+    } finally {
+      releaseRepair()
+    }
   })
 })
 
