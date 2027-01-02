@@ -429,7 +429,7 @@ async function vectorDimensionFromTable(table: lancedb.Table): Promise<number | 
   if (fieldDimension !== undefined) return fieldDimension
 
   if (!vectorField) return undefined
-  const rows = await table.query().select(['vector']).limit(1).toArray()
+  const rows = await table.query().where('vector IS NOT NULL').select(['vector']).limit(1).toArray()
   const vector = rows[0] && asNumberArray((rows[0] as { vector?: unknown }).vector)
   return vector?.length || undefined
 }
@@ -2344,6 +2344,7 @@ async function getDocumentsIntegrityInternal(
   let chunksTable: lancedb.Table | undefined
   let docsTable: lancedb.Table | undefined
   const openedEmbeddingTables = new Map<string, lancedb.Table>()
+  const failedEmbeddingTables = new Set<string>()
   let canonicalHasVector = false
   try {
     if (tableNames.includes(TABLE_NAME)) {
@@ -2356,7 +2357,11 @@ async function getDocumentsIntegrityInternal(
       await ensureCorpusKindColumn(docsTable)
     }
     for (const tableName of sortedEmbeddingTables) {
-      if (tableName === TABLE_NAME || !tableNames.includes(tableName)) continue
+      if (tableName === TABLE_NAME) continue
+      if (!tableNames.includes(tableName)) {
+        failedEmbeddingTables.add(tableName)
+        continue
+      }
       try {
         const table = await db.openTable(tableName)
         try {
@@ -2367,6 +2372,7 @@ async function getDocumentsIntegrityInternal(
           throw error
         }
       } catch (error) {
+        failedEmbeddingTables.add(tableName)
         console.warn(`[AI Novel VectorStore] 向量表 ${tableName} 打不开，跳过完整性检查:`, error)
       }
     }
@@ -2444,6 +2450,7 @@ async function getDocumentsIntegrityInternal(
               }
             } catch (error) {
               console.warn(`[AI Novel VectorStore] 向量表 ${tableName} 查询失败，跳过完整性检查:`, error)
+              failedEmbeddingTables.add(tableName)
               table.close()
               openedEmbeddingTables.delete(tableName)
             }
@@ -2474,6 +2481,9 @@ async function getDocumentsIntegrityInternal(
         for (const tableName of sortedEmbeddingTables) {
           const rows = embeddingRowsByTable.get(tableName)?.get(docId) ?? []
           const registered = registeredByTable.get(tableName)
+          const activeTableFailed = registered !== undefined
+            && (registered.status === 'active' || registered.generation === registry.activeGeneration)
+            && failedEmbeddingTables.has(tableName)
           const matchesCanonical = canonicalComplete
             && !!registered
             && new Set(rows.map(row => row.chunkIndex)).size === rows.length
@@ -2491,7 +2501,7 @@ async function getDocumentsIntegrityInternal(
             tableName,
             status: registered?.status ?? 'unregistered',
             chunkCount: rows.length,
-            complete: rows.length === 0 || matchesCanonical,
+            complete: !activeTableFailed && (rows.length === 0 || matchesCanonical),
           })
         }
         if (

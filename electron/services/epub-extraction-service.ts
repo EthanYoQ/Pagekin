@@ -264,20 +264,48 @@ interface ExtractedHtmlHeading {
   offset: number
 }
 
+const MAX_HEADING_CLOSE_SCAN_CHARS = 512
+const MAX_HEADING_INNER_BLOCKS = 2
+const MAX_HEADING_INNER_PARAGRAPHS = 1
+const HEADING_DISALLOWED_INNER_BLOCKS = new Set([
+  'article', 'aside', 'blockquote', 'li', 'main', 'nav', 'ol', 'pre', 'section', 'table', 'tr', 'ul',
+])
+
 function findMatchingHeadingClose(html: string, from: number, level: number): number {
+  const scanLimit = Math.min(html.length, from + MAX_HEADING_CLOSE_SCAN_CHARS)
   let cursor = from
-  while (cursor < html.length) {
+  let hasText = false
+  let blockOpens = 0
+  let paragraphOpens = 0
+  const openBlocks: string[] = []
+  while (cursor < scanLimit) {
     const open = html.indexOf('<', cursor)
-    if (open === -1) return -1
+    if (open === -1 || open > scanLimit) return -1
+    if (!hasText && html.slice(cursor, open).trim()) hasText = true
     const skipped = skipIgnoredMarkup(html, open)
     if (skipped !== undefined) { cursor = skipped; continue }
     const end = findTagEndQuoteAware(html, open + 1)
     if (end === -1) return -1
     const closing = html[open + 1] === '/'
+    const selfClosing = !closing && html.slice(open, end).trimEnd().endsWith('/')
     const tag = tagNameAt(html, open, end)
     const hMatch = /^h([1-6])$/u.exec(tag)
     if (hMatch) {
       return closing && Number(hMatch[1]) === level ? open : -1
+    }
+    if (BLOCK_TAGS.has(tag)) {
+      if (HEADING_DISALLOWED_INNER_BLOCKS.has(tag)) return -1
+      if (closing) {
+        const matchIndex = openBlocks.lastIndexOf(tag)
+        if (matchIndex === -1) return -1
+        openBlocks.length = matchIndex
+      } else if (!selfClosing) {
+        if (tag === 'p' && hasText) return -1
+        blockOpens++
+        if (tag === 'p') paragraphOpens++
+        if (blockOpens > MAX_HEADING_INNER_BLOCKS || paragraphOpens > MAX_HEADING_INNER_PARAGRAPHS) return -1
+        openBlocks.push(tag)
+      }
     }
     cursor = end + 1
   }
@@ -433,6 +461,17 @@ function splitTokens(raw?: string): string[] {
   return raw ? raw.toLowerCase().split(/\s+/u).filter(Boolean) : []
 }
 
+function localTagNameAt(html: string, start: number, end: number): string {
+  let cursor = start + 1
+  if (html[cursor] === '/') cursor++
+  let begin = cursor
+  while (cursor < end && /[A-Za-z0-9:-]/u.test(html[cursor])) {
+    if (html[cursor] === ':') begin = cursor + 1
+    cursor++
+  }
+  return html.slice(begin, cursor).toLowerCase()
+}
+
 function findMatchingElementEnd(html: string, openStart: number, targetTag: string): number {
   let depth = 0
   let cursor = openStart
@@ -441,7 +480,7 @@ function findMatchingElementEnd(html: string, openStart: number, targetTag: stri
     if (open === -1) return -1
     const end = findTagEndQuoteAware(html, open + 1)
     if (end === -1) return -1
-    const tag = tagNameAt(html, open, end)
+    const tag = localTagNameAt(html, open, end)
     if (tag === targetTag) {
       const closing = html[open + 1] === '/'
       const selfClosing = !closing && html.slice(open, end).trimEnd().endsWith('/')
@@ -459,13 +498,76 @@ function findMatchingElementEnd(html: string, openStart: number, targetTag: stri
   return -1
 }
 
+function classifyNestedTocDocument(bodyHtml: string): 'toc' | 'mixed' {
+  const beforeParts: string[] = []
+  const afterParts: string[] = []
+  let seenToc = false
+  let segmentStart = 0
+  let cursor = 0
+  while (cursor < bodyHtml.length) {
+    const open = bodyHtml.indexOf('<', cursor)
+    if (open === -1) break
+    const skipped = skipIgnoredMarkup(bodyHtml, open)
+    if (skipped !== undefined) { cursor = skipped; continue }
+    const end = findTagEndQuoteAware(bodyHtml, open + 1)
+    if (end === -1) break
+    const closing = bodyHtml[open + 1] === '/'
+    const tag = localTagNameAt(bodyHtml, open, end)
+    if (!closing && tag) {
+      const tokens = splitTokens(attributes(bodyHtml.slice(open + 1, end))['epub:type'])
+      if (tokens.includes('toc')) {
+        const closeEnd = findMatchingElementEnd(bodyHtml, open, tag)
+        if (closeEnd === -1) return 'mixed'
+        const target = seenToc ? afterParts : beforeParts
+        target.push(bodyHtml.slice(segmentStart, open))
+        seenToc = true
+        segmentStart = closeEnd
+        cursor = closeEnd
+        continue
+      }
+    }
+    cursor = end + 1
+  }
+  const tailTarget = seenToc ? afterParts : beforeParts
+  tailTarget.push(bodyHtml.slice(segmentStart))
+  if (!seenToc) return 'mixed'
+
+  const isOutsideTocProseLine = (line: string) => (
+    isChapterOrPrologueLine(line, true)
+    || (!isFrontMatterMetaLine(line) && !TOC_SCAFFOLD_LINE.test(line))
+  )
+  const afterLines = htmlToText(afterParts.join(' '), false)
+    .split(/\n+/u)
+    .map(line => line.replace(/\s+/gu, ' ').trim())
+    .filter(Boolean)
+  if (afterLines.some(isOutsideTocProseLine)) return 'mixed'
+
+  const { text: beforeText, headings: beforeHeadings } = htmlToTextWithHeadings(beforeParts.join(' '), false)
+  if (beforeHeadings.some(heading => (
+    Boolean(extractNumberedTitleSegment(heading.title)) || isChapterOrPrologueLine(heading.title, true)
+  ))) {
+    return 'mixed'
+  }
+  const beforeBodyLines = bodyLinesExcludingHeadings(beforeText, beforeHeadings)
+  return beforeBodyLines.some(isOutsideTocProseLine) ? 'mixed' : 'toc'
+}
+
 function classifyEpubType(document: string, manifestProperties: string): 'none' | 'front' | 'toc' | 'mixed' {
   const bodyHtml = extractBody(document)
   let hasNestedToc = false
-  for (const match of bodyHtml.matchAll(/<[\w:-]+\b([^>]*)>/gu)) {
-    const tokens = splitTokens(attributes(match[1])['epub:type'])
-    if (tokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
-    if (tokens.includes('toc')) hasNestedToc = true
+  for (let cursor = 0; cursor < bodyHtml.length;) {
+    const open = bodyHtml.indexOf('<', cursor)
+    if (open === -1) break
+    const skipped = skipIgnoredMarkup(bodyHtml, open)
+    if (skipped !== undefined) { cursor = skipped; continue }
+    const end = findTagEndQuoteAware(bodyHtml, open + 1)
+    if (end === -1) break
+    if (bodyHtml[open + 1] !== '/') {
+      const tokens = splitTokens(attributes(bodyHtml.slice(open + 1, end))['epub:type'])
+      if (tokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
+      if (tokens.includes('toc')) hasNestedToc = true
+    }
+    cursor = end + 1
   }
   const rootTokens = [
     ...splitTokens(manifestProperties),
@@ -474,24 +576,23 @@ function classifyEpubType(document: string, manifestProperties: string): 'none' 
   if (rootTokens.some(token => BODY_MATTER_EPUB_TYPES.has(token))) return 'mixed'
   if (rootTokens.includes('toc')) return 'toc'
   const rootIsFront = rootTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
+  if (hasNestedToc) return classifyNestedTocDocument(bodyHtml)
 
   const trimmedBody = bodyHtml.trim()
   const leadingBlock = /^<(?:[\w-]+:)?(section|div|article|nav)\b([^>]*)>/iu.exec(trimmedBody)
   if (leadingBlock) {
     const blockTag = leadingBlock[1]!.toLowerCase()
     const blockTokens = splitTokens(attributes(leadingBlock[2]!)['epub:type'])
-    const isTocBlock = blockTokens.includes('toc')
     const isFrontBlock = blockTokens.some(token => FRONT_MATTER_EPUB_TYPES.has(token))
-    if (isTocBlock || isFrontBlock) {
+    if (isFrontBlock) {
       const closeEnd = findMatchingElementEnd(trimmedBody, 0, blockTag)
       if (closeEnd === -1 || htmlToText(trimmedBody.slice(closeEnd), false).trim()) {
-        return rootIsFront && !isTocBlock ? (hasNestedToc ? 'toc' : 'front') : 'mixed'
+        return rootIsFront ? 'front' : 'mixed'
       }
-      return isTocBlock || hasNestedToc ? 'toc' : 'front'
+      return 'front'
     }
   }
-  if (rootIsFront) return hasNestedToc ? 'toc' : 'front'
-  return 'none'
+  return rootIsFront ? 'front' : 'none'
 }
 
 function extractNumberedTitleSegment(label: string): {

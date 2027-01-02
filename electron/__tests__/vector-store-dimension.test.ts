@@ -1,10 +1,11 @@
 import { prepareCanonicalStorageFixture } from '../../test/helpers/canonical-project-fixture'
 import fs from 'node:fs'
 import path from 'node:path'
-import { Field, FixedSizeList as ArrowFixedSizeList, Float32, Int32, Schema as ArrowSchema, Utf8 } from 'apache-arrow'
+import { Field, FixedSizeList as ArrowFixedSizeList, Float32, Int32, List as ArrowList, Schema as ArrowSchema, Utf8 } from 'apache-arrow'
 import { afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   addChunks,
+  areCanonicalDocumentsIntact,
   closeConnection,
   documentChunksWithoutVectors,
   getChunksWithoutVectors,
@@ -1592,5 +1593,158 @@ describe('知识库向量维度', () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it('停用或未登记向量表损坏时不误报文档失败，但活动向量表打开或查询失败时绝不报 complete: true', async () => {
+    const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-active-corrupt-'))
+    projects.push(projectPath)
+    prepareCanonicalStorageFixture(projectPath)
+    const root = getProjectDataRoot(projectPath)
+    const oldIdentity = { modelFingerprint: 'test/corrupt-old', distanceMetric: 'l2' }
+    const activeIdentity = { modelFingerprint: 'test/corrupt-active', distanceMetric: 'l2' }
+    expect(await addChunks(
+      projectPath,
+      'doc-active-corrupt',
+      'active.txt',
+      ['段一', '段二'],
+      { vectors: [[1, 0, 0, 0], [0, 1, 0, 0]], embeddingSpace: oldIdentity },
+      undefined,
+      { corpusKind: 'project-knowledge' },
+    )).toEqual({ success: true, chunkCount: 2 })
+    expect(await rebuildWithVector(projectPath, activeIdentity, [0, 0, 1, 0, 0, 0])).toEqual({ embedded: 2, missing: 0 })
+    const registry = await getEmbeddingSpaces(projectPath)
+    const inactive = registry.spaces.find(space => space.status === 'inactive')!
+    const active = registry.spaces.find(space => space.status === 'active')!
+    closeConnection(projectPath)
+    fs.mkdirSync(path.join(root, 'lancedb', 'chunks__space_99.lance'), { recursive: true })
+
+    const db = await getConnection(projectPath)
+    const openTable = db.openTable.bind(db)
+
+    const inactiveOpenFail = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+      if (String(args[0]) === inactive.tableName) throw new Error('inactive table corrupted')
+      return openTable(...args)
+    })
+    try {
+      await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
+        docId: 'doc-active-corrupt',
+        complete: true,
+        embeddingGenerations: expect.arrayContaining([
+          expect.objectContaining({ generation: inactive.generation, status: 'inactive', chunkCount: 0, complete: true }),
+          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 2, complete: true }),
+        ]),
+      })
+    } finally {
+      inactiveOpenFail.mockRestore()
+    }
+
+    const activeOpenFail = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+      if (String(args[0]) === active.tableName) throw new Error('active table unreadable on open')
+      return openTable(...args)
+    })
+    try {
+      await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
+        docId: 'doc-active-corrupt',
+        complete: false,
+        embeddingGenerations: expect.arrayContaining([
+          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 0, complete: false }),
+        ]),
+      })
+      await expect(areCanonicalDocumentsIntact(projectPath, ['doc-active-corrupt']))
+        .resolves.toEqual(new Map([['doc-active-corrupt', true]]))
+    } finally {
+      activeOpenFail.mockRestore()
+    }
+
+    const activeQueryFail = vi.spyOn(db, 'openTable').mockImplementation(async (...args) => {
+      const table = await openTable(...args)
+      if (String(args[0]) === active.tableName) {
+        const origQuery = table.query.bind(table)
+        vi.spyOn(table, 'query').mockImplementation(() => {
+          const query = origQuery()
+          const origSelect = query.select.bind(query)
+          vi.spyOn(query, 'select').mockImplementation((cols) => {
+            const selected = origSelect(cols)
+            vi.spyOn(selected, 'toArray').mockRejectedValue(new Error('active table corrupted during query'))
+            return selected
+          })
+          return query
+        })
+      }
+      return table
+    })
+    try {
+      await expect(getDocumentIntegrity(projectPath, 'doc-active-corrupt')).resolves.toMatchObject({
+        docId: 'doc-active-corrupt',
+        complete: false,
+        embeddingGenerations: expect.arrayContaining([
+          expect.objectContaining({ generation: active.generation, status: 'active', chunkCount: 0, complete: false }),
+        ]),
+      })
+      await expect(areCanonicalDocumentsIntact(projectPath, ['doc-active-corrupt']))
+        .resolves.toEqual(new Map([['doc-active-corrupt', true]]))
+    } finally {
+      activeQueryFail.mockRestore()
+    }
+  })
+
+  it('vectorDimensionFromTable 兜底探测跳过首行 null 向量并从后续非空行识别维度', async () => {
+    const projectPath = fs.mkdtempSync(path.join(path.resolve('.runtime/.cache'), 'ai-novel-vector-dim-null-first-'))
+    projects.push(projectPath)
+    prepareCanonicalStorageFixture(projectPath)
+    const db = await getConnection(projectPath)
+    const variableListSchema = new ArrowSchema([
+      new Field('id', new Utf8()),
+      new Field('docId', new Utf8()),
+      new Field('fileName', new Utf8()),
+      new Field('chapterNumber', new Int32(), true),
+      new Field('chapterTitle', new Utf8(), true),
+      new Field('text', new Utf8()),
+      new Field('vector', new ArrowList(new Field('item', new Float32())), true),
+      new Field('chunkIndex', new Int32()),
+      new Field('totalChunks', new Int32()),
+      new Field('importedAt', new Utf8()),
+      new Field('corpusKind', new Utf8()),
+    ])
+    const table = await db.createTable('chunks', [
+      {
+        id: 'null-first-0',
+        docId: 'doc-null',
+        fileName: 'null.txt',
+        chapterNumber: null,
+        chapterTitle: null,
+        text: '纯字词首行',
+        vector: null,
+        chunkIndex: 0,
+        totalChunks: 1,
+        importedAt: '2026-01-01T00:00:00.000Z',
+        corpusKind: 'project-knowledge',
+      },
+      {
+        id: 'vec-second-1',
+        docId: 'doc-vec',
+        fileName: 'vec.txt',
+        chapterNumber: null,
+        chapterTitle: null,
+        text: '带向量的次行',
+        vector: [0.25, 0.5, 0.75, 1],
+        chunkIndex: 0,
+        totalChunks: 1,
+        importedAt: '2026-01-01T00:00:00.000Z',
+        corpusKind: 'project-knowledge',
+      },
+    ], { schema: variableListSchema })
+    table.close()
+
+    await expect(getEmbeddingSpaces(projectPath)).resolves.toEqual({
+      version: 1,
+      activeGeneration: 0,
+      spaces: [expect.objectContaining({
+        generation: 0,
+        tableName: 'chunks',
+        vectorDimension: 4,
+        status: 'active',
+      })],
+    })
   })
 })

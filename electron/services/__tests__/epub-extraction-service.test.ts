@@ -847,12 +847,26 @@ describe('EPUB chapter extraction', () => {
     const [unclosedThenClosedRef] = await extractEpubChapters(unclosedThenClosedH1, {}, { includeHeadings: true })
     expect(unclosedThenClosedRef?.title).toBe('Chapter 1 One')
     expect(unclosedThenClosedRef?.headings?.map(h => h.title)).toEqual(['Chapter 1 One', 'Chapter 2 Two'])
-    const [unclosedThenClosedAuthor] = await extractEpubChapters(unclosedThenClosedH1, {}, true)
-    expect(unclosedThenClosedAuthor?.title).toBe('Chapter 1 One')
-    expect(unclosedThenClosedAuthor?.headings).toEqual([
+    const unclosedThenClosedAuthor = await extractEpubChapters(unclosedThenClosedH1, {}, true)
+    expect(unclosedThenClosedAuthor[0]?.title).toBe('Chapter 1 One')
+    expect(unclosedThenClosedAuthor[0]?.headings).toEqual([
       { title: 'Chapter 1 One', level: 1 },
       { title: 'Chapter 2 Two', level: 1 },
     ])
+
+    const farStrayHeadingClose = simpleBook({
+      'chapter.xhtml': `<html><body><h1>第1章 碑裂<p>${'海风吹过荒废的旧码头，潮声在夜色里起落不停。'.repeat(30)}</p><p>第二段正文。</p></h1></body></html>`,
+    })
+    const [farStrayChapter] = await extractEpubChapters(farStrayHeadingClose, {}, { includeHeadings: true })
+    expect(farStrayChapter?.title).toBe('第1章 碑裂')
+    expect(farStrayChapter?.headings?.map(h => h.title)).toEqual(['第1章 碑裂'])
+
+    const multiParagraphStrayHeadingClose = simpleBook({
+      'chapter.xhtml': '<html><body><h1>Chapter 1 One<p>First body.</p><p>Chapter 2 Where?</p><p>She wondered aloud.</p></h1></body></html>',
+    })
+    const [multiParaStrayChapter] = await extractEpubChapters(multiParagraphStrayHeadingClose, {}, { includeHeadings: true })
+    expect(multiParaStrayChapter?.title).toBe('Chapter 1 One')
+    expect(multiParaStrayChapter?.headings?.map(h => h.title)).toEqual(['Chapter 1 One'])
   })
 
   it('recognizes EPUB 3 frontmatter token while still protecting chapters, substantive prose, and mixed documents', async () => {
@@ -953,5 +967,31 @@ describe('EPUB chapter extraction', () => {
       { title: '第2章 潮生', content: '第2章 潮生\n\n正文二。' },
     ])
     expect(await extractEpubChapters(frontmatterNestedTocWithTrailingProse)).toHaveLength(2)
+
+    const frontmatterHeadingNavTocWithShortProse = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="p0" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="p0"/><itemref idref="p1"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><h1>目录</h1><nav epub:type="toc"><ol><li><a href="p1.xhtml">第1章 碑裂</a></li><li><a href="p2.xhtml">第2章 潮生</a></li></ol></nav><p>夜雨初歇。</p></body></html>',
+      'p1.xhtml': '<html><body><h1>第2章 潮生</h1><p>正文二。</p></body></html>',
+    })
+    const shortProseResult = await extractEpubChapters(frontmatterHeadingNavTocWithShortProse)
+    expect(shortProseResult).toHaveLength(2)
+    expect(shortProseResult[0]?.content).toContain('夜雨初歇。')
+
+    const frontmatterHeadingNavTocWithLinkedProse = storedZip({
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+      'book.opf': `<package version="3.0"><manifest>
+        <item id="p0" href="p0.xhtml" media-type="application/xhtml+xml"/>
+        <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+      </manifest><spine><itemref idref="p0"/><itemref idref="p1"/></spine></package>`,
+      'p0.xhtml': '<html xmlns:epub="http://www.idpf.org/2007/ops"><body epub:type="frontmatter"><h1>Introduction</h1><nav epub:type="toc"><ol><li><a href="p1.xhtml">Chapter 1</a></li><li><a href="p2.xhtml">Chapter 2</a></li></ol></nav><p><a href="n.xhtml">The old lighthouse stood above the harbor while winter rain kept falling through the night.</a></p></body></html>',
+      'p1.xhtml': '<html><body><h1>Chapter 2 Tide</h1><p>Second body.</p></body></html>',
+    })
+    const linkedProseResult = await extractEpubChapters(frontmatterHeadingNavTocWithLinkedProse)
+    expect(linkedProseResult).toHaveLength(2)
+    expect(linkedProseResult[0]?.content).toContain('The old lighthouse stood above the harbor')
   })
 })
