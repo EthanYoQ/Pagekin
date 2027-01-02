@@ -2,7 +2,7 @@
 
 | What happened? | Where to start |
 | --- | --- |
-| I need an installer. | Open the [current release](https://github.com/EthanYoQ/Pagekin/releases/latest). Use the EXE for Windows x64. On a Mac, open **About This Mac** and match Apple Silicon to arm64 or Intel to x64. |
+| I need an installer. | Open the [current release](https://github.com/EthanYoQ/Pagekin/releases/latest). Use the EXE for Windows x64. On a Mac, open **About This Mac** and match Apple Silicon to arm64 or Intel to x64. For the Linux preview, choose the x64 `.deb` package for Ubuntu 24.04 Desktop. Linux updates require downloading and installing the newer package. |
 | My manuscript appeared as one chapter. | [Compare two import previews](https://github.com/EthanYoQ/Pagekin/discussions/997) in a practice book before changing your manuscript. |
 | I changed the menu language but the story language stayed the same. | [Check which writing languages are supported](https://github.com/EthanYoQ/Pagekin/discussions/268). The project and the interface have separate language settings. |
 | I need help deciding whether to apply an edit. | [Follow the review of two chapters](https://github.com/EthanYoQ/Pagekin/discussions/991) and trace the flagged detail through the preceding chapters in reading order. |

@@ -1,4 +1,4 @@
-## 参照导入失败只按码说明（#844 PR-B）
+## 参照导入失败只按码说明（#844）
 
 场景在 `scripts/redesign/errb-scenarios.mjs`。主进程的 `kb:import-reference-text` 被换掉，每章返回旧 error 字段装异常原文、errorCode 与 failure 都是 `EMBEDDING_SPACE_BUSY` 的失败。
 

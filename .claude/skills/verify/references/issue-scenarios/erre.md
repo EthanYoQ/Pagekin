@@ -1,4 +1,4 @@
-## erre-scenarios.mjs 的场景（#844 PR-E）
+## erre-scenarios.mjs 的场景（#844）
 
 | 场景 | 内容 | 截图 | 来源 |
 |---|---|---|---|

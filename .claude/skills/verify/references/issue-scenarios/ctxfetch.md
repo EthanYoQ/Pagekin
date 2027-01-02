@@ -1,4 +1,4 @@
-## 上下文窗口来源标签（#279 PR-B）
+## 上下文窗口来源标签（#279）
 
 场景在 `scripts/redesign/ctxfetch-scenarios.mjs`。假服务给 `gateway/novel-writer-pro` 声明 128,000 窗口，其余模型不声明。
 

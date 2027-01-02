@@ -1,8 +1,8 @@
-# 机检规则清单
+# 机检规则清单（规划稿与现行实施状态）
 
-同一个跑偏被指出两次以上，就写成脚本，不再只写说明。本文件给每条规则的检测边界、存量处理和落地阶段，供下一阶段实现。说明和规则并存：`DESIGN.md` 负责让模型生成前就知道规则，脚本负责验证结果，**不要因为有了脚本就删掉 `DESIGN.md` 的说明**。
+本文件为机检规则规划稿及现有实施状态说明。同一个跑偏被指出两次以上，就写成脚本，不再只写说明。本文件给每条规则的检测边界、存量处理和落地阶段，其中已落地的规则以现行脚本与基线为准，其余供后续阶段实现。说明和规则并存：`DESIGN.md` 负责让模型生成前就知道规则，脚本负责验证结果，**不要因为有了脚本就删掉 `DESIGN.md` 的说明**。
 
-计数来自对 `v1.5.6` 源码的静态扫描（2026-12 交叉审查），扫描范围见下节。「真实违规」是规则命中了确实不合规范的存量；「误报」是命中了合法实现；「漏报」是存在违规却检测不到。较长的正则放在各节表格下方的代码块里，表格只写编号。
+除下文注明的现行基线外，存量计数来自对 `v1.5.6` 源码的历史静态扫描（2026-12），扫描范围见下节。「真实违规」是规则命中了确实不合规范的存量；「误报」是命中了合法实现；「漏报」是存在违规却检测不到。较长的正则放在各节表格下方的代码块里，表格只写编号。
 
 ## 目录
 
@@ -22,7 +22,7 @@
 - `pnpm run lint` 串联 `eslint`、`scripts/check-color-literals.mjs`、`scripts/brand/paper-ink-tokens.mjs --check`、`scripts/check-test-determinism.mjs`；另有 `scripts/check-comments.mjs`、`scripts/check-i18n-coverage.mjs`。
 - `check-color-literals.mjs` 只扫 `src/components` 与 `src/styles/paper-ink`。
 - `check-i18n-coverage.mjs` 的 30 字检查只覆盖登记的报错目录与可识别的报错语境。
-- 新增 `scripts/check-paper-ink-drift.mjs`，挂进 `pnpm run lint`。扫描 `src/**/*.{css,tsx,ts}`，排除 `**/__tests__/**`、`*.test.*`、`*.browser.*`、`*.stories.*` 与 `tokens.css`。CSS 先去注释，按声明块分析；TSX 用 AST，不用正则匹配 JSX。
+- 拟议新增 `scripts/check-paper-ink-drift.mjs`（规划脚本，尚未接入当前 `pnpm run lint`）。规划扫描 `src/**/*.{css,tsx,ts}`，排除 `**/__tests__/**`、`*.test.*`、`*.browser.*`、`*.stories.*` 与 `tokens.css`。CSS 先去注释，按声明块分析；TSX 用 AST，不用正则匹配 JSX。
 - 存量进基线文件，规则只许基线减少，做法参考 `scripts/check-baseline-shrink.mjs`。
 - 每条规则配一条从真实历史提交取来的反例测试，证明会失败；再配一条合法正例，证明不误报。
 
@@ -36,7 +36,7 @@
 
 | 编号 | 规则 | 检测边界 | 存量与误报 | 阶段 |
 | --- | --- | --- | --- | --- |
-| C1 | 禁 Tailwind 彩色色阶 | 见下方正则 C1；含变体前缀（`hover:`、`dark:`）与 `cn()`、`clsx()` 里的字符串 | 24 处真实违规：`ArchitectureConfirmDialog.tsx` 6、`ExportDialog.tsx` 2、`ArchFileViewer.tsx` 4、`ModelForm.tsx` 4、`PromptSettings.tsx` 8。进基线 | 二 |
+| C1 | 禁 Tailwind 彩色色阶 | 现行实现已落地于 `scripts/check-color-literals.mjs`（经 `pnpm run lint` 与 `scripts/check-baseline-shrink.mjs` 执行），实际扫描 `src/components` 与 `src/styles/paper-ink`；下方正则 C1 为规划扩展参考（含变体前缀 `hover:`、`dark:` 与 `cn()`、`clsx()` 里的字符串） | 当前基线 20 项：`ArchitectureConfirmDialog.tsx` 6、`ExportDialog.tsx` 2、`ArchFileViewer.tsx` 4、`PromptSettings.tsx` 8（`v1.5.6` 历史扫描为 24 项，含已清零的 `ModelForm.tsx` 4 项） | 已落地（基础范围） |
 | C2 | 禁颜色字面量 | 现有规则扩大到 `src/index.css` 与全部渲染端 CSS；补 `oklch()`、`oklab()`、`lab()`、`lch()`、`hwb()`、Tailwind 任意色、SVG 静态 `fill` 与 `stroke`、绕过令牌的局部颜色变量 | `src/index.css` 62 处，进基线。保留 `transparent`、`currentColor`、`DESIGN.md` 登记的令牌混色 | 二 |
 | C3 | 语义淡底只在登记位置 | 背景声明的值含语义淡底令牌（正则 C3），且所在选择器不在白名单；TSX 同查对应的任意值类 | 白名单按组件身份登记，见下方「C3 白名单」 | 三 |
 | C4 | 新列表状态字不用语义色 | 选择器名含状态类词（正则 C4）且 `color` 取 `--ok`、`--warn`、`--danger` | 登记：`.stage-bp-plan-status[data-status=final]`、`.run-badge`、`.stage-ch-issue-tag`、`.stage-ch-issue-status`、`.run-log-level`、`.stage-chapter-status`、`.arch-badge`（`architecture.css` 第 142 到 149 行） | 三 |
