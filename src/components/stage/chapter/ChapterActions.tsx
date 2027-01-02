@@ -892,7 +892,7 @@ export default function ChapterActions({ sheetSlot, tab, stage, chapterNumber, t
         footer={(
           <>
             <Button variant="secondary" onClick={() => setAsk(null)}>{text('再看看', 'Not yet', 'もう一度確認')}</Button>
-            <Button variant="primary" disabled={!draft.canFinalize || repairBusy || preview.pending} onClick={() => void confirmFinalize()}>{text('确认定稿', 'Finalize', '定稿を確定')}</Button>
+            <Button variant="primary" disabled={finalizeLocked || preview.pending} onClick={() => void confirmFinalize()}>{text('确认定稿', 'Finalize', '定稿を確定')}</Button>
           </>
         )}
       >

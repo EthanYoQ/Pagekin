@@ -919,11 +919,15 @@ describe('character-key-items-merge', () => {
       .toThrow('FINALIZED_CHARACTER_FIELD_INVALID')
   })
 
-  it('中文数量词与模糊部分损耗在严格路径拒收整项删除，非数量完整遗失与 legacySealedReplay 保持放行', () => {
+  it('中文数量词与模糊部分损耗在严格路径拒收整项删除，合法纯单位、完整耗尽、叙事完整遗失与 legacySealedReplay 保持放行', () => {
     const ambiguousDetails = [
-      '两枚', '三颗', '半瓶', '十两', '一半', '几张', '数块', '少许', '部分', '若干',
-      '少量', '半数', '大半', '小半', '两', '三', '（两枚）', '三分之一', '耗去三成',
-      '用掉半灵石', '损失两枚气血丹', '十余枚', '几十颗', '贰两',
+      '两枚', '（两枚）', '三颗', '约三颗', '半瓶', '十两', '一半', '三分之一',
+      '几张', '数块', '部分', '少量', '少许', '若干', '半数', '大半', '小半',
+      '一些', '用掉一些', '损失了一些', '一批', '消耗一点', '丢失两把火把',
+      '耗去三灵石', '消耗两百灵石', '支付五十金币', '扣除三十积分', '花费五百元',
+      '扣除二十点', '消耗十点积分', '十符', '五丹药', '二十银', '激战中，消耗两枚丹药',
+      '两', '三', '半', '几', '数', '两个', '吃掉三个', '耗去三成', '用掉半灵石', '损失两枚气血丹',
+      '十余枚', '几十颗', '贰两',
     ] as const
     for (const detail of ambiguousDetails) {
       for (const [op, expectedDetail] of [
@@ -949,25 +953,56 @@ describe('character-key-items-merge', () => {
     }
 
     for (const [entry, expectedDetail] of [
+      [{ op: 'lose', item: '丹药', unit: '两枚' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: '灵石', unit: '十块' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'consume', item: '灵液', unit: '半瓶' }, 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'lose', item: '丹药', unit: '三颗' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'drop', item: '金币', unit: '五十金币' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
+      [{ op: 'consume', item: '丹药', unit: '一些' }, 'consume numeric detail requires explicit quantity or delta'],
+      [{ op: 'lose', item: '丹药', unit: '两枚（上品）' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
       [{ op: 'lose', item: '丹药', unit: '枚（两枚）' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
       [{ op: 'consume', item: '丹药', unit: '瓶（半瓶）' }, 'consume numeric detail requires explicit quantity or delta'],
       [{ op: 'lose', item: '丹药', unit: '（两枚）' }, 'remove/lose/drop cannot carry numeric detail; use consume with quantity or delta'],
       [{ op: 'consume', item: '丹药', unit: '（一半）' }, 'consume numeric detail requires explicit quantity or delta'],
     ] as const) {
-      expect(() => parseKeyItemsDelta([entry], 0), JSON.stringify(entry))
-        .toThrow(expect.objectContaining({
-          updateIndex: 0,
-          itemIndex: 0,
-          field: 'keyItemsDelta[0].unit',
-          detail: expectedDetail,
-        }))
+      let caught: unknown
+      try {
+        parseKeyItemsDelta([entry], 0)
+      } catch (error) {
+        caught = error
+      }
+      expect(caught, JSON.stringify(entry)).toBeInstanceOf(FinalizedKeyItemFieldError)
+      expect(caught, JSON.stringify(entry)).toMatchObject({
+        updateIndex: 0,
+        itemIndex: 0,
+        field: 'keyItemsDelta[0].unit',
+        detail: expectedDetail,
+      })
+    }
+
+    expect(parseKeyItemsDelta([{ op: 'lose', item: '银子', unit: '两' }], 0))
+      .toEqual([{ op: 'remove', item: '银子', unit: '两' }])
+    expect(parseKeyItemsDelta([{ op: 'remove', item: '丹药', unit: '枚' }], 0))
+      .toEqual([{ op: 'remove', item: '丹药', unit: '枚' }])
+    expect(parseKeyItemsDelta([{ op: 'consume', item: '银票', unit: '两', detail: '全部花光' }], 0))
+      .toEqual([{ op: 'consume', item: '银票', unit: '两', detail: '全部花光' }])
+    for (const unit of ['两', '斤', '枚', '颗', '瓶', '个', '点', '元', '灵石', '金币', '积分']) {
+      expect(parseKeyItemsDelta([{ op: 'lose', item: '库存', unit }], 0), unit)
+        .toEqual([{ op: 'remove', item: '库存', unit }])
+      expect(parseKeyItemsDelta([{ op: 'consume', item: '库存', unit }], 0), unit)
+        .toEqual([{ op: 'consume', item: '库存', unit }])
     }
 
     const allowedFullLossDetails = [
+      '全部耗尽', '尽数耗尽', '彻底碎裂', '完全失落', '一颗不剩', '一颗也不剩',
+      '一枚都没剩', '一点不剩', '一点不留', '被一把火烧光',
       '被二师兄夺走', '第一战中折断', '在第一战中折断', '落入万剑宗手中', '遗失于北塔',
-      '全部耗尽', '彻底碎裂', '完全失落', '在三岔口遗失', '被九幽殿抢走', '沉入三江底',
-      '在第十一层遗失', '断成两截', '碎成数块', '一分为二', '十分破损后弃置',
-      '一次性用尽', '一颗不剩', '被一把火烧光', '尽数耗尽',
+      '在三岔口遗失', '被九幽殿抢走', '沉入三江底', '在第十一层遗失',
+      '断成两截', '碎成数块', '一分为二', '十分破损后弃置', '一次性用尽',
+      '被一个黑衣人夺走', '交由另一个同伴保管', '在一次伏击中遗失', '在一次战斗中遗失',
+      '被一道天雷劈毁', '被一道雷劈碎', '挡下一道致命剑气后损毁', '化作一片灰烬',
+      '化为一缕青烟', '化作一缕青烟', '在三层塔遗失', '被一只妖兽叼走',
+      '掉进一条暗河', '被妖兽一口吞下', '三两下被毁', '多半已毁于大火',
     ] as const
     for (const detail of allowedFullLossDetails) {
       expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', detail }], 0), detail)
@@ -982,6 +1017,8 @@ describe('character-key-items-merge', () => {
       .toEqual([{ op: 'consume', item: '丹药', delta: -2, detail: '两枚' }])
     expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', detail: '两枚' }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'remove', item: '丹药', detail: '两枚' }])
+    expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', unit: '两枚' }], 0, { legacySealedReplay: true }))
+      .toEqual([{ op: 'remove', item: '丹药', unit: '两枚' }])
     expect(parseKeyItemsDelta([{ op: 'consume', item: '丹药', detail: '半瓶' }], 0, { legacySealedReplay: true }))
       .toEqual([{ op: 'consume', item: '丹药', detail: '半瓶' }])
     expect(parseKeyItemsDelta([{ op: 'lose', item: '丹药', unit: '枚（两枚）' }], 0, { legacySealedReplay: true }))
