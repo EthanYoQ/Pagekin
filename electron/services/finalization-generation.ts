@@ -591,9 +591,10 @@ export class FinalizationGeneration {
     if (saved.version !== 1 || saved.contextHash !== textHash(JSON.stringify(context)) || saved.receipt?.stepKey !== context.slot.stepKey || saved.receipt.success !== true
       || textHash(JSON.stringify(saved.receipt)) !== saved.receiptHash) throw new Error('GENERATION_FINALIZATION_EFFECT_INVALID')
     if (saved.receipt.stepKey === 'character_cards') {
+      const isPartial = Boolean(saved.receipt.partialRepair)
       const proof = proveFinalizedCharacterGeneration(this.db, this.runs, this.projectId,
         { projectId: this.projectId, epoch: run.binding.epoch, rootActionId: run.rootActionId, runId: run.runId }, saved.artifact,
-        { allowLegacySealedReplay: true, allowPartial: Boolean(saved.receipt.partialRepair) })
+        isPartial ? { allowLegacySealedReplay: false, allowPartial: true } : { allowLegacySealedReplay: true, allowPartial: false })
       if (saved.receipt.proposalBatchId) {
         const batch = this.characters.readSealed(saved.receipt.proposalBatchId)
         if (!isDeepStrictEqual(batch.source, { kind: 'finalized-generation', handle: proof.sourceHandle, artifact: saved.artifact })) throw new Error('GENERATION_FINALIZATION_EFFECT_INVALID')

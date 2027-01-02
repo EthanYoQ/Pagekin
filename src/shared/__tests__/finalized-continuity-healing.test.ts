@@ -762,7 +762,9 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
 
     const unnamedConflict = parseFinalizedCharacterStateResponsePartial(JSON.stringify({
       updates: [
+        { characterId: 'char-lin', currentState: { location: '北塔' }, evidence: { text: '林岚进入北塔。' } },
         { character_id: 'char-zhou', id: 'char-lin', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
+        { characterId: 'char-zhou', currentState: { location: '渡口' }, evidence: { text: '周研站在渡口。' } },
         { characterId: 'char-wang', currentState: { location: '南门' }, evidence: { text: '王五提灯巡夜。' } },
       ],
       relations: [
@@ -774,6 +776,26 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(unnamedConflict.response.updates.map(item => item.characterId)).toEqual(['char-wang'])
     expect(unnamedConflict.response.relations).toEqual([
       expect.objectContaining({ sourceId: 'char-lin', targetId: 'char-wang', relation: '同行' }),
+    ])
+    expect(unnamedConflict.rejectedItems).toEqual([
+      expect.objectContaining({
+        updateIndex: 1,
+        characterId: 'char-zhou',
+        characterName: '周研',
+        code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+        reasonKind: 'field-invalid',
+        field: 'characterId',
+        detail: 'conflicting character identity aliases',
+      }),
+      expect.objectContaining({
+        updateIndex: 1,
+        characterId: 'char-lin',
+        characterName: '林岚',
+        code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+        reasonKind: 'field-invalid',
+        field: 'characterId',
+        detail: 'conflicting character identity aliases',
+      }),
     ])
   })
 
@@ -1354,6 +1376,17 @@ describe('#1642 目标 2：安全 JSON 提取、小模型字段归一、同章�
     expect(aliasConflict.rejected).toEqual([
       expect.objectContaining({
         updateIndex: 1,
+        characterId: 'char-lin',
+        characterName: '林岚',
+        code: 'FINALIZED_CHARACTER_FIELD_INVALID',
+        reasonKind: 'field-invalid',
+        field: 'characterId',
+        detail: 'conflicting character identity aliases',
+      }),
+      expect.objectContaining({
+        updateIndex: 1,
+        characterId: 'char-zhou',
+        characterName: '周研',
         code: 'FINALIZED_CHARACTER_FIELD_INVALID',
         reasonKind: 'field-invalid',
         field: 'characterId',
