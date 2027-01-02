@@ -1,6 +1,5 @@
 import type { LocalizedText } from '../../../i18n/core'
 import {
-  BOOK_COVER_TONES,
   DEFAULT_BOOK_COVER,
   defaultBookCoverTone,
   type BookCoverConfig,
@@ -31,7 +30,6 @@ export function shelfTime(iso: string, now: Date, text: LocalizedText): string {
   return text(`${date.getFullYear()} 年 ${month} 月 ${day} 日`, `${monthEn} ${day}, ${date.getFullYear()}`, `${date.getFullYear()}年${month}月${day}日`)
 }
 
-export const COVER_TONES = BOOK_COVER_TONES
 export type CoverTone = BookCoverTone
 
 export function coverTone(name: string): CoverTone {

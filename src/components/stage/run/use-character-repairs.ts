@@ -12,7 +12,7 @@ import type { FinalizedCharacterValidationErrorCode } from '../../../shared/fina
 import type { ProjectSessionContext } from '../../../shared/ipc-channels'
 import { availableGenerationModelId, routeStageModel } from '../../../shared/model-stage-routing'
 import { pluralEn } from '../../../shared/plural-en'
-import { projectSessionContextFromProject, sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
+import { sameProjectPathKey, sameProjectSessionContext } from '../../../shared/project-session-context'
 import { useLLMStore } from '../../../stores/llm-store'
 import { activeInterfaceLocale, useLocaleStore } from '../../../stores/locale-store'
 import { useProjectStore } from '../../../stores/project-store'
@@ -348,11 +348,6 @@ async function markAllHandled(): Promise<void> {
 async function reload(): Promise<void> {
   const session = captureProjectSession(useProjectStore.getState().currentProject)
   if (session) await fetchRepairs(session)
-}
-
-export function refreshCharacterRepairs(): void {
-  const session = projectSessionContextFromProject(useProjectStore.getState().currentProject)
-  if (session && state.sessionKey === sessionKeyOf(session)) void fetchRepairs(session)
 }
 
 export function repairKindLabel(kind: FinalizedCharacterRepairKind, text: LocalizedText): string {
