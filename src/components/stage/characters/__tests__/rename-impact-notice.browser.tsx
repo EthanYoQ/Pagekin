@@ -10,6 +10,7 @@ import {
   clearPendingBlueprintRenameSync,
   getPendingBlueprintRenameRefreshSnapshot,
   hasPendingBlueprintRenameRefresh,
+  isBlueprintRenameSaveBlocked,
   recordBlueprintRenameRefreshRequired,
 } from '../../../../shared/blueprint-rename-refresh'
 import { loadDirectoryBlueprints } from '../../../../services/workflows/directory-workflow'
@@ -22,6 +23,8 @@ import {
   CHAPTER_CARD_TAB_ID,
   getChapterCardProjectDraft,
   parseChapterCardDraftLedger,
+  persistChapterCardDraftLedger,
+  updateChapterCardProjectDraft,
 } from '../../../editor/chapter-card-draft-ledger'
 import type { ProjectData } from '../../../../shared/ipc-channels'
 import { setActiveProjectSessionContext } from '../../../../shared/project-session-context'
@@ -1683,6 +1686,258 @@ describe('角色改名影响提示与蓝图即时刷新', () => {
       title: '夜访盐港·未保存标题',
       characters: ['沈青', '陆沉'],
       povCharacter: '陆沉',
+    })
+  })
+
+  it('蓝图卸载期间延迟协调器连续抛错耗尽自动重试后：仍阻断脏草稿覆盖磁盘新名，重挂载锁定并提示，放弃未保存草稿确认后安全载入新名解锁', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const baseInvoke = invoke.getMockImplementation()!
+    let upsertCalls = 0
+    let upsertManyCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-upsert') {
+        upsertCalls += 1
+        return { success: true }
+      }
+      if (channel === 'db:blueprint-upsert-many') {
+        upsertManyCalls += 1
+        blueprintRows = structuredClone(args[0] as typeof blueprintRows)
+        return { success: true }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·脏草稿')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }]
+    warnSpy.mockClear()
+    let attempts = 0
+    recordBlueprintRenameRefreshRequired(session, () => {
+      attempts += 1
+      throw new Error('CORRUPT_LEDGER_STATE')
+    }, { keepWhenUnmounted: true })
+
+    await loadDirectoryBlueprints(session.projectPath, session)
+    await loadDirectoryBlueprints(session.projectPath, session)
+    expect(attempts).toBe(2)
+    expect(warnSpy.mock.calls.filter(([msg]) => String(msg).includes('blueprint rename ledger reconciliation failed'))).toHaveLength(2)
+    expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+    await expect(saveDirtyEditorChangesForExit(session.projectPath)).rejects.toMatchObject({
+      code: 'BLUEPRINT_RENAME_REFRESH_REQUIRED',
+    })
+    expect(upsertManyCalls).toBe(0)
+    expect(blueprintRows[0]).toMatchObject({ characters: ['沈青', '陆沉'], povCharacter: '陆沉' })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+
+    await vi.waitFor(() => {
+      const notice = host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')
+      expect(notice).not.toBeNull()
+      expect(notice!.textContent).toContain('放弃未保存草稿…')
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(true)
+    })
+    expect(attempts).toBe(2)
+
+    const reloadButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice[data-tone="warn"] button')]
+      .find(btn => btn.textContent === '重新加载蓝图')!
+    await act(async () => reloadButton.click())
+    await vi.waitFor(() => {
+      expect(attempts).toBe(3)
+      expect(host!.querySelector('.stage-bp')?.getAttribute('aria-busy')).toBe('false')
+    })
+    expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+    const discardButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice[data-tone="warn"] button')]
+      .find(btn => btn.textContent === '放弃未保存草稿…')!
+    await act(async () => discardButton.click())
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="dialog"]')?.textContent).toContain('放弃未保存的蓝图草稿？')
+    })
+    const confirmDiscardButton = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find(btn => btn.textContent === '放弃未保存草稿')!
+    await act(async () => confirmDiscardButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.value).toBe('夜访盐港')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+    })
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+    })
+  })
+
+  it('无未保存蓝图草稿时协调器耗尽自动重试：提示直接载入最新蓝图而非危险放弃确认，点击载入最新蓝图后安全解锁', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const baseInvoke = invoke.getMockImplementation()!
+    let upsertCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-upsert') {
+        upsertCalls += 1
+        return { success: true }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }]
+    let attempts = 0
+    recordBlueprintRenameRefreshRequired(session, () => {
+      attempts += 1
+      throw new Error('BROKEN_RECONCILER')
+    }, { keepWhenUnmounted: true })
+
+    await loadDirectoryBlueprints(session.projectPath, session)
+    await loadDirectoryBlueprints(session.projectPath, session)
+    expect(attempts).toBe(2)
+    expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+
+    await vi.waitFor(() => {
+      const notice = host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')
+      expect(notice).not.toBeNull()
+      expect(notice!.textContent).toContain('载入最新蓝图')
+      expect(notice!.textContent).not.toContain('放弃未保存草稿…')
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(true)
+    })
+    expect(attempts).toBe(2)
+
+    const loadLatestButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice[data-tone="warn"] button')]
+      .find(btn => btn.textContent === '载入最新蓝图')!
+    await act(async () => loadLatestButton.click())
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(false)
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+    })
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+    })
+  })
+
+  it('协调器耗尽自动重试后故障解除：点击重新加载蓝图执行显式重试并成功协调，保留未保存标题并更新新名后解锁保存', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const baseInvoke = invoke.getMockImplementation()!
+    let upsertCalls = 0
+    invoke.mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'db:blueprint-upsert') {
+        upsertCalls += 1
+        blueprintRows = [structuredClone(args[0] as typeof blueprintRows[number])]
+        return { success: true }
+      }
+      return baseInvoke(channel, ...args)
+    })
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+    await vi.waitFor(() => {
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆九')
+    })
+
+    const titleInput = host!.querySelector<HTMLInputElement>('.stage-bp-title')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, '夜访盐港·保留未保存标题')
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    await act(async () => {
+      root!.render(<StageCharacters projectKey={session.projectPath} />)
+    })
+
+    blueprintRows = [{ ...blueprintRows[0]!, characters: ['沈青', '陆沉'], povCharacter: '陆沉' }]
+    let shouldFail = true
+    let attempts = 0
+    recordBlueprintRenameRefreshRequired(session, (remoteBlueprints) => {
+      attempts += 1
+      if (shouldFail) throw new Error('TRANSIENT_LEDGER_ERROR')
+      const store = useEditorStore.getState()
+      const ledger = parseChapterCardDraftLedger(store.draftLedgers[CHAPTER_CARD_TAB_ID])
+      const draft = getChapterCardProjectDraft(ledger, session.projectPath)
+      if (!draft) return
+      const remoteByChapter = new Map(remoteBlueprints.map(item => [item.chapterNumber, item]))
+      const nextBlueprints = draft.blueprints.map(item => {
+        const remote = remoteByChapter.get(item.chapterNumber)
+        return remote ? { ...item, characters: [...remote.characters], povCharacter: remote.povCharacter } : item
+      })
+      persistChapterCardDraftLedger(
+        store,
+        updateChapterCardProjectDraft(ledger, draft.projectKey, nextBlueprints, new Set(draft.dirtyChapterNumbers), remoteByChapter),
+      )
+    }, { keepWhenUnmounted: true })
+
+    await loadDirectoryBlueprints(session.projectPath, session)
+    await loadDirectoryBlueprints(session.projectPath, session)
+    expect(attempts).toBe(2)
+    expect(isBlueprintRenameSaveBlocked(session)).toBe(true)
+
+    await act(async () => {
+      root!.render(<StageBlueprint projectKey={session.projectPath} />)
+    })
+
+    await vi.waitFor(() => {
+      expect(host!.querySelector<HTMLElement>('.stage-bp .pi-notice[data-tone="warn"]')?.textContent).toContain('重新加载蓝图')
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(true)
+    })
+    expect(attempts).toBe(2)
+
+    shouldFail = false
+    const reloadButton = [...host!.querySelectorAll<HTMLButtonElement>('.stage-bp .pi-notice[data-tone="warn"] button')]
+      .find(btn => btn.textContent === '重新加载蓝图')!
+    await act(async () => reloadButton.click())
+
+    await vi.waitFor(() => {
+      expect(attempts).toBe(3)
+      expect(host!.querySelector('.stage-bp .pi-notice[data-tone="warn"]')).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(session)).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.disabled).toBe(false)
+      expect(host!.querySelector<HTMLInputElement>('.stage-bp-title')!.value).toBe('夜访盐港·保留未保存标题')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).toContain('陆沉')
+      expect(host!.querySelector('.stage-bp-people')?.textContent).not.toContain('陆九')
+    })
+
+    const saveChapterButton = [...host!.querySelectorAll('button')].find(btn => btn.textContent === '保存此章')!
+    await act(async () => saveChapterButton.click())
+    await vi.waitFor(() => {
+      expect(upsertCalls).toBe(1)
+      expect(blueprintRows[0]).toMatchObject({
+        chapterNumber: 1,
+        title: '夜访盐港·保留未保存标题',
+        characters: ['沈青', '陆沉'],
+        povCharacter: '陆沉',
+      })
     })
   })
 })
