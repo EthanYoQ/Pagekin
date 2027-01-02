@@ -181,7 +181,7 @@ const FRONT_MATTER_GUIDE_TYPES = new Set([
   'cover', 'title-page', 'titlepage', 'copyright-page', 'copyright', 'colophon',
 ])
 const FRONT_MATTER_EPUB_TYPES = new Set([
-  'cover', 'titlepage', 'halftitlepage', 'copyright-page', 'colophon', 'imprint',
+  'frontmatter', 'cover', 'titlepage', 'halftitlepage', 'copyright-page', 'colophon', 'imprint',
 ])
 const BODY_MATTER_EPUB_TYPES = new Set([
   'bodymatter', 'chapter', 'part', 'prologue', 'volume', 'subchapter', 'division', 'epilogue',
@@ -271,7 +271,21 @@ function htmlToTextWithHeadings(
   const rawLines: Array<{ text: string; headingLevel: number }> = [{ text: '', headingLevel: 0 }]
   let cursor = 0
   let headingLevel = 0
-  let headingDepth = 0
+  let headingLineStart = -1
+  const closeUnclosedHeading = () => {
+    if (headingLevel > 0 && headingLineStart >= 0) {
+      let keptFirst = false
+      for (let i = headingLineStart; i < rawLines.length; i++) {
+        const line = rawLines[i]!
+        if (line.headingLevel > 0 && line.text.trim()) {
+          if (!keptFirst) keptFirst = true
+          else line.headingLevel = 0
+        }
+      }
+    }
+    headingLevel = 0
+    headingLineStart = -1
+  }
   const append = (chunk: string, level: number) => {
     if (!chunk) return
     const parts = decodeEntities(chunk).replace(/\r\n?/gu, '\n').split('\n')
@@ -296,17 +310,27 @@ function htmlToTextWithHeadings(
     const hMatch = /^h([1-6])$/u.exec(tag)
     if (hMatch) {
       if (!closing && !selfClosing) {
+        closeUnclosedHeading()
         append('\n\n', 0)
-        if (headingDepth === 0) headingLevel = Number(hMatch[1])
-        headingDepth++
+        headingLevel = Number(hMatch[1])
+        headingLineStart = rawLines.length - 1
       } else {
-        if (closing && headingDepth > 0 && --headingDepth === 0) headingLevel = 0
+        if (closing) {
+          headingLevel = 0
+          headingLineStart = -1
+        } else {
+          closeUnclosedHeading()
+        }
         append('\n\n', 0)
       }
     } else if (tag === 'br' && !closing) append('\n', headingLevel)
-    else if (BLOCK_TAGS.has(tag)) append('\n\n', 0)
+    else if (BLOCK_TAGS.has(tag)) {
+      closeUnclosedHeading()
+      append('\n\n', 0)
+    }
     cursor = end + 1
   }
+  closeUnclosedHeading()
   const mapped = rawLines.map(item => ({
     text: preserveIndent ? item.text.replace(/^[\t ]+$/u, '') : item.text.replace(/[\t ]+/gu, ' ').trim(),
     headingLevel: item.headingLevel,

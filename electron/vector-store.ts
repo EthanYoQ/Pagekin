@@ -1092,7 +1092,19 @@ export async function storeRebuiltVectors(
     const current = readRegistry(projectPath)?.spaces.find(({ generation, createdAt }) => generation === space.generation && createdAt === space.createdAt)
     if (!current || current.status === 'inactive') throw new Error('EMBEDDING_SPACE_CHANGED')
     const vectors = new Map(embedded.map(({ id, vector }) => [id, vector]))
+    if (vectors.size === 0) return 0
     const filter = idFilter([...vectors.keys()])
+    if (space.tableName === TABLE_NAME) {
+      return changeTablesOrRestore(db, [TABLE_NAME], async ([table]) => {
+        const stored = new Set((await table.query().where(`${filter} AND vector IS NOT NULL`).select(['id']).toArray() as Array<{ id: string }>).map(({ id }) => id))
+        const rows = (await table.query().where(filter).toArray() as ChunkRecord[]).filter(({ id }) => !stored.has(id))
+        if (rows.length === 0) return 0
+        const records = rows.map(row => ({ ...row, vector: vectors.get(row.id)! }))
+        await table.delete(idFilter(records.map(({ id }) => id)))
+        await appendCompatibleRecords(table, records)
+        return records.length
+      })
+    }
     return withTable(db, space.tableName, async table => {
       const stored = new Set((await table.query().where(filter).select(['id']).toArray() as Array<{ id: string }>).map(({ id }) => id))
       const rows = await withTable(db, TABLE_NAME, chunks => chunks.query().where(filter).toArray()) as ChunkRecord[]
@@ -1529,9 +1541,23 @@ export async function replaceDocumentChunks(
           await ensureCorpusKindColumn(canonical, options?.assertActive)
           const canonicalSchema = await canonical.schema()
           options?.assertActive?.()
-          if (canonicalSchema.fields.some(field => field.name === 'vector')) {
+          const canonicalVectorField = canonicalSchema.fields.find(field => field.name === 'vector')
+          if (canonicalVectorField) {
+            const vectorDimension = dimensionFromField(canonicalVectorField)
+            const canonicalVectors = new Map<string, number[]>()
+            for (const row of previous) {
+              const text = (row as { text?: unknown }).text
+              const vector = asNumberArray((row as { vector?: unknown }).vector)
+              if (typeof text === 'string' && vector && vectorIsUsable(vector, vectorDimension)) {
+                canonicalVectors.set(text, vector)
+              }
+            }
+            const canonicalRecords = records.map(record => {
+              const vector = canonicalVectors.get(record.text)
+              return vector ? { ...record, vector } : record
+            })
             await canonical.delete(filter)
-            await appendCompatibleRecords(canonical, records, options?.assertActive)
+            await appendCompatibleRecords(canonical, canonicalRecords, options?.assertActive)
           } else {
             await canonical.mergeInsert('id').whenNotMatchedInsertAll()
               .whenNotMatchedBySourceDelete({ where: filter })
@@ -1584,9 +1610,9 @@ export async function documentChunksWithoutVectors(
     if (!space) return undefined
     const db = await getConnection(projectPath)
     const filter = `\`docId\` = '${docId.replace(/'/g, "''")}'`
-    const idsIn = async (name: string) => (await withTable(db, name, table => table.query().where(filter).select(['id']).toArray()) as Array<{ id: string }>).map(({ id }) => id)
-    const stored = new Set(await idsIn(space.tableName))
-    return { space, ids: (await idsIn(TABLE_NAME)).filter(id => !stored.has(id)) }
+    const idsIn = async (name: string, where: string) => (await withTable(db, name, table => table.query().where(where).select(['id']).toArray()) as Array<{ id: string }>).map(({ id }) => id)
+    const stored = new Set(await idsIn(space.tableName, `${filter} AND vector IS NOT NULL`))
+    return { space, ids: (await idsIn(TABLE_NAME, filter)).filter(id => !stored.has(id)) }
   })
 }
 
@@ -1730,7 +1756,11 @@ async function searchInternal(
           const scope = corpusFilter && await tableSupportsField(vectorTable, 'corpusKind') ? corpusFilter : undefined
           const results = await currentCopyHits(projectStorageRoot, documents, {
             topK, ranked: (count, stale) => {
-              const filters = [scope, withoutDocuments(stale)].filter(Boolean)
+              const filters = [
+                scope,
+                active.tableName === TABLE_NAME ? 'vector IS NOT NULL' : undefined,
+                withoutDocuments(stale),
+              ].filter(Boolean)
               const query = vectorTable.search(vector.queryVector).limit(count)
               return (filters.length ? query.where(filters.join(' AND ')) : query).toArray()
             },
@@ -2054,52 +2084,114 @@ export function hashCanonicalChunkSet(chunks: readonly string[]): string {
   return createHash('sha256').update(JSON.stringify(chunks), 'utf8').digest('hex')
 }
 
+const INTEGRITY_QUERY_BATCH_SIZE = 200
+
+function columnIdFilter(column: string, ids: readonly string[]): string {
+  const values = ids.map(id => `'${id.replace(/'/g, "''")}'`)
+  return values.length === 1 ? `${column} = ${values[0]}` : `${column} IN (${values.join(', ')})`
+}
+
+async function queryRowsByBatchedIds<T>(
+  table: lancedb.Table,
+  column: string,
+  ids: readonly string[],
+  select?: string[],
+): Promise<T[]> {
+  const rows: T[] = []
+  for (let start = 0; start < ids.length; start += INTEGRITY_QUERY_BATCH_SIZE) {
+    const batch = ids.slice(start, start + INTEGRITY_QUERY_BATCH_SIZE)
+    const query = table.query().filter(columnIdFilter(column, batch))
+    const fetched = (select ? await query.select(select).toArray() : await query.toArray()) as T[]
+    rows.push(...fetched)
+  }
+  return rows
+}
+
+export async function getDocumentsIntegrity(
+  projectPath: string,
+  docIds: readonly string[],
+): Promise<Map<string, DocumentIntegrity | null>> {
+  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => getDocumentsIntegrityInternal(projectPath, docIds))
+}
+
 export async function getDocumentIntegrity(
   projectPath: string,
   docId: string,
 ): Promise<DocumentIntegrity | null> {
-  return withKnowledgeSourceGate(getProjectDataRoot(projectPath), () => getDocumentIntegrityInternal(projectPath, docId))
+  const map = await getDocumentsIntegrity(projectPath, [docId])
+  return map.get(docId) ?? null
 }
 
-async function getDocumentIntegrityInternal(
+async function getDocumentsIntegrityInternal(
   projectPath: string,
-  docId: string,
-): Promise<DocumentIntegrity | null> {
+  docIds: readonly string[],
+): Promise<Map<string, DocumentIntegrity | null>> {
+  const uniqueIds = [...new Set(docIds)]
+  const result = new Map<string, DocumentIntegrity | null>()
+  if (uniqueIds.length === 0) return result
+
   const db = await getConnection(projectPath)
   const stored = storedRegistry(projectPath, await db.tableNames())
   const tableNames = await db.tableNames()
-  const escapedId = docId.replace(/'/g, "''")
-  let chunkRows: Array<{ id: string; chunkIndex: number; totalChunks: number; text: string; corpusKind?: KnowledgeCorpusKind }> = []
+
+  type CanonicalChunkIntegrityRow = {
+    id: string
+    docId: string
+    chunkIndex: number
+    totalChunks: number
+    text: string
+    corpusKind?: KnowledgeCorpusKind
+  }
+  type DocumentIntegrityRow = {
+    id: string
+    chunkCount: number
+    corpusKind?: KnowledgeCorpusKind
+  }
+  type EmbeddingIntegrityRow = {
+    id?: unknown
+    docId?: unknown
+    chunkIndex?: unknown
+    totalChunks?: unknown
+    text?: unknown
+    vector?: unknown
+    corpusKind?: KnowledgeCorpusKind
+  }
+
+  const chunkRowsByDoc = new Map<string, CanonicalChunkIntegrityRow[]>()
   if (tableNames.includes(TABLE_NAME)) {
-    const chunksTable = await db.openTable(TABLE_NAME)
-    await ensureCorpusKindColumn(chunksTable)
-    chunkRows = await chunksTable.query()
-      .filter(`\`docId\` = '${escapedId}'`)
-      .select(['id', 'chunkIndex', 'totalChunks', 'text', 'corpusKind'])
-      .toArray() as typeof chunkRows
+    await withTable(db, TABLE_NAME, async chunksTable => {
+      await ensureCorpusKindColumn(chunksTable)
+      const rows = await queryRowsByBatchedIds<CanonicalChunkIntegrityRow>(
+        chunksTable,
+        '`docId`',
+        uniqueIds,
+        ['id', 'docId', 'chunkIndex', 'totalChunks', 'text', 'corpusKind'],
+      )
+      for (const row of rows) {
+        const list = chunkRowsByDoc.get(row.docId)
+        if (list) list.push(row)
+        else chunkRowsByDoc.set(row.docId, [row])
+      }
+    })
   }
-  let documentRows: Array<{ id: string; chunkCount: number; corpusKind?: KnowledgeCorpusKind }> = []
+
+  const documentRowsByDoc = new Map<string, DocumentIntegrityRow[]>()
   if (tableNames.includes(DOCS_TABLE_NAME)) {
-    const docsTable = await db.openTable(DOCS_TABLE_NAME)
-    await ensureCorpusKindColumn(docsTable)
-    documentRows = await docsTable.query()
-      .filter(`id = '${escapedId}'`)
-      .select(['id', 'chunkCount', 'corpusKind'])
-      .toArray() as typeof documentRows
+    await withTable(db, DOCS_TABLE_NAME, async docsTable => {
+      await ensureCorpusKindColumn(docsTable)
+      const rows = await queryRowsByBatchedIds<DocumentIntegrityRow>(
+        docsTable,
+        'id',
+        uniqueIds,
+        ['id', 'chunkCount', 'corpusKind'],
+      )
+      for (const row of rows) {
+        const list = documentRowsByDoc.get(row.id)
+        if (list) list.push(row)
+        else documentRowsByDoc.set(row.id, [row])
+      }
+    })
   }
-  const ordered = [...chunkRows].sort((left, right) => left.chunkIndex - right.chunkIndex)
-  const document = documentRows[0]
-  const corpusKind = document?.corpusKind ?? ordered[0]?.corpusKind ?? 'unknown'
-  const canonicalComplete = documentRows.length === 1
-    && ordered.length > 0
-    && document?.chunkCount === ordered.length
-    && new Set(ordered.map(row => row.id)).size === ordered.length
-    && ordered.every((row, index) => (
-      row.chunkIndex === index
-      && row.totalChunks === ordered.length
-      && (row.corpusKind ?? 'unknown') === corpusKind
-      && typeof row.text === 'string'
-    ))
 
   const registry = stored ?? await inferLegacyRegistry(db, tableNames)
   const registeredByTable = new Map(registry.spaces.map(space => [space.tableName, space] as const))
@@ -2109,63 +2201,89 @@ async function getDocumentIntegrityInternal(
   for (const space of registry.spaces) {
     physicalEmbeddingTables.add(space.tableName)
   }
-  const canonicalByIndex = new Map(ordered.map(row => [row.chunkIndex, row] as const))
-  const embeddingGenerations: DocumentIntegrity['embeddingGenerations'] = []
-  for (const tableName of [...physicalEmbeddingTables].sort()) {
-    let rows: Array<{
-      id?: unknown
-      chunkIndex?: unknown
-      totalChunks?: unknown
-      text?: unknown
-      vector?: unknown
-      corpusKind?: KnowledgeCorpusKind
-    }> = []
+  const sortedEmbeddingTables = [...physicalEmbeddingTables].sort()
+  const embeddingRowsByTable = new Map<string, Map<string, EmbeddingIntegrityRow[]>>()
+  for (const tableName of sortedEmbeddingTables) {
+    const byDoc = new Map<string, EmbeddingIntegrityRow[]>()
     if (tableNames.includes(tableName)) {
-      const table = await db.openTable(tableName)
-      await ensureCorpusKindColumn(table)
-      rows = await table.query()
-        .filter(`\`docId\` = '${escapedId}'`)
-        .toArray() as typeof rows
-    }
-    if (tableName === TABLE_NAME) {
-      rows = rows.filter(row => row.vector !== null && row.vector !== undefined)
-    }
-    const registered = registeredByTable.get(tableName)
-    const matchesCanonical = canonicalComplete
-      && !!registered
-      && new Set(rows.map(row => row.chunkIndex)).size === rows.length
-      && rows.every(row => {
-        const canonical = canonicalByIndex.get(row.chunkIndex as number)
-        return canonical !== undefined
-          && row.totalChunks === ordered.length
-          && row.id === canonical.id
-          && row.text === canonical.text
-          && (row.corpusKind ?? 'unknown') === corpusKind
-          && vectorIsUsable(row.vector, registered.vectorDimension)
+      await withTable(db, tableName, async table => {
+        await ensureCorpusKindColumn(table)
+        const fetched = await queryRowsByBatchedIds<EmbeddingIntegrityRow>(table, '`docId`', uniqueIds)
+        for (const row of fetched) {
+          if (tableName === TABLE_NAME && (row.vector === null || row.vector === undefined)) continue
+          const docKey = typeof row.docId === 'string' ? row.docId : ''
+          if (!docKey) continue
+          const list = byDoc.get(docKey)
+          if (list) list.push(row)
+          else byDoc.set(docKey, [row])
+        }
       })
-    embeddingGenerations.push({
-      generation: registered?.generation ?? null,
-      tableName,
-      status: registered?.status ?? 'unregistered',
-      chunkCount: rows.length,
-      complete: rows.length === 0 || matchesCanonical,
+    }
+    embeddingRowsByTable.set(tableName, byDoc)
+  }
+
+  for (const docId of uniqueIds) {
+    const chunkRows = chunkRowsByDoc.get(docId) ?? []
+    const documentRows = documentRowsByDoc.get(docId) ?? []
+    const ordered = [...chunkRows].sort((left, right) => left.chunkIndex - right.chunkIndex)
+    const document = documentRows[0]
+    const corpusKind = document?.corpusKind ?? ordered[0]?.corpusKind ?? 'unknown'
+    const canonicalComplete = documentRows.length === 1
+      && ordered.length > 0
+      && document?.chunkCount === ordered.length
+      && new Set(ordered.map(row => row.id)).size === ordered.length
+      && ordered.every((row, index) => (
+        row.chunkIndex === index
+        && row.totalChunks === ordered.length
+        && (row.corpusKind ?? 'unknown') === corpusKind
+        && typeof row.text === 'string'
+      ))
+
+    const canonicalByIndex = new Map(ordered.map(row => [row.chunkIndex, row] as const))
+    const embeddingGenerations: DocumentIntegrity['embeddingGenerations'] = []
+    for (const tableName of sortedEmbeddingTables) {
+      const rows = embeddingRowsByTable.get(tableName)?.get(docId) ?? []
+      const registered = registeredByTable.get(tableName)
+      const matchesCanonical = canonicalComplete
+        && !!registered
+        && new Set(rows.map(row => row.chunkIndex)).size === rows.length
+        && rows.every(row => {
+          const canonical = canonicalByIndex.get(row.chunkIndex as number)
+          return canonical !== undefined
+            && row.totalChunks === ordered.length
+            && row.id === canonical.id
+            && row.text === canonical.text
+            && (row.corpusKind ?? 'unknown') === corpusKind
+            && vectorIsUsable(row.vector, registered.vectorDimension)
+        })
+      embeddingGenerations.push({
+        generation: registered?.generation ?? null,
+        tableName,
+        status: registered?.status ?? 'unregistered',
+        chunkCount: rows.length,
+        complete: rows.length === 0 || matchesCanonical,
+      })
+    }
+    if (
+      documentRows.length === 0
+      && chunkRows.length === 0
+      && embeddingGenerations.every(generation => generation.chunkCount === 0)
+    ) {
+      result.set(docId, null)
+      continue
+    }
+    result.set(docId, {
+      docId,
+      corpusKind,
+      chunkCount: ordered.length,
+      chunkSetHash: hashCanonicalChunkSet(ordered.map(row => row.text)),
+      complete: canonicalComplete && embeddingGenerations.every(generation => (
+        generation.status === 'building' || generation.complete
+      )),
+      embeddingGenerations,
     })
   }
-  if (
-    documentRows.length === 0
-    && chunkRows.length === 0
-    && embeddingGenerations.every(generation => generation.chunkCount === 0)
-  ) return null
-  return {
-    docId,
-    corpusKind,
-    chunkCount: ordered.length,
-    chunkSetHash: hashCanonicalChunkSet(ordered.map(row => row.text)),
-    complete: canonicalComplete && embeddingGenerations.every(generation => (
-      generation.status === 'building' || generation.complete
-    )),
-    embeddingGenerations,
-  }
+  return result
 }
 
 export async function getStats(projectPath: string): Promise<KBStats> {

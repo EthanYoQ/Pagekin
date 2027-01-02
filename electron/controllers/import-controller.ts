@@ -722,7 +722,7 @@ export function registerImportController(
         }
       }
       const MAX_STYLE_SAMPLE_CHARS = 12_000
-      const { hasHeadings, chapters } = splitReferenceText(trimmed, limits.maxChapters, true)
+      const { hasHeadings, chapters, normalizedContent } = splitReferenceText(trimmed, limits.maxChapters, true)
       if (hasHeadings) {
         if (chapters.length === 0) {
           return {
@@ -745,10 +745,16 @@ export function registerImportController(
           styleSample: report.stats,
         }
       }
+      if (!normalizedContent.trim()) {
+        return {
+          success: false,
+          failure: { code: 'IMPORT_SOURCE_SELECTION_FAILED', note: wireNote('error.importSelectionTitleOnly') },
+        }
+      }
       return {
         success: true,
         displayName,
-        sampleText: trimmed.slice(0, MAX_STYLE_SAMPLE_CHARS),
+        sampleText: normalizedContent.slice(0, MAX_STYLE_SAMPLE_CHARS),
       }
     } catch (error) {
       return { success: false, failure: importSelectionFailure(error, limits) }

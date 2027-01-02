@@ -838,11 +838,9 @@ function stripPagekinExportFrontMatter(
     const equals = txtBanner[2]!
     const afterBanner = raw.slice(txtBanner[0].length)
     const headerHeading = parseReferenceHeadingLine(bookTitle)
-    if (bookTitle && !/^=+$/u.test(bookTitle)) {
+    if (bookTitle && !/^=+$/u.test(bookTitle) && matchesPagekinBannerRule(equals, bookTitle, rawTitle)) {
       const direct = inspectPlainChapterStart(afterBanner)
-      const allowedHeader = headerHeading === undefined
-        || (matchesPagekinBannerRule(equals, bookTitle, rawTitle) && direct.secondLine === '')
-      if (direct.valid && allowedHeader) {
+      if (direct.valid && direct.secondLine === '') {
         return { content: afterBanner, matchedMergedMdExport: false }
       }
       const afterOutline = stripPagekinTxtOutline(afterBanner, equals, bookTitle, rawTitle, headerHeading)
@@ -1037,11 +1035,17 @@ export function splitReferenceText(
   stripExportEnvelope = true,
   epubOwnedWeakHeading?: { number: number; title: string },
   explicitHeadingOffsets?: ReadonlySet<number>,
-): { hasHeadings: boolean; chapters: ReferenceParsedChapter[] } {
+): { hasHeadings: boolean; chapters: ReferenceParsedChapter[]; normalizedContent: string } {
   const { content: normalized, matchedMergedMdExport } = stripExportEnvelope
     ? stripPagekinExportFrontMatter(content)
     : { content, matchedMergedMdExport: false }
-  return splitReferenceStream(normalized, maxChapters, matchedMergedMdExport, epubOwnedWeakHeading, explicitHeadingOffsets)
+  const normalizedContent = normalized === content
+    ? content
+    : (matchedMergedMdExport ? normalized.replace(TRAILING_CHAPTER_SEPARATOR, '') : normalized).trim()
+  return {
+    ...splitReferenceStream(normalized, maxChapters, matchedMergedMdExport, epubOwnedWeakHeading, explicitHeadingOffsets),
+    normalizedContent,
+  }
 }
 
 export function parseReferenceChapters(
@@ -1061,11 +1065,12 @@ export function parseReferenceChapters(
   const explicitHeadingOffsets = options.headings?.length
     ? new Set(options.headings.map(heading => heading.offset).filter((offset): offset is number => offset !== undefined))
     : undefined
-  const { hasHeadings, chapters } = splitReferenceText(
+  const { hasHeadings, chapters, normalizedContent } = splitReferenceText(
     content, maxChapters, options.sourceKind === 'text', epubOwnedWeakHeading, explicitHeadingOffsets?.size ? explicitHeadingOffsets : undefined,
   )
   if (hasHeadings) return chapters
+  if (normalizedContent !== content && !normalizedContent.trim()) return []
   if (maxChapters <= 0) throw new Error('IMPORT_CHAPTER_COUNT_EXCEEDED')
   const number = (options.sourceKind === 'epub' ? epubTitleNumber : referenceChapterNumberFromTitle(title)) ?? options.pageNumber ?? 1
-  return [{ number, title: epubDisplayTitle, content, wordCount: countDraftUnits(content) }]
+  return [{ number, title: epubDisplayTitle, content: normalizedContent, wordCount: countDraftUnits(normalizedContent) }]
 }
