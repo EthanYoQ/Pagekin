@@ -74,25 +74,6 @@ export async function getStats(expectedProjectPath: string): Promise<KBStatsData
   return unwrapKnowledgeValue(await ipc.invoke('kb:stats', expectedProjectPath))
 }
 
-export async function loadKBData(expectedProjectPath: string): Promise<{ documents: KBDocument[]; stats: KBStatsData }> {
-  const [documentsResult, statsResult] = await Promise.all([
-    ipc.invoke('kb:list-documents', expectedProjectPath),
-    ipc.invoke('kb:stats', expectedProjectPath),
-  ])
-  return {
-    documents: unwrapKnowledgeValue(documentsResult),
-    stats: unwrapKnowledgeValue(statsResult),
-  }
-}
-
-export async function getVectorRebuildStatus(expectedProjectPath: string): Promise<VectorRebuildStatus> {
-  return unwrapKnowledgeValue(await ipc.invoke('kb:get-vector-rebuild-status', expectedProjectPath))
-}
-
-export async function searchKB(query: string, topK: number, expectedProjectPath: string): Promise<SearchResult[]> {
-  return unwrapKnowledgeValue(await ipc.invoke('kb:search', query, topK, expectedProjectPath))
-}
-
 export async function backfillVectors(expectedProjectPath: string): Promise<{ success: boolean; processed: number; failed: number; error?: string }> {
   return ipc.invoke('kb:backfill-vectors', expectedProjectPath) as Promise<{ success: boolean; processed: number; failed: number; error?: string }>
 }
