@@ -1504,7 +1504,9 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       acknowledgeBlueprintRenameRefresh(sessionA, initialEditor.editorId, revision)
       expect(isBlueprintEditorLockedForRename(sessionA, initialEditor.editorId)).toBe(true)
       expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
-      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(initialEditor.editorId)).toBe(true)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.staleEditorIds.has(initialEditor.editorId)).toBe(true)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(initialEditor.editorId)).toBe(false)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.hasFailedReconciler).toBe(true)
 
       initialEditor.unregister()
       expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
@@ -1528,6 +1530,9 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
       expect(isBlueprintEditorLockedForRename(sessionA, remountedEditor.editorId)).toBe(true)
       expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
 
+      markBlueprintEditorRefreshFailed(sessionA, remountedEditor.editorId)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(remountedEditor.editorId)).toBe(true)
+
       clearFailedBlueprintRenameReconcilers(sessionA)
       expect(isBlueprintEditorLockedForRename(sessionA, remountedEditor.editorId)).toBe(true)
       expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
@@ -1537,11 +1542,100 @@ describe('character-store 改名影响状态与蓝图缓存刷新', () => {
         hasExhaustedReconciler: false,
         hasStaleMountedEditor: true,
       })
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.size).toBe(0)
 
       const recoveryRevision = getPendingBlueprintRenameRefreshSnapshot()!.revision
       onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
       acknowledgeBlueprintRenameRefresh(sessionA, remountedEditor.editorId, recoveryRevision)
       expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
+      await expect(saveAllBlueprints([freshCh1], sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
+    } finally {
+      initialEditor.unregister()
+      remountedEditor?.unregister()
+      clearPendingBlueprintRenameSync()
+    }
+  })
+
+  it('卸载保留失败协调器后再发生 keepWhenUnmounted=false 二次改名：版本号保持对齐，重挂载重试成功后解锁且放行保存', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const freshCh1: ChapterBlueprint = {
+      chapterNumber: 1,
+      title: '旧港码头',
+      role: 'opening',
+      purpose: '',
+      keyEvents: '',
+      characters: ['沈青', '陆渊'],
+      suspenseHook: '',
+      userGuidance: '',
+      startState: '',
+      endState: '',
+      mustAvoid: '',
+      povCharacter: '陆渊',
+      notes: '',
+      notesUpdatedAt: '',
+    }
+    invoke.mockResolvedValue({ success: true })
+    const initialEditor = registerMountedBlueprintEditor(sessionA)
+    let remountedEditor: ReturnType<typeof registerMountedBlueprintEditor> | null = null
+    let shouldFail = true
+    let attempts = 0
+    const unmountedSecondReconciler = vi.fn()
+    try {
+      recordBlueprintRenameRefreshRequired(sessionA, () => {
+        attempts += 1
+        if (shouldFail) throw new Error('TRANSIENT_LEDGER_ERROR')
+      }, { keepWhenUnmounted: false })
+      const firstRevision = getPendingBlueprintRenameRefreshSnapshot()!.revision
+
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(1)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+
+      initialEditor.unregister()
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        projectSession: sessionA,
+        revision: firstRevision,
+        hasFailedReconciler: true,
+      })
+
+      recordBlueprintRenameRefreshRequired(sessionA, unmountedSecondReconciler, { keepWhenUnmounted: false })
+      const secondRevision = getPendingBlueprintRenameRefreshSnapshot()!.revision
+      expect(secondRevision).toBeGreaterThan(firstRevision)
+
+      remountedEditor = registerMountedBlueprintEditor(sessionA)
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(2)
+      expect(unmountedSecondReconciler).not.toHaveBeenCalled()
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        projectSession: sessionA,
+        revision: secondRevision,
+        hasExhaustedReconciler: true,
+      })
+      expect(isBlueprintEditorLockedForRename(sessionA, remountedEditor.editorId)).toBe(true)
+      expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(true)
+
+      markBlueprintEditorRefreshFailed(sessionA, remountedEditor.editorId, secondRevision)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(remountedEditor.editorId)).toBe(true)
+      acknowledgeBlueprintRenameRefresh(sessionA, remountedEditor.editorId, secondRevision)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.failedEditorIds.has(remountedEditor.editorId)).toBe(false)
+      expect(getPendingBlueprintRenameRefreshSnapshot()?.staleEditorIds.has(remountedEditor.editorId)).toBe(true)
+
+      shouldFail = false
+      armBlueprintRenameReconcilerRetry(sessionA)
+      onDirectoryBlueprintsLoaded(sessionA, [freshCh1])
+      expect(attempts).toBe(3)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toMatchObject({
+        projectSession: sessionA,
+        revision: secondRevision,
+        hasFailedReconciler: false,
+        hasExhaustedReconciler: false,
+        hasStaleMountedEditor: true,
+      })
+
+      acknowledgeBlueprintRenameRefresh(sessionA, remountedEditor.editorId, secondRevision)
+      expect(getPendingBlueprintRenameRefreshSnapshot()).toBeNull()
+      expect(isBlueprintEditorLockedForRename(sessionA, remountedEditor.editorId)).toBe(false)
       expect(isBlueprintRenameSaveBlocked(sessionA)).toBe(false)
       await expect(saveAllBlueprints([freshCh1], sessionA.projectPath, sessionA, shown('zh-CN'))).resolves.toBeUndefined()
     } finally {

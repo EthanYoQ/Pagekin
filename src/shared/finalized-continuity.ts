@@ -284,7 +284,7 @@ export interface FinalizedCharacterStateCommitReceipt {
   keyItemsRecheckNotices?: KeyItemsReplayNotice[]
 }
 
-export const FINALIZED_CHARACTER_VALIDATION_ERROR_CODES = [
+export const CHARACTER_STATE_VALIDATION_ERROR_CODES = [
   'FINALIZED_CHARACTER_UPDATES_INVALID',
   'FINALIZED_CHARACTER_UPDATE_INVALID',
   'FINALIZED_CHARACTER_EVIDENCE_MISSING',
@@ -295,7 +295,7 @@ export const FINALIZED_CHARACTER_VALIDATION_ERROR_CODES = [
   'FINALIZED_CHARACTER_DUPLICATE_ID',
 ] as const
 
-export type FinalizedCharacterValidationErrorCode = typeof FINALIZED_CHARACTER_VALIDATION_ERROR_CODES[number]
+export type FinalizedCharacterValidationErrorCode = typeof CHARACTER_STATE_VALIDATION_ERROR_CODES[number]
 
 export type FinalizedCharacterRejectionReasonKind =
   | 'updates-invalid' | 'update-invalid' | 'evidence-missing' | 'no-exact-match'

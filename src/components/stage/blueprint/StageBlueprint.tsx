@@ -11,7 +11,7 @@ import { currentInterfaceLocale, useLocaleStore } from '../../../stores/locale-s
 import { useEditorStore } from '../../../stores/editor-store'
 import { useProjectStore } from '../../../stores/project-store'
 import { useStageStore } from '../../../stores/navigation/stage-store'
-import { CHAPTER_CARD_TAB_ID, getChapterCardProjectDraft, parseChapterCardDraftLedger, persistChapterCardDraftLedger } from '../../editor/chapter-card-draft-ledger'
+import { CHAPTER_CARD_TAB_ID, discardChapterCardProjectDraft, getChapterCardProjectDraft, parseChapterCardDraftLedger, persistChapterCardDraftLedger } from '../../editor/chapter-card-draft-ledger'
 import { useChapterBlueprints } from '../../editor/use-chapter-blueprints'
 import { Button } from '../../ui/Button'
 import { DangerConfirm } from '../../ui/DangerConfirm'
@@ -110,7 +110,10 @@ export default function StageBlueprint({ projectKey, initialChapterNumber, selec
     const store = useEditorStore.getState()
     if (discardDraft) {
       const ledger = parseChapterCardDraftLedger(store.draftLedgers[CHAPTER_CARD_TAB_ID])
-      persistChapterCardDraftLedger(store, { version: 1, projects: ledger.projects.filter(project => !sameProjectPathKey(project.projectKey, projectKey)) })
+      const nextLedger = ledger.projects
+        .filter(project => sameProjectPathKey(project.projectKey, projectKey))
+        .reduce((current, project) => discardChapterCardProjectDraft(current, project.projectKey), ledger)
+      persistChapterCardDraftLedger(store, nextLedger)
     } else if (hasDirtyChapterCardLedgerDraft(store.draftLedgers[CHAPTER_CARD_TAB_ID], projectKey)) {
       return
     }

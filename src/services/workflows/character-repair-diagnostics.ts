@@ -5,7 +5,7 @@ import { truncateFinalizedCharacterRepairExcerpt, type FinalizedCharacterRepairF
 import { latestFinalizationCandidate } from '../../shared/finalization-generation'
 import { describeFinalizedCharacterRejectionReason, finalizationStepErrorCode } from '../../shared/finalization-step-error'
 import {
-  FINALIZED_CHARACTER_VALIDATION_ERROR_CODES,
+  CHARACTER_STATE_VALIDATION_ERROR_CODES,
   isFinalizedCharacterContext,
   parseFinalizedCharacterStateResponseWithDiagnostics,
   type FinalizedCharacterValidationErrorCode,
@@ -15,7 +15,7 @@ import type { ProjectSessionContext } from '../../shared/ipc-channels'
 import { ipc } from '../ipc-client'
 
 export const FINALIZED_CHARACTER_VALIDATION_WHITELIST: ReadonlySet<FinalizedCharacterValidationErrorCode> = new Set(
-  FINALIZED_CHARACTER_VALIDATION_ERROR_CODES,
+  CHARACTER_STATE_VALIDATION_ERROR_CODES,
 )
 
 export const CIRCUIT_BREAKER_FALLBACK_CODE: FinalizedCharacterValidationErrorCode = 'FINALIZED_CHARACTER_UPDATES_INVALID'
